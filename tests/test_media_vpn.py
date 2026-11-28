@@ -372,3 +372,42 @@ def test_tap_start_ignores_disconnected_vpn_notification() -> None:
     _tap_start_if_present(screen3, events3.append)
     assert screen3.taps == [enable_fab]
     assert events3[-1].get("label") == "Enable"
+
+
+def test_setup_vpn_protocol_override_writes_socks5_config(monkeypatch) -> None:
+    from robotapp.cli import setup_vpn
+    from robotapp.config import Settings
+    from robotapp.fake import FakeScreen
+    import robotapp.vpn as vpn_module
+
+    phone = FakePhone(guard=fake_guard())
+    served_configs: list[dict] = []
+
+    class FakeChameleon:
+        def proxy(self, proxy_id: str) -> dict:
+            return {
+                "host": "65.195.107.138",
+                "port": 50100,
+                "username": "u",
+                "password": Secret("p"),
+                "protocol": "http",
+            }
+
+    def fake_sfa_import(ph, scr, url, user, emit):
+        served_configs.append(json.loads(urllib.request.urlopen(url, timeout=5).read()))
+        return True
+
+    monkeypatch.setattr(vpn_module, "sfa_import", fake_sfa_import)
+    monkeypatch.setattr(
+        vpn_module,
+        "vpn_state",
+        lambda ph, u: {"up": True, "always_on_app": "io.nekohasekai.sfa", "lockdown": True, "detail": "ok"},
+    )
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    state = setup_vpn(
+        phone, FakeScreen(), FakeChameleon(), Settings(), 10, "proxy-1", lambda e: None, protocol="socks5"
+    )
+    assert state["up"] is True
+    assert served_configs[0]["outbounds"][0]["type"] == "socks"
+    assert served_configs[0]["outbounds"][0]["version"] == "5"

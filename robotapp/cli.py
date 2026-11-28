@@ -283,7 +283,9 @@ def cmd_provision(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK if result.ok else EXIT_ERROR
 
 
-def setup_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit, wait_s: float = 90.0) -> dict:
+def setup_vpn(
+    phone, screen, chameleon, settings, user: int, proxy_id: str, emit, wait_s: float = 90.0, protocol: str | None = None
+) -> dict:
     """Write the sing-box profile from Chameleon's proxy, get it onto the phone, lock the space to it.
 
     Order matters: lockdown off first (it would block the download), then the import, then wait for the tunnel,
@@ -298,7 +300,7 @@ def setup_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit
         port=int(proxy_body.get("port") or 0),
         username=str(proxy_body.get("username") or ""),
         password=proxy_body.get("password"),
-        protocol=str(proxy_body.get("protocol") or "socks5"),
+        protocol=str(protocol or proxy_body.get("protocol") or "socks5"),
     )
     clear_lockdown(phone, user)
     reset_sfa(phone, user)
@@ -394,7 +396,16 @@ def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
     screen = screen_for(phone, settings)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     try:
-        state = setup_vpn(phone, screen, chameleon, settings, args.user, args.proxy_id, emit)
+        state = setup_vpn(
+            phone,
+            screen,
+            chameleon,
+            settings,
+            args.user,
+            args.proxy_id,
+            emit,
+            protocol=getattr(args, "protocol", None) or None,
+        )
     finally:
         leave_space(phone)
     emit({"t": "vpn", **state})
@@ -946,6 +957,7 @@ def parser() -> argparse.ArgumentParser:
     vp = sub.add_parser("vpn", help="(re)build one space's VPN: import the profile, wait, lock it down")
     vp.add_argument("--user", type=int, required=True)
     vp.add_argument("--proxy-id", required=True)
+    vp.add_argument("--protocol", choices=("http", "socks5"), default="", help="override proxy outbound protocol")
     vp.set_defaults(func=cmd_vpn)
 
     zn = sub.add_parser("zone", help="switch the phone's time zone")

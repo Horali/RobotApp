@@ -71,6 +71,7 @@ STOP_WORDS = (
     "suspicious",
     "try again later",
     "please try again",
+    "no internet connection",
     "couldn't find this account",
     "account is disabled",
     "tap yes",
