@@ -459,3 +459,43 @@ def test_tiktok_type_into_field_dismisses_emoji_keyboard_before_typing(monkeypat
     login._type_into_field("user@gmail.com", label="Email")
     assert screen.taps == ["Email address", "Agree And Continue"]
     assert screen.typed == ["user@gmail.com"]
+
+
+def test_tiktok_handles_delayed_terms_modal_over_landing(monkeypatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    class DelayedTermsScreen(LoginScreen):
+        def __init__(self) -> None:
+            super().__init__(state="landing")
+            self.poll = 0
+            self.terms_cleared = False
+
+        def elements(self) -> list[Element]:
+            self.poll += 1
+            if not self.terms_cleared and self.poll == 2:
+                return [
+                    el("Agree and continue", bounds=(96, 2100, 984, 2200), clickable=True),
+                    el("By tapping 'Agree and continue', you agree to our Terms of Service"),
+                ]
+            return [
+                el("Log in to TikTok", bounds=(200, 400, 880, 500)),
+                el("Use phone / email / username", bounds=(96, 700, 984, 840), clickable=True),
+            ]
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            self.taps.append(label)
+            if label == "Agree and continue":
+                self.terms_cleared = True
+
+    screen = DelayedTermsScreen()
+    login = TikTokLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())
+    login._first_run()
+    assert "Agree and continue" in screen.taps
+    assert "swipe" not in screen.taps
+
+    screen.taps.clear()
+    screen.poll = 1
+    screen.terms_cleared = False
+    login._tap_any(("Use phone / email / username",))
+    assert screen.taps == ["Agree and continue", "Use phone / email / username"]

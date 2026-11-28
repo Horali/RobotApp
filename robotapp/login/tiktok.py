@@ -264,6 +264,7 @@ class TikTokLogin:
         """
         deadline = time.monotonic() + 40
         idle = 0
+        landing_seen = 0
         while time.monotonic() < deadline:
             time.sleep(1.5)
             elements = self.screen.elements()
@@ -272,16 +273,24 @@ class TikTokLogin:
             if play_sheet is not None:
                 self.screen.tap(play_sheet)
                 idle = 0
+                landing_seen = 0
                 continue
             for label in ("Skip", "Not now", "Don't allow", "Cancel", "Agree and continue"):
                 button = find_exact(elements, label)
                 if button is not None:
                     self.screen.tap(button)
                     idle = 0
+                    landing_seen = 0
                     break
             else:
-                if find(elements, "For You") is not None or LANDING.matches(elements):
+                if find(elements, "For You") is not None:
                     return
+                if LANDING.matches(elements):
+                    landing_seen += 1
+                    if landing_seen >= 3:
+                        return
+                    continue
+                landing_seen = 0
                 idle += 1
                 if idle >= 3:      # nothing to dismiss and no feed: the tutorial wants a swipe
                     self.screen.swipe_up()
@@ -383,9 +392,14 @@ class TikTokLogin:
             self.screen.hide_keyboard()
 
     def _tap_any(self, labels: tuple[str, ...]) -> None:
-        for _ in range(2):
+        for attempt in range(4):
             elements = self.screen.elements()
             if self._dismiss_keyboard_terms(elements):
+                continue
+            agree = find_exact(elements, "Agree and continue")
+            if agree is not None:
+                self.screen.tap(agree)
+                time.sleep(1.5)
                 continue
             for label in labels:
                 button = find(elements, label)
@@ -398,7 +412,8 @@ class TikTokLogin:
                             button = refreshed
                     self.screen.tap(button)
                     return
-            break
+            if attempt < 3:
+                time.sleep(1.0)
         raise RuntimeError(f"none of {labels} is on screen")
 
     def _tap_desc(self, desc: str) -> None:
