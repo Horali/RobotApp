@@ -280,7 +280,7 @@ class TikTokLogin:
                     idle = 0
                     break
             else:
-                if find(elements, "For You") is not None:
+                if find(elements, "For You") is not None or LANDING.matches(elements):
                     return
                 idle += 1
                 if idle >= 3:      # nothing to dismiss and no feed: the tutorial wants a swipe
