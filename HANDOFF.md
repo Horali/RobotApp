@@ -33,7 +33,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-(none yet — add one line per task with its task file path, e.g. `handoffs/<slug>.md`)
+- Finish brand logins (Users 10 & 12): handoffs/finish-brand-logins.md
 
 ## Where to look
 - `PLAN.md` — source of truth (Progress section first).
