@@ -53,3 +53,42 @@ def test_a_cached_page_is_not_an_answer() -> None:
     ip, loc, text = read_trace(phone, screen, 11, timeout_s=2)
     assert (ip, loc) == (None, None)
     assert "ip=208.214.162.185" in text      # it read the page, and refused to trust it
+
+
+def test_late_chrome_notification_prompt_is_dismissed(monkeypatch) -> None:
+    fake_now = [1000.0]
+
+    def fake_sleep(seconds: float) -> None:
+        fake_now[0] += seconds
+
+    monkeypatch.setattr("robotapp.ui.time.monotonic", lambda: fake_now[0])
+    monkeypatch.setattr("robotapp.ui.time.sleep", fake_sleep)
+    monkeypatch.setattr("robotapp.leakcheck.time.sleep", fake_sleep)
+
+    class LatePromptScreen(FakeScreen):
+        def __init__(self) -> None:
+            super().__init__()
+            self.dismissed = False
+            self.taps: list[str] = []
+
+        def elements(self) -> list[Element]:
+            if fake_now[0] < 1006.0:
+                return []
+            if not self.dismissed:
+                return [
+                    Element(text="Chrome notifications make things easier"),
+                    Element(text="No thanks", bounds=(300, 1800, 600, 1900), clickable=True),
+                ]
+            page = PAGE.replace("208.214.162.185", "65.195.107.138").format(ts=f"{time.time():.3f}")
+            return [el(page)]
+
+        def tap(self, element: Element) -> None:
+            self.taps.append(element.text or element.desc)
+            if element.text == "No thanks":
+                self.dismissed = True
+
+    phone = Phone()
+    screen = LatePromptScreen()
+    ip, loc, _ = read_trace(phone, screen, 10, timeout_s=5)
+    assert (ip, loc) == ("65.195.107.138", "US")
+    assert screen.taps == ["No thanks"]

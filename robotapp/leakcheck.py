@@ -32,6 +32,7 @@ CHROME_FIRST_RUN = Signature(
         "Welcome to Chrome",
         "Make Chrome your own",
         "Stay signed out",
+        "Chrome notifications",
     ),
 )
 CHROME_INTRO_LABELS = ("Stay signed out", "Accept & continue", "Use without an account", "No thanks", "Got it", "Not now")
@@ -57,6 +58,18 @@ def page_text(screen: Screen) -> str:
     return "\n".join(f"{e.text}\n{e.desc}" for e in screen.elements() if e.text or e.desc)
 
 
+def _dismiss_chrome_prompt(screen: Screen, elements: list[Element]) -> bool:
+    if not CHROME_FIRST_RUN.matches(elements):
+        return False
+    for label in CHROME_INTRO_LABELS:
+        button = find(elements, label)
+        if button is not None:
+            screen.tap(button)
+            time.sleep(1.0)
+            return True
+    return False
+
+
 def dismiss_chrome_intro(screen: Screen, timeout_s: float = 6.0) -> int:
     """Chrome's first-run screens (§4.2 step 11): up to three taps. Returns how many were dismissed."""
     dismissed = 0
@@ -65,13 +78,9 @@ def dismiss_chrome_intro(screen: Screen, timeout_s: float = 6.0) -> int:
             elements = wait_for(screen, CHROME_FIRST_RUN, timeout_s=timeout_s)
         except Exception:  # noqa: BLE001 - no intro is the normal case after the first time
             return dismissed
-        for label in CHROME_INTRO_LABELS:
-            button = find(elements, label)
-            if button is not None:
-                screen.tap(button)
-                dismissed += 1
-                time.sleep(1.5)
-                break
+        if _dismiss_chrome_prompt(screen, elements):
+            dismissed += 1
+            time.sleep(0.5)
         else:
             return dismissed
     return dismissed
@@ -99,7 +108,10 @@ def read_trace(
     dismiss_chrome_intro(screen)
     deadline_text = ""
     for _ in range(int(timeout_s)):
-        deadline_text = page_text(screen)
+        elements = screen.elements()
+        if _dismiss_chrome_prompt(screen, elements):
+            continue
+        deadline_text = "\n".join(f"{e.text}\n{e.desc}" for e in elements if e.text or e.desc)
         ip = re.search(r"\bip=([0-9a-fA-F:.]+)", deadline_text)
         loc = re.search(r"\bloc=([A-Z]{2})\b", deadline_text)
         stamp = re.search(r"\bts=(\d+(?:\.\d+)?)", deadline_text)
