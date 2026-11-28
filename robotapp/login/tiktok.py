@@ -111,7 +111,7 @@ class TikTokLogin:
         self.phone.force_stop(package, self.user)
         self.phone.start_app(package, self.user)
         self._birthday()
-        self._first_run()
+        self._first_run(package)
 
         # Either the app reaches its guest feed (then the login hides behind the Profile tab), or it
         # opens on the login landing itself, whose "Use phone / email / username" is the way in.
@@ -119,6 +119,8 @@ class TikTokLogin:
         elements: list[Element] = []
         while time.monotonic() < deadline:
             elements = self.screen.elements()
+            if self._dismiss_google_onetap(elements, package):
+                continue
             if HOME.matches(elements) or LANDING.matches(elements):
                 break
             time.sleep(1.5)
@@ -255,7 +257,7 @@ class TikTokLogin:
     def _wheel(self, elements: list[Element], desc: str) -> Element | None:
         return next((e for e in elements if e.desc == desc and e.enabled), None)
 
-    def _first_run(self) -> None:
+    def _first_run(self, package: str = "") -> None:
         """The whole onboarding, with a deadline: dismiss every first-run gate until the feed.
 
         musically's measured sequence (2026-11-19): birthdate wall (another method) -> Terms of
@@ -273,6 +275,10 @@ class TikTokLogin:
             play_sheet = next((e for e in elements if e.enabled and "Dismiss" in (e.desc or "")), None)
             if play_sheet is not None:
                 self.screen.tap(play_sheet)
+                idle = 0
+                landing_seen = 0
+                continue
+            if self._dismiss_google_onetap(elements, package):
                 idle = 0
                 landing_seen = 0
                 continue
@@ -294,6 +300,15 @@ class TikTokLogin:
                 landing_seen = 0
                 idle += 1
                 if idle >= 3:      # nothing to dismiss and no feed: the tutorial wants a swipe
+                    if package:
+                        try:
+                            fore, _ = self.phone.fore_app()
+                        except Exception:  # noqa: BLE001
+                            fore = package
+                        if fore and fore != package:
+                            self.phone.start_app(package, self.user)
+                            idle = 0
+                            continue
                     self.screen.swipe_up()
                     idle = 0
         log.warning("tiktok: the first-run screens did not reach the feed in 40 s")
@@ -375,6 +390,23 @@ class TikTokLogin:
             return True
         return False
 
+    def _dismiss_google_onetap(self, elements: list[Element], package: str = "") -> bool:
+        """Dismiss Google's automatic One Tap account chooser when TikTok opens."""
+        text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
+        if "choose an account" not in text or "to continue to tiktok" not in text:
+            return False
+        self.screen.press_back()
+        time.sleep(1.5)
+        if package:
+            try:
+                fore, _ = self.phone.fore_app()
+            except Exception:  # noqa: BLE001
+                fore = package
+            if fore and fore != package:
+                self.phone.start_app(package, self.user)
+                time.sleep(2.0)
+        return True
+
     def _type_into_field(self, value: str, label: str) -> None:
         self._dismiss_keyboard_terms(self.screen.elements())
         elements = self.screen.elements()
@@ -396,6 +428,8 @@ class TikTokLogin:
         for attempt in range(4):
             elements = self.screen.elements()
             if self._dismiss_keyboard_terms(elements):
+                continue
+            if self._dismiss_google_onetap(elements):
                 continue
             agree = find_exact(elements, "Agree and continue")
             if agree is not None:

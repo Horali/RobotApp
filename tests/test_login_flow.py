@@ -499,3 +499,34 @@ def test_tiktok_handles_delayed_terms_modal_over_landing(monkeypatch) -> None:
     screen.terms_cleared = False
     login._tap_any(("Use phone / email / username",))
     assert screen.taps == ["Agree and continue", "Use phone / email / username"]
+
+
+def test_tiktok_dismisses_google_onetap_chooser(monkeypatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    class OneTapScreen(LoginScreen):
+        def __init__(self) -> None:
+            super().__init__(state="onetap")
+            self.dismissed = False
+
+        def elements(self) -> list[Element]:
+            if not self.dismissed:
+                return [
+                    el("Choose an account"),
+                    el("to continue to TikTok"),
+                    el("horalixscripts3@gmail.com"),
+                ]
+            return [
+                el("Log in to TikTok", bounds=(200, 400, 880, 500)),
+                el("Use phone / email / username", bounds=(96, 700, 984, 840), clickable=True),
+            ]
+
+        def press_back(self) -> None:
+            super().press_back()
+            self.dismissed = True
+
+    screen = OneTapScreen()
+    login = TikTokLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())
+    login._first_run("com.zhiliaoapp.musically")
+    assert "back" in screen.taps
+    assert "swipe" not in screen.taps
