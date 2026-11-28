@@ -172,7 +172,7 @@ def cmd_connect(args: argparse.Namespace, settings: Settings) -> int:
     from .reconnect import Reconnector
 
     reconnector = Reconnector(settings.adb)
-    serial = reconnector.reconnect(settings.serial, cable_fallback=not args.no_cable)
+    serial = reconnector.reconnect(settings.serial, cable_fallback=not args.no_cable, usb_serial=settings.usb_serial)
     if serial:
         emit({"t": "connected", "serial": serial, "state": reconnector.state_of(serial)})
         if args.json:

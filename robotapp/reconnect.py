@@ -107,7 +107,7 @@ class Reconnector:
         return code == 0
 
     # -- the whole thing ---------------------------------------------------------------------------
-    def find_phone(self, configured_serial: str) -> list[str]:
+    def find_phone(self, configured_serial: str, usb_serial: str = "") -> list[str]:
         """All the ways the phone can be reached, tried in order. Returns the connected serials.
 
         Never raises for an unreachable phone: an empty list is the answer "the phone is not
@@ -124,6 +124,8 @@ class Reconnector:
         for service in self.mdns_services():
             if service.kind != CONNECT_SERVICE:
                 continue
+            if usb_serial and usb_serial not in service.name:
+                continue
             if service.address in connected:
                 continue
             if self.connect(service.address):
@@ -138,7 +140,7 @@ class Reconnector:
         """
         if usb_serial and self.state_of(usb_serial) == "device":
             return usb_serial
-        connected = self.find_phone(configured_serial)
+        connected = self.find_phone(configured_serial, usb_serial=usb_serial)
         if connected:
             return connected[0]
         if cable_fallback and self.tcpip_from_cable(configured_serial, usb_serial=usb_serial):

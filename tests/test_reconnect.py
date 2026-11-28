@@ -118,3 +118,42 @@ def test_the_cable_fallback_sets_tcpip(fake_adb) -> None:
     r._adb = patched
     assert r.reconnect("192.168.1.8:5555") == "192.168.1.8:5555"
     assert any("tcpip 5555" in call for call in calls)
+
+
+def test_mdns_filters_by_usb_serial(fake_adb) -> None:
+    mdns_two_phones = (
+        "List of discovered mdns services\n"
+        "adb-RRCY1032Y6F-Wj1Car\t_adb._tcp\t192.168.1.6:5555\n"
+        "adb-RRCY1032Y6F-Wj1Car\t_adb-tls-connect._tcp\t192.168.1.6:39059\n"
+        "adb-0953925324001286-5g4Eab\t_adb-tls-connect._tcp\t192.168.1.52:46841\n"
+    )
+    fake, r = fake_adb(
+        {
+            "devices": [],
+            "connect": {
+                "192.168.1.8:5555": False,
+                "192.168.1.6:39059": True,
+                "192.168.1.52:46841": True,
+            },
+            "mdns": mdns_two_phones,
+        }
+    )
+    assert r.reconnect("192.168.1.8:5555", usb_serial="0953925324001286") == "192.168.1.52:46841"
+    assert not any("192.168.1.6:39059" in call for call in fake.calls)
+
+
+def test_mdns_ignores_other_phone_when_robot_absent(fake_adb) -> None:
+    mdns_samsung_only = (
+        "List of discovered mdns services\n"
+        "adb-RRCY1032Y6F-Wj1Car\t_adb._tcp\t192.168.1.6:5555\n"
+        "adb-RRCY1032Y6F-Wj1Car\t_adb-tls-connect._tcp\t192.168.1.6:39059\n"
+    )
+    fake, r = fake_adb(
+        {
+            "devices": [],
+            "connect": {"192.168.1.8:5555": False, "192.168.1.6:39059": True},
+            "mdns": mdns_samsung_only,
+        }
+    )
+    assert r.reconnect("192.168.1.8:5555", usb_serial="0953925324001286") == ""
+    assert not any("192.168.1.6:39059" in call for call in fake.calls)
