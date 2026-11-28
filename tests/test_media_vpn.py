@@ -412,3 +412,53 @@ def test_setup_vpn_protocol_override_writes_socks5_config(monkeypatch) -> None:
     assert state["up"] is True
     assert served_configs[0]["outbounds"][0]["type"] == "socks"
     assert served_configs[0]["outbounds"][0]["version"] == "5"
+
+
+def test_sfa_import_ignores_tiktok_substring_ok_and_dismisses_play_sheet(monkeypatch) -> None:
+    from robotapp.ui import Element
+    from robotapp.vpn import SFA_PACKAGE, sfa_import
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def el(text: str = "", desc: str = "", clickable: bool = True) -> Element:
+        return Element(text=text, desc=desc, bounds=(0, 1400, 1080, 1560), clickable=clickable)
+
+    class PlayBlockingImportScreen:
+        def __init__(self) -> None:
+            self.step = 0
+            self.taps: list[str] = []
+
+        def elements(self) -> list[Element]:
+            if self.step == 0:
+                return [
+                    el(text="Google Play", clickable=False),
+                    el(desc="Dismiss update dialog"),
+                    el(text="TikTok needs to download additional files...", clickable=False),
+                    el(desc="App: TikTok - Videos, Shop & LIVE", clickable=False),
+                    el(text="Download from Play"),
+                ]
+            if self.step == 1:
+                return [el("Check Update", clickable=False), el("No, thanks"), el("OK"), el("Dashboard", clickable=False)]
+            if self.step == 2:
+                return [el("Are you sure to import remote profile 127.0.0.1:56381?", clickable=False), el("Cancel"), el("OK")]
+            if self.step == 3:
+                return [el("Create")]
+            return [el("Edit Profile", clickable=False)]
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            self.taps.append(label)
+            if label == "Dismiss update dialog":
+                self.step = 1
+            elif label == "No, thanks":
+                self.step = 2
+            elif label == "OK":
+                self.step = 3
+            elif label == "Create":
+                self.step = 4
+
+    phone = FakePhone(guard=fake_guard())
+    screen = PlayBlockingImportScreen()
+    assert sfa_import(phone, screen, "http://127.0.0.1:56381/tok/config.json", 10) is True
+    assert screen.taps == ["Dismiss update dialog", "No, thanks", "OK", "Create"]
+    assert any(SFA_PACKAGE in c for c in phone.commands)

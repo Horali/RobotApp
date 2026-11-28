@@ -223,9 +223,24 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
             time.sleep(1.0)
             continue
 
+        # Play's "Download additional files from Google Play?" sheet (left over from TikTok) can
+        # cover SFA and steal focus; dismiss it and bring SFA back to the front.
+        play_dismiss = next(
+            (e for e in elements if e.enabled and "dismiss" in (e.desc or "").lower()),
+            None,
+        )
+        if play_dismiss is not None and ("download from play" in low or "google play" in low):
+            if "Dismiss (Play sheet)" not in seen:
+                emit({"t": "info", "name": "sfa", "tapped": "Dismiss (Play sheet)"})
+                seen.add("Dismiss (Play sheet)")
+            screen.tap(play_dismiss)
+            phone.start_app(SFA_PACKAGE, user)
+            time.sleep(1.5)
+            continue
+
         # The remote-import confirmation, before anything else: its OK is the only way forward.
         if "are you sure to import" in low:
-            button = find_exact(elements, "OK") or find(elements, "OK")
+            button = find_exact(elements, "OK")
             if button is not None:
                 if "import OK" not in seen:
                     emit({"t": "info", "name": "sfa", "tapped": "OK (import confirmation)"})
@@ -240,7 +255,7 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
 
         tapped = False
         for label in ("No, thanks", "Create", "Allow", "Done", "OK"):
-            button = find_exact(elements, label) or find(elements, label)
+            button = find_exact(elements, label)
             if button is not None:
                 if label not in seen:
                     emit({"t": "info", "name": "sfa", "tapped": label})
@@ -250,6 +265,24 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
                 break
         if tapped:
             continue
+        if not any(
+            marker in low
+            for marker in ("profiles", "dashboard", "edit profile", "check update", "are you sure to import", "sing-box")
+        ):
+            try:
+                fore, _ = phone.fore_app()
+            except Exception:  # noqa: BLE001
+                fore = ""
+            if fore and fore not in (
+                SFA_PACKAGE,
+                "android",
+                "com.android.permissioncontroller",
+                "com.android.vpndialogs",
+                "com.android.systemui",
+            ):
+                phone.start_app(SFA_PACKAGE, user)
+                time.sleep(1.5)
+                continue
         if (
             "import OK" in seen
             and "no profiles configured" not in low
