@@ -92,6 +92,7 @@ def test_an_http_proxy_becomes_an_http_outbound() -> None:
         {"action": "sniff"},
         {"protocol": "dns", "action": "hijack-dns"},
         {"protocol": "quic", "action": "reject"},
+        {"network": "udp", "port": [80, 443], "action": "reject"},
     ]
 
 

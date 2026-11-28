@@ -95,12 +95,14 @@ def build_config(proxy: Proxy, dns_server: str = "1.1.1.1") -> dict:
         ],
         "outbounds": [outbound],
         "route": {
-            # Sniff packets so protocol rules match DNS (routed to proxy-dns DoH) and QUIC (rejected
-            # cleanly so mobile apps fall back to TCP/HTTPS instead of hanging or stalling in HTTP).
+            # Sniff packets so protocol rules match DNS (routed to proxy-dns DoH), QUIC, and raw
+            # UDP 80/443 (rejected cleanly so mobile apps like TikTok TTNet fall back to TCP/HTTPS
+            # instead of blackholing UDP through proxies that refuse UDP).
             "rules": [
                 {"action": "sniff"},
                 {"protocol": "dns", "action": "hijack-dns"},
                 {"protocol": "quic", "action": "reject"},
+                {"network": "udp", "port": [80, 443], "action": "reject"},
             ],
             "final": "proxy",
             "auto_detect_interface": True,
