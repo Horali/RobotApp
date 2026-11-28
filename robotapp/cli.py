@@ -424,6 +424,7 @@ def cmd_leak(args: argparse.Namespace, settings: Settings) -> int:
             if not args.no_lock:
                 state = always_on(phone, args.user)
                 emit({"t": "info", "name": "always-on", **state})
+            _ensure_vpn_up(phone, screen, args.user, emit)
             result = check_us(phone, screen, args.user, expected_ip=args.expected_ip or None, shots_dir=settings.shots_dir)
     finally:
         leave_space(phone)
@@ -595,6 +596,7 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
             phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
             user=args.user,
         )
+    leave = True
     try:
         try:
             if args.user > 0:
@@ -606,10 +608,14 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         except NeedsHuman as exc:
             emit(exc.as_event())
             journal.set_state(job_id, "needs_human")
+            if getattr(args, "keep_space", False):
+                leave = False
             return EXIT_NEEDS
         except NeedsCode as exc:
             emit(exc.as_event())
             journal.set_state(job_id, "needs_code")
+            if getattr(args, "keep_space", False):
+                leave = False
             return EXIT_NEEDS
         except Exception as exc:
             # A flow that dies (a screen that never came, a phone that dropped) must not leave the job
@@ -622,7 +628,8 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "done", "job": job_id, "handle": handle, "logged_in": result.logged_in})
         return EXIT_OK if result.logged_in else EXIT_ERROR
     finally:
-        leave_space(phone)
+        if leave:
+            leave_space(phone)
 
 
 def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None:
@@ -960,6 +967,7 @@ def parser() -> argparse.ArgumentParser:
     lo.add_argument("--code", default="")
     lo.add_argument("--code-file", default="", help="read the 6-digit code from this file when the app asks (it may not exist yet)")
     lo.add_argument("--job", default="")
+    lo.add_argument("--keep-space", action="store_true", help="stay in the space when pausing for human input")
     lo.set_defaults(func=cmd_login)
 
     po = sub.add_parser("post", help="post one clip")
