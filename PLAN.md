@@ -5,7 +5,14 @@ Status: **building.** Plan finished 2026-11-18; P1 (the Chameleon route) is buil
 
 ## Progress
 
-Last updated: 2026-11-23, 14:04 WIB. **YouTube `_read_link()` fixed & live-verified over Wi-Fi (`192.168.1.8:5555`); ready for brand logins whenever user is ready.**
+Last updated: 2026-11-29, 19:20 WIB. **All 6/6 brand logins (Speed Expedia Clips in User 10, Timmy Clips in User 12) are signed in and verified; Chrome 158 leakcheck OCR fallback is live-verified.**
+- **Brand logins & VPN/Leakcheck fixes (`6fe97d4`, `c77ec6a`, `be388e0`, plus today's fixes)**:
+  - `robotapp/vpn.py`: reject UDP `80`/`443` after QUIC reject so TikTok TTNet falls back to TCP over `SOCKS5`; fixed `sfa_import` to use `find_exact` for `"OK"` and dismiss Google Play's update sheet.
+  - `robotapp/leakcheck.py`: added Windows OCR fallback (`_ocr_trace_text`) for Chrome 158 when `<pre>` WebView text is hidden from `uiautomator2`; live-verified on User 10 (`ip=65.195.107.138`, `loc=US`, `ok: true`, exit `0`).
+  - `robotapp/login/tiktok.py`: added `Verify it’s really you -> Password` (`SparkActivity`) handler.
+  - **6/6 accounts signed in**: User 10 (`@speedexpediacli` YT, `@speedexpediacli90` IG, `@speedexpediacli` TT), User 12 (`horalixscripts6` YT, `@timmyclips92` IG, `@timmyclips56` TT). Phone left clean on **User 0**, **`Asia/Jakarta`**, **`lock=free`**.
+
+Previous entry — 2026-11-23, 14:04 WIB. **YouTube `_read_link()` fixed & live-verified over Wi-Fi (`192.168.1.8:5555`); ready for brand logins whenever user is ready.**
 - **YouTube `_read_link()` + Wi-Fi ADB (`14:04 WIB`)**:
   - Re-enabled Wi-Fi wireless debugging (`adb tcpip 5555` -> `192.168.1.8:5555`) so `RobotApp` stays connected without the cable.
   - Fixed `_read_link()` in `robotapp/post/youtube.py` (`12/12` passing in `tests/test_youtube_flow.py`): `You` tab opens `View channel` -> channel `Shorts` grid -> newest Short's `More actions` 3-dot menu (`Drafts` naturally skipped) -> `Share` -> `Copy link`, with an Android 13 secondary-user fallback that pastes (`KEYCODE_PASTE` `279`) into YouTube's foreground `Search` bar when `device.clipboard` returns `None`.

@@ -19,12 +19,11 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-11-24)
+## Current state (2026-11-29)
 - Goal 1 done: `vtubers Clips` (User 11) is 3/3 live (IG, TT, YT).
-- Goal 2 in progress: 2/6 brand logins done (Speed YT, Timmy YT). Remaining: Speed IG (needs
-  CAPTCHA), Timmy IG (spins on Log in), Speed TT + Timmy TT (spin on Continue; Google already
-  signed in to Android OS — try "Continue with Google").
-- No queued uploads in ClipMaker, no running jobs in RobotApp. Phone was asleep/disconnected at handoff.
+- Goal 2 done: all 6/6 brand logins complete — User 10 (`@speedexpediacli` YT, `@speedexpediacli90` IG, `@speedexpediacli` TT) and User 12 (`horalixscripts6` YT, `@timmyclips92` IG, `@timmyclips56` TT).
+- Both Users 10 & 12 use `--protocol socks5` (`65.195.107.138:50100`) with UDP `80`/`443` reject (`6fe97d4`); Chrome 158 `read_trace()` uses Windows OCR fallback (`ok: true` live-verified).
+- Phone is on Wi-Fi ADB `192.168.1.8:5555` (roams `.8`/`.52`), left on User 0, `Asia/Jakarta`, `lock=free`.
 
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
@@ -33,7 +32,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Finish brand logins (Users 10 & 12): handoffs/finish-brand-logins.md
+(none)
 
 ## Where to look
 - `PLAN.md` — source of truth (Progress section first).
