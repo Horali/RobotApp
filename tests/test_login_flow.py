@@ -530,3 +530,44 @@ def test_tiktok_dismisses_google_onetap_chooser(monkeypatch) -> None:
     login._first_run("com.zhiliaoapp.musically")
     assert "back" in screen.taps
     assert "swipe" not in screen.taps
+
+
+def test_tiktok_handles_verify_its_really_you_password_choice(monkeypatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    class VerifyPwScreen(LoginScreen):
+        def __init__(self) -> None:
+            super().__init__(state="verify_choice")
+
+        def elements(self) -> list[Element]:
+            if self.state == "verify_choice":
+                return [
+                    el("Verify it\u2019s really you"),
+                    el("Choose a method to verify your identify"),
+                    el("Password", bounds=(42, 663, 1038, 813), clickable=True),
+                ]
+            if self.state == "verify_pw":
+                return [
+                    el("Verify identity"),
+                    el("Enter password", bounds=(96, 500, 984, 650), clickable=True),
+                    el("Next", bounds=(96, 2100, 984, 2220), clickable=True),
+                ]
+            return [el("For You"), el("Edit profile"), el("@verified")]
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            self.taps.append(label)
+            if self.state == "verify_choice" and label == "Password":
+                self.state = "verify_pw"
+            elif self.state == "verify_pw" and label == "Next":
+                self.state = "done"
+
+        def type_secret(self, secret, index: int = 1) -> None:
+            self.typed.append(f"secret:{index}:{secret.reveal()}")
+
+    screen = VerifyPwScreen()
+    login = TikTokLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())
+    login._after_password("prof-1", "tiktok")
+    assert "Password" in screen.taps
+    assert "Next" in screen.taps
+    assert any(t.startswith("secret:0:") for t in screen.typed)

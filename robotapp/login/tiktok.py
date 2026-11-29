@@ -151,7 +151,7 @@ class TikTokLogin:
         elements: list[Element] = []
         while time.monotonic() < deadline:
             elements = self.screen.elements()
-            if PASSWORD_FORM.matches(elements) or CODE_FORM.matches(elements):
+            if PASSWORD_FORM.matches(elements) or self._is_verify_password_choice(elements) or CODE_FORM.matches(elements):
                 break
             if CAPTCHA.matches(elements):
                 raise NeedsHuman("TikTok shows a CAPTCHA", self._shot("tiktok-captcha"))
@@ -164,7 +164,9 @@ class TikTokLogin:
             self._shot("tiktok-email-timeout")
             raise ScreenTimeout("waited 30 s for the password or the code form")
 
-        if CODE_FORM.matches(elements) and not PASSWORD_FORM.matches(elements):
+        if self._is_verify_password_choice(elements):
+            self._enter_verify_password(profile_id, platform)
+        elif CODE_FORM.matches(elements) and not PASSWORD_FORM.matches(elements):
             self._enter_code()          # the code path: no secret is fetched at all
         else:
             self._guard_screen(elements, "the password screen")
@@ -182,7 +184,7 @@ class TikTokLogin:
                 del password
             self._tap_any(("Log in", "Continue", "Next"))
 
-        self._after_password()
+        self._after_password(profile_id, platform)
         handle = self._read_handle()
         return LoginResult(handle=handle, logged_in=handle is not None)
 
@@ -313,7 +315,7 @@ class TikTokLogin:
                     idle = 0
         log.warning("tiktok: the first-run screens did not reach the feed in 40 s")
 
-    def _after_password(self) -> None:
+    def _after_password(self, profile_id: str = "", platform: str = "tiktok") -> None:
         """The code screen, the save-login offer, and the things only a human can clear."""
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
@@ -325,6 +327,9 @@ class TikTokLogin:
             for word in STOP_WORDS:
                 if word in text:
                     raise NeedsHuman(f"TikTok says: {word}", self._shot("tiktok-stop"))
+            if profile_id and self._is_verify_password_choice(elements):
+                self._enter_verify_password(profile_id, platform)
+                continue
             if CODE_FORM.matches(elements):
                 self._enter_code()
                 continue
@@ -336,6 +341,55 @@ class TikTokLogin:
             if PROFILE.matches(elements) or find(elements, "For You") is not None:
                 return
         raise NeedsHuman("TikTok did not reach the profile in 90 s", self._shot("tiktok-login-timeout"))
+
+    def _is_verify_password_choice(self, elements: list[Element]) -> bool:
+        text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower().replace("\u2019", "'")
+        return "verify it's really you" in text and find_exact(elements, "Password") is not None
+
+    def _enter_verify_password(self, profile_id: str, platform: str) -> None:
+        """Handle TikTok's SparkActivity `Verify it's really you -> Password` WebView."""
+        pw_btn = find_exact(self.screen.elements(), "Password")
+        if pw_btn is None:
+            return
+        self.screen.tap(pw_btn)
+        deadline = time.monotonic() + 20.0
+        elements: list[Element] = []
+        while time.monotonic() < deadline:
+            time.sleep(1.5)
+            elements = self.screen.elements()
+            text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower().replace("\u2019", "'")
+            if CAPTCHA.matches(elements):
+                raise NeedsHuman("TikTok shows a CAPTCHA", self._shot("tiktok-captcha"))
+            for word in STOP_WORDS:
+                if word in text:
+                    raise NeedsHuman(f"TikTok says: {word}", self._shot("tiktok-stop"))
+            if "verify it's really you" not in text and ("enter password" in text or "password" in text):
+                break
+        else:
+            raise ScreenTimeout("waited 20 s for TikTok's Verify identity password screen")
+
+        field = find(elements, "Enter password") or next(
+            (e for e in elements if e.enabled and e.matches("Password") and e.bounds[1] >= 300),
+            None,
+        )
+        if field is not None:
+            self.screen.tap(field)
+            time.sleep(0.6)
+        self._dismiss_keyboard_terms(self.screen.elements())
+        password = self.chameleon.platform_password(profile_id, platform)
+        try:
+            try:
+                self.screen.type_secret(password, index=0)
+            except TypeError:  # some test fakes define type_secret(secret) without index
+                self.screen.type_secret(password)
+        finally:
+            del password
+        self._dismiss_keyboard_terms(self.screen.elements())
+        if hasattr(self.screen, "hide_keyboard"):
+            self.screen.hide_keyboard()
+        time.sleep(0.5)
+        self._tap_any(("Next", "Continue", "Log in", "Verify", "Confirm"))
+        time.sleep(3.5)
 
     def _enter_code(self) -> None:
         """The emailed code. musically's field carries no label and "Resend code" does - so the
