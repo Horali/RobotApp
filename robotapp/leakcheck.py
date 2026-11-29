@@ -9,7 +9,10 @@ The IP is read inside the space, because the laptop's own adb commands do not us
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -96,6 +99,73 @@ def trace_url(now: float | None = None) -> str:
     return f"{TRACE_URL}?t={int(now if now is not None else time.time())}"
 
 
+def _parse_trace(text: str, max_age_s: float = 600.0) -> tuple[str | None, str | None]:
+    """Extract (ip, loc) from trace text, rejecting stale cached pages by `ts=`."""
+    ip = re.search(r"\bip=([0-9a-fA-F:.]+)", text, re.IGNORECASE)
+    loc = re.search(r"\bloc=([A-Z]{2})\b", text)
+    stamp = re.search(r"\bts=(\d+)", text, re.IGNORECASE)
+    fresh = True
+    if stamp is not None:
+        fresh = abs(time.time() - float(stamp.group(1))) <= max_age_s
+    if ip and loc and fresh:
+        return ip.group(1), loc.group(1)
+    return None, None
+
+
+def _ocr_trace_text(screen: Screen) -> str:
+    """Read Chrome's rendered trace page via Windows OCR when Chrome 158 hides <pre> from uiautomator2."""
+    if os.name != "nt" or not hasattr(screen, "screenshot"):
+        return ""
+    with tempfile.TemporaryDirectory() as tmp:
+        raw_path = Path(tmp) / "trace.png"
+        ocr_path = Path(tmp) / "trace_ocr.png"
+        screen.screenshot(raw_path)
+        if not raw_path.exists():
+            return ""
+        target = raw_path
+        try:
+            from PIL import Image
+
+            with Image.open(raw_path) as img:
+                crop_h = max(1, min(img.height, img.height // 2))
+                cropped = img.crop((0, min(200, crop_h // 2), img.width, crop_h))
+                upscaled = cropped.resize((cropped.width * 3, cropped.height * 3), Image.Resampling.BICUBIC)
+                upscaled.save(ocr_path)
+                target = ocr_path
+        except Exception:  # noqa: BLE001 - fall back to uncropped image if PIL fails
+            pass
+
+        ps_script = (
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+            "$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]; "
+            "$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]; "
+            "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]; "
+            "$asTask=([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { "
+            "$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
+            "$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+            "function Await($t,$r){ $n=$asTask.MakeGenericMethod($r).Invoke($null,@($t)); $n.Wait(-1)|Out-Null; $n.Result }; "
+            f"$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{target}')) ([Windows.Storage.StorageFile]); "
+            "$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); "
+            "$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]); "
+            "$b=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); "
+            "$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); "
+            "$r=Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult]); "
+            "Write-Output $r.Text"
+        )
+        try:
+            done = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+            )
+            return done.stdout.strip() if done.returncode == 0 else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+
 def read_trace(
     phone: Phone, screen: Screen, user: int, timeout_s: float = 30.0, max_age_s: float = 600.0
 ) -> tuple[str | None, str | None, str]:
@@ -107,19 +177,21 @@ def read_trace(
     open_url(phone, user, trace_url())
     dismiss_chrome_intro(screen)
     deadline_text = ""
-    for _ in range(int(timeout_s)):
+    for attempt in range(int(timeout_s)):
         elements = screen.elements()
         if _dismiss_chrome_prompt(screen, elements):
             continue
         deadline_text = "\n".join(f"{e.text}\n{e.desc}" for e in elements if e.text or e.desc)
-        ip = re.search(r"\bip=([0-9a-fA-F:.]+)", deadline_text)
-        loc = re.search(r"\bloc=([A-Z]{2})\b", deadline_text)
-        stamp = re.search(r"\bts=(\d+(?:\.\d+)?)", deadline_text)
-        fresh = True
-        if stamp is not None:
-            fresh = abs(time.time() - float(stamp.group(1))) <= max_age_s
-        if ip and loc and fresh:
-            return ip.group(1), loc.group(1), deadline_text
+        ip, loc = _parse_trace(deadline_text, max_age_s=max_age_s)
+        if ip and loc:
+            return ip, loc, deadline_text
+        if hasattr(screen, "screenshot") and ("1.1.1.1" in deadline_text or attempt >= 3):
+            ocr_text = _ocr_trace_text(screen)
+            if ocr_text:
+                ip, loc = _parse_trace(ocr_text, max_age_s=max_age_s)
+                if ip and loc:
+                    return ip, loc, ocr_text
+                deadline_text = ocr_text
         time.sleep(1.0)
     return None, None, deadline_text
 

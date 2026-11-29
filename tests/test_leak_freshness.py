@@ -92,3 +92,25 @@ def test_late_chrome_notification_prompt_is_dismissed(monkeypatch) -> None:
     ip, loc, _ = read_trace(phone, screen, 10, timeout_s=5)
     assert (ip, loc) == ("65.195.107.138", "US")
     assert screen.taps == ["No thanks"]
+
+
+def test_read_trace_falls_back_to_ocr_when_chrome_158_hides_webview_text(monkeypatch) -> None:
+    import robotapp.leakcheck as leak_mod
+
+    monkeypatch.setattr("robotapp.leakcheck.time.sleep", lambda s: None)
+    monkeypatch.setattr(
+        leak_mod,
+        "_ocr_trace_text",
+        lambda scr: f"f1=386f137 Ip=65.195.107.138 ts={int(time.time())}. OOO loc=US",
+    )
+
+    class Chrome158Screen(FakeScreen):
+        def elements(self) -> list[Element]:
+            return [Element(text="1.1.1.1/cdn-cgi/trace?", bounds=(200, 100, 800, 200))]
+
+        def screenshot(self, path) -> None:
+            pass
+
+    ip, loc, text = read_trace(Phone(), Chrome158Screen(), 10, timeout_s=2)
+    assert (ip, loc) == ("65.195.107.138", "US")
+    assert "loc=US" in text
