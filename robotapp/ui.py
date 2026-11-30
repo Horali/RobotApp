@@ -328,6 +328,12 @@ def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = 
         return not any(k and k in label for k in keep_l) and not any(label == n for n in _NEVER)
 
     words = " ".join(labels)
+    # Android's "<app> isn't responding" (ANR) box: Wait keeps every app as it is.
+    if "isn't responding" in words or "isn’t responding" in words:
+        if "wait" in labels:
+            screen.tap(labels["wait"])
+            time.sleep(2.0)
+            return "app not responding: wait"
     # Android's own permission ask: camera/mic/media are needed to post; notifications are not.
     if "allow " in words and ("while using the app" in words or "don't allow" in words or "don’t allow" in words):
         if "notification" not in words:

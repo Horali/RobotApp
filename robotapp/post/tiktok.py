@@ -409,6 +409,10 @@ class TikTokPoster:
                 continue
             if signature.matches(elements):
                 return
+            from ..ui import clear_blockers
+
+            if clear_blockers(self.screen, elements, tuple(signature.any_of) + tuple(signature.all_of)):
+                continue
             time.sleep(1.5)
         raise ScreenTimeout(f"waited {timeout_s:.0f}s for '{signature.name}'")
 

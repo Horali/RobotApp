@@ -217,6 +217,11 @@ class InstagramPoster:
             elements = self.screen.elements()
             if self._clear_dialog_if_permission(elements):
                 continue
+            if not HOME.matches(elements):
+                from ..ui import clear_blockers
+
+                if clear_blockers(self.screen, elements, ("For you", "Home Feed", "Your story")):
+                    continue
             # Another app on top (Files/Downloads after the video push, the launcher): close it and
             # bring Instagram back, instead of tapping around in the wrong app (2026-11-30).
             if not self._in_front():
