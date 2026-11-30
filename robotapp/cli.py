@@ -98,7 +98,18 @@ def screen_for(phone, settings: Settings):
         from .fake import FakeScreen
 
         return FakeScreen()
+    _close_popups(phone)
     return U2Screen.connect(phone.serial)
+
+
+def _close_popups(phone) -> None:
+    """System pop-ups (USB chooser, ANR box) block uiautomator2: close them with adb first."""
+    try:
+        closed = phone.close_system_dialogs()
+        if closed:
+            log.info("closed system pop-ups with adb: %s", closed)
+    except Exception as exc:  # noqa: BLE001 - best effort, never stop a sitting for it
+        log.warning("could not close system pop-ups: %s", exc)
 
 
 def require_window() -> None:
@@ -126,6 +137,7 @@ def enter_space(phone, user: int) -> None:
         time.sleep(1.0)
         if phone.current_user() == user:
             time.sleep(2.0)  # let the launcher settle before uiautomator2 reads it
+            _close_popups(phone)
             return
     raise RobotError(f"could not switch the phone to user {user}")
 

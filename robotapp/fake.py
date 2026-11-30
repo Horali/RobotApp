@@ -169,6 +169,13 @@ class FakePhone:
         self.current = user_id
         return "Success: switched"
 
+    def focused_window(self) -> str:
+        return ""
+
+    def close_system_dialogs(self) -> str:
+        self.guard.check("close system pop-ups")
+        return ""
+
     def force_stop(self, package: str, user: int = 0) -> str:
         self.guard.check("force-stop an app")
         self.commands.append(f"am force-stop --user {user} {package}")

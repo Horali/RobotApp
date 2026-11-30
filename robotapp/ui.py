@@ -96,6 +96,49 @@ def jitter(low_ms: int, high_ms: int) -> None:
     time.sleep(random.uniform(low_ms, high_ms) / 1000.0)
 
 
+ATTACH_TIMEOUT = 60.0   # one uiautomator2 attach; a healthy one takes 2-10 s
+DUMP_TIMEOUT = 45.0     # one screen read; a healthy one takes under 3 s
+
+
+def _within(seconds: float, fn, what: str):
+    """Run `fn` with a hard time limit: a hang raises TimeoutError instead of freezing the sitting."""
+    import threading
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - handed back to the caller
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise TimeoutError(f"{what} took more than {seconds:.0f} s (a system pop-up may block the screen)")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _attach(u2, serial: str):
+    device = u2.connect(serial)
+    device.window_size()   # makes the server answer once, so a dead server fails here
+    return device
+
+
+def _close_popups_adb(serial: str) -> None:
+    """Close system pop-ups with plain adb (works when uiautomator2 is stuck behind them)."""
+    try:
+        from .adb import AdbPhone
+        from .config import Settings
+
+        AdbPhone(Settings.load().adb, serial).close_system_dialogs()
+    except Exception:  # noqa: BLE001 - best effort; the next attach tells whether it helped
+        pass
+
+
 class U2Screen:
     """The real screen, through uiautomator2."""
 
@@ -116,12 +159,14 @@ class U2Screen:
         last: Exception | None = None
         for attempt in range(attempts):
             try:
-                device = u2.connect(serial)
-                device.window_size()   # makes the server answer once, so a dead server fails here
+                # 2026-11-30: with a USB chooser / launcher ANR box in front, this attach hung 10+ min
+                # with no error. A hard limit turns the hang into a retry (after closing pop-ups).
+                device = _within(ATTACH_TIMEOUT, lambda: _attach(u2, serial), "uiautomator2 attach")
                 return cls(device, guard)
             except Exception as exc:  # noqa: BLE001 - retried, then raised
                 last = exc
                 if attempt + 1 < attempts:
+                    _close_popups_adb(serial)
                     time.sleep(3.0)
         raise RuntimeError(f"uiautomator2 did not attach to {serial}: {last}")
 
@@ -132,7 +177,7 @@ class U2Screen:
         xml = ""
         for attempt in (0, 1):
             try:
-                xml = self.device.dump_hierarchy()
+                xml = _within(DUMP_TIMEOUT, self.device.dump_hierarchy, "screen read")
                 break
             except ET.ParseError:
                 return []
@@ -358,6 +403,11 @@ def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = 
         screen.press_back()
         time.sleep(1.5)
         return "play sheet: back"
+    # Android's "Use USB for" chooser (pops up when the cable wiggles, 2026-11-30): back closes it.
+    if "use usb for" in words or "usb preferences" in words or "file transfer" in words and "ptp" in words:
+        screen.press_back()
+        time.sleep(1.5)
+        return "usb chooser: back"
     # Instagram's templates browser (no way forward from it).
     if ("browse" in labels and "saved" in labels) or "recommended for you" in labels:
         screen.press_back()

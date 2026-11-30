@@ -22,6 +22,13 @@ from .window import WindowGuard
 
 ADB_TIMEOUT = 60
 
+# System windows that sit on top of a space and block uiautomator2 (seen on the Infinix, 2026-11-30).
+SYSTEM_POPUP = re.compile(
+    r"UsbModeChooser|UsbResolver|usb.*Chooser|Application Not Responding|NotificationShade"
+    r"|StatusBar/.*Expanded|ChooserActivity|ResolverActivity",
+    re.I,
+)
+
 
 class AdbError(RuntimeError):
     """An adb command failed. The message carries the command and a short tail of its output."""
@@ -228,6 +235,30 @@ class AdbPhone:
     def switch_user(self, user_id: int) -> str:
         self.guard.check("switch the foreground user")
         return self.shell(f"am switch-user {user_id}").strip()
+
+    def focused_window(self) -> str:
+        """The window in front (`mCurrentFocus`), read with plain adb: works when uiautomator2 cannot."""
+        out = self.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=20)
+        return out.strip().splitlines()[0] if out.strip() else ""
+
+    def close_system_dialogs(self) -> str:
+        """Close system pop-ups (USB chooser, ANR box, notification shade) with adb only.
+
+        2026-11-30: a "Use USB for" chooser and an "XOS Launcher isn't responding" box sat on top
+        of the space, and uiautomator2's attach then hung for 10+ minutes. Plain adb still works,
+        so this runs before every attach. BACK only closes a dialog; it never presses Post.
+        """
+        self.guard.check("close system pop-ups")
+        closed: list[str] = []
+        for _ in range(4):
+            focus = self.focused_window()
+            if not SYSTEM_POPUP.search(focus):
+                break
+            closed.append(focus[:120])
+            self.shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS", timeout=20)
+            self.shell("input keyevent KEYCODE_BACK", timeout=20)
+            time.sleep(1.0)
+        return "; ".join(closed)
 
     def force_stop(self, package: str, user: int = 0) -> str:
         self.guard.check("force-stop an app")
