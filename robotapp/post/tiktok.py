@@ -20,7 +20,7 @@ from pathlib import Path
 from ..adb import Phone
 from ..engage import engage
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
-from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
+from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, is_system_nav, wait_for
 from ..window import WIB
 from .base import PostResult, PostSpec
 
@@ -413,8 +413,33 @@ class TikTokPoster:
 
             if clear_blockers(self.screen, elements, tuple(signature.any_of) + tuple(signature.all_of)):
                 continue
+            if self._left_the_app():
+                continue
             time.sleep(1.5)
         raise ScreenTimeout(f"waited {timeout_s:.0f}s for '{signature.name}'")
+
+    def _left_the_app(self) -> bool:
+        """Recents (Overview) or the launcher came to the front mid-post: go back into TikTok.
+
+        2026-11-30: the phone sat on Recents with TikTok's camera as a card and the gallery wait
+        ran out. Back from Recents returns to the last app; if TikTok still is not in front, it
+        is brought forward again (start_app resumes it, it does not restart a running app).
+        """
+        try:
+            focus = self.phone.focused_window()
+        except Exception:  # noqa: BLE001
+            return False
+        if not focus or self.package in focus:
+            return False
+        if re.search(r"Recents|Overview|launcher|NexusLauncher|Launcher", focus, re.I):
+            log.warning("tiktok: left the app (%s): going back", focus[:100])
+            self.screen.press_back()
+            time.sleep(1.5)
+            if self.package not in (self.phone.focused_window() or ""):
+                self.phone.start_app(self.package, self.user)
+                time.sleep(3.0)
+            return True
+        return False
 
     def _handle_play_sheet(self, elements: list[Element]) -> bool:
         """Dismiss Play's "needs additional files" sheet when it owns the screen; True when it was there.
@@ -489,7 +514,8 @@ class TikTokPoster:
         width, height = self.screen.size()
         tiles = [
             e for e in elements
-            if e.clickable and e.bounds[0] < width * 0.30 and e.bounds[1] > height * 0.80
+            if e.clickable and not is_system_nav(e) and e.bounds[3] < height * 0.95
+            and e.bounds[0] < width * 0.30 and e.bounds[1] > height * 0.80
             and (e.bounds[2] - e.bounds[0]) > width * 0.10 and (e.bounds[3] - e.bounds[1]) > height * 0.04
         ]
         if tiles:

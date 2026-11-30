@@ -96,6 +96,17 @@ def jitter(low_ms: int, high_ms: int) -> None:
     time.sleep(random.uniform(low_ms, high_ms) / 1000.0)
 
 
+# Only labels no app uses for itself: Instagram's own tab is "Home" and app headers say "Back".
+_NAV_BUTTONS = ("overview", "recents", "recent apps")
+
+
+def is_system_nav(e: Element) -> bool:
+    """Android's own nav bar / status bar (Overview, Home, Back): never a target for the robot."""
+    if e.resource_id.startswith("com.android.systemui:"):
+        return True
+    return (e.desc or "").strip().lower() in _NAV_BUTTONS and not (e.text or "").strip()
+
+
 ATTACH_TIMEOUT = 60.0   # one uiautomator2 attach; a healthy one takes 2-10 s
 DUMP_TIMEOUT = 45.0     # one screen read; a healthy one takes under 3 s
 
@@ -209,6 +220,13 @@ class U2Screen:
 
     def tap(self, element: Element) -> None:
         self.guard.check("tap the screen")
+        if is_system_nav(element):
+            # 2026-11-30: a "bottom-left tile" search picked the nav bar's Overview button and the
+            # phone went to Recents mid-post. The robot uses press_back(), never the nav bar.
+            import logging
+
+            logging.getLogger("robotapp").warning("refused a tap on the system nav bar: %s", element.desc)
+            return
         x, y = element.center
         x += random.randint(-8, 8)
         y += random.randint(-6, 6)
