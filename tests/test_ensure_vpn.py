@@ -9,7 +9,7 @@ DOWN = {"up": False, "always_on_app": vpn.SFA_PACKAGE, "lockdown": True, "detail
 def _run(monkeypatch, state, proxy_id="p1", rebuild=None):
     events = []
     monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: dict(state))
-    ok = cli.ensure_vpn(None, None, None, None, 10, proxy_id, events.append, rebuild=rebuild)
+    ok = cli.ensure_vpn(None, None, None, None, 10, proxy_id, events.append, rebuild=rebuild, sleep=lambda s: None)
     return ok, events
 
 
@@ -66,3 +66,12 @@ def test_sitting_reads_proxy_id():
     body = {"proto": 1, "job_id": "j", "posts": [], "user": 10, "proxy_id": "dbe4201d"}
     assert Sitting.from_json(body).proxy_id == "dbe4201d"
     assert Sitting.from_json({**body, "proxy_id": None}).proxy_id == ""
+
+
+def test_always_on_comes_back_by_itself(monkeypatch):
+    states = iter([DOWN, DOWN, UP])
+    monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: dict(next(states)))
+    calls = []
+    ok = cli.ensure_vpn(None, None, None, None, 12, "p1", lambda e: None,
+                        rebuild=lambda: calls.append(1), sleep=lambda s: None)
+    assert ok and not calls

@@ -865,7 +865,8 @@ def _save_fixture(name: str, screen) -> Path:
     return path
 
 
-def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit, rebuild=None) -> bool:
+def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit, rebuild=None,
+               wait_s: float = 25.0, sleep=time.sleep) -> bool:
     """Before a space's first post: the VPN must be up, always-on and locked down. Rebuild it once if not.
 
     2026-11-30: Speed's space showed "Disconnected from always-on VPN" and Timmy's Instagram upload sat
@@ -874,8 +875,19 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     """
     from .vpn import SFA_PACKAGE, vpn_state
 
+    def ready(s: dict) -> bool:
+        return bool(s.get("up") and s.get("lockdown") and s.get("always_on_app") == SFA_PACKAGE)
+
     state = vpn_state(phone, user)
-    if state.get("up") and state.get("lockdown") and state.get("always_on_app") == SFA_PACKAGE:
+    # 2026-12-01: Android stops a space in the background, and its always-on VPN comes back by itself a
+    # few seconds after the robot enters the space again. Wait for that before rebuilding anything.
+    if not ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
+        waited = 0.0
+        while waited < wait_s and not ready(state):
+            sleep(2.5)
+            waited += 2.5
+            state = vpn_state(phone, user)
+    if ready(state):
         emit({"t": "info", "name": "vpn ok", "user": user})
         return True
     emit({"t": "warning", "name": "vpn not ready", "user": user, **state})
