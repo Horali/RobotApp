@@ -351,6 +351,13 @@ class InstagramPoster:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             elements = self.screen.elements()
+            # 2026-12-01: a draft left by an earlier run (a dry run, a failed sitting) brings up
+            # "Keep editing your draft?" over the picker. A new post must start clean.
+            fresh = find_exact(elements, "Start new video") or find(elements, "Start new")
+            if fresh is not None:
+                self.screen.tap(fresh)
+                time.sleep(1.5)
+                continue
             reel = find_exact(elements, "REEL") or find(elements, "Reel")
             if reel is not None and reel.bounds[1] > height * 0.5:
                 self.screen.tap(reel)

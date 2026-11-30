@@ -432,6 +432,14 @@ def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = 
         screen.press_back()
         time.sleep(1.2)
         return "shortcut ask: back"
+    # A draft from an earlier run: "Keep editing your draft?" (Instagram), "Continue editing?" style asks.
+    # A new post starts clean (2026-12-01, after dry runs left drafts in both spaces).
+    if "keep editing" in words or "continue editing" in words or "edit draft" in words:
+        for want in ("start new video", "start new", "discard", "start over", "new video"):
+            if want in labels and ok(want):
+                screen.tap(labels[want])
+                time.sleep(1.5)
+                return f"draft ask: {want}"
     # Android's "Use USB for" chooser (pops up when the cable wiggles, 2026-11-30): back closes it.
     if "use usb for" in words or "usb preferences" in words or "file transfer" in words and "ptp" in words:
         screen.press_back()
