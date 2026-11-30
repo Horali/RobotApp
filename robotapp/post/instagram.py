@@ -202,6 +202,9 @@ class InstagramPoster:
         log.warning("instagram: no audio could be added; posting without it")
 
     def _open(self) -> None:
+        from .permissions import grant_all
+
+        grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         self.phone.force_stop(self.package, self.user)
         time.sleep(1.0)
         self.phone.start_app(self.package, self.user)
