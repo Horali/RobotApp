@@ -670,6 +670,12 @@ class TikTokPoster:
                     return
             else:
                 quiet = 0
+                # 2026-11-30: an "Add to desktop" ask sat on top after Post and the wait ran 5 min.
+                # Pop-ups only (never Post: "post" is in the never-tap list), then back into TikTok.
+                from ..ui import clear_blockers
+
+                if clear_blockers(self.screen, elements, ("Post",)) or self._left_the_app():
+                    continue
             time.sleep(1.5)
         raise RuntimeError("the upload overlay did not finish")
 

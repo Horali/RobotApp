@@ -421,6 +421,17 @@ def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = 
         screen.press_back()
         time.sleep(1.5)
         return "play sheet: back"
+    # "Add to desktop" / "Add to home screen" shortcut asks (TikTok after Post, 2026-11-30): say no.
+    if any(k in words for k in ("add to desktop", "add to home screen", "add to home", "home screen shortcut",
+                                "add shortcut", "create shortcut")):
+        for want in ("cancel", "not now", "no thanks", "no", "later", "close", "dismiss", "deny"):
+            if want in labels and not labels[want].resource_id.startswith("com.android.systemui:"):
+                screen.tap(labels[want])
+                time.sleep(1.2)
+                return f"shortcut ask: {want}"
+        screen.press_back()
+        time.sleep(1.2)
+        return "shortcut ask: back"
     # Android's "Use USB for" chooser (pops up when the cable wiggles, 2026-11-30): back closes it.
     if "use usb for" in words or "usb preferences" in words or "file transfer" in words and "ptp" in words:
         screen.press_back()

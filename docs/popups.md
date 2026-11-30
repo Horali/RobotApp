@@ -15,6 +15,9 @@ from a pop-up handler.
 | Play "needs additional files" sheet | close / back | `clear_blockers` |
 | Instagram templates sheet (Browse / Saved) | back | `clear_blockers`, `instagram` editor loop |
 | Instagram app not in front twice | back + start_app again | `instagram._open` |
+| "Add to desktop" / "Add to home screen" ask (TikTok after Post) | Cancel / Not now, else back | `clear_blockers`, `tiktok._wait_uploaded` |
+| Recents (Overview) in front mid-post | back, then reopen the app | `tiktok._left_the_app`; nav-bar taps refused in `U2Screen.tap` |
+| Instagram link not readable (Reels viewer, owner clipboard) | tile by label, More/Share menu, paste in search | `instagram._read_link`, `tools/ig_link.py` |
 | TikTok tip/promo boxes | close / cancel / not now / no thanks | `tiktok._dismiss_control` |
 | Generic: not now, skip, maybe later, got it, dismiss, no thanks | tap it | `clear_blockers` (`_SAFE_DISMISS`) |
 
