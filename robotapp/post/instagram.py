@@ -102,12 +102,19 @@ class InstagramPoster:
             # One Next for the picker and one for the editor on this build; the share screen has the
             # caption field instead. Tap Next until the field arrives, never past it, and tap away the
             # one-time sheets that cover these screens.
-            for _ in range(4):
+            for _ in range(6):
                 elements = self._screen_past_sheets()
                 if CAPTION.matches(elements):
                     break
                 next_button = self._find_next(elements)
                 if next_button is None:
+                    # Instagram 457 can open a "Browse / Saved" templates sheet over the editor
+                    # (2026-11-30): it has no Next, so close it and look again instead of giving up.
+                    words = {(e.text or "").strip() for e in elements}
+                    if {"Browse", "Saved"} <= words or "Recommended for you" in words:
+                        self.screen.press_back()
+                        time.sleep(2.0)
+                        continue
                     break
                 self.screen.tap(next_button)
                 time.sleep(2.0)
