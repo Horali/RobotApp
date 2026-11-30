@@ -690,9 +690,15 @@ class TikTokPoster:
         """
         self._open_profile()
         self._open_newest_video()
-        if not self._tap_share():
-            self._shot("tiktok-share")
-            raise RuntimeError("the video page has no Share button")
+        for attempt in range(2):
+            if not self._tap_share():
+                self._shot("tiktok-share")
+                raise RuntimeError("the video page has no Share button")
+            time.sleep(2.0)
+            # 2026-11-30: on an adb-installed TikTok, Share opened Play's "additional files" sheet
+            # instead of the share sheet. Back out of it and tap Share once more.
+            if self._leave_play() and SHARE_SHEET.matches(self.screen.elements()):
+                break
         wait_for(self.screen, SHARE_SHEET, 20)
         for attempt in range(3):
             button = find(self.screen.elements(), "Copy link")
@@ -795,6 +801,16 @@ class TikTokPoster:
         return False
 
     def _clipboard(self) -> str | None:
+        """The copied link. In a space, uiautomator2 reads the owner user's clipboard, so the link is
+        pasted into the space's own Chrome first (as Instagram does), then TikTok's search box."""
+        from ..clip import paste_in_chrome
+
+        if self.user:
+            link = paste_in_chrome(self.phone, self.screen, self.user, r"https://\S*tiktok\.com/\S+")
+            if link:
+                self.phone.start_app(self.package, self.user)   # back to TikTok for what follows
+                time.sleep(2.0)
+                return link
         value = self.screen.clipboard()
         if value and "http" in value:
             return value.strip()
