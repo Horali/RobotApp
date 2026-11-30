@@ -270,10 +270,43 @@ class YouTubePoster:
         tab shows the channel name right under "View channel".
         """
         self._open_you()
-        elements = self.screen.elements()
         height = self.screen.size()[1]
+        # Measured 2026-12-01 03:13: right after the space's VPN came back the feed was still grey
+        # placeholders and the You tab had no "View channel" yet. Read again for up to ~30 s before failing.
+        for attempt in range(6):
+            elements = self.screen.elements()
+            name = self._channel_in(elements, height)
+            if name is not None:
+                break
+            if self._clear_dialog(elements):
+                continue
+            time.sleep(5.0)
+            if attempt in (1, 3):
+                try:
+                    self._open_you()      # tap the You tab again: a slow first load may not refresh by itself
+                except RuntimeError:
+                    pass
+        # Back to the feed by tapping the bottom Home tab: Back here would leave the app.
+        # Ignore SystemUI so Android's nav-bar Home button is never tapped instead of YouTube's tab.
+        home_tabs = [
+            element for element in elements
+            if not _is_systemui(element)
+            and (element.desc or element.text or "").strip() == "Home"
+            and element.bounds[1] > height * 0.85
+        ]
+        if home_tabs:
+            self.screen.tap(min(home_tabs, key=lambda e: e.bounds[1]))
+            time.sleep(2.0)
+        else:
+            self._back_to_feed()
+        if name is None:
+            raise RuntimeError("YouTube shows no account name (not signed in?)")
+        return name
+
+    @staticmethod
+    def _channel_in(elements: list[Element], height: int) -> str | None:
+        """The channel name right after "View channel" on the You tab, or None while it is not drawn."""
         skipped = {"view channel", "get premium", "accounts", "notifications", "search", "settings", "you"}
-        name = None
         # The You tab lists "View channel" and then the channel's own name right after it, which is the
         # only reliable way to tell the two apart from the menu items.
         seen_marker = False
@@ -293,24 +326,8 @@ class YouTubePoster:
             if re.fullmatch(r"\d{1,2}:\d{2}(\s*[AP]M)?", label):   # the status bar's clock
                 continue
             if 2 <= len(label) <= 40:
-                name = label          # on this build the channel's name is a content-desc, not a text
-                break
-        # Back to the feed by tapping the bottom Home tab: Back here would leave the app.
-        # Ignore SystemUI so Android's nav-bar Home button is never tapped instead of YouTube's tab.
-        home_tabs = [
-            element for element in elements
-            if not _is_systemui(element)
-            and (element.desc or element.text or "").strip() == "Home"
-            and element.bounds[1] > height * 0.85
-        ]
-        if home_tabs:
-            self.screen.tap(min(home_tabs, key=lambda e: e.bounds[1]))
-            time.sleep(2.0)
-        else:
-            self._back_to_feed()
-        if name is None:
-            raise RuntimeError("YouTube shows no account name (not signed in?)")
-        return name
+                return label          # on this build the channel's name is a content-desc, not a text
+        return None
 
     @staticmethod
     def _account_name(elements: list[Element]) -> str | None:
