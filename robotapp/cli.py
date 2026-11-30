@@ -882,14 +882,20 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     if not proxy_id:
         emit({"t": "warning", "name": "vpn", "reason": "the sitting gives no proxy_id: cannot rebuild the VPN"})
         return bool(state.get("up"))
-    try:
-        rebuild = rebuild or (lambda: setup_vpn(phone, screen, chameleon, settings, user, proxy_id, emit))
-        state = rebuild()
-    except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
-        emit({"t": "error", "name": "vpn rebuild", "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
-        return False
-    emit({"t": "vpn", **state})
-    return bool(state.get("up"))
+    rebuild = rebuild or (lambda: setup_vpn(phone, screen, chameleon, settings, user, proxy_id, emit))
+    # Two tries: 2026-12-01 the first rebuild in Timmy's space met SFA's first-start screens and the
+    # profile was never fetched; the second try went through.
+    for attempt in (1, 2):
+        try:
+            state = rebuild()
+        except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
+            emit({"t": "error", "name": "vpn rebuild", "try": attempt, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            state = {"up": False}
+            continue
+        emit({"t": "vpn", "try": attempt, **state})
+        if state.get("up"):
+            return True
+    return False
 
 
 def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:

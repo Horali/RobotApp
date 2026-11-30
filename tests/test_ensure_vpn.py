@@ -31,8 +31,19 @@ def test_down_is_rebuilt_once(monkeypatch):
 
 
 def test_rebuild_that_fails_stops_the_sitting(monkeypatch):
-    ok, _ = _run(monkeypatch, DOWN, rebuild=lambda: {"up": False, "reason": "no fetch"})
-    assert not ok
+    calls = []
+
+    def never():
+        calls.append(1)
+        return {"up": False, "reason": "no fetch"}
+    ok, _ = _run(monkeypatch, DOWN, rebuild=never)
+    assert not ok and calls == [1, 1]
+
+
+def test_second_try_can_pass(monkeypatch):
+    answers = iter([{"up": False}, dict(UP)])
+    ok, _ = _run(monkeypatch, DOWN, rebuild=lambda: next(answers))
+    assert ok
 
     def boom():
         raise ConnectionError("Chameleon is not reachable")
