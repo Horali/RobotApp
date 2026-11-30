@@ -16,6 +16,7 @@ from a pop-up handler.
 | YouTube full-screen promo at start (Black Friday "Get streaming services", only an unlabelled X) | a "close…"/"dismiss…" description, else back after 4 misses (restart the app if back left it) | `YouTubePoster._open` / `_clear_dialog` |
 | Play "Download additional files from Google Play?" after TikTok Share (PlayCoreAcquisitionActivity) | back, Share once more; the link then comes from ClipMaker's public-profile lookup | `TikTokPoster._read_link`, ClipMaker `phone_robot.tiktok_link_from_profile` |
 | Instagram templates sheet (Browse / Saved) | back | `clear_blockers`, `instagram` editor loop |
+| Instagram "Keep editing your draft?" (left by a dry run) | Start new video (never Discard a real post) | `clear_blockers`, `instagram._open_reel_camera` |
 | Instagram app not in front twice | back + start_app again | `instagram._open` |
 | "Add to desktop" / "Add to home screen" ask (TikTok after Post) | Cancel / Not now, else back | `clear_blockers`, `tiktok._wait_uploaded` |
 | Recents (Overview) in front mid-post | back, then reopen the app | `tiktok._left_the_app`; nav-bar taps refused in `U2Screen.tap` |
