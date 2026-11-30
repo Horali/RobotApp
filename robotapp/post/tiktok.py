@@ -732,9 +732,22 @@ class TikTokPoster:
             return
         self.screen.press_back()
         time.sleep(1.5)
-        if PROFILE.matches(self.screen.elements()):
+        elements = self.screen.elements()
+        if PROFILE.matches(elements) and not self._grid_view_counts(elements):
             raise NotPublished("the profile has no published video (the press did not publish this clip)")
+        # 2026-11-30: Play's sheet covered every video page, and a live repost was reported as
+        # "published nothing". Tiles with view counts mean videos exist: never say NotPublished then.
         raise RuntimeError("could not open the newest video from the profile")
+
+    def _grid_view_counts(self, elements: list[Element]) -> list[Element]:
+        """The view-count labels on the profile grid ("0", "25", "1.2K"): one per published video."""
+        width, height = self.screen.size()
+        return [
+            e for e in elements
+            if re.fullmatch(r"\d+(?:\.\d+)?[KkMm]?", (e.text or "").strip())
+            and e.bounds[1] >= height * 0.35 and e.bounds[3] <= height * 0.88
+            and (e.bounds[2] - e.bounds[0]) >= width * 0.2
+        ]
 
     def _video_tiles(self) -> list[Element]:
         """Clickable tiles below the profile's header, top-left first — the Drafts row is not one."""
@@ -756,6 +769,9 @@ class TikTokPoster:
         while time.monotonic() < deadline:
             if self._feed_share() is not None:
                 return True
+            if not self._leave_play():   # Play's "additional files" sheet in front: Back out of it
+                time.sleep(1.0)
+                continue
             time.sleep(1.0)
         return False
 
