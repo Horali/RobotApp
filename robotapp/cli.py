@@ -865,6 +865,33 @@ def _save_fixture(name: str, screen) -> Path:
     return path
 
 
+def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit, rebuild=None) -> bool:
+    """Before a space's first post: the VPN must be up, always-on and locked down. Rebuild it once if not.
+
+    2026-11-30: Speed's space showed "Disconnected from always-on VPN" and Timmy's Instagram upload sat
+    73 minutes until the VPN was rebuilt by hand. With lockdown on nothing leaks, but nothing uploads
+    either. Returns False when the VPN is still not up (the sitting must not post then).
+    """
+    from .vpn import SFA_PACKAGE, vpn_state
+
+    state = vpn_state(phone, user)
+    if state.get("up") and state.get("lockdown") and state.get("always_on_app") == SFA_PACKAGE:
+        emit({"t": "info", "name": "vpn ok", "user": user})
+        return True
+    emit({"t": "warning", "name": "vpn not ready", "user": user, **state})
+    if not proxy_id:
+        emit({"t": "warning", "name": "vpn", "reason": "the sitting gives no proxy_id: cannot rebuild the VPN"})
+        return bool(state.get("up"))
+    try:
+        rebuild = rebuild or (lambda: setup_vpn(phone, screen, chameleon, settings, user, proxy_id, emit))
+        state = rebuild()
+    except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
+        emit({"t": "error", "name": "vpn rebuild", "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
+        return False
+    emit({"t": "vpn", **state})
+    return bool(state.get("up"))
+
+
 def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     """One brand's sitting, from the JSON contract in PLAN section 8.2 (a file, or stdin).
 
@@ -893,6 +920,9 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir
             ).run(sitting, dry_run=args.dry_run)
         else:
+            if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
+                emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
+                return EXIT_ERROR
             results = run_sitting(
                 sitting, phone, screen, journal, chameleon, emit, shots_dir=settings.shots_dir,
                 dry_run=args.dry_run,

@@ -1,0 +1,57 @@
+"""cli.ensure_vpn: a space's VPN is checked (and rebuilt once) before a sitting's first post."""
+from robotapp import cli, vpn
+from robotapp.sitting import Sitting
+
+UP = {"up": True, "always_on_app": vpn.SFA_PACKAGE, "lockdown": True, "detail": ""}
+DOWN = {"up": False, "always_on_app": vpn.SFA_PACKAGE, "lockdown": True, "detail": ""}
+
+
+def _run(monkeypatch, state, proxy_id="p1", rebuild=None):
+    events = []
+    monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: dict(state))
+    ok = cli.ensure_vpn(None, None, None, None, 10, proxy_id, events.append, rebuild=rebuild)
+    return ok, events
+
+
+def test_up_and_locked_needs_nothing(monkeypatch):
+    calls = []
+    ok, events = _run(monkeypatch, UP, rebuild=lambda: calls.append(1))
+    assert ok and not calls
+    assert events[-1]["name"] == "vpn ok"
+
+
+def test_down_is_rebuilt_once(monkeypatch):
+    calls = []
+
+    def rebuild():
+        calls.append(1)
+        return dict(UP)
+    ok, events = _run(monkeypatch, DOWN, rebuild=rebuild)
+    assert ok and calls == [1]
+
+
+def test_rebuild_that_fails_stops_the_sitting(monkeypatch):
+    ok, _ = _run(monkeypatch, DOWN, rebuild=lambda: {"up": False, "reason": "no fetch"})
+    assert not ok
+
+    def boom():
+        raise ConnectionError("Chameleon is not reachable")
+    ok, events = _run(monkeypatch, DOWN, rebuild=boom)
+    assert not ok and events[-1]["name"] == "vpn rebuild"
+
+
+def test_unlocked_but_up_without_proxy_still_posts(monkeypatch):
+    ok, events = _run(monkeypatch, {**UP, "lockdown": False}, proxy_id="")
+    assert ok
+    assert any("no proxy_id" in str(e.get("reason", "")) for e in events)
+
+
+def test_down_without_proxy_does_not_post(monkeypatch):
+    ok, _ = _run(monkeypatch, DOWN, proxy_id="")
+    assert not ok
+
+
+def test_sitting_reads_proxy_id():
+    body = {"proto": 1, "job_id": "j", "posts": [], "user": 10, "proxy_id": "dbe4201d"}
+    assert Sitting.from_json(body).proxy_id == "dbe4201d"
+    assert Sitting.from_json({**body, "proxy_id": None}).proxy_id == ""

@@ -42,6 +42,7 @@ class Sitting:
     engage_minutes: tuple[float, float] = (3.0, 5.0)
     must_finish_by: datetime | None = None
     read_views: list[dict] = field(default_factory=list)
+    proxy_id: str = ""   # the space's Chameleon proxy: lets a dead VPN be rebuilt before the first post
 
     @classmethod
     def from_json(cls, body: dict) -> "Sitting":
@@ -80,6 +81,7 @@ class Sitting:
             engage_minutes=(float(window[0]), float(window[1])),
             must_finish_by=deadline,
             read_views=list(body.get("read_views") or []),
+            proxy_id=str(body.get("proxy_id") or ""),
         )
 
 
