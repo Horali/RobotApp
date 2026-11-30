@@ -204,6 +204,8 @@ class InstagramPoster:
         home_taps = 0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
+            if self._clear_dialog_if_permission(elements):
+                continue
             if LOGIN.matches(elements):
                 raise RuntimeError("Instagram is logged out (a login must run before posting)")
             if HOME.matches(elements) and self._in_front():
@@ -240,7 +242,21 @@ class InstagramPoster:
                 self.screen.tap(button)
                 time.sleep(1.0)
                 return True
+        # Android's own permission ask ("Allow Instagram to send you notifications?"): DON'T ALLOW,
+        # in capitals and with a curly apostrophe, so the exact labels above never match it.
+        for element in elements:
+            text = (element.text or "").strip().upper().replace("’", "'")
+            if text == "DON'T ALLOW" and element.enabled:
+                self.screen.tap(element)
+                time.sleep(1.0)
+                return True
         return False
+
+    def _clear_dialog_if_permission(self, elements: list[Element]) -> bool:
+        """The system permission dialog sits over Instagram (so it is not "in front"): close it first."""
+        if not any("send you notifications" in (e.text or "") for e in elements):
+            return False
+        return self._clear_dialog(elements)
 
     def _dismiss_popups(self, elements: list[Element]) -> None:
         self._clear_dialog(elements)
@@ -265,6 +281,9 @@ class InstagramPoster:
         """Tap a bottom-bar item by its exact label (the bottom bar only, like TikTok's)."""
         width, height = self.screen.size()
         for element in self.screen.elements():
+            # Never Android's own navigation bar: its "Home" leaves the app for the launcher (2026-11-30).
+            if element.resource_id.startswith("com.android.systemui:"):
+                continue
             if element.enabled and element.says(label) and element.bounds[1] >= height * 0.85:
                 self.screen.tap(element)
                 return True
