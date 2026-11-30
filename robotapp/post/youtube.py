@@ -214,6 +214,7 @@ class YouTubePoster:
         time.sleep(8.0)
         deadline = time.monotonic() + 60
         stable = 0
+        misses = 0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
             if HOME.matches(elements) and self._in_front():
@@ -222,7 +223,15 @@ class YouTubePoster:
                     return
             else:
                 stable = 0
-                self._clear_dialog(elements)
+                misses += 1
+                if not self._clear_dialog(elements) and misses % 4 == 0:
+                    # 2026-12-01: a full-screen Black Friday promo whose only way out is an unlabelled X.
+                    # Back closes such a promo; if it closes the app instead, start it again.
+                    self.screen.press_back()
+                    time.sleep(1.5)
+                    if not self._in_front():
+                        self.phone.start_app(self.package, self.user)
+                        time.sleep(5.0)
             time.sleep(1.5)
         self._shot("youtube-open")
         raise ScreenTimeout("YouTube did not reach its home screen in 60 s")
@@ -237,10 +246,18 @@ class YouTubePoster:
         return package == self.package
 
     def _clear_dialog(self, elements: list[Element]) -> bool:
-        for label in ("Not now", "Skip", "Later", "Cancel", "Don't allow", "Dismiss", "No thanks"):
+        for label in ("Not now", "Skip", "Later", "Cancel", "Don't allow", "Dismiss", "No thanks", "Close",
+                      "Close dialog", "Dismiss dialog", "No, thanks"):
             button = find_exact(elements, label)
             if button is not None:
                 self.screen.tap(button)
+                time.sleep(1.0)
+                return True
+        # A promo's X often carries only a description such as "Close" or "Close promotion".
+        for element in elements:
+            desc = (element.desc or "").strip().lower()
+            if element.clickable and (desc.startswith("close") or desc.startswith("dismiss")):
+                self.screen.tap(element)
                 time.sleep(1.0)
                 return True
         return False
