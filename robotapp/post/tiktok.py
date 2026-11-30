@@ -48,13 +48,18 @@ def _says_play_sheet(elements: list[Element]) -> bool:
 def _dismiss_control(elements: list[Element]) -> Element | None:
     """The sheet's own way out. Its label is "Dismiss update dialog" on this Play build, and on a fresh
     sheet the control is missing for the first seconds - so callers wait instead of reading once."""
+    fallback = None
     for element in elements:
-        if not element.enabled:
+        # Never Android's own bars (Overview/Home/Back): tapping those left the phone on the recent-apps
+        # screen with the sheet still up (2026-11-30).
+        if not element.enabled or element.resource_id.startswith("com.android.systemui:"):
             continue
-        label = ((element.desc or "") + " " + (element.text or "")).lower()
+        label = ((element.desc or "") + " " + (element.text or "")).strip().lower()
         if "dismiss" in label:
             return element
-    return None
+        if label in ("close", "cancel", "not now", "no thanks") and fallback is None:
+            fallback = element
+    return fallback
 
 
 
