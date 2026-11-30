@@ -1,6 +1,6 @@
 """Read the newest Reel's link of the Instagram account in one space (when a sitting said "link not readable").
 
-  ROBOTAPP_BUILD_MODE=1 python tools/ig_link.py <user>
+  ROBOTAPP_BUILD_MODE=1 python tools/ig_link.py <user> [tiktok]
 
 Prints the link, or the reason it could not be read. Opens Instagram, goes Profile -> Reels -> newest
 -> menu -> Copy link. It never presses Post or Share-to-feed; it only reads.
@@ -19,6 +19,7 @@ from robotapp.config import Settings  # noqa: E402
 from robotapp.journal import Journal  # noqa: E402
 from robotapp.log import setup  # noqa: E402
 from robotapp.post.instagram import InstagramPoster  # noqa: E402
+from robotapp.post.tiktok import TikTokPoster, tiktok_package  # noqa: E402
 
 
 class _Args:
@@ -35,7 +36,11 @@ def main() -> int:
     screen = screen_for(phone, settings)
     enter_space(phone, user)
     try:
-        poster = InstagramPoster(phone, screen, Journal(settings.db_path), "ig-link", user=user)
+        if len(sys.argv) > 2 and sys.argv[2] == "tiktok":
+            poster = TikTokPoster(phone, screen, Journal(settings.db_path), "tt-link",
+                                  package=tiktok_package(user), user=user)
+        else:
+            poster = InstagramPoster(phone, screen, Journal(settings.db_path), "ig-link", user=user)
         poster._open()
         time.sleep(2.0)
         link = poster._read_link()

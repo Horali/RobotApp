@@ -785,26 +785,44 @@ class TikTokPoster:
         return self._paste_into_search()
 
     def _paste_into_search(self) -> str | None:
-        """Fallback: paste the clipboard into TikTok's search box and read the field (§6.4 step 11)."""
+        """Fallback: paste the space's clipboard into TikTok's search box and read it (§6.4 step 11).
+
+        uiautomator2's clipboard is the owner user's, so in a space the link is read by pasting it
+        inside the space's own TikTok (2026-11-30: the old long-press route found no "Paste" and
+        returned nothing, silently).
+        """
         try:
-            self._tap_desc("Search")
-            time.sleep(1.0)
-            field = find(self.screen.elements(), "Search")
-            if field is None:
-                return None
-            self.screen.tap(field)
-            time.sleep(0.8)
-            self.screen.long_press(field)
-            time.sleep(0.8)
-            paste = find_exact(self.screen.elements(), "Paste")
-            if paste is None:
-                return None
-            self.screen.tap(paste)
-            time.sleep(0.8)
+            for _ in range(5):   # out of the share sheet / video page, to the tab bar
+                elements = self.screen.elements()
+                search = find_exact(elements, "Search") or find(elements, "Search")
+                if search is not None:
+                    break
+                self.screen.press_back()
+                time.sleep(1.2)
+            else:
+                search = None
+            if search is None:
+                self._tap_desc("Search", 10)
+            else:
+                self.screen.tap(search)
+            time.sleep(2.0)
+            # The search page opens with the cursor in the box. Tapping a "Search" element here ran a
+            # search for the suggested text instead (2026-11-30), so the paste goes straight in.
+            self.phone.shell("input keyevent 279")   # KEYCODE_PASTE
+            time.sleep(1.5)
+            elements = self.screen.elements()
+            for e in elements:
+                m = re.search(r"https://\S*tiktok\.com/\S+", f"{e.text} {e.desc}")
+                if m:
+                    return m.group(0)
             text = self.screen.focused_text()
-            return text.strip() if text and "http" in text else None
-        except Exception:  # noqa: BLE001 - best effort, the post is already out
-            return None
+            if text and "http" in text:
+                return text.strip()
+            texts = [f"{e.text}|{e.desc}" for e in elements if e.text or e.desc][:40]
+            log.warning("tiktok link by paste: no link on screen: %s", texts)
+        except Exception as exc:  # noqa: BLE001 - best effort, the post is already out
+            log.warning("tiktok link by paste failed: %s", exc)
+        return None
 
     # -- small helpers -----------------------------------------------------------------------------
     def _tap_desc(self, desc: str, timeout_s: float = 20.0) -> None:
