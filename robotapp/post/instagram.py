@@ -623,7 +623,14 @@ class InstagramPoster:
 
         uiautomator2's clipboard is the owner user's (2026-11-30: "Copy link" worked in space 10, but
         the read came back empty). A paste inside the space's own app reads the right clipboard.
+        Chrome first: Instagram's own search box lowercases the link, and Reel codes are
+        case-sensitive (2026-11-30).
         """
+        from ..clip import paste_in_chrome
+
+        link = paste_in_chrome(self.phone, self.screen, self.user, r"https://(?:www\.)?instagram\.com/\S+")
+        if link:
+            return link
         try:
             for _ in range(5):   # out of the share sheet and the Reel viewer, to the tab bar
                 self.screen.press_back()
@@ -640,6 +647,9 @@ class InstagramPoster:
             for e in self.screen.elements():
                 m = re.search(r"https://(?:www\.)?instagram\.com/\S+", f"{e.text} {e.desc}")
                 if m:
+                    if m.group(0) == m.group(0).lower():
+                        log.warning("instagram link from search is lowercased (wrong): %s", m.group(0))
+                        return None
                     return m.group(0)
         except Exception as exc:  # noqa: BLE001 - the caller reports "link not readable"
             texts = [f"{e.text}|{e.desc}" for e in self.screen.elements() if e.text or e.desc][:40]
