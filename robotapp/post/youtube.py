@@ -502,19 +502,28 @@ class YouTubePoster:
         non-clickable "Add details" header by mistake.
         """
         wanted = (spec.title or spec.full_caption).strip()[:100]
-        elements = self.screen.elements()
-        hint = any(
-            needle in ((e.text or "") + " " + (e.desc or "")).lower()
-            for e in elements
-            for needle in ("add a title", "describe your short", "title that describes")
-        )
-        if hint:
-            row = find(elements, "Add details") or find(elements, "Title") or find(elements, "Caption your Short")
-        else:
-            caption = find_exact(elements, "Caption your Short") or find(elements, "Caption your Short")
-            row = caption if caption is not None and caption.clickable else None
+        # The details page can still be loading when this step starts (2026-11-30: the step ran 0 s
+        # after Next and found nothing): wait for a title/caption box up to 12 s. On YouTube 21.47
+        # the caption box is not marked clickable, so it is tapped anyway.
+        row = None
+        deadline = time.monotonic() + 12
+        while row is None and time.monotonic() < deadline:
+            elements = self.screen.elements()
+            hint = any(
+                needle in ((e.text or "") + " " + (e.desc or "")).lower()
+                for e in elements
+                for needle in ("add a title", "describe your short", "title that describes")
+            )
+            if hint:
+                row = find(elements, "Add details") or find(elements, "Title") or find(elements, "Caption your Short")
+            else:
+                row = (find_exact(elements, "Caption your Short") or find(elements, "Caption your Short")
+                       or find(elements, "Add a caption") or find(elements, "Caption"))
+            if row is None:
+                time.sleep(1.0)
         if row is None:
-            log.warning("youtube: this build exposes no title field; YouTube's default title is used")
+            seen = ", ".join(sorted({(e.text or e.desc).strip() for e in elements if (e.text or e.desc)}))[:400]
+            log.warning("youtube: no title field found; YouTube's default title is used; on screen: %s", seen)
             return
         self.screen.tap(row)
         time.sleep(1.5)
