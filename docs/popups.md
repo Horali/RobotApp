@@ -1,0 +1,22 @@
+# Pop-ups that block a post (and where each one is handled)
+
+Rule: every time a run is blocked by something on screen, add it here AND add a handler in code
+before the rerun, so the next run clears it alone. Never tap Post/Share/Upload/Delete/Discard/Next
+from a pop-up handler.
+
+| Pop-up (seen) | Handler | Where |
+|---|---|---|
+| "<app> isn't responding" (ANR, e.g. XOS Launcher) | tap Wait | `ui.clear_blockers` |
+| ANR window in front before uiautomator2 attaches | adb BACK + CLOSE_SYSTEM_DIALOGS | `AdbPhone.close_system_dialogs` |
+| "Use USB for" chooser (cable wiggle) | adb BACK before attach; BACK in step | `close_system_dialogs`, `clear_blockers` |
+| uiautomator2 attach / screen read hangs | hard limit 60 s / 45 s, then close pop-ups and retry | `ui._within`, `U2Screen.connect` |
+| Android permission ask (camera, mic, media) | "While using the app" / "Allow" | `clear_blockers`, `post/permissions.grant_all` (pm grant first) |
+| Notification permission ask | "Don't allow" | `clear_blockers`, `instagram._clear_dialog` |
+| Play "needs additional files" sheet | close / back | `clear_blockers` |
+| Instagram templates sheet (Browse / Saved) | back | `clear_blockers`, `instagram` editor loop |
+| Instagram app not in front twice | back + start_app again | `instagram._open` |
+| TikTok tip/promo boxes | close / cancel / not now / no thanks | `tiktok._dismiss_control` |
+| Generic: not now, skip, maybe later, got it, dismiss, no thanks | tap it | `clear_blockers` (`_SAFE_DISMISS`) |
+
+Watchers of a live run: read logs and screenshots only. A `uiautomator dump` from another process
+kills the robot's uiautomator2 server (2026-11-30, the sitting exited -1).
