@@ -46,12 +46,12 @@ def test_outside_the_window_is_a_problem() -> None:
     assert any("work window" in problem for problem in report.problems)
 
 
-def test_no_free_slot_is_a_problem() -> None:
+def test_no_free_slot_does_not_block_a_sitting() -> None:
     p = phone()
     p.user_rows.append("\tUserInfo{11:US 1:10} ")
     report = check(p, moment=datetime(2026, 11, 18, 9, 0, tzinfo=WIB))
     assert report.free_spaces == 0
-    assert any("free user slot" in problem for problem in report.problems)
+    assert not any("free user slot" in problem for problem in report.problems)
 
 
 def test_report_is_printable() -> None:

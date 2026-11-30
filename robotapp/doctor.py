@@ -100,8 +100,8 @@ def check(phone: Phone, apps: dict[str, str] | None = None, moment=None) -> Repo
             f"battery {report.battery.level} % / {report.battery.temperature_c:.1f} °C "
             "(needs 30 %+ and under 42 °C)"
         )
-    if report.free_spaces == 0:
-        report.problems.append("no free user slot (delete a space first)")
+    # A full phone (no free user slot) only blocks making a new space, not a sitting: the users line
+    # shows "(0 free)" and provisioning fails on its own (2026-11-30: this blocked every brand's posts).
     if not any(u.owner for u in report.users):
         report.problems.append("the owner user (0) is missing")
     if not in_window(moment):
