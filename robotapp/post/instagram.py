@@ -375,7 +375,16 @@ class InstagramPoster:
             return
         # A tile, not a button: the gallery's "Select" is small and clickable too, a tile is big.
         width, height = self.screen.size()
-        big = [e for e in elements if e.clickable and e.area >= (width * height) * 0.02 and e.bounds[1] > height * 0.1]
+        # A real video tile first. IG 457 puts big "Templates"/"Drafts" buttons above the tiles, and the
+        # old top-left rule tapped Templates, which opened a "Browse / Saved" sheet (2026-11-30).
+        thumbs = [e for e in elements if "video thumbnail" in (e.desc or "").lower()]
+        if thumbs:
+            self.screen.tap(min(thumbs, key=lambda e: (e.bounds[1], e.bounds[0])))
+            time.sleep(2.5)
+            return
+        skip = ("template", "draft", "camera", "photo")
+        big = [e for e in elements if e.clickable and e.area >= (width * height) * 0.02 and e.bounds[1] > height * 0.1
+               and not any(w in ((e.text or "") + " " + (e.desc or "")).lower() for w in skip)]
         if big:
             tile = min(big, key=lambda e: (e.bounds[1], e.bounds[0]))   # top-left is the newest
             self.screen.tap(tile)
