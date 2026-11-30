@@ -302,14 +302,94 @@ class U2Screen:
             return None
 
 
+# Junk that pops over the screen the flow expects (2026-11-30: permission asks, Play's extra-files sheet,
+# Instagram's templates sheet, "Not now" prompts). Labels are matched whole and case-free, and none of
+# them is a post/share/upload/delete control, so clearing one can never publish or lose anything.
+_ALLOW_FOR_USE = ("while using the app",)
+_DECLINE = ("don't allow", "don’t allow", "deny")
+_SAFE_DISMISS = ("not now", "skip", "maybe later", "later", "no thanks", "got it", "dismiss",
+                 "dismiss update dialog", "not interested")
+_NEVER = ("post", "share", "upload", "publish", "delete", "discard", "remove", "log out", "next")
+
+
+def _label(e: Element) -> str:
+    return ((e.text or "") + " " + (e.desc or "")).strip().lower().replace("’", "'")
+
+
+def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = ()) -> str | None:
+    """Close one known pop-up that covers the expected screen. Returns what was done, or None.
+
+    `keep`: words the expected screen itself shows; a control with one of them is never tapped.
+    """
+    labels = {_label(e): e for e in seen if (e.text or e.desc) and e.enabled}
+    keep_l = tuple(k.lower() for k in keep)
+
+    def ok(label: str) -> bool:
+        return not any(k and k in label for k in keep_l) and not any(label == n for n in _NEVER)
+
+    words = " ".join(labels)
+    # Android's own permission ask: camera/mic/media are needed to post; notifications are not.
+    if "allow " in words and ("while using the app" in words or "don't allow" in words or "don’t allow" in words):
+        if "notification" not in words:
+            for want in _ALLOW_FOR_USE:
+                if want in labels and ok(want):
+                    screen.tap(labels[want])
+                    time.sleep(1.2)
+                    return f"permission: {want}"
+        for want in ("don't allow",):
+            if want in labels and ok(want):
+                screen.tap(labels[want])
+                time.sleep(1.2)
+                return f"permission: {want}"
+    # Play's "TikTok needs to download additional files" sheet and other 'download from play' asks.
+    if "additional files" in words or "download from play" in words:
+        for e in seen:
+            lab = _label(e)
+            if (lab in ("close", "dismiss", "dismiss update dialog", "not now")) and not e.resource_id.startswith("com.android.systemui:"):
+                screen.tap(e)
+                time.sleep(1.5)
+                return f"play sheet: {lab}"
+        screen.press_back()
+        time.sleep(1.5)
+        return "play sheet: back"
+    # Instagram's templates browser (no way forward from it).
+    if ("browse" in labels and "saved" in labels) or "recommended for you" in labels:
+        screen.press_back()
+        time.sleep(1.5)
+        return "templates sheet: back"
+    for want in _SAFE_DISMISS:
+        if want in labels and ok(want) and not labels[want].resource_id.startswith("com.android.systemui:"):
+            screen.tap(labels[want])
+            time.sleep(1.2)
+            return f"dismissed: {want}"
+    return None
+
+
 def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll_s: float = 1.0) -> list[Element]:
-    """Poll the screen until the signature matches. Raises ScreenTimeout with the texts it did see."""
+    """Poll the screen until the signature matches. Raises ScreenTimeout with the texts it did see.
+
+    After two misses in a row it clears one known pop-up (clear_blockers) before looking again.
+    """
     deadline = time.monotonic() + timeout_s
     seen: list[Element] = []
+    misses = 0
+    keep = tuple(getattr(signature, "any_of", ()) or ()) + tuple(getattr(signature, "all_of", ()) or ())
     while time.monotonic() < deadline:
         seen = screen.elements()
         if signature.matches(seen):
             return seen
+        misses += 1
+        if misses >= 2:
+            try:
+                done = clear_blockers(screen, seen, keep)
+            except Exception:  # noqa: BLE001 - clearing is best effort, never the reason a wait fails
+                done = None
+            if done:
+                import logging
+
+                logging.getLogger(__name__).info("cleared a pop-up while waiting for %s: %s", signature.name, done)
+                misses = 0
+                continue
         time.sleep(poll_s)
     texts = ", ".join(sorted({e.text or e.desc for e in seen if e.text or e.desc})[:12])
     raise ScreenTimeout(f"waited {timeout_s:.0f}s for '{signature.name}'; on screen: {texts or '(nothing readable)'}")
