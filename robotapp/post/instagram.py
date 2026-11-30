@@ -202,10 +202,24 @@ class InstagramPoster:
         deadline = time.monotonic() + 90
         stable = 0
         home_taps = 0
+        away = 0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
             if self._clear_dialog_if_permission(elements):
                 continue
+            # Another app on top (Files/Downloads after the video push, the launcher): close it and
+            # bring Instagram back, instead of tapping around in the wrong app (2026-11-30).
+            if not self._in_front():
+                away += 1
+                if away >= 2:
+                    self.screen.press_back()
+                    time.sleep(1.0)
+                    self.phone.start_app(self.package, self.user)
+                    time.sleep(5.0)
+                    away = 0
+                    continue
+            else:
+                away = 0
             if LOGIN.matches(elements):
                 raise RuntimeError("Instagram is logged out (a login must run before posting)")
             if HOME.matches(elements) and self._in_front():
