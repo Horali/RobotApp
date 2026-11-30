@@ -13,6 +13,7 @@ from a pop-up handler.
 | Android permission ask (camera, mic, media) | "While using the app" / "Allow" | `clear_blockers`, `post/permissions.grant_all` (pm grant first) |
 | Notification permission ask | "Don't allow" | `clear_blockers`, `instagram._clear_dialog` |
 | Play "needs additional files" sheet | close / back | `clear_blockers` |
+| Play "Download additional files from Google Play?" after TikTok Share (PlayCoreAcquisitionActivity) | back, Share once more; the link then comes from ClipMaker's public-profile lookup | `TikTokPoster._read_link`, ClipMaker `phone_robot.tiktok_link_from_profile` |
 | Instagram templates sheet (Browse / Saved) | back | `clear_blockers`, `instagram` editor loop |
 | Instagram app not in front twice | back + start_app again | `instagram._open` |
 | "Add to desktop" / "Add to home screen" ask (TikTok after Post) | Cancel / Not now, else back | `clear_blockers`, `tiktok._wait_uploaded` |
