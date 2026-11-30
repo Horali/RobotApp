@@ -20,7 +20,7 @@ from pathlib import Path
 from ..adb import Phone
 from ..engage import engage
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
-from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
+from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
 from .base import PostResult, PostSpec
 
@@ -502,19 +502,45 @@ class InstagramPoster:
             self.screen.tap(reels)
             time.sleep(2.0)
         width, height = self.screen.size()
-        self.phone.tap(int(width * 0.16), int(height * 0.45))   # the newest Reel tile
-        time.sleep(3.5)
-        menu = find_exact(self.screen.elements(), "...") or find(self.screen.elements(), "More options")
-        if menu is None:
-            raise RuntimeError("the Reel's menu (...) is not on screen")
-        self.screen.tap(menu)
-        wait_for(self.screen, SHARE_SHEET, 20)
-        link = find_exact(self.screen.elements(), "Copy link") or find(self.screen.elements(), "Copy link")
-        if link is None:
-            raise RuntimeError("'Copy link' is not in the share sheet")
-        self.screen.tap(link)
-        time.sleep(1.5)
-        return self._clipboard()
+        seen: list[Element] = []
+        for attempt in range(3):
+            if attempt == 0:
+                # The newest tile, by its label ("Reel by ...", "Video by ..."), topmost-left; the old
+                # fixed point (16%, 45%) hit "Edit profile" on a short bio (2026-11-30).
+                grid = self.screen.elements()
+                tiles = [e for e in grid if re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
+                         and e.bounds[1] > height * 0.3 and e.area > 0]
+                tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
+                if tiles:
+                    self.screen.tap(tiles[0])
+                else:
+                    self.phone.tap(int(width * 0.16), int(height * 0.78))
+            time.sleep(3.5)
+            seen = self.screen.elements()
+            # 2026-11-30: the Reels viewer has no "..." element on this build; its menu is "More"
+            # or "Options", and the paper-plane "Share" sheet also has "Copy link".
+            opener = (find_exact(seen, "...") or find(seen, "More options") or find_exact(seen, "More")
+                      or find_exact(seen, "Options") or find_exact(seen, "Share") or find(seen, "Send post")
+                      or find(seen, "Share"))
+            if opener is not None:
+                self.screen.tap(opener)
+                try:
+                    wait_for(self.screen, SHARE_SHEET, 20)
+                except Exception:  # noqa: BLE001 - try the next opener / a pop-up below
+                    pass
+                sheet = self.screen.elements()
+                link = find_exact(sheet, "Copy link") or find(sheet, "Copy link") or find(sheet, "Link")
+                if link is not None:
+                    self.screen.tap(link)
+                    time.sleep(1.5)
+                    return self._clipboard()
+                self.screen.press_back()
+                time.sleep(1.0)
+            elif clear_blockers(self.screen, seen) is None and attempt == 1:
+                self.phone.tap(int(width * 0.16), int(height * 0.45))
+        texts = [f"{e.text}|{e.desc}" for e in seen if e.text or e.desc][:40]
+        log.warning("instagram link: no menu/share on screen: %s", texts)
+        raise RuntimeError("the Reel's menu (...) is not on screen")
 
     def _back_to_feed(self) -> None:
         for _ in range(4):
@@ -590,6 +616,34 @@ class InstagramPoster:
         value = self.screen.clipboard()
         if value and "https://" in value and "instagram.com" in value:
             return value.strip()
+        return self._clipboard_by_paste()
+
+    def _clipboard_by_paste(self) -> str | None:
+        """Read the space's clipboard by pasting it into Instagram's search box.
+
+        uiautomator2's clipboard is the owner user's (2026-11-30: "Copy link" worked in space 10, but
+        the read came back empty). A paste inside the space's own app reads the right clipboard.
+        """
+        try:
+            for _ in range(5):   # out of the share sheet and the Reel viewer, to the tab bar
+                self.screen.press_back()
+                time.sleep(1.2)
+                if self._tap_nav("Search and explore") or self._tap_nav("Search")                         or self._tap_nav("Explore"):
+                    break
+            time.sleep(2.0)
+            box = find(self.screen.elements(), "Search")
+            if box is not None:
+                self.screen.tap(box)
+                time.sleep(1.5)
+            self.phone.shell("input keyevent 279")   # KEYCODE_PASTE
+            time.sleep(1.5)
+            for e in self.screen.elements():
+                m = re.search(r"https://(?:www\.)?instagram\.com/\S+", f"{e.text} {e.desc}")
+                if m:
+                    return m.group(0)
+        except Exception as exc:  # noqa: BLE001 - the caller reports "link not readable"
+            texts = [f"{e.text}|{e.desc}" for e in self.screen.elements() if e.text or e.desc][:40]
+            log.warning("instagram link by paste failed: %s; screen: %s", exc, texts)
         return None
 
     def _shot(self, name: str) -> None:
