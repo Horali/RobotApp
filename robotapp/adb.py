@@ -10,6 +10,7 @@ whole UI dumps.
 
 from __future__ import annotations
 
+import logging
 import re
 import subprocess
 import time
@@ -19,6 +20,8 @@ from typing import Protocol
 
 from .log import short
 from .window import WindowGuard
+
+log = logging.getLogger("robotapp")
 
 ADB_TIMEOUT = 60
 
@@ -96,6 +99,12 @@ class Phone(Protocol):
     def packages(self, user: int) -> list[str]: ...
 
 
+def _link_lost(text: str) -> bool:
+    """adb's own words for "the phone is not there" (nothing was sent to it)."""
+    t = text.lower()
+    return "device offline" in t or ("device '" in t and "not found" in t)
+
+
 class AdbPhone:
     """The real phone. `serial` is `host:port` for Wi-Fi adb or a USB serial."""
 
@@ -116,9 +125,35 @@ class AdbPhone:
         done = subprocess.run(command, capture_output=True, timeout=timeout)
         out = done.stdout.decode("utf-8", "replace")
         err = done.stderr.decode("utf-8", "replace")
+        if done.returncode != 0 and _link_lost(out + err) and self._relink():
+            # "device offline" means the command never reached the phone, so one retry cannot
+            # repeat an action. 2026-12-01: the Wi-Fi link dropped mid-sitting and stayed offline.
+            done = subprocess.run(command, capture_output=True, timeout=timeout)
+            out = done.stdout.decode("utf-8", "replace")
+            err = done.stderr.decode("utf-8", "replace")
         if done.returncode != 0:
             raise AdbError(command, done.returncode, (out + "\n" + err).strip())
         return out
+
+    def _relink(self, wait_s: float = 15.0) -> bool:
+        """A Wi-Fi serial gone offline: disconnect and connect it again. True when it is back."""
+        if ":" not in self.serial:
+            return False
+        log.warning("adb link to %s lost: reconnecting", self.serial)
+        try:
+            subprocess.run([str(self.adb), "disconnect", self.serial], capture_output=True, timeout=15)
+            subprocess.run([str(self.adb), "connect", self.serial], capture_output=True, timeout=20)
+            until = time.monotonic() + wait_s
+            while time.monotonic() < until:
+                state = subprocess.run([str(self.adb), "-s", self.serial, "get-state"], capture_output=True, timeout=10)
+                if state.stdout.decode("utf-8", "replace").strip() == "device":
+                    log.info("adb link to %s is back", self.serial)
+                    return True
+                time.sleep(1.5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        log.warning("adb link to %s did not come back", self.serial)
+        return False
 
     def online(self) -> bool:
         self.guard.check("check the phone")
