@@ -11,6 +11,7 @@ The JSON is the contract from §8.2. Step 1 runs TikTok only; the other platform
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -19,7 +20,7 @@ from .adb import Phone
 from .errors import RobotError
 from .journal import Journal
 from .media import find_media_uri, push_video
-from .post.base import FAILED, PostResult, PostSpec
+from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
@@ -43,6 +44,10 @@ class Sitting:
     must_finish_by: datetime | None = None
     read_views: list[dict] = field(default_factory=list)
     proxy_id: str = ""   # the space's Chameleon proxy: lets a dead VPN be rebuilt before the first post
+    # After the last post: stay in the space until ClipMaker writes this file (every post confirmed live)
+    # or hold_minutes pass. 2026-12-01: uploads froze when the robot left the space (Android stops it).
+    release_file: str = ""
+    hold_minutes: float = 0.0
 
     @classmethod
     def from_json(cls, body: dict) -> "Sitting":
@@ -82,6 +87,8 @@ class Sitting:
             must_finish_by=deadline,
             read_views=list(body.get("read_views") or []),
             proxy_id=str(body.get("proxy_id") or ""),
+            release_file=str((body.get("hold") or {}).get("release_file") or ""),
+            hold_minutes=float((body.get("hold") or {}).get("max_minutes") or 0),
         )
 
 
@@ -94,8 +101,14 @@ def run(
     emit,
     shots_dir: Path | None = None,
     dry_run: bool = False,
+    vpn_ok=None,
 ) -> list[PostResult]:
-    """Run the sitting. Returns one result per post, in order; emits a `done` event per post."""
+    """Run the sitting. Returns one result per post, in order; emits a `done` event per post.
+
+    ``vpn_ok``: called before every post after the first (the first is checked by the caller); False
+    means the space's VPN is down and could not be rebuilt, so that post and the rest are not started.
+    2026-12-01: Timmy's VPN dropped mid-sitting and the uploads froze without a word.
+    """
     journal.start_job(sitting.job_id, "sitting", brand=sitting.brand, payload={"posts": len(sitting.posts)})
     results: list[PostResult] = []
     pushed: dict[str, str] = {}
@@ -120,6 +133,13 @@ def run(
             continue
         if sitting.must_finish_by and datetime.now(WIB) >= sitting.must_finish_by:
             result = PostResult(spec.upload_id, spec.platform, FAILED, reason="the sitting's deadline has passed")
+            emit(result.as_event())
+            results.append(result)
+            continue
+
+        if index > 1 and vpn_ok is not None and not vpn_ok():
+            result = PostResult(spec.upload_id, spec.platform, FAILED,
+                                reason="the space's VPN dropped and could not be rebuilt: not posting")
             emit(result.as_event())
             results.append(result)
             continue
@@ -157,7 +177,41 @@ def run(
         results.append(result)
 
     journal.set_state(sitting.job_id, "done" if all(r.ok for r in results) else "finished_with_failures")
+    if not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
+        hold(sitting, emit, vpn_ok=vpn_ok)
     return results
+
+
+def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,
+         vpn_every_s: float = 60.0) -> str:
+    """Keep the space in front until ClipMaker says every post is live, or the hold time ends.
+
+    A space put in the background pauses its uploads (Android stops background users). The VPN is
+    checked every minute meanwhile, because a dropped VPN freezes an upload just as well. Returns
+    "released", "timeout" or "off" (no hold asked for). Emits a step every ``beat_s`` so a watcher
+    sees the robot is alive.
+    """
+    if not sitting.release_file or sitting.hold_minutes <= 0:
+        return "off"
+    release = Path(sitting.release_file)
+    started = clock()
+    last_vpn = started
+    limit = sitting.hold_minutes * 60.0
+    emit({"t": "step", "job": sitting.job_id, "name": "holding", "max_minutes": sitting.hold_minutes})
+    while True:
+        if release.exists():
+            emit({"t": "info", "name": "hold released", "waited_s": round(clock() - started)})
+            return "released"
+        waited = clock() - started
+        if waited >= limit:
+            emit({"t": "warning", "name": "hold timeout", "waited_s": round(waited)})
+            return "timeout"
+        if vpn_ok is not None and clock() - last_vpn >= vpn_every_s:
+            last_vpn = clock()
+            if not vpn_ok():
+                emit({"t": "warning", "name": "vpn down while holding", "user": sitting.user})
+        sleep(beat_s)
+        emit({"t": "step", "job": sitting.job_id, "name": "holding", "waited_s": round(clock() - started)})
 
 
 def _user_of(phone: Phone) -> int:

@@ -7,6 +7,7 @@ attached while the feed scrolls.
 
 from __future__ import annotations
 
+import logging
 import random
 import time
 from datetime import datetime
@@ -14,12 +15,15 @@ from datetime import datetime
 from .adb import Phone
 from .window import WIB, build_mode, in_window
 
+log = logging.getLogger("robotapp")
+
 
 def engage(phone: Phone, minutes: tuple[float, float] = (3.0, 5.0), stop_at: datetime | None = None) -> float:
     """Scroll the current feed for a random time in `minutes`. Returns the seconds actually spent."""
     target = random.uniform(*minutes) * 60.0
     started = time.monotonic()
     width, height = _size(phone)
+    swipes = 0
     while time.monotonic() - started < target:
         now = datetime.now(WIB)
         if (not in_window(now) and not build_mode()) or (stop_at and now >= stop_at):
@@ -28,6 +32,9 @@ def engage(phone: Phone, minutes: tuple[float, float] = (3.0, 5.0), stop_at: dat
         time.sleep(random.uniform(6.0, 18.0))
         x = width // 2 + random.randint(-40, 40)
         phone.swipe(x, int(height * 0.78), x + random.randint(-30, 30), int(height * 0.22), random.randint(180, 420))
+        swipes += 1
+        # One line per swipe: ClipMaker's stall watch reads the log's age (no step for 2 min = stuck).
+        log.info("engage: swipe %d (%.0f s of %.0f s)", swipes, time.monotonic() - started, target)
         time.sleep(random.uniform(0.8, 2.4))
     return time.monotonic() - started
 
