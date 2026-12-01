@@ -424,6 +424,36 @@ def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK if state.get("up") else EXIT_ERROR
 
 
+def vpn_check(phone, user: int, wait_s: float = 30.0, sleep=time.sleep) -> dict:
+    """Is the space's VPN up, always-on and locked down? Never switches the screen (pre-flight, 05:45).
+
+    Android stops a space in the background, and a stopped space has no tunnel at all; so the space
+    is started in the background first (`am start-user`), then the always-on VPN gets ``wait_s`` to
+    come up by itself. Nothing is rebuilt here: that needs the space in front (`robot vpn`).
+    """
+    from .vpn import SFA_PACKAGE, vpn_state
+
+    try:
+        phone.start_user(user)
+    except Exception as exc:  # noqa: BLE001 - a space that cannot start shows as "down" below
+        log.warning("vpn check: could not start user %s: %s", user, exc)
+    waited = 0.0
+    while True:
+        state = vpn_state(phone, user)
+        ready = bool(state.get("up") and state.get("lockdown") and state.get("always_on_app") == SFA_PACKAGE)
+        if ready or waited >= wait_s:
+            return {"user": user, "ready": ready, **state}
+        sleep(3.0)
+        waited += 3.0
+
+
+def cmd_vpn_check(args: argparse.Namespace, settings: Settings) -> int:
+    phone, _ = build(args, settings)
+    state = vpn_check(phone, args.user, wait_s=args.wait)
+    emit({"t": "vpn_check", **state})
+    return EXIT_OK if state["ready"] else EXIT_ERROR
+
+
 def cmd_zone(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings)
     # Going to New York freezes G2G's apps first, so they never see the jump (PLAN Ãƒâ€šÃ‚Â§4.6).
@@ -944,6 +974,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             results = run_sitting(
                 sitting, phone, screen, journal, chameleon, emit, shots_dir=settings.shots_dir,
                 dry_run=args.dry_run,
+                vpn_ok=lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
             )
     finally:
         leave_space(phone)
@@ -1019,6 +1050,11 @@ def parser() -> argparse.ArgumentParser:
     vp.add_argument("--proxy-id", required=True)
     vp.add_argument("--protocol", choices=("http", "socks5"), default="", help="override proxy outbound protocol")
     vp.set_defaults(func=cmd_vpn)
+
+    vc = sub.add_parser("vpn-check", help="is one space's VPN up? (starts the space in the background, never switches)")
+    vc.add_argument("--user", type=int, required=True)
+    vc.add_argument("--wait", type=float, default=30.0, help="seconds the always-on VPN gets to come up")
+    vc.set_defaults(func=cmd_vpn_check)
 
     zn = sub.add_parser("zone", help="switch the phone's time zone")
     zn.add_argument("zone", choices=("jakarta", "newyork"))

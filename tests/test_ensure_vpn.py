@@ -75,3 +75,21 @@ def test_always_on_comes_back_by_itself(monkeypatch):
     ok = cli.ensure_vpn(None, None, None, None, 12, "p1", lambda e: None,
                         rebuild=lambda: calls.append(1), sleep=lambda s: None)
     assert ok and not calls
+
+
+def test_vpn_check_starts_the_space_and_waits_for_always_on(monkeypatch):
+    class Phone:
+        started = []
+        def start_user(self, user): self.started.append(user)
+    states = iter([DOWN, DOWN, UP])
+    monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: dict(next(states)))
+    phone = Phone()
+    state = cli.vpn_check(phone, 12, wait_s=30, sleep=lambda s: None)
+    assert phone.started == [12] and state["ready"] and state["user"] == 12
+
+
+def test_vpn_check_reports_down_after_its_wait(monkeypatch):
+    class Phone:
+        def start_user(self, user): pass
+    monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: dict(DOWN))
+    assert cli.vpn_check(Phone(), 10, wait_s=6, sleep=lambda s: None)["ready"] is False
