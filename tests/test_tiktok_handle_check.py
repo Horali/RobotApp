@@ -33,3 +33,25 @@ def test_the_sitting_reads_the_handle_and_the_package():
                                       "account_handle": "gtwogchannelclips"}]})
     assert s.tiktok_package == "com.ss.android.ugc.trill"
     assert s.posts[0].expect_handle == "gtwogchannelclips"
+
+
+def test_the_continue_editing_dialog_is_closed_before_the_handle_is_read(monkeypatch):
+    """2026-12-02: a rehearsal's leftover draft put "Continue editing this post?" over the profile."""
+    from robotapp.fake import FakeScreen
+    from robotapp.post import tiktok
+    from robotapp.ui import Element
+
+    class Screen(FakeScreen):
+        def tap(self, element):
+            super().tap(element)
+            if element.text == "Save draft":
+                self.show([Element(text="Followers"), Element(text="@timmyclips56")])
+
+    screen = Screen([Element(text="Followers"), Element(text="Continue editing this post?"),
+                     Element(text="Save draft"), Element(text="Edit")])
+    poster = tiktok.TikTokPoster.__new__(tiktok.TikTokPoster)
+    poster.screen = screen
+    monkeypatch.setattr(poster, "_tap_nav", lambda label: True, raising=False)
+    monkeypatch.setattr(tiktok.time, "sleep", lambda s: None)
+    assert poster._handle() == "@timmyclips56"
+    assert screen.taps == ["Save draft"]

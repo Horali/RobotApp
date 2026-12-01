@@ -349,9 +349,20 @@ class TikTokPoster:
             elements = wait_for(self.screen, PROFILE, 20)
         except ScreenTimeout:
             return None
-        for element in elements:
-            if element.text.startswith("@"):
-                return element.text.strip()
+        for attempt in range(3):
+            for element in elements:
+                if element.text.startswith("@"):
+                    return element.text.strip()
+            # 2026-12-02: a rehearsal that stopped at the Post screen leaves "Continue editing this
+            # post?" over the profile; while it is up, the tree shows only the dialog. "Save draft"
+            # keeps the old draft and posts nothing ("Edit" would reopen it).
+            draft = find_exact(elements, "Save draft")
+            if draft is None:
+                return None
+            log.info("tiktok: closing 'Continue editing this post?' with Save draft")
+            self.screen.tap(draft)
+            time.sleep(2.0)
+            elements = self.screen.elements()
         return None
 
     def _tap_nav(self, label: str) -> bool:
