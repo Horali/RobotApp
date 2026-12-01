@@ -82,3 +82,22 @@ def test_an_unreadable_handle_is_only_a_warning_in_a_brand_space():
     check_handle(None, "timmyclips56", strict=False)
     with pytest.raises(RuntimeError, match="signed in as @someoneelse"):
         check_handle("@someoneelse", "timmyclips56", strict=False)
+
+
+def test_back_then_profile_again_when_no_save_draft_is_seen(monkeypatch):
+    from robotapp.fake import FakeScreen
+    from robotapp.post import tiktok
+    from robotapp.ui import Element
+
+    class Screen(FakeScreen):
+        def press_back(self):
+            super().press_back()
+            self.show([Element(text="Followers"), Element(text="@gtwogchannelclips")])
+
+    screen = Screen([Element(text="Followers")])
+    poster = tiktok.TikTokPoster.__new__(tiktok.TikTokPoster)
+    poster.screen = screen
+    monkeypatch.setattr(poster, "_tap_nav", lambda label: True, raising=False)
+    monkeypatch.setattr(tiktok.time, "sleep", lambda s: None)
+    assert poster._handle() == "@gtwogchannelclips"
+    assert screen.taps == ["back"]

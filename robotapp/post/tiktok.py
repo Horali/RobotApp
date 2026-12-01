@@ -367,10 +367,18 @@ class TikTokPoster:
             # post?" over the profile; while it is up, the tree shows only the dialog. "Save draft"
             # keeps the old draft and posts nothing ("Edit" would reopen it).
             draft = find_exact(elements, "Save draft")
-            if draft is None:
+            if draft is not None:
+                log.info("tiktok: closing 'Continue editing this post?' with Save draft")
+                self.screen.tap(draft)
+            elif attempt == 0:
+                # 03:00: the handle was unreadable and no "Save draft" was in the tree. Back closes
+                # a dialog without choosing; then open Profile again and read once more.
+                log.info("tiktok: handle not in the tree; pressing Back and reading the profile again")
+                self.screen.press_back()
+                time.sleep(1.5)
+                self._tap_nav("Profile")
+            else:
                 return None
-            log.info("tiktok: closing 'Continue editing this post?' with Save draft")
-            self.screen.tap(draft)
             time.sleep(2.0)
             elements = self.screen.elements()
         return None
