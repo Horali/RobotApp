@@ -71,12 +71,20 @@ def _bare(handle: str | None) -> str:
     return (handle or "").strip().lstrip("@").lower()
 
 
-def check_handle(seen: str | None, expected: str) -> None:
+def check_handle(seen: str | None, expected: str, strict: bool = True) -> None:
     """Stop before Post when the app is signed in to another account (2026-12-02: G2G posts from the
-    owner user, where the user's own accounts also live). No expected handle: nothing to compare."""
+    owner user, where the user's own accounts also live). No expected handle: nothing to compare.
+
+    A handle that is read and differs always stops. An unreadable one stops only when ``strict``
+    (the owner user); a brand's own space holds one account per app, so there it is a warning.
+    """
     if not _bare(expected):
         return
     if not _bare(seen):
+        if not strict:
+            log.warning("tiktok: could not read the signed-in handle (expected @%s); a brand space, going on",
+                        _bare(expected))
+            return
         raise RuntimeError(f"could not read the signed-in handle; expected @{_bare(expected)}: not posting")
     if _bare(seen) != _bare(expected):
         raise RuntimeError(f"signed in as @{_bare(seen)}, expected @{_bare(expected)}: not posting")
@@ -130,7 +138,7 @@ class TikTokPoster:
             self._step(2, "check handle")
             self.handle = self._handle()
             result.handle = self.handle
-            check_handle(self.handle, spec.expect_handle)
+            check_handle(self.handle, spec.expect_handle, strict=self.user == 0)
             self._step(3, "pick video")
             self._open_editor(spec)
             self._wait_past_play(EDITOR, 60)

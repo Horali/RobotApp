@@ -76,3 +76,9 @@ def test_the_dialog_is_closed_even_when_the_profile_check_times_out(monkeypatch)
     monkeypatch.setattr(tiktok, "wait_for", lambda *a, **k: (_ for _ in ()).throw(tiktok.ScreenTimeout("x")))
     monkeypatch.setattr(tiktok.time, "sleep", lambda s: None)
     assert poster._handle() == "@timmyclips56"
+
+
+def test_an_unreadable_handle_is_only_a_warning_in_a_brand_space():
+    check_handle(None, "timmyclips56", strict=False)
+    with pytest.raises(RuntimeError, match="signed in as @someoneelse"):
+        check_handle("@someoneelse", "timmyclips56", strict=False)
