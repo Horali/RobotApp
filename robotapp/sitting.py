@@ -145,8 +145,14 @@ def run(
             continue
 
         if spec.video and spec.video.exists() and str(spec.video) not in pushed:
+            # Logged before and after: a push over Wi-Fi can take a minute, and the stall watch reads the log.
+            size_mb = spec.video.stat().st_size / 1e6
+            log.info("pushing %s (%.1f MB) to the phone", spec.video.name, size_mb)
+            emit({"t": "info", "name": "pushing video", "mb": round(size_mb, 1)})
+            began = time.monotonic()
             remote = pushed[str(spec.video)] = push_video(phone, spec.video, user)
             spec.media_uri = find_media_uri(phone, user, remote)
+            log.info("pushed in %.1fs", time.monotonic() - began)
             emit({"t": "info", "name": "video pushed", "remote": remote, "media_uri": spec.media_uri})
 
         if spec.platform == "tiktok":

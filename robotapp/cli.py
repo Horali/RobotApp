@@ -956,18 +956,23 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
         # Instagram post was one step away from landing on the user's personal account).
         emit({"t": "error", "reason": "the sitting does not say which user (space) to post in: refusing to guess"})
         return EXIT_ERROR
+    started = time.monotonic()
     phone, _ = build(args, settings)
+    log.info("sitting start: phone found (%.1fs)", time.monotonic() - started)
     screen = screen_for(phone, settings)
+    log.info("sitting start: screen attached (%.1fs)", time.monotonic() - started)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     journal = Journal(settings.db_path)
     if sitting.user is not None:
         enter_space(phone, sitting.user)
+        log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)
     try:
         if sitting.user == 0:
             leak, results = G2GSitting(
                 phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir
             ).run(sitting, dry_run=args.dry_run)
         else:
+            log.info("sitting start: checking the space VPN")
             if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
                 emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
                 return EXIT_ERROR
