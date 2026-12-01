@@ -246,10 +246,14 @@ def check_us(
 def check_g2g(phone: Phone, screen: Screen, shots_dir: Path | None = None) -> LeakResult:
     """G2G: no VPN anywhere in the owner user, an Indonesian exit, Jakarta time, no SIM."""
     result = LeakResult(ok=False)
-    vpn = phone.shell("dumpsys connectivity | grep -i -m2 vpn")
-    result.detail["vpn"] = " ".join(vpn.split())[:200]
-    if "VPN" in vpn.upper():
+    # Only user 0's own tunnel counts. The old check grepped all of `dumpsys connectivity` for "vpn",
+    # which always matches the "VpnNetworkProvider:0" entry and every space's tunnel (2026-12-02).
+    vpn = vpn_state(phone, 0)
+    result.detail["vpn"] = str(vpn.get("detail") or "")[:200]
+    if vpn.get("up"):
         result.problems.append("a VPN is up in the owner user")
+    if vpn.get("always_on_app"):
+        result.problems.append(f"the owner user has an always-on VPN app: {vpn['always_on_app']}")
 
     ip, loc, _ = read_trace(phone, screen, 0)
     result.ip, result.loc = ip, loc
