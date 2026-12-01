@@ -241,6 +241,8 @@ def test_a_wrong_length_video_is_refused_before_share(journal) -> None:
 
 def test_share_is_pressed_once_and_the_link_is_read(journal, monkeypatch) -> None:
     monkeypatch.setattr("robotapp.post.instagram.engage", lambda phone: 4.0)
+    # The fixture's link is made up: its shortcode's time is years old (the old-link guard has its own tests).
+    monkeypatch.setattr("robotapp.post.instagram.shortcode_time", lambda url: None)
     screen = ScriptedScreen()
     poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-1")
     result = poster.post(spec())

@@ -51,6 +51,22 @@ SHARE_SHEET = Signature("instagram share sheet", any_of=("Copy link", "Share to"
 _EDITOR_OR_CAPTION = Signature("instagram editor or caption", any_of=("Next", "Edit", "Write a caption", "Share"))
 
 
+OLD_LINK_SLACK_S = 15 * 60   # the shortcode's time is the upload's start, a little before Share
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+_IG_EPOCH_MS = 1314220021721
+
+
+def shortcode_time(url: str) -> float | None:
+    """Unix time a reel/post was made, from its shortcode (media id >> 23 = ms since Instagram's epoch)."""
+    m = re.search(r"instagram\.com/(?:[^/]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]{6,})", url or "")
+    if not m:
+        return None
+    n = 0
+    for ch in m.group(1)[:11]:
+        n = n * 64 + _B64.index(ch)
+    return ((n >> 23) + _IG_EPOCH_MS) / 1000.0
+
+
 class InstagramPoster:
     def __init__(
         self,
@@ -142,6 +158,7 @@ class InstagramPoster:
             result.reason = why_not
             log.warning("instagram: %s", result.reason)
             return result
+        pressed_at = time.time()
         try:
             self._tap_share()
             time.sleep(2.0)
@@ -165,11 +182,7 @@ class InstagramPoster:
             return result
 
         self._step(9, "read link")
-        try:
-            result.url = self._read_link()
-        except Exception as exc:  # noqa: BLE001 - the post is out; the link can be asked for
-            result.reason = f"posted, link not readable: {exc}"
-            log.warning("instagram: %s", result.reason)
+        result.url, result.reason = self._read_new_link(pressed_at)
         result.sound = "trending" if self.sound_added else None
         self.journal.mark(self.job_id, POSTED, spec.upload_id, spec.platform, {"url": result.url})
         if not result.url:
@@ -497,6 +510,31 @@ class InstagramPoster:
             time.sleep(2.0)
         self._shot("instagram-share-unconfirmed")
         raise RuntimeError("the share did not finish")
+
+    def _read_new_link(self, pressed_at: float, tries: int = 4, wait_s: float = 30.0) -> tuple[str | None, str | None]:
+        """The new reel's link, or (None, why). A link older than the Share press is never returned.
+
+        2026-12-01: the robot read the account's previous reel, because the new one was still
+        uploading and the newest tile was the old one. A shortcode holds its upload time, so an old
+        link is seen at once; the profile is read again after ``wait_s`` until the new reel shows.
+        """
+        why = None
+        for attempt in range(tries):
+            try:
+                url = self._read_link()
+            except Exception as exc:  # noqa: BLE001 - the post is out; the link can be asked for
+                url, why = None, f"posted, link not readable: {exc}"
+                log.warning("instagram: %s", why)
+            if url:
+                made = shortcode_time(url)
+                if made is None or made >= pressed_at - OLD_LINK_SLACK_S:
+                    return url, None
+                why = f"posted, but the newest reel on the profile is an older one ({url}): not live yet?"
+                log.warning("instagram: %s (try %d)", why, attempt + 1)
+            if attempt + 1 < tries:
+                self._back_to_feed()
+                time.sleep(wait_s)
+        return None, why
 
     def _read_link(self) -> str | None:
         """Profile -> Reels -> the newest -> ... -> Copy link, then read the clipboard."""
