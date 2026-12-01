@@ -479,12 +479,36 @@ class YouTubePoster:
                 and (e.text or e.desc or "").strip().lower() not in _HEADER_LABELS
             ]
             tile = min(big, key=lambda e: (e.bounds[1], e.bounds[0])) if big else None
+        if thumbs:
+            big = []
+        # 2026-12-01: a photo sat at the top of the Timmy space's gallery; it has no length label, so the
+        # top-left tile was taken and YouTube opened "Photo to video" (15 s). Take the first tile whose
+        # length label matches the clip; refuse when the gallery shows lengths but none matches.
+        pool = thumbs or big
+        if spec.length_s and pool:
+            labelled = [t for t in pool if self._tile_length(elements, t) is not None]
+            if labelled:
+                fits = [t for t in labelled if abs(self._tile_length(elements, t) - spec.length_s) <= 2]
+                if not fits:
+                    shown = sorted({self._tile_length(elements, t) for t in labelled})
+                    raise RuntimeError(f"the gallery shows {shown}s videos, the clip is {spec.length_s:.0f}s (no gallery video matches)")
+                tile = min(fits, key=lambda e: (e.bounds[1], e.bounds[0]))
         self._assert_length(elements, spec, tile=tile)
         if tile is not None:
             self.screen.tap(tile)
         else:
             self.phone.tap(int(width * 0.17), int(height * 0.34))
         time.sleep(2.5)
+
+    @staticmethod
+    def _tile_length(elements: list[Element], tile: Element) -> int | None:
+        """Seconds from the m:ss label drawn on a gallery tile, or None (a photo has no label)."""
+        tx1, ty1, tx2, ty2 = tile.bounds
+        for e in elements:
+            m = re.fullmatch(r"(\d{1,2}):(\d{2})", (e.text or "").strip())
+            if m and e.bounds[0] >= tx1 and e.bounds[2] <= tx2 and ty1 - 60 <= (e.bounds[1] + e.bounds[3]) // 2 <= ty2 + 20:
+                return int(m.group(1)) * 60 + int(m.group(2))
+        return None
 
     def _assert_length(self, elements: list[Element], spec: PostSpec, tile: Element | None = None) -> None:
         if not spec.length_s:

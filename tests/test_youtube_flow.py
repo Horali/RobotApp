@@ -578,3 +578,46 @@ def test_read_link_uses_view_channel_more_actions_and_search_paste_fallback(jour
 
 
 
+
+
+def _photo_first_picker(second_len: str) -> list[Element]:
+    return [
+        Element(desc="IMG_20261201_064000.jpg", resource_id="com.google.android.youtube:id/thumb_image_view",
+                bounds=(3, 641, 357, 1270)),
+        Element(desc="clip.mp4", resource_id="com.google.android.youtube:id/thumb_image_view",
+                bounds=(363, 641, 717, 1270)),
+        Element(text=second_len, resource_id="com.google.android.youtube:id/duration_text_view",
+                bounds=(591, 1186, 699, 1252)),
+    ]
+
+
+def test_pick_video_skips_a_photo_at_the_top(journal) -> None:
+    """2026-12-01: a photo at the gallery's top left opened YouTube's "Photo to video" 15 s editor."""
+    picker = _photo_first_picker("0:48")
+
+    class Screen(ScriptedScreen):
+        def __init__(self) -> None:
+            super().__init__("picker")
+            self.tapped: list[Element] = []
+
+        def elements(self) -> list[Element]:
+            return picker
+
+        def tap(self, element: Element) -> None:
+            self.tapped.append(element)
+
+    screen = Screen()
+    YouTubePoster(LinkedPhone(screen), screen, journal, "job-photo")._pick_video(spec())
+    assert [t.desc for t in screen.tapped] == ["clip.mp4"]
+
+
+def test_pick_video_refuses_when_no_tile_has_the_clip_length(journal) -> None:
+    picker = _photo_first_picker("0:15")
+
+    class Screen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            return picker
+
+    screen = Screen("picker")
+    with pytest.raises(RuntimeError, match="no gallery video matches"):
+        YouTubePoster(LinkedPhone(screen), screen, journal, "job-photo2")._pick_video(spec())
