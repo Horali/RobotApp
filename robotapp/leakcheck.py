@@ -252,7 +252,7 @@ def check_g2g(phone: Phone, screen: Screen, shots_dir: Path | None = None) -> Le
     result.detail["vpn"] = str(vpn.get("detail") or "")[:200]
     if vpn.get("up"):
         result.problems.append("a VPN is up in the owner user")
-    if vpn.get("always_on_app"):
+    if str(vpn.get("always_on_app") or "").strip().lower() not in ("", "null"):   # unset reads "null"
         result.problems.append(f"the owner user has an always-on VPN app: {vpn['always_on_app']}")
 
     ip, loc, _ = read_trace(phone, screen, 0)

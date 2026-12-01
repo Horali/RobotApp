@@ -37,7 +37,7 @@ def _check(monkeypatch, phone):
 
 
 def test_provider_lines_and_a_space_tunnel_do_not_fail_g2g(monkeypatch):
-    result = _check(monkeypatch, Phone(PROVIDERS + SPACE_TUNNEL))
+    result = _check(monkeypatch, Phone(PROVIDERS + SPACE_TUNNEL, always_on="null"))
     assert result.ok, result.problems
 
 
