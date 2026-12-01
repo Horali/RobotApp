@@ -47,7 +47,10 @@ _NEXT_OR_DETAILS = Signature("youtube editor or details", any_of=("Next", "Add d
 _CAMERA_OR_PICKER = Signature(
     "youtube camera or picker",
     any_of=("Import video from photo library", "Record button", "Close camera",
-            "Create from gallery", "Recents", "Create video"),
+            "Create from gallery", "Recents", "Create video",
+            # G2G's owner user has no camera permission: the Shorts screen offers only this
+            # (2026-12-02); the gallery tap below matches it as "Gallery".
+            "Add from Gallery"),
 )
 _HEADER_LABELS = frozenset({"drafts", "create video", "recents", "next", "close"})
 _GALLERY_HEADERS = frozenset({"create from gallery", "recents", "drafts", "create video"})

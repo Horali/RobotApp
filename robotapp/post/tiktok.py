@@ -71,6 +71,11 @@ def _bare(handle: str | None) -> str:
     return (handle or "").strip().lstrip("@").lower()
 
 
+def _ocr_key(handle: str) -> str:
+    """A handle as OCR may read it: look-alike characters folded together."""
+    return _bare(handle).translate(str.maketrans("01i|58", "olllsb"))
+
+
 def check_handle(seen: str | None, expected: str, strict: bool = True) -> None:
     """Stop before Post when the app is signed in to another account (2026-12-02: G2G posts from the
     owner user, where the user's own accounts also live). No expected handle: nothing to compare.
@@ -136,7 +141,7 @@ class TikTokPoster:
             self._step(1, "open app")
             self._open()
             self._step(2, "check handle")
-            self.handle = self._handle()
+            self.handle = self._handle(spec.expect_handle)
             result.handle = self.handle
             check_handle(self.handle, spec.expect_handle, strict=self.user == 0)
             self._step(3, "pick video")
@@ -350,8 +355,28 @@ class TikTokPoster:
                 time.sleep(1.0)
                 return
 
-    def _handle(self) -> str | None:
+    def _handle(self, expected: str = "") -> str | None:
         """The handle on the Profile tab, so a wrong account is caught before anything is posted."""
+        found = self._handle_from_tree()
+        if found or not _bare(expected):
+            return found
+        # 2026-12-02: dialogs over the profile ("Continue editing this post?", "Add phone") hide it
+        # from the tree, though the handle is drawn. Read the screen by OCR and accept only the
+        # expected handle; anything else counts as unreadable (a misread must not name an account).
+        try:
+            from ..leakcheck import _ocr_trace_text
+            text = _ocr_trace_text(self.screen)
+        except Exception:  # noqa: BLE001
+            return None
+        want = _ocr_key(expected)
+        for token in re.findall(r"@\s?([\w.|]+)", text or ""):
+            if _ocr_key(token) == want:
+                log.info("tiktok: handle @%s read by OCR", _bare(expected))
+                return "@" + _bare(expected)
+        log.info("tiktok: OCR saw no @%s (tokens: %s)", _bare(expected), re.findall(r"@\s?[\w.|]+", text or "")[:4])
+        return None
+
+    def _handle_from_tree(self) -> str | None:
         try:
             self._tap_nav("Profile")
             elements = wait_for(self.screen, PROFILE, 20)

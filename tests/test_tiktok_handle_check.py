@@ -101,3 +101,16 @@ def test_back_then_profile_again_when_no_save_draft_is_seen(monkeypatch):
     monkeypatch.setattr(tiktok.time, "sleep", lambda s: None)
     assert poster._handle() == "@gtwogchannelclips"
     assert screen.taps == ["back"]
+
+
+def test_the_handle_is_read_by_ocr_when_dialogs_hide_it(monkeypatch):
+    """2026-12-02 03:16: "Continue editing" + "Add phone" hid @gtwogchannelclips from the tree."""
+    from robotapp import leakcheck
+    from robotapp.post import tiktok
+
+    poster = tiktok.TikTokPoster.__new__(tiktok.TikTokPoster)
+    monkeypatch.setattr(poster, "_handle_from_tree", lambda: None, raising=False)
+    poster.screen = None
+    monkeypatch.setattr(leakcheck, "_ocr_trace_text", lambda screen: "Continue editing this post? @gtwogchanne1c1ips")
+    assert poster._handle("gtwogchannelclips") == "@gtwogchannelclips"
+    assert poster._handle("timmyclips56") is None       # a misread never names another account
