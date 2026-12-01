@@ -55,3 +55,24 @@ def test_the_continue_editing_dialog_is_closed_before_the_handle_is_read(monkeyp
     monkeypatch.setattr(tiktok.time, "sleep", lambda s: None)
     assert poster._handle() == "@timmyclips56"
     assert screen.taps == ["Save draft"]
+
+
+def test_the_dialog_is_closed_even_when_the_profile_check_times_out(monkeypatch):
+    """The dialog hides the whole profile: wait_for(PROFILE) times out under it (2026-12-02 02:47)."""
+    from robotapp.fake import FakeScreen
+    from robotapp.post import tiktok
+    from robotapp.ui import Element
+
+    class Screen(FakeScreen):
+        def tap(self, element):
+            super().tap(element)
+            if element.text == "Save draft":
+                self.show([Element(text="Followers"), Element(desc="@timmyclips56")])
+
+    screen = Screen([Element(text="Continue editing this post?"), Element(text="Save draft"), Element(text="Edit")])
+    poster = tiktok.TikTokPoster.__new__(tiktok.TikTokPoster)
+    poster.screen = screen
+    monkeypatch.setattr(poster, "_tap_nav", lambda label: True, raising=False)
+    monkeypatch.setattr(tiktok, "wait_for", lambda *a, **k: (_ for _ in ()).throw(tiktok.ScreenTimeout("x")))
+    monkeypatch.setattr(tiktok.time, "sleep", lambda s: None)
+    assert poster._handle() == "@timmyclips56"
