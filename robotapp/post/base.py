@@ -35,6 +35,7 @@ class PostSpec:
     sound_required: bool = False
     pinned_comment: str = ""  # YouTube
     media_uri: str | None = None  # content:// of the pushed clip, for a share intent
+    expect_handle: str = ""  # the account the row belongs to; a different signed-in handle stops before Post
 
     @property
     def full_caption(self) -> str:

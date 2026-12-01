@@ -44,6 +44,7 @@ class Sitting:
     must_finish_by: datetime | None = None
     read_views: list[dict] = field(default_factory=list)
     proxy_id: str = ""   # the space's Chameleon proxy: lets a dead VPN be rebuilt before the first post
+    tiktok_package: str = ""  # the brand's own TikTok build; empty = the default for the user
     # After the last post: stay in the space until ClipMaker writes this file (every post confirmed live)
     # or hold_minutes pass. 2026-12-01: uploads froze when the robot left the space (Android stops it).
     release_file: str = ""
@@ -70,6 +71,7 @@ class Sitting:
                     sound=row.get("sound"),
                     sound_required=bool(row.get("sound_required")),
                     pinned_comment=str(row.get("pinned_comment") or ""),
+                    expect_handle=str(row.get("account_handle") or ""),
                 )
             )
         window = tuple(body.get("engage_minutes") or (3, 5))
@@ -87,6 +89,7 @@ class Sitting:
             must_finish_by=deadline,
             read_views=list(body.get("read_views") or []),
             proxy_id=str(body.get("proxy_id") or ""),
+            tiktok_package=str(body.get("tiktok_package") or ""),
             release_file=str((body.get("hold") or {}).get("release_file") or ""),
             hold_minutes=float((body.get("hold") or {}).get("max_minutes") or 0),
         )
@@ -156,7 +159,7 @@ def run(
             emit({"t": "info", "name": "video pushed", "remote": remote, "media_uri": spec.media_uri})
 
         if spec.platform == "tiktok":
-            package = tiktok_package(user)
+            package = sitting.tiktok_package or tiktok_package(user)
             poster = TikTokPoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir
             )

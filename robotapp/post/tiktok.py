@@ -67,6 +67,21 @@ def tiktok_package(user: int) -> str:
     """The TikTok build a space uses: G2G's trill in the owner user, the US build everywhere else."""
     return TIKTOK_ID if user == 0 else TIKTOK_US
 
+def _bare(handle: str | None) -> str:
+    return (handle or "").strip().lstrip("@").lower()
+
+
+def check_handle(seen: str | None, expected: str) -> None:
+    """Stop before Post when the app is signed in to another account (2026-12-02: G2G posts from the
+    owner user, where the user's own accounts also live). No expected handle: nothing to compare."""
+    if not _bare(expected):
+        return
+    if not _bare(seen):
+        raise RuntimeError(f"could not read the signed-in handle; expected @{_bare(expected)}: not posting")
+    if _bare(seen) != _bare(expected):
+        raise RuntimeError(f"signed in as @{_bare(seen)}, expected @{_bare(expected)}: not posting")
+
+
 HOME = Signature("tiktok home", any_of=("For You", "Following", "Inbox", "Profile"))
 CAMERA = Signature("tiktok camera", any_of=("Upload", "Add sound", "Flip", "Record"))
 GALLERY = Signature("tiktok gallery", any_of=("Videos", "Photos", "Select", "Next"))
@@ -115,6 +130,7 @@ class TikTokPoster:
             self._step(2, "check handle")
             self.handle = self._handle()
             result.handle = self.handle
+            check_handle(self.handle, spec.expect_handle)
             self._step(3, "pick video")
             self._open_editor(spec)
             self._wait_past_play(EDITOR, 60)
