@@ -102,7 +102,12 @@ def trace_url(now: float | None = None) -> str:
 def _parse_trace(text: str, max_age_s: float = 600.0) -> tuple[str | None, str | None]:
     """Extract (ip, loc) from trace text, rejecting stale cached pages by `ts=`."""
     ip = re.search(r"\bip=([0-9a-fA-F:.]+)", text, re.IGNORECASE)
-    loc = re.search(r"\bloc=([A-Z]{2})\b", text)
+    # OCR reads "loc=ID" as "loc=1D" (2026-12-02): map look-alike digits back to letters.
+    loc_raw = re.search(r"\bloc=([A-Z0-9]{2})\b", text)
+    loc = None
+    if loc_raw is not None:
+        fixed = loc_raw.group(1).translate(str.maketrans("10582", "IOSBZ"))
+        loc = re.match(r"([A-Z]{2})$", fixed)
     stamp = re.search(r"\bts=(\d+)", text, re.IGNORECASE)
     fresh = True
     if stamp is not None:
@@ -144,8 +149,12 @@ def _ocr_trace_text(screen: Screen) -> str:
             "$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
             "$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
             "function Await($t,$r){ $n=$asTask.MakeGenericMethod($r).Invoke($null,@($t)); $n.Wait(-1)|Out-Null; $n.Result }; "
-            f"$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{target}')) ([Windows.Storage.StorageFile]); "
-            "$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); "
+            # A plain .NET stream, not StorageFile: StorageFile answered "Access is denied ... not in a
+            # location that the application has access to" from a process with a package identity
+            # (2026-12-02), so G2G's trace page could never be read.
+            "$null=[Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime]; "
+            f"$fs=[System.IO.File]::OpenRead('{target}'); "
+            "$s=[System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs); "
             "$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]); "
             "$b=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); "
             "$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); "

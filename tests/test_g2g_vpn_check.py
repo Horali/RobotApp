@@ -49,3 +49,10 @@ def test_a_tunnel_in_the_owner_user_fails(monkeypatch):
 def test_an_always_on_vpn_app_in_the_owner_user_fails(monkeypatch):
     result = _check(monkeypatch, Phone(PROVIDERS, always_on="io.nekohasekai.sfa"))
     assert not result.ok
+
+
+def test_ocr_look_alike_digits_in_the_country_code():
+    import time
+    text = f"ip=158.140.171.113 ts={int(time.time())}.OOO colo=CGK loc=1D tls=TLSv1.3"
+    assert leakcheck._parse_trace(text) == ("158.140.171.113", "ID")
+    assert leakcheck._parse_trace(f"ip=1.2.3.4 ts={int(time.time())} loc=U5") == ("1.2.3.4", "US")
