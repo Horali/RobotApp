@@ -197,18 +197,39 @@ def find_media_uri(phone: Phone, user_id: int, remote: str) -> str | None:
     """The MediaStore URI of a pushed clip, for a share intent.
 
     A `file://` URI is refused by apps targeting Android N+, so the robot hands TikTok a `content://` one.
+    Chrome adds ` (1)` when reusing a filename in Downloads, so match both exact and numbered copies.
     """
-    name = Path(remote).name
+    p = Path(remote)
+    name = p.name
+    stem, suffix = p.stem, p.suffix
     query = (
         f"content query --user {user_id} --uri content://media/external/video/media "
-        f"--projection _id:_display_name --where \"_display_name='{name}'\""
+        f"--projection _id:_display_name --where \"_display_name='{name}' OR _display_name LIKE '{stem} (%){suffix}'\""
     )
     try:
         out = phone.shell(query, timeout=30)
     except Exception:  # noqa: BLE001 - the caller falls back to the gallery path
         return None
-    match = re.search(r"_id=(\d+)", out)
-    return f"content://media/external/video/media/{match.group(1)}" if match else None
+    dup_re = re.compile(rf"^{re.escape(stem)} \(\d+\){re.escape(suffix)}$")
+    exact: list[str] = []
+    dups: list[str] = []
+    fallback: list[str] = []
+    for line in out.splitlines():
+        id_m = re.search(r"\b_id=(\d+)\b", line)
+        if not id_m:
+            continue
+        uri = f"content://media/external/video/media/{id_m.group(1)}"
+        name_m = re.search(r"\b_display_name=([^,\r\n]+)", line)
+        if not name_m:
+            fallback.append(uri)
+            continue
+        found = name_m.group(1).strip()
+        if found == name:
+            exact.append(uri)
+        elif dup_re.match(found):
+            dups.append(uri)
+    picked = exact or dups or fallback
+    return picked[-1] if picked else None
 
 
 def gallery_has(phone: Phone, user_id: int, remote: str) -> bool:

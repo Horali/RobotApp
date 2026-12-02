@@ -462,3 +462,36 @@ def test_sfa_import_ignores_tiktok_substring_ok_and_dismisses_play_sheet(monkeyp
     assert sfa_import(phone, screen, "http://127.0.0.1:56381/tok/config.json", 10) is True
     assert screen.taps == ["Dismiss update dialog", "No, thanks", "OK", "Create"]
     assert any(SFA_PACKAGE in c for c in phone.commands)
+
+
+def test_find_media_uri_matches_chrome_duplicate_suffix() -> None:
+    from robotapp.media import find_media_uri
+
+    target = "/storage/emulated/10/Download/robot-20261203-044932.mp4"
+
+    class StubPhone(FakePhone):
+        def __init__(self, reply: str) -> None:
+            super().__init__(guard=fake_guard())
+            self._reply = reply
+
+        def shell(self, command: str, timeout: int = 30) -> str:
+            self.commands.append(command)
+            return self._reply
+
+    assert find_media_uri(
+        StubPhone("Row: 0 _id=59, _display_name=robot-20261203-044932.mp4"), 10, target
+    ) == "content://media/external/video/media/59"
+    assert find_media_uri(
+        StubPhone("Row: 0 _id=60, _display_name=robot-20261203-044932 (1).mp4"), 10, target
+    ) == "content://media/external/video/media/60"
+    assert find_media_uri(
+        StubPhone("Row: 0 _id=61, _display_name=robot-20261203-044932 (bad).mp4"), 10, target
+    ) is None
+    assert find_media_uri(
+        StubPhone(
+            "Row: 0 _id=60, _display_name=robot-20261203-044932 (1).mp4\n"
+            "Row: 1 _id=59, _display_name=robot-20261203-044932.mp4"
+        ),
+        10,
+        target,
+    ) == "content://media/external/video/media/59"
