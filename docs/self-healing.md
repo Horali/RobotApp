@@ -1,0 +1,240 @@
+# Self-Healing Phone Uploader Design
+
+This document defines the self-healing design for `RobotApp` before implementation starts.
+It replaces scattered single-screen workarounds with one step/recovery engine, one pop-up table, incident capture, and offline XML replay tests on `FakePhone` and `FakeScreen`.
+
+---
+
+## 1. Goal and Current Gaps
+
+Over the last 40 commits, most fixes patched a single failure mode in one poster (`instagram.py`, `tiktok.py`, or `youtube.py`) or one retry inside `adb.py` / `ui.py`. When a different dialog, focus drop, VPN drop, or slow load appears the next morning, the next step times out and aborts or becomes stuck.
+
+### What already exists in the codebase
+- **Pop-up rules (`robotapp/ui.py`, `robotapp/adb.py`, `docs/popups.md`, and the 3 posters)**:
+  - `AdbPhone.close_system_dialogs()` clears ANR/USB choosers before `U2Screen.connect()` attaches.
+  - `ui.clear_blockers()` handles ANR (`Wait`), media/location vs notification permissions, Play "additional files", TikTok "Add to desktop", draft dialogs, USB chooser, IG templates, and `_SAFE_DISMISS`.
+  - Existing bug found in review: `ui.py:438` lists `"discard"` inside draft-ask recovery, `ui.py` lacks `"save draft"` for TikTok's `"Continue editing this post?"`, and `ui.py`'s `_NEVER` list omits `"allow"`, `"sign out"`, `"buy"`, `"subscribe"`, `"pay"`, `"report"`, and `"block"`.
+  - Platform posters also duplicate dialog handlers (`InstagramPoster._clear_dialog`, `InstagramPoster._screen_past_sheets`, `TikTokPoster._clear_dialog`, `TikTokPoster._dismiss_popups`, `TikTokPoster._handle_play_sheet`, `YouTubePoster._clear_dialog`).
+- **Environment & VPN checks (`robotapp/cli.py`, `robotapp/sitting.py`, `robotapp/adb.py`)**:
+  - `adb.AdbPhone._run()` reconnects a lost Wi-Fi adb serial once (`_relink()`) and retries the adb command.
+  - `cli.ensure_vpn()` + `sitting.run()` check the space VPN before a sitting, between posts, and every 60 s inside `sitting.hold()`.
+  - Gap: step waits inside `ui.wait_for()` and poster methods do not re-check VPN, foreground user, screen wake state, foreground app, or `U2Screen` attachment when a step stalls.
+- **Upload hold & 20-minute queue unblock (`robotapp/sitting.py`, `ClipMaker`)**:
+  - `sitting.hold()` keeps the brand's Android space in front for up to 20 minutes until ClipMaker writes the release file.
+  - ClipMaker's `phone_posts.expire_out()` expires stale `UNSURE:` or claimed robot rows after 20 minutes (`UNSURE_TIMEOUT`), and `tools/phone_robot.py` (`tick()`, `settle()`, `is_live()`) reads public TikTok and Instagram links automatically.
+- **Post-once protection (`robotapp/journal.py`)**:
+  - `Journal.claim_press(job_id, upload_id, platform)` enforces one claim per `upload_id` forever in SQLite WAL (`synchronous=FULL`).
+- **Human-stop gap (`robotapp/errors.py`, `robotapp/cli.py`, `ClipMaker/tools/phone_robot.py`)**:
+  - `NeedsHuman` exists for login commands, but `cmd_sitting()` and posters do not uniformly detect CAPTCHAs, password/2FA prompts, logged-out accounts, or mid-sitting thermal/battery failures (`>= 42.0 C` or `< 30 %`) to pause cleanly per brand or phone-wide with a Telegram alert.
+
+---
+
+## 2. Step and Expected-Screen Model (`robotapp/recovery.py`)
+
+Every action inside `InstagramPoster`, `TikTokPoster`, and `YouTubePoster` becomes a declared `Step` executed by one shared `StepRunner`.
+
+```python
+@dataclass
+class Step:
+    name: str
+    expect_before: Signature | None
+    expect_after: Signature | None
+    action: Callable[[], T]
+    phase: Literal["pre_post", "press_post", "post_press"]
+    budget: int = 3                      # max recovery cycles before failing safely
+    keep_labels: tuple[str, ...] = ()    # expected-screen labels recovery must never tap
+    allow_unknown_dismiss: bool = True   # False on sheets whose backdrop is labeled "Dismiss"
+    restart_from_home: Callable[[], None] | None = None
+```
+
+### Step execution loop (`StepRunner.run(step)`)
+1. **Guard 0 (Non-recoverable check — 0 retries)**: inspect current elements and battery/thermal state (`battery.level < 30` or `battery.temperature_c >= 42.0`, or CAPTCHA / password / 2FA / logged-out screen). If triggered, capture an incident bundle and raise `NonRecoverableStop` immediately.
+2. **Pre-condition check (`expect_before`)**: if `expect_before` is set and does not match the current screen (after a short settle wait), run the recovery pipeline (up to `budget`) until `expect_before` is back. Never run `step.action()` while off the expected screen.
+3. **Run action (`step.action()`)**:
+   - Execute `step.action()`.
+   - If a recoverable UI/adb error occurs (`ScreenTimeout`, `AdbError`, detached uiautomator2 server, element gone) **and** `phase != "press_post"` **and** (for `pre_post`) `not journal.pressed()`, consume 1 recovery attempt, run recovery, and retry when `expect_before` holds.
+   - Inside `phase == "press_post"`, **after `journal.claim_press()` succeeds, no retry ever re-taps Post/Share/Upload** (`budget = 0` after claim).
+4. **Post-condition check (`expect_after`)**: if `expect_after` is set and does not match after normal settle wait, run recovery (up to `budget`) until `expect_after` matches. If recovery restores `expect_before` (e.g., closing a pop-up or Backing out of a sheet) and `phase != "press_post"`, the loop may re-run the idempotent `step.action()`.
+5. **Budget exhausted**: capture an incident bundle (Section 5) and raise `StepFailed` so the poster terminates the post safely (`failed_before_post` before `claim_press()`, `unsure_after_post` after `claim_press()`).
+
+### Pre-post restart rules (Stage 2c)
+- Steps rooted at the app's home screen (`check_account`, `create`, `read_link`, `back_to_feed`) provide `restart_from_home` (press `Back` up to feed / tap Home tab, or resume/re-open the app cleanly).
+- Mid-composer `pre_post` steps (`pick_video`, `editor`, `caption`, `settings`) may trigger **at most 1** clean pre-post restart from `open_app` ONLY when `phase == "pre_post"` and `not journal.pressed(job_id, upload_id)`.
+
+---
+
+## 3. Recovery Order and Honest Safety Refinements
+
+When a step fails a screen check or hits a recoverable error, `RecoveryEngine.recover(step, elements, exc)` runs this exact order, logging every attempt into the incident:
+
+### Guard 0: Non-recoverable stops (ALWAYS FIRST, 0 retries)
+Check BEFORE any recovery tap or Back press:
+- Phone battery `< 30 %` or temperature `>= 42.0 C` -> `scope="phone"`.
+- CAPTCHA, human verification puzzle/slider, video selfie check -> `scope="brand"`.
+- Password prompt, 2FA/SMS/email verification code prompt -> `scope="brand"`.
+- Logged-out screen (e.g. IG `LOGIN`, TikTok `Log in` / `Sign up`, YouTube `Sign in` blocking channel/create) -> `scope="brand"`.
+
+### Guard 0.5: Fast transport & focus sanity check (BEFORE tapping anything)
+Prevent blind taps in the wrong user, sleeping screen, or wrong app when an exception or non-target screen caused the miss:
+- If `elements()` failed (`AdbError`, `TimeoutError`, dead `U2Screen`): reconnect Wi-Fi adb once, run `close_system_dialogs()`, re-attach `U2Screen.connect()`, wake screen (`KEYCODE_WAKEUP` + `svc power stayon true`).
+- Ensure `phone.current_user() == self.user` (switch back if drifted).
+- If another app owns the foreground and is **not** an expected system/Play overlay (`com.android.vending`, permission controller, system USB/ANR dialog that Stage `2a` knows how to close cleanly): wake screen and bring `self.package` forward before reading pop-ups.
+
+### Stage 2a: Known pop-ups table (`robotapp/popups.json`)
+All existing pop-up rules move into one JSON table (`robotapp/popups.json`) loaded by `robotapp/popups.py`, replacing scattered rules across `ui.py` and the three posters (`ui.clear_blockers()` delegates to it).
+
+Rule fields:
+- `id`: stable identifier (e.g., `tiktok_continue_editing`)
+- `platforms`: list of `android`, `instagram`, `tiktok`, `youtube` (`["*"]` for shared)
+- `match_any`: substrings (`" " .join(text + desc)` lowercase, normalized `’` -> `'`) where any match triggers the rule
+- `match_all`: substrings that must all appear
+- `exclude_if`: substrings that suppress the rule (e.g., `"notification"` excluded from `android_perm_media`)
+- `action`: `tap_label` (with ordered candidate `labels`), `tap_desc_prefix`, `open_and_back` (tap label, sleep, press Back — used for TikTok `"Allow precise location"` -> `"Open settings"` + `Back`), or `back`
+- `after`: optional `"leave_play"` or `"resume_app"`
+- `max_per_post`: optional cap (e.g., `4` for Play's `additional files` sheet before failing safely with bundle install instructions)
+
+Migrated table rules:
+
+| ID | Platforms | Screen Trigger | Safe Action | Post-Action |
+|---|---|---|---|---|
+| `android_anr` | `*` | `"isn't responding"` | `tap_label`: `Wait` | — |
+| `android_usb_chooser` | `*` | `"use usb for"`, `"usb preferences"` | `back` | — |
+| `android_perm_media` | `*` | `"allow "` + (`"while using the app"` / `"don't allow"`), exclude `"notification"` | `tap_label`: `While using the app` | — |
+| `android_perm_notif` | `*` | `"notification"` + `"don't allow"` (or `"send you notifications"`) | `tap_label`: `Don't allow` | — |
+| `play_additional_files` | `tiktok` | `"additional files"`, `"download from play"`, `"dismiss update dialog"` | `tap_label`: `Dismiss update dialog`, `Dismiss`, `Close`, `Not now`, `Cancel`, else `back` | `leave_play` (`max_per_post: 4`) |
+| `tiktok_continue_editing` | `tiktok` | `"continue editing"` | `tap_label`: `Save draft` | — |
+| `tiktok_precise_location` | `tiktok` | `"allow precise location"` | `open_and_back`: `Open settings` | `resume_app` |
+| `tiktok_add_to_desktop` | `tiktok` | `"add to desktop"`, `"add to home"`, `"shortcut"` | `tap_label`: `Cancel`, `Not now`, `No thanks`, `Later`, `Close`, `Dismiss`, `Deny`, else `back` | — |
+| `tiktok_agree_continue` | `tiktok` | `"agree and continue"` + privacy/terms words | `tap_label`: `Agree and continue` | — |
+| `ig_keep_editing_draft` | `instagram` | `"keep editing"`, `"start new video"` | `tap_label`: `Start new video`, `Start new` | — |
+| `ig_templates_sheet` | `instagram` | `"browse"` + `"saved"`, or `"recommended for you"` | `back` | — |
+| `ig_one_time_info` | `instagram` | `"shared as reels"` or `"download and share your reels"` | `tap_label`: `OK`, `Got it`, `Continue`, `Not now` | — |
+| `yt_fullscreen_promo` | `youtube` | YouTube promo/banner outside expected screen | `tap_desc_prefix`: `close`, `dismiss` (excluding systemui) | — |
+| `yt_draft_picker` | `youtube` | `"close draft picker"` | `tap_desc_prefix`: `close draft picker` / `tap_label`: `Close draft picker` | — |
+| `yt_shorts_consent` | `youtube` | `"i agree"` on first Shorts editor consent | `tap_label`: `I agree` | — |
+
+Note: the pre-fix `"discard"` option in `ui.py:438` is removed permanently; drafts never tap `Discard`.
+
+### Stage 2b: Unknown dialog — SAFE list, DENY list, and DENY-context guard
+If Stage `2a` finds no match and `step.allow_unknown_dismiss` is `True`:
+
+- **SAFE list (ordered priority)**:
+  `Not now`, `Skip`, `No thanks`, `Maybe later`, `Later`, `Cancel`, `Got it`, `Dismiss`, `Close`, `X`, `OK`
+- **Honest catch 1 — `"Save draft"`**:
+  `"Save draft"` is **NOT** in the generic SAFE list, because YouTube's Shorts `DETAILS` screen shows `"Save draft"` beside `"Upload Short"`. If `"Save draft"` were on the generic SAFE list, any stray wait on `DETAILS` could discard the active upload flow into drafts. `"Save draft"` stays restricted strictly to `tiktok_continue_editing` in `popups.json`.
+- **DENY list (never tap — exact match or whole-word match inside button label)**:
+  `Post`, `Share`, `Upload`, `Publish`, `Discard`, `Delete`, `Remove`, `Allow`, `Log out`, `Sign out`, `Buy`, `Subscribe`, `Pay`, `Report`, `Block`, plus `Next`, `Send`, `Confirm`, `Install`, `Update`, `Yes`, all labels in `step.keep_labels`, and any element where `is_system_nav(e)` (`com.android.systemui:*`).
+- **Honest catch 2 — DENY-context guard for `"OK"` / `"Got it"`**:
+  If any destructive/publishing DENY word (`discard`, `delete`, `remove`, `log out`, `sign out`, `buy`, `subscribe`, `pay`, `post`, `share`, `upload`, `publish`) appears anywhere in the dialog text, Stage `2b` **refuses `"OK"` and `"Got it"`** and only allows negative dismissals (`Not now`, `Skip`, `No thanks`, `Maybe later`, `Later`, `Cancel`, `Dismiss`, `Close`, `X`) or pressing `Back`.
+- **When only DENY buttons exist (or no SAFE button is found)**: press `Back` once.
+- **Automatic learning log**: every Stage `2b` dismissal (whether SAFE tap or `Back`) verifies on the next read whether the screen changed/recovered and appends one record to `data/incidents/new_popups.jsonl`.
+
+### Stage 2c: Back and re-open from known start point
+If Stage `2a` and `2b` did not restore the expected screen:
+1. Press `Back` (up to twice), pause briefly, check if target screen returned.
+2. Resume `self.package` via `start_app(self.package, self.user)`.
+3. If `step.restart_from_home` is set, run it to return to `HOME` / step start and re-enter cleanly.
+4. Otherwise, if `step.phase == "pre_post"` and `not journal.pressed(job_id, upload_id)` and the post's `1`-restart allowance has not been spent, restart the post flow once from `open_app` (`force_stop` -> `start_app` -> home). Never allow this after `claim_press()`.
+
+### Stage 2d: Environment checks inside recovery
+When UI recovery (`2a`–`2c`) still leaves the step off-screen or hitting errors:
+1. Check/restore adb (`phone.online()` -> `adb reconnect` / `_relink()` once + re-attach `U2Screen`).
+2. Wake screen (`svc power stayon true`, `KEYCODE_WAKEUP`).
+3. Verify `phone.current_user() == self.user` and switch user back if drifted.
+4. Ensure `self.package` is in front (`fore_app()` -> `start_app`).
+5. **Space VPN check & rebuild (`user != 0` only)**: call existing VPN check/rebuild (`ensure_vpn` / `setup_vpn`); **never touch VPN on `user == 0` (G2G)**.
+
+---
+
+## 4. Post-Once Invariant
+
+1. `Journal.claim_press(job_id, upload_id, platform)` stays the single source of truth (`robot.db`, WAL + `synchronous=FULL`, unique per `(event="post_pressed", upload_id)` across all jobs).
+2. Before calling `claim_press()`, **all 3 platforms** must locate and verify the enabled `"Post"` / `"Share"` / `"Upload Short"` control on screen (extending `YouTubePoster`'s pre-claim check to `InstagramPoster` and `TikTokPoster`).
+3. If the tap itself raises after `claim_press()`, mark `UNSURE` (`post_pressed` stays claimed), save incident bundle, never re-tap.
+4. During `phase == "post_press"` (`wait_for_upload`, `read_link`, `pinned_comment`, `engage`), `StepRunner` may recover pop-ups, `Back`, focus, adb, and VPN, and re-read Profile / You tabs, **but can never invoke Create or tap Post/Share/Upload**.
+
+---
+
+## 5. Incident Bundles, `new_popups.jsonl`, CLI `incidents`, and Replay Fixtures
+
+### Incident folder layout (`data/incidents/<YYYY-MM-DD>/<HHMMSS>-<platform>-<step>/`)
+Captured whenever recovery runs OR a step/post fails or hits a `NonRecoverableStop`:
+- `screenshot.png`: PNG screenshot from `screen.screenshot()` (fallback `phone.screencap()`).
+- `hierarchy.xml`: raw uiautomator XML from the most recent `screen.elements()` dump (`U2Screen.last_xml` cached on every dump; `FakeScreen.dump_xml()` builds synthetic XML in tests). Zero extra adb UI dump calls needed when already captured.
+- `incident.json`:
+  ```json
+  {
+    "ts": "2026-12-03T06:14:22+07:00",
+    "job_id": "clipmaker-...",
+    "upload_id": "...",
+    "brand": "...",
+    "user": 10,
+    "platform": "instagram",
+    "step": "editor",
+    "phase": "pre_post",
+    "expected_screen": "instagram editor",
+    "trigger": "ScreenTimeout",
+    "attempts": [{"stage": "2a", "rule": "ig_templates_sheet", "action": "back", "recovered": true}],
+    "result": "recovered",
+    "reason": ""
+  }
+  ```
+
+### Unknown pop-up log (`data/incidents/new_popups.jsonl`)
+Appended every time Stage `2b` acts on an unknown dialog:
+```json
+{"ts": "...", "platform": "tiktok", "step": "caption", "incident_dir": "data/incidents/2026-12-03/061422-tiktok-caption", "texts": ["..."], "buttons": ["Allow", "Not now"], "action": "tap:Not now", "worked": true}
+```
+
+### Read-only CLI command: `python -m robotapp.cli [--json] incidents`
+- Flags: `--since YYYY-MM-DD` (default: last 7 days), `--platform {instagram,tiktok,youtube}`.
+- Reads `data/incidents/**/incident.json` and `data/incidents/new_popups.jsonl` directly from disk.
+- Works outside `06:00-10:00 WIB` without `ROBOTAPP_BUILD_MODE=1` and never touches the phone or takes `PhoneLock`.
+- Prints a concise summary table (counts by platform/step/result, paths to bundles, and unpromoted entries from `new_popups.jsonl`) or structured JSON with `--json`.
+
+### Permanent XML replay tests (`tests/fixtures/incidents/`)
+- Every real incident that caused a fix gets its `hierarchy.xml` copied into `tests/fixtures/incidents/<date>-<platform>-<step>.xml` (anonymized/checked to ensure zero credentials).
+- `ui.load_xml_fixture(path) -> list[Element]` parses Android XML hierarchies into `Element` objects.
+- Each regression test loads the real XML into `FakeScreen` + `FakePhone` and asserts either safe recovery (`popups.py` / `StepRunner`) or clean refusal (`failed_before_post` / `NonRecoverableStop`).
+
+---
+
+## 6. Safe Failure, Queue Flow, and Non-Recoverable Stops (Rules 5 & 6)
+
+### Per-post outcomes and ClipMaker handling
+- **`failed_before_post`**: nothing pressed -> ClipMaker (`settle()`) unclaims the row so it stays queued cleanly without blocking other brands.
+- **`unsure_after_post`**: Post/Share/Upload was pressed, link unknown -> `sitting.hold()` holds the space up to 20 min while ClipMaker checks public profiles; ClipMaker `phone_posts.expire_out()` unblocks the queue after 20 min (`UNSURE_TIMEOUT`), and `phone_robot.py` checks public profiles before later ticks.
+  - Note for ClipMaker follow-up commit: review `expire_out()` vs `tick()` so expired `UNSURE:` TikTok/Instagram links can still be reconciled from public profile scrapes before sending manual alerts.
+- **`needs_human` (non-recoverable stops — Rule 6)**:
+  - **`scope="brand"`** (CAPTCHA, password prompt, 2FA code prompt, logged-out account):
+    - Robot emits `{"t": "needs", "kind": "human", "scope": "brand", "why": ..., "screenshot": ...}`, keeps `post_pressed` untouched, stops remaining posts for this brand **only**, leaves remaining posts `queued`.
+    - ClipMaker sends one Telegram alert with screenshot path/reason and marks a per-brand pause/cooldown flag for the rest of the current window so `tick()` moves on to the next brand after the 30-min brand gap rules cleanly allow.
+  - **`scope="phone"`** (phone temperature `>= 42.0 C` or battery `< 30 %`):
+    - Robot emits `{"t": "needs", "kind": "human", "scope": "phone", "why": ...}`, stops the sitting immediately, keeps unpressed rows `queued`, leaves User `0`, `Asia/Jakarta`, and releases `PhoneLock`.
+    - ClipMaker sends one Telegram alert and skips phone sittings until `doctor_ok()` turns green again.
+
+---
+
+## 7. Staged Implementation and Verification Plan
+
+Each change ships as a small, tested commit on `Horali` (Conventional Commits, no AI attribution, `pytest` run cleanly on `FakePhone`/`FakeScreen` after every commit):
+
+1. **Commit 1 — Pop-up table & SAFE/DENY classifier (`robotapp/popups.json`, `robotapp/popups.py`, `robotapp/ui.py`)**:
+   - Move all known pop-up rules into `popups.json`; enforce strict SAFE/DENY/DENY-context rules; remove `"discard"`; route `ui.clear_blockers()` through `popups.py`.
+   - Unit tests verifying every migrated rule, `"Save draft"` safety on YouTube `DETAILS`, DENY refusal, DENY-context `"OK"` refusal, and `Back` fallback when only DENY buttons appear.
+2. **Commit 2 — Incident bundles, `new_popups.jsonl`, XML loader, and `cli.incidents` (`robotapp/incidents.py`, `robotapp/ui.py`, `robotapp/fake.py`, `robotapp/cli.py`)**:
+   - Cache `last_xml` in `U2Screen.elements()`, add `FakeScreen.dump_xml()` + `ui.load_xml_fixture()`, implement `incidents.save_incident()`, `incidents.log_unknown_popup()`, and `robotapp.cli incidents`.
+   - Tests verifying bundle layout, `new_popups.jsonl` schema, CLI `--since`/`--platform`/`--json` output, and XML parsing.
+3. **Commit 3 — Shared step & recovery engine (`robotapp/recovery.py`, `robotapp/errors.py`)**:
+   - Implement `Step`, `StepRunner`, `RecoveryEngine` (Guard `0` -> Guard `0.5` -> `2a` -> `2b` -> `2c` -> `2d`), `NonRecoverableStop` (`brand` vs `phone`), and recovery incident logging.
+   - FakePhone/FakeScreen tests covering retry budgets, exact recovery order, VPN/adb/focus repair, immediate stops on CAPTCHA/logged-out/heat/battery, and the post-once invariant (zero second presses even under faults).
+4. **Commit 4 — Sitting integration & ClipMaker Rule 6 handling (`RobotApp`: `sitting.py`, `cli.py`; `ClipMaker`: `tools/phone_robot.py`, `phone_posts.py`)**:
+   - Wire `ensure_vpn` / adb reconnect callbacks into `sitting.run()` for step-level `2d` recovery.
+   - Teach `cmd_sitting()` + `phone_robot.py` to stop cleanly on `scope="brand"` vs `scope="phone"` `needs_human`, alert Telegram once, keep queued rows intact, and advance to other brands safely.
+5. **Commit 5 — Migrate `robotapp/post/youtube.py` onto `StepRunner` + XML replay tests**.
+6. **Commit 6 — Migrate `robotapp/post/instagram.py` onto `StepRunner` (pre-claim Share button check included) + XML replay tests**.
+7. **Commit 7 — Migrate `robotapp/post/tiktok.py` onto `StepRunner` (pre-claim Post button check included) + XML replay tests**.
+8. **Real-phone validation (OUTSIDE `06:00-10:00 WIB` only)**:
+   - Verify WIB clock and phone temperature (`< 40 C`) before each run; cool 8–10 min between rehearsals.
+   - Run ClipMaker's rehearsal (`tools/robot_rehearsal.py <brand id> --requeue`, Post disabled) until achieving **3 clean rehearsals in a row** per active brand (`G2G` and `Speed`, plus `Timmy` if confirmed by user).
+   - After every rehearsal, inspect `python -m robotapp.cli incidents`, inspect every saved incident bundle and `new_popups.jsonl` entry, add each real incident XML fixture under `tests/fixtures/incidents/`, and add its regression test before re-running.
