@@ -124,6 +124,13 @@ class InstagramPoster:
                     break
                 next_button = self._find_next(elements)
                 if next_button is None:
+                    if self._is_play_install_sheet(elements):
+                        log.info("instagram: closing Google Play sheet with Back")
+                        self.screen.press_back()
+                        time.sleep(2.0)
+                        continue
+                    if clear_blockers(self.screen, elements, ("Next", "Write a caption", "Share")):
+                        continue
                     # Instagram 457 can open a "Browse / Saved" templates sheet over the editor
                     # (2026-11-30): it has no Next, so close it and look again instead of giving up.
                     words = {(e.text or "").strip() for e in elements}
@@ -448,11 +455,34 @@ class InstagramPoster:
     # are what has to be tapped before the caption field exists (measured 2026-11-21).
     _INFO_BUTTONS = ("OK", "Got it", "Continue", "Not now")
 
+    def _is_play_install_sheet(self, elements: list[Element]) -> bool:
+        """True when Google Play's 'Edits: Video Editor' install promo covers Instagram (2026-12-03)."""
+        text = " ".join(f"{e.text} {e.desc}" for e in elements).lower()
+        if "google play" in text:
+            return True
+        if "install" in text and any(
+            marker in text for marker in ("edits: video editor", "in-app purchases", "about this app")
+        ):
+            return True
+        try:
+            package, _ = self.phone.fore_app()
+            if package == "com.android.vending":
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
     def _screen_past_sheets(self, timeout_s: float = 45.0) -> list[Element]:
         """The screen's elements after tapping away any one-time info sheet that covers it."""
         deadline = time.monotonic() + timeout_s
         elements = self.screen.elements()
         while time.monotonic() < deadline:
+            if self._is_play_install_sheet(elements):
+                log.info("instagram: closing Google Play sheet with Back")
+                self.screen.press_back()
+                time.sleep(2.0)
+                elements = self.screen.elements()
+                continue
             button = next((b for b in (find_exact(elements, t) for t in self._INFO_BUTTONS) if b is not None), None)
             if button is None:
                 return elements

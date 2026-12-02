@@ -517,3 +517,47 @@ def test_link_read_retries_after_engage_when_reel_still_uploading(journal, monke
     assert result.outcome == "posted"
     assert result.url == "https://www.instagram.com/reel/C1xYzAbCdEf/"
     assert journal.outcome("job-ig-retry", "u1") == "posted"
+
+
+def test_backs_out_of_google_play_edits_install_sheet_without_tapping_install(journal, monkeypatch) -> None:
+    """2026-12-03 03:40: Google Play 'Edits: Video Editor' half-sheet covered Instagram; Back dismisses it."""
+    _fake_clock(monkeypatch)
+    seen = {"play": True}
+
+    class PlaySheetScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            if self.state == "play_sheet":
+                return [
+                    el("Google Play"),
+                    el("Edits: Video Editor"),
+                    el("Instagram"),
+                    el("In-app purchases"),
+                    el("Install", bounds=(40, 1200, 1040, 1320), clickable=True),
+                    el("About this app"),
+                ]
+            return super().elements()
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            super().tap(element)
+            if self.state == "caption" and seen["play"]:
+                # Simulate Google Play sheet popping right after editor Next before caption appears.
+                seen["play"] = False
+                self.state = "play_sheet"
+
+        def press_back(self) -> None:
+            self.taps.append("back")
+            if self.state == "play_sheet":
+                self.state = "caption"
+                return
+            super().press_back()
+
+    screen = PlaySheetScreen("home")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-play")
+    result = poster.post(spec(), dry_run=True)
+
+    assert result.outcome == "dry_run"
+    assert seen["play"] is False
+    assert "Install" not in screen.taps
+    assert "back" in screen.taps
+    assert "Share" not in screen.taps
