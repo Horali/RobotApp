@@ -408,3 +408,112 @@ def test_instagram_character_captcha_stops_immediately(monkeypatch) -> None:
     login = InstagramLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())
     with pytest.raises(NeedsHuman, match="CAPTCHA"):
         login.login("profile-1", "g2g.clips", INSTAGRAM)
+
+
+def _fake_clock(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from robotapp import ui as ui_module
+    from robotapp.post import instagram as ig_module
+
+    now = [0.0]
+
+    def monotonic() -> float:
+        return now[0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    clock = SimpleNamespace(monotonic=monotonic, sleep=sleep, time=monotonic)
+    monkeypatch.setattr(ig_module, "time", clock)
+    monkeypatch.setattr(ui_module, "time", clock)
+
+
+def test_read_link_does_not_dismiss_share_sheet_and_falls_back_to_share_button(journal, monkeypatch) -> None:
+    """2026-12-02 06:05: More lacked Copy link and wait_for tapped Dismiss; try Share without dismissing."""
+    _fake_clock(monkeypatch)
+
+    class ReelSheetsScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            extra = {
+                "reel": [
+                    el(desc="More", bounds=(900, 1400, 1050, 1500), clickable=True),
+                    el(desc="Share", bounds=(900, 1200, 1050, 1300), clickable=True),
+                    el("Like"),
+                ],
+                "more_sheet": [
+                    el("Dismiss", bounds=(100, 1800, 900, 1900), clickable=True),
+                    el("Insights", bounds=(100, 1920, 900, 2020), clickable=True),
+                ],
+                "share_sheet": [
+                    el("Dismiss", bounds=(100, 1700, 900, 1790), clickable=True),
+                    el("Copy link", bounds=(100, 1800, 900, 1900), clickable=True),
+                    el("Share to"),
+                ],
+            }
+            return extra[self.state] if self.state in extra else super().elements()
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            if self.state == "reel" and label == "More":
+                self.taps.append(label)
+                self.state = "more_sheet"
+                return
+            if self.state == "reel" and label == "Share":
+                self.taps.append(label)
+                self.state = "share_sheet"
+                return
+            super().tap(element)
+
+        def press_back(self) -> None:
+            self.taps.append("back")
+            if self.state == "more_sheet":
+                self.state = "reel"
+                return
+            super().press_back()
+
+    screen = ReelSheetsScreen("home")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-sheet")
+    url = poster._read_link()
+
+    assert url == "https://www.instagram.com/reel/C1xYzAbCdEf/"
+    assert "Dismiss" not in screen.taps
+    assert screen.taps.count("More") == 1
+    assert screen.taps.count("Share") == 1
+    assert "Copy link" in screen.taps
+
+
+def test_link_read_retries_after_engage_when_reel_still_uploading(journal, monkeypatch) -> None:
+    """2026-12-02 06:05: Reel uploading... kept the new reel off profile until engage ran."""
+    _fake_clock(monkeypatch)
+    monkeypatch.setattr("robotapp.post.instagram.shortcode_time", lambda url: None)
+    state = {"uploading": True}
+
+    def fake_engage(_phone) -> float:
+        state["uploading"] = False
+        return 5.0
+
+    monkeypatch.setattr("robotapp.post.instagram.engage", fake_engage)
+
+    class UploadingScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            els = list(super().elements())
+            if state["uploading"] and self.state in ("home", "shared", "profile"):
+                els.append(el(desc="Instagram notification: Reel uploading…"))
+            return els
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            if self.state == "reel" and label == "More options" and state["uploading"]:
+                # Should never even get here while still uploading, and if it did it has no link.
+                self.taps.append(label)
+                return
+            super().tap(element)
+
+    screen = UploadingScreen("home")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-retry")
+    result = poster.post(spec())
+
+    assert state["uploading"] is False
+    assert result.outcome == "posted"
+    assert result.url == "https://www.instagram.com/reel/C1xYzAbCdEf/"
+    assert journal.outcome("job-ig-retry", "u1") == "posted"

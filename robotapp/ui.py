@@ -458,7 +458,8 @@ def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = 
     return None
 
 
-def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll_s: float = 1.0) -> list[Element]:
+def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll_s: float = 1.0,
+             clear: bool = True) -> list[Element]:
     """Poll the screen until the signature matches. Raises ScreenTimeout with the texts it did see.
 
     After two misses in a row it clears one known pop-up (clear_blockers) before looking again.
@@ -472,7 +473,7 @@ def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll
         if signature.matches(seen):
             return seen
         misses += 1
-        if misses >= 2:
+        if clear and misses >= 2:
             try:
                 done = clear_blockers(screen, seen, keep)
             except Exception:  # noqa: BLE001 - clearing is best effort, never the reason a wait fails

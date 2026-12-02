@@ -184,11 +184,6 @@ class InstagramPoster:
         self._step(9, "read link")
         result.url, result.reason = self._read_new_link(pressed_at)
         result.sound = "trending" if self.sound_added else None
-        self.journal.mark(self.job_id, POSTED, spec.upload_id, spec.platform, {"url": result.url})
-        if not result.url:
-            result.outcome = UNSURE
-            result.reason = result.reason or "posted, link not readable"
-            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
 
         self._step(10, "engage")
         try:
@@ -196,6 +191,25 @@ class InstagramPoster:
             result.engaged_s = engage(self.phone)
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
             log.warning("instagram: engagement stopped early: %s", exc)
+
+        if not result.url:
+            log.info("instagram: retrying link read after engagement")
+            try:
+                self._back_to_feed()
+                retry_url, retry_reason = self._read_new_link(pressed_at, tries=2, wait_s=15.0)
+            except Exception as exc:  # noqa: BLE001
+                retry_url, retry_reason = None, f"posted, link not readable: {exc}"
+            if retry_url:
+                result.url = retry_url
+                result.reason = None
+            elif retry_reason:
+                result.reason = retry_reason
+
+        self.journal.mark(self.job_id, POSTED, spec.upload_id, spec.platform, {"url": result.url})
+        if not result.url:
+            result.outcome = UNSURE
+            result.reason = result.reason or "posted, link not readable"
+            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
         return result
 
     # -- steps -------------------------------------------------------------------------------------
@@ -511,6 +525,12 @@ class InstagramPoster:
         self._shot("instagram-share-unconfirmed")
         raise RuntimeError("the share did not finish")
 
+    @staticmethod
+    def _still_uploading(elements: list[Element]) -> bool:
+        """True while Instagram's status-bar/in-app text still says the Reel is uploading."""
+        text = " ".join(f"{e.text} {e.desc}" for e in elements).lower()
+        return any(word in text for word in ("reel uploading", "uploading…", "uploading...", "finishing up", "posting…"))
+
     def _read_new_link(self, pressed_at: float, tries: int = 4, wait_s: float = 30.0) -> tuple[str | None, str | None]:
         """The new reel's link, or (None, why). A link older than the Share press is never returned.
 
@@ -519,7 +539,13 @@ class InstagramPoster:
         link is seen at once; the profile is read again after ``wait_s`` until the new reel shows.
         """
         why = None
+        screen = getattr(self, "screen", None)
         for attempt in range(tries):
+            if screen is not None and self._still_uploading(screen.elements()) and attempt + 1 < tries:
+                why = "posted, Reel still uploading on screen"
+                log.info("instagram: Reel still uploading; waiting before reading profile (try %d)", attempt + 1)
+                time.sleep(wait_s)
+                continue
             try:
                 url = self._read_link()
             except Exception as exc:  # noqa: BLE001 - the post is out; the link can be asked for
@@ -548,6 +574,7 @@ class InstagramPoster:
             time.sleep(2.0)
         width, height = self.screen.size()
         seen: list[Element] = []
+        tried_openers: set[tuple[str, str, tuple[int, int, int, int]]] = set()
         for attempt in range(3):
             if attempt == 0:
                 # The newest tile, by its label ("Reel by ...", "Video by ..."), topmost-left; the old
@@ -564,13 +591,31 @@ class InstagramPoster:
             seen = self.screen.elements()
             # 2026-11-30: the Reels viewer has no "..." element on this build; its menu is "More"
             # or "Options", and the paper-plane "Share" sheet also has "Copy link".
-            opener = (find_exact(seen, "...") or find(seen, "More options") or find_exact(seen, "More")
-                      or find_exact(seen, "Options") or find_exact(seen, "Share") or find(seen, "Send post")
-                      or find(seen, "Share"))
+            raw_candidates = [
+                find_exact(seen, "..."),
+                find(seen, "More options"),
+                find_exact(seen, "More"),
+                find_exact(seen, "Options"),
+                find_exact(seen, "Share"),
+                find(seen, "Send post"),
+                find(seen, "Share"),
+            ]
+            candidates: list[Element] = []
+            seen_keys: set[tuple[str, str, tuple[int, int, int, int]]] = set()
+            for cand in raw_candidates:
+                if cand is None:
+                    continue
+                key = (cand.text, cand.desc, cand.bounds)
+                if key in seen_keys or key in tried_openers:
+                    continue
+                seen_keys.add(key)
+                candidates.append(cand)
+            opener = candidates[0] if candidates else None
             if opener is not None:
+                tried_openers.add((opener.text, opener.desc, opener.bounds))
                 self.screen.tap(opener)
                 try:
-                    wait_for(self.screen, SHARE_SHEET, 20)
+                    wait_for(self.screen, SHARE_SHEET, 12, clear=False)
                 except Exception:  # noqa: BLE001 - try the next opener / a pop-up below
                     pass
                 sheet = self.screen.elements()
