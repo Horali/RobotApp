@@ -1,38 +1,38 @@
 Status: active
-Needs user: 1) Approve docs/self-healing.md design + confirm whether 3x rehearsals include Timmy (paused) or G2G+Speed only; 2) morning queue/views + no_laptop + pin jJvgCVwlx80.
-Updated: 2026-12-02 18:35
-Touches: ClipMaker (../ClipMaker: queue, bridge submits, phone_posts.py, tools/phone_robot.py, data/phone_robot.json)
-Agent: T3 Code (Antigravity), main chat 81a7b353 (handing over; any agent may continue from this file)
-
-Rule (user, 2026-12-02): one session does all the work; no side sessions that message each other. Continue from this file.
+Needs user: no (live 06:00-10:00 WIB run queued; self-healing Commit 1 starts after 10:00 WIB)
+Updated: 2026-12-03 05:05
+Agent: T3 Code (Antigravity), main chat 81a7b353
+Touches: ClipMaker (../ClipMaker)
 
 ## Goal and why
-The phone robot (RobotApp; Android spaces 10 = Speed, 12 = Timmy, 11 = vtubers, owner user 0 = G2G only) posts queued clips to IG/TikTok/YouTube between 06:00 and 10:00 WIB; the bridge submits each link to Content Rewards. Make the uploader self-healing (`docs/self-healing.md`) and pass 3 clean rehearsals per brand, then scale up to 4 brands, then move warm-up off the laptop.
+Run the daily 06:00-10:00 WIB phone uploads for active ClipMaker brands cleanly, then implement `docs/self-healing.md` (Commit 1+) after 10:00 WIB.
 
-## Current state (2026-12-02 18:35)
-- Design ready for review: `docs/self-healing.md` (Step/StepRunner loop, `popups.json`, SAFE/DENY + DENY-context rules, `data/incidents/` bundles, `cli.incidents`, XML replay tests, 7-commit plan).
-- Morning 2026-12-02 live outcome: Timmy CR campaign `6b6d063d` paused at `$2,500/$2,500` (IG/TT live; YT `34eb9e40` confirmed not uploaded in Space 12 at `10:08 WIB`, do NOT requeue). G2G TT `af9cc697` & YT `d293ac53` (`jJvgCVwlx80`) live & submitted.
-- Previous fixes pushed: RobotApp `017a18b` (YT) & `6232be4` (IG); ClipMaker `306f6ed` (IG profile read + 20-min `_out` timeout); `ui_background.py` restarted; `skip_24h_check_until` removed.
-- Post-10:00 rehearsals: G2G `f3a1aa5a` (`10:18 WIB`) `CLEAN` (`2/2`, 1.9 min); Speed `a271b3cb` (`10:24 WIB`) `CLEAN` (`3/3`, 5.3 min).
+## Current state
+- **Morning queue (2026-12-03 06:00-10:00 WIB)** in `ClipMaker/data/warmup.db`: **5** `queued` rows (`mode='phone'`, `sent_at IS NULL`):
+  - **Speed** (`a271b3cb`, Space 10, clip `Kyv61l2vF6M_302@a271b3cb.mp4`, TikTok `48.0.4`): `3ff4535a` (IG), `b1393b32` (TT), `71ae7e87` (YT). All 3 are due at `06:00 WIB`.
+  - **G2G** (`f3a1aa5a`, User 0, `no_laptop: true`, clip `twitch_2939911007_203@f3a1aa5a.mp4`): `2cc425d3` (TT), `0895eb2a` (YT). Held by 24h view gate until `08:13 WIB` (YT) and `08:49 WIB` (TT).
+  - **Timmy** (`42637bcb`): **0 rows queued** (CR campaign full at `$2,500/$2,500`).
+- **Fixes shipped tonight** (pushed to `Horali/*/main`):
+  - `RobotApp@55d82c8`: dismiss Play `"Edits: Video Editor"` sheet before IG Share (`docs/popups.md` updated).
+  - `ClipMaker@7f535e7`: `robot_rehearsal.requeue()` skips already-queued platforms (`30 passed`).
+  - `RobotApp@c4dfd42`: `media.find_media_uri()` matches Chrome ` (1).mp4` duplicate filenames (`34 passed`).
+- **Dry runs (`ClipMaker/data/logs/robot_rehearsal.log`)**:
+  - **G2G**: **2/2 CLEAN in a row** (`03:28 WIB` 1.8m, `04:19 WIB` 2.1m).
+  - **Speed**: `04:31 WIB` CLEAN (`3/3`, 2.6m) -> `04:56 WIB` NOT CLEAN (`0/3`, Chrome ` (1).mp4`, fixed in `c4dfd42`) -> **`05:03 WIB` CLEAN (`3/3`, 3.2m)** after fix; stopped before a 2nd post-fix run to stay inside the `05:15 WIB` cutoff.
+- **Pre-05:15 readiness (`05:04 WIB`)**: USB `0953925324001286` online (Wi-Fi TLS `192.168.1.8:38699` up; `192.168.1.52:5555` stale after DHCP changed to `.8`), User 0, `Asia/Jakarta`, `lock=free`, `status=idle`, battery `91%` at `42.8 C` (cooling over 56m before `06:00`), Chameleon `401`, ClipMaker `200` (`0` jobs running), 1 bridge, Task `"ClipMaker robot watch"` `Ready`.
 
 ## Next steps
-1. Wait for user review of `docs/self-healing.md`, then implement Commit 1 (`popups.json` + `popups.py`) -> Commit 7 (migrate YT, IG, TT onto `StepRunner` + ClipMaker Rule 6 handling) with `pytest` after every commit.
-2. Outside `06:00-10:00 WIB` (cool 8-10 min between runs): pass 3 clean rehearsals in a row per brand (`robot_rehearsal.py <brand> --requeue`) and convert every incident bundle (`cli.incidents`) into an XML replay test.
-3. Wait for user answers on morning items: Speed 24 h views (`DgYlG3ixnmP`, `7713803540904381709`, `hYHswCXlXBk`), G2G `@TheG2GChannel` YT / Speed `Kyv61l2vF6M` clips to queue, `no_laptop: true`, hand-pin `jJvgCVwlx80`.
-4. Later: 24 h view reader; warm-up off laptop; Chameleon autostart at logon; pause Windows Update on run days (needs user's yes).
+1. At `06:05 WIB` (timer scheduled): watch `06:00-10:00 WIB` live runs via `robot_watch.log`, `data/status.json`, and `warmup.db`; never edit posting code during the window; rescue any `unsure` links from public profiles via `pp.mark_posted`; verify CR submits within 30 min.
+2. After `10:00 WIB`: start `docs/self-healing.md` Commit 1 (design approved; add `sitting.py:150` mixed-clip push-cache fix to backlog).
 
 ## Open problems
-- Phone reaches `42-43 C` after heavy runs (limit `42 C`): cool 8-10 min before starting any new run (sandbox note: run base Python 3.12 + `PYTHONPATH`, never `.venv\Scripts\python.exe` directly).
-- Pre-existing ClipMaker test failures: `tests/test_phone_posts.py::test_telegram_sends_once_and_replies_mark_the_post_and_its_views`, `tests/test_tiktok_profile_link.py::test_sitting_carries_the_space_proxy`.
+- Battery temperature `42.8 C` at `05:04 WIB` right after Speed #3 (above `< 42.0 C` gate; 56 min idle before `06:00 WIB` gives time to cool).
+- `config.json` still lists `192.168.1.52:5555` while phone Wi-Fi IP is `192.168.1.8` (USB `0953925324001286` acts as fallback).
+- Incident for self-healing backlog: `robotapp/sitting.py:150` skips push by `str(spec.video)` even if another clip pushed later overwrote top gallery slot (`04:00 WIB` 51s `#301` shadowed 42s `#302`).
 
 ## Decisions and lessons (keep)
-- One chat/agent does all work; no side sessions messaging each other. Never ask sleeping user; pick safe option.
-- Never upload G2G from laptop (`no_laptop: true` in `phone_robot.json`); never delete `jJvgCVwlx80`; never press Post twice.
-- **No phone work or rehearsals inside 06:00-10:00 WIB** except live runs; check WIB time first. Rehearsals use `tools/robot_rehearsal.py <brand>`.
-- Rehearsal leaves a TikTok draft -> next open closes "Continue editing this post?" with Save draft. Background Android users pause uploads.
-- Wi-Fi adb `192.168.1.52:5555` for run days (USB `0953925324001286` fallback; never Samsung `SM_S936B`).
+- Run RobotApp CLI via base Python 3.12 (`PYTHONPATH=RobotApp;RobotApp\.venv\Lib\site-packages`); `.venv` Python fails spawning `adb.exe` (`0xC0000142`).
+- Never bypass 24h view checks; G2G stays `no_laptop: true`; cool phone `8-10 min` (`< 40 C`) between runs.
 
 ## Where to look
-- Self-healing design: `docs/self-healing.md`, `docs/popups.md`.
-- ClipMaker: `tools/phone_robot.py`, `tools/robot_watch.py` (`data/logs/robot_watch.log`), `tools/robot_rehearsal.py` (`data/logs/robot_rehearsal.log`), `phone_posts.py`, `data/phone_robot.json`.
-- RobotApp: `robotapp/sitting.py`, `robotapp/ui.py`, `robotapp/post/instagram.py`, `robotapp/post/tiktok.py`, `robotapp/post/youtube.py`, `data/logs/<date>.log`, `data/shots/`.
+- Self-healing spec: `docs/self-healing.md` | Popups table: `docs/popups.md` | Rehearsal log: `../ClipMaker/data/logs/robot_rehearsal.log`
