@@ -35,8 +35,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Phone uploader reliability: task file in ClipMaker, `../ClipMaker/handoffs/phone-robot-posting.md`
-  (Touches RobotApp; owner: the "Make the phone uploader reliable" session).
+- Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 
 ## Where to look
 - `PLAN.md` — source of truth (Progress section first).

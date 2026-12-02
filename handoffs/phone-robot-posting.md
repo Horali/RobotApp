@@ -1,6 +1,7 @@
 Status: active
 Needs user: is the laptop allowed again for G2G YouTube? (2026-12-02 09:00 the user kept the laptop Short because it gets views; `no_laptop` stays on until the user says so)
-Updated: 2026-12-02 09:00
+Updated: 2026-12-02 09:10
+Touches: ClipMaker (../ClipMaker: queue, bridge submits, tools/phone_robot.py, data/phone_robot.json)
 Agent: Claude desktop app, Opus 5.5, main session c38e86b8 (handing over; any agent may continue from this file)
 
 Rule (user, 2026-12-02): one session does all the work; no side sessions that message each other. Continue from this file.
@@ -50,5 +51,6 @@ The phone robot (RobotApp; Android spaces 10 = Speed, 12 = Timmy, 11 = vtubers, 
 - A Samsung SM_S936B (the user's S25+) shows on adb/mDNS; the robot only accepts its own serial.
 
 ## Where to look
+- Paths without a repo prefix are in ClipMaker (C:/Users/child/PROJECTS/ClipMaker), except `robotapp/...`, which is here.
 - `tools/phone_robot.py`, `tools/robot_watch.py` (log `data/logs/robot_watch.log`), `tools/robot_rehearsal.py` (log `data/logs/robot_rehearsal.log`), `data/phone_robot.json` (not in git).
 - RobotApp: `robotapp/sitting.py` (hold), `g2g.py`, `leakcheck.py` (check_g2g, OCR), `post/tiktok.py` (handle), `post/youtube.py`, `data/logs/<date>.log`, `data/shots/`.
