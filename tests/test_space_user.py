@@ -115,3 +115,31 @@ def test_the_tiktok_share_intent_names_the_space(monkeypatch, tmp_path) -> None:
         command.startswith("am start --user 11") and "SystemShareActivity" in command
         for command in phone.commands
     )
+
+
+class SheetThatIgnoresTheFirstTap(FakeScreen):
+    """The share sheet stays after the first Video tap (2026-12-02 08:41) and closes on the second."""
+
+    def tap(self, element) -> None:
+        super().tap(element)
+        if self.taps.count("Video") >= 2:
+            self.current = [el("Next")]
+
+
+def test_the_share_sheet_video_is_tapped_again_until_the_sheet_closes(monkeypatch, tmp_path) -> None:
+    from robotapp.post import tiktok as poster_module
+
+    sheet = [el("Share on TikTok"), el("Video"), el("Message")]
+    screen = SheetThatIgnoresTheFirstTap(sheet)
+    monkeypatch.setattr(poster_module, "wait_for", lambda s, sig, t: s.elements())
+    monkeypatch.setattr(poster_module.time, "sleep", lambda s: None)
+    poster = TikTokPoster(
+        FakePhone(guard=fake_guard()), screen, Journal(tmp_path / "j.db"), "job-1",
+        package="com.ss.android.ugc.trill", user=0,
+    )
+    spec = PostSpec(
+        upload_id="u1", platform="tiktok", video=Path("x.mp4"),
+        caption="", hashtags=[], media_uri="content://media/external/video/media/9",
+    )
+    assert poster._share_video(spec) is True
+    assert screen.taps.count("Video") == 2

@@ -562,10 +562,20 @@ class TikTokPoster:
         except ScreenTimeout:
             log.warning("tiktok: the share sheet did not appear; trying the camera's gallery")
             return False
-        button = find_exact(elements, "Video") or find(elements, "Video")
-        if button is None:
-            return False
-        self.screen.tap(button)
+        # The sheet slides in; a tap during the slide did nothing on 2026-12-02 08:41 (the sheet stayed
+        # and the editor wait ran out). Tap Video again until the sheet is gone (Video is not Post).
+        for attempt in range(4):
+            button = find_exact(elements, "Video") or find(elements, "Video")
+            if button is None:
+                return attempt > 0
+            if attempt:
+                log.info("tiktok: the share sheet is still up; tapping Video again")
+            time.sleep(1.0)
+            self.screen.tap(button)
+            time.sleep(2.5)
+            elements = self.screen.elements()
+            if not SHARE_ON_TIKTOK.matches(elements):
+                return True
         return True
 
     def _open_gallery(self) -> None:
