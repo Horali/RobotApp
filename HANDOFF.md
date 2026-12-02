@@ -14,17 +14,20 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 ## Hard rules
 - Post only 06:00–10:00 WIB. `ROBOTAPP_BUILD_MODE=1` only for build/inspection, never posting.
 - Never press Post/Share/Upload twice (journal enforces one claim per upload).
-- Never touch User 0. Brand work in Users 10/11/12. Leave phone on User 0, Asia/Jakarta, lock=free.
+- Never touch User 0, except G2G (f3a1aa5a): the user allowed User 0 for G2G only (2026-12-02).
+  Brand work in Users 10/11/12. Leave phone on User 0, Asia/Jakarta, lock=free.
+- No rehearsal (dry run) inside 06:00-10:00: it takes the phone from the live run.
 - Never solve CAPTCHAs: pause (NeedsHuman) and let Queen Hora type on the phone.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-11-29)
-- Goal 1 done: `vtubers Clips` (User 11) is 3/3 live (IG, TT, YT).
-- Goal 2 done: all 6/6 brand logins complete — User 10 (`@speedexpediacli` YT, `@speedexpediacli90` IG, `@speedexpediacli` TT) and User 12 (`horalixscripts6` YT, `@timmyclips92` IG, `@timmyclips56` TT).
-- Both Users 10 & 12 use `--protocol socks5` (`65.195.107.138:50100`) with UDP `80`/`443` reject (`6fe97d4`); Chrome 158 `read_trace()` uses Windows OCR fallback (`ok: true` live-verified).
-- Phone is on Wi-Fi ADB `192.168.1.8:5555` (roams `.8`/`.52`), left on User 0, `Asia/Jakarta`, `lock=free`.
-
+## Current state (2026-12-02 08:20)
+- Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use ClipMaker
+  `tools/robot_rehearsal.py <brand> --requeue` (fake 06:05, Post disabled).
+- 2026-12-02 run: Timmy IG posted (robot could not read the link), Timmy TT posted, Timmy YT failed on a
+  15 s trim screen (not fixed: tapping Done would cut the clip). G2G TT (trill, User 0) passed rehearsals;
+  G2G YT goes by ClipMaker's API this morning (`youtube_by_phone` false for G2G).
+- Phone: Wi-Fi adb `192.168.1.52:5555` (`adb tcpip 5555` after each phone restart); USB is a fallback.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
@@ -32,7 +35,8 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-(none)
+- Phone uploader reliability: task file in ClipMaker, `../ClipMaker/handoffs/phone-robot-posting.md`
+  (Touches RobotApp; owner: the "Make the phone uploader reliable" session).
 
 ## Where to look
 - `PLAN.md` — source of truth (Progress section first).
