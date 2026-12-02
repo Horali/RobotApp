@@ -621,3 +621,126 @@ def test_pick_video_refuses_when_no_tile_has_the_clip_length(journal) -> None:
     screen = Screen("picker")
     with pytest.raises(RuntimeError, match="no gallery video matches"):
         YouTubePoster(LinkedPhone(screen), screen, journal, "job-photo2")._pick_video(spec())
+
+
+def _fake_clock(monkeypatch):
+    from types import SimpleNamespace
+    from robotapp import ui as ui_module
+    from robotapp.post import youtube as youtube_module
+
+    now = [0.0]
+
+    def monotonic() -> float:
+        return now[0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    clock = SimpleNamespace(monotonic=monotonic, sleep=sleep)
+    monkeypatch.setattr(youtube_module, "time", clock)
+    monkeypatch.setattr(ui_module, "time", clock)
+
+
+def test_blank_add_details_spinner_waits_until_form_loads(journal, monkeypatch) -> None:
+    """Measured 2026-12-02 08:12: bare 'Add details' header alone is a loading spinner, not ready."""
+    _fake_clock(monkeypatch)
+
+    class SpinnerDetailsScreen(ScriptedScreen):
+        def __init__(self) -> None:
+            super().__init__("home")
+            self.spinner_reads = 0
+
+        def elements(self) -> list[Element]:
+            if self.state == "details" and self.spinner_reads < 3:
+                self.spinner_reads += 1
+                return [el("Add details", bounds=(216, 139, 520, 220)), el(desc="Navigate up", clickable=True)]
+            return super().elements()
+
+    screen = SpinnerDetailsScreen()
+    poster = YouTubePoster(LinkedPhone(screen), screen, journal, "job-spinner")
+    result = poster.post(spec(), dry_run=True)
+
+    assert result.outcome == "dry_run"
+    assert screen.spinner_reads == 3
+    assert "Caption your Short" in screen.taps
+    assert any("Big win #shorts" in t for t in screen.typed)
+
+
+def test_photo_to_video_trim_screen_fails_fast_before_upload(journal, monkeypatch) -> None:
+    """Measured 2026-12-02 06:20: 15s trim screen must fail before Upload without tapping Done."""
+    _fake_clock(monkeypatch)
+
+    class TrimScreen(ScriptedScreen):
+        def __init__(self, with_photo_pill: bool) -> None:
+            super().__init__("home")
+            self.with_photo_pill = with_photo_pill
+
+        def elements(self) -> list[Element]:
+            if self.state == "trim_15s":
+                els = [
+                    el("15s", bounds=(900, 120, 1020, 200)),
+                    el(desc="Close trim", bounds=(40, 120, 140, 200), clickable=True),
+                    el("Drag to adjust video", bounds=(40, 1900, 500, 2000)),
+                    el(desc="Filmstrip selected at 0 minutes 0 seconds to 0 minutes 15 seconds", bounds=(40, 1700, 900, 1850)),
+                    el("Done", bounds=(820, 1900, 1020, 2000), clickable=True),
+                ]
+                if self.with_photo_pill:
+                    els.append(el("Photo to video", bounds=(300, 120, 700, 200)))
+                return els
+            return super().elements()
+
+        def tap(self, element: Element) -> None:
+            if self.state == "picker" and not (element.text or element.desc):
+                self.taps.append("video thumbnail")
+                self.state = "trim_15s"
+                return
+            super().tap(element)
+
+    for with_pill, idx in ((True, "u-pill"), (False, "u-trim")):
+        screen = TrimScreen(with_pill)
+        poster = YouTubePoster(LinkedPhone(screen), screen, journal, f"job-{idx}")
+        s = PostSpec(upload_id=idx, platform="youtube", video=Path("x.mp4"), length_s=48.0, title="T")
+        result = poster.post(s)
+        assert result.outcome == "failed_before_post"
+        assert "Done" not in screen.taps
+        assert "Upload Short" not in screen.taps
+        assert journal.pressed(f"job-{idx}", idx) is False
+
+
+def test_missing_upload_button_fails_before_claiming_press(journal, monkeypatch) -> None:
+    """If 'Upload Short' never draws, fail before Upload and do not lock the journal."""
+    _fake_clock(monkeypatch)
+
+    class NoUploadButtonScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            if self.state == "details":
+                return [e for e in SCREENS["details"] if (e.text or e.desc) != "Upload Short"]
+            return super().elements()
+
+    screen = NoUploadButtonScreen("home")
+    poster = YouTubePoster(LinkedPhone(screen), screen, journal, "job-no-upload")
+    result = poster.post(spec())
+
+    assert result.outcome == "failed_before_post"
+    assert "Upload Short" in (result.reason or "")
+    assert journal.pressed("job-no-upload", "u1") is False
+
+
+def test_pick_video_skips_image_tiles_even_without_length(journal) -> None:
+    picker = _photo_first_picker("0:48")
+
+    class Screen(ScriptedScreen):
+        def __init__(self) -> None:
+            super().__init__("picker")
+            self.tapped: list[Element] = []
+
+        def elements(self) -> list[Element]:
+            return picker
+
+        def tap(self, element: Element) -> None:
+            self.tapped.append(element)
+
+    screen = Screen()
+    no_len = PostSpec(upload_id="u-nolen", platform="youtube", video=Path("x.mp4"), length_s=None, title="T")
+    YouTubePoster(LinkedPhone(screen), screen, journal, "job-nolen")._pick_video(no_len)
+    assert [t.desc for t in screen.tapped] == ["clip.mp4"]

@@ -36,7 +36,10 @@ SHORTS_CAMERA = Signature("youtube shorts camera", any_of=("Import video from ph
                                                           "Close camera"))
 GALLERY = Signature("youtube gallery", any_of=("Create from gallery", "Recents", "Next", "Create video"))
 EDITOR = Signature("youtube editor", any_of=("Swipe up to edit", "More tools", "Exit editor", "Next"))
-DETAILS = Signature("youtube details", any_of=("Add details", "Caption your Short", "Upload Short", "Save draft"))
+DETAILS = Signature(
+    "youtube details",
+    any_of=("Caption your Short", "Upload Short", "Save draft", "Add a title", "Describe your Short", "Edit thumbnail"),
+)
 VISIBILITY = Signature("youtube visibility", any_of=("Public", "Private", "Unlisted", "Save"))
 UPLOADED = Signature("youtube uploaded", any_of=("Upload complete", "Short posted", "processing", "uploaded", "Done"))
 SHARE_SHEET = Signature("share sheet", any_of=("Copy link", "Share to", "Copy", "Links"))
@@ -54,6 +57,7 @@ _CAMERA_OR_PICKER = Signature(
 )
 _HEADER_LABELS = frozenset({"drafts", "create video", "recents", "next", "close"})
 _GALLERY_HEADERS = frozenset({"create from gallery", "recents", "drafts", "create video"})
+_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic")
 
 
 def _is_systemui(element: Element) -> bool:
@@ -69,6 +73,19 @@ def _extract_youtube_url(text: str | None) -> str | None:
         candidate = match.group(0).rstrip(".,;)>\"'")
         if any(host in candidate for host in ("youtube.com/shorts", "youtu.be/", "youtube.com/watch")):
             return candidate
+    return None
+
+
+def _is_photo_or_bad_trim(elements: list[Element], spec: PostSpec) -> str | None:
+    """Detect when YouTube opened 'Photo to video' or a 15 s trim screen that would cut a longer clip."""
+    text = " ".join(f"{e.text} {e.desc}" for e in elements).lower()
+    if "photo to video" in text:
+        return "YouTube opened 'Photo to video' instead of a video clip (wrong gallery tile)"
+    if "close trim" in text and "drag to adjust video" in text:
+        if spec.length_s and spec.length_s > 17 and (
+            "0 minutes 15 seconds" in text or find_exact(elements, "15s") is not None
+        ):
+            return f"YouTube opened a 15s trim screen for a {spec.length_s:.0f}s clip (refusing to tap Done and cut it)"
     return None
 
 
@@ -125,6 +142,9 @@ class YouTubePoster:
                 elements = self.screen.elements()
                 if DETAILS.matches(elements):
                     break
+                bad_screen = _is_photo_or_bad_trim(elements, spec)
+                if bad_screen is not None:
+                    raise RuntimeError(bad_screen)
                 agree = find_exact(elements, "I agree")
                 if agree is not None:
                     self.screen.tap(agree)
@@ -141,6 +161,7 @@ class YouTubePoster:
             self._write_title(spec)
             self._step(7, "visibility")
             self._set_visibility()
+            upload_btn = self._wait_exact("Upload Short")
         except Exception as exc:  # noqa: BLE001 - anything here is before the press
             result.reason = str(exc)
             self._shot("youtube-before-upload")
@@ -164,7 +185,7 @@ class YouTubePoster:
             log.warning("youtube: %s", result.reason)
             return result
         try:
-            self._tap_exact("Upload Short")
+            self.screen.tap(upload_btn)
         except Exception as exc:  # noqa: BLE001
             result.outcome = UNSURE
             result.reason = f"could not confirm the Upload tap: {exc}"
@@ -459,6 +480,7 @@ class YouTubePoster:
         thumbs = [
             e for e in elements
             if not _is_systemui(e)
+            and not (e.desc or "").strip().lower().endswith(_IMAGE_EXTS)
             and (e.resource_id.endswith("thumb_image_view") or (e.desc or "").strip().lower().endswith(".mp4"))
         ]
         if thumbs:
@@ -479,6 +501,7 @@ class YouTubePoster:
                 and e.area >= (width * height) * 0.02
                 and e.area < (width * height) * 0.5
                 and e.bounds[1] >= min_y
+                and not (e.desc or "").strip().lower().endswith(_IMAGE_EXTS)
                 and (e.text or e.desc or "").strip().lower() not in _HEADER_LABELS
             ]
             tile = min(big, key=lambda e: (e.bounds[1], e.bounds[0])) if big else None
@@ -567,7 +590,7 @@ class YouTubePoster:
         # after Next and found nothing): wait for a title/caption box up to 12 s. On YouTube 21.47
         # the caption box is not marked clickable, so it is tapped anyway.
         row = None
-        deadline = time.monotonic() + 12
+        deadline = time.monotonic() + 25
         while row is None and time.monotonic() < deadline:
             elements = self.screen.elements()
             hint = any(
@@ -848,15 +871,18 @@ class YouTubePoster:
             time.sleep(1.0)
 
     # -- small helpers -----------------------------------------------------------------------------
-    def _tap_exact(self, label: str, timeout_s: float = 20.0) -> None:
+    def _wait_exact(self, label: str, timeout_s: float = 20.0) -> Element:
+        """Wait until an exact-label enabled button is on screen and return it."""
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             button = find_exact(self.screen.elements(), label)
             if button is not None:
-                self.screen.tap(button)
-                return
+                return button
             time.sleep(1.0)
         raise RuntimeError(f"the '{label}' button is not on screen")
+
+    def _tap_exact(self, label: str, timeout_s: float = 20.0) -> None:
+        self.screen.tap(self._wait_exact(label, timeout_s))
 
     def _shot(self, name: str) -> None:
         if not self.shots_dir:
