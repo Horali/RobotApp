@@ -99,3 +99,63 @@ def test_hold_gives_up_at_its_limit(tmp_path):
 
 def test_no_hold_asked_for_is_off(tmp_path):
     assert sm.hold(_sitting(tmp_path, hold=False), lambda e: None) == "off"
+
+
+class _UriPoster(_Poster):
+    """Records the media URI each post was handed (the share intent needs it)."""
+
+    uris: list = []
+
+    def post(self, spec, dry_run=False):
+        _UriPoster.uris.append(spec.media_uri)
+        return super().post(spec, dry_run=dry_run)
+
+
+def _clip(tmp_path, name):
+    path = tmp_path / name
+    path.write_bytes(b"video")
+    return path
+
+
+def _sitting_with(tmp_path, videos):
+    body = {"proto": 1, "job_id": "j1", "brand": "b", "user": 12,
+            "posts": [{"upload_id": f"u{i}", "platform": p, "video": str(path)}
+                      for i, (p, path) in enumerate(zip(("instagram", "tiktok", "youtube"), videos), 1)]}
+    return Sitting.from_json(body)
+
+
+def _push_stub(monkeypatch):
+    _UriPoster.uris = []
+    pushed: list[str] = []
+
+    def push(phone, local, user, name=None):
+        pushed.append(local.name)
+        return f"/storage/emulated/{user}/Download/{local.name}"
+
+    monkeypatch.setattr(sm, "push_video", push)
+    monkeypatch.setattr(sm, "find_media_uri", lambda phone, user, remote: f"content://media/{remote.rsplit('/', 1)[1]}")
+    for name in ("InstagramPoster", "TikTokPoster", "YouTubePoster"):
+        monkeypatch.setattr(sm, name, _UriPoster)
+    monkeypatch.setattr(sm, "post_allowed", lambda: True)
+    monkeypatch.setattr(sm, "tiktok_package", lambda user: "tt")
+    monkeypatch.setattr(sm, "hold", lambda *a, **k: "off")
+    return pushed
+
+
+def test_one_push_serves_every_post_of_the_same_clip(tmp_path, monkeypatch):
+    """2026-12-03: the second and third posts got no media URI at all, so TikTok fell back to the camera."""
+    pushed = _push_stub(monkeypatch)
+    clip = _clip(tmp_path, "same.mp4")
+    results = sm.run(_sitting_with(tmp_path, [clip, clip, clip]), _Phone(), None, _Journal(), None, lambda e: None)
+    assert pushed == ["same.mp4"]
+    assert [r.outcome for r in results] == [POSTED] * 3
+    assert _UriPoster.uris == ["content://media/same.mp4"] * 3
+
+
+def test_a_clip_is_pushed_again_after_another_one_went_in_between(tmp_path, monkeypatch):
+    """The gallery shows the clip pushed last: a repeat of an older clip must go back on top."""
+    pushed = _push_stub(monkeypatch)
+    first, second = _clip(tmp_path, "first.mp4"), _clip(tmp_path, "second.mp4")
+    sm.run(_sitting_with(tmp_path, [first, second, first]), _Phone(), None, _Journal(), None, lambda e: None)
+    assert pushed == ["first.mp4", "second.mp4", "first.mp4"]
+    assert _UriPoster.uris == ["content://media/first.mp4", "content://media/second.mp4", "content://media/first.mp4"]

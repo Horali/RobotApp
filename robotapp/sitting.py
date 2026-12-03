@@ -114,7 +114,9 @@ def run(
     """
     journal.start_job(sitting.job_id, "sitting", brand=sitting.brand, payload={"posts": len(sitting.posts)})
     results: list[PostResult] = []
-    pushed: dict[str, str] = {}
+    # The gallery shows the clip pushed last, so only a repeat of that same clip may skip the push.
+    last_video: str | None = None
+    last_media_uri: str | None = None
     user = sitting.user if sitting.user is not None else _user_of(phone)
 
     # Keep the screen on for the whole sitting (measured 2026-11-23 06:05): with the phone charging
@@ -147,16 +149,20 @@ def run(
             results.append(result)
             continue
 
-        if spec.video and spec.video.exists() and str(spec.video) not in pushed:
-            # Logged before and after: a push over Wi-Fi can take a minute, and the stall watch reads the log.
-            size_mb = spec.video.stat().st_size / 1e6
-            log.info("pushing %s (%.1f MB) to the phone", spec.video.name, size_mb)
-            emit({"t": "info", "name": "pushing video", "mb": round(size_mb, 1)})
-            began = time.monotonic()
-            remote = pushed[str(spec.video)] = push_video(phone, spec.video, user)
-            spec.media_uri = find_media_uri(phone, user, remote)
-            log.info("pushed in %.1fs", time.monotonic() - began)
-            emit({"t": "info", "name": "video pushed", "remote": remote, "media_uri": spec.media_uri})
+        if spec.video and spec.video.exists():
+            video_key = str(spec.video)
+            if video_key != last_video:
+                # Logged before and after: a push over Wi-Fi can take a minute, and the stall watch reads the log.
+                size_mb = spec.video.stat().st_size / 1e6
+                log.info("pushing %s (%.1f MB) to the phone", spec.video.name, size_mb)
+                emit({"t": "info", "name": "pushing video", "mb": round(size_mb, 1)})
+                began = time.monotonic()
+                remote = push_video(phone, spec.video, user)
+                last_video = video_key
+                last_media_uri = find_media_uri(phone, user, remote)
+                log.info("pushed in %.1fs", time.monotonic() - began)
+                emit({"t": "info", "name": "video pushed", "remote": remote, "media_uri": last_media_uri})
+            spec.media_uri = last_media_uri
 
         if spec.platform == "tiktok":
             package = sitting.tiktok_package or tiktok_package(user)
