@@ -156,7 +156,7 @@ class YouTubePoster:
                     time.sleep(3.0)
                     continue
                 time.sleep(1.5)
-            wait_for(self.screen, DETAILS, 60)
+            wait_for(self.screen, DETAILS, 120)
             self._step(6, "title")
             self._write_title(spec)
             self._step(7, "visibility")
