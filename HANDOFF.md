@@ -21,13 +21,14 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-02 08:20)
+## Current state (2026-12-04 00:27)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use ClipMaker
   `tools/robot_rehearsal.py <brand> --requeue` (fake 06:05, Post disabled).
-- 2026-12-02 run: Timmy IG posted (robot could not read the link), Timmy TT posted, Timmy YT failed on a
-  15 s trim screen (not fixed: tapping Done would cut the clip). G2G TT (trill, User 0) passed rehearsals;
-  G2G YT goes by ClipMaker's API this morning (`youtube_by_phone` false for G2G).
-- Phone: Wi-Fi adb `192.168.1.52:5555` (`adb tcpip 5555` after each phone restart); USB is a fallback.
+- Active brands: G2G (`f3a1aa5a`, User 0, `trill`, `no_laptop: true`, YT on phone too) and Speed
+  (`a271b3cb`, Space 10, `musically 48.0.4`). Timmy (`42637bcb`) is paused (CR campaign full at `$2,500/$2,500`).
+- 2026-12-03 morning run posted 1/5 (G2G YT `jgIehoHL4Cc` + CR submitted); 4 live bugs are fixed on disk
+  and verified (`240 passed`, G2G dry run `2/2` reached Post; uncommitted in working tree — see task file).
+- Phone: Wi-Fi `192.168.1.8:5555` / Wireless Debugging mDNS (`PHONE_SERIAL` updated in `.env`); USB `0953925324001286` fallback.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
