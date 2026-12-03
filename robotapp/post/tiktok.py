@@ -164,6 +164,15 @@ class TikTokPoster:
             self._write_caption(spec)
             self._step(8, "settings")
             self._ensure_public()
+            # 2026-12-03 08:57: the ADB Keyboard bar ("Clear Text / Enter / Switch IME") sat over the
+            # bottom-right Post button, the tap hit the keyboard and the composer stayed up. Never press
+            # while the IME is up: say so before the press instead of guessing after it.
+            self._dismiss_keyboard()
+            post_elements = self.screen.elements()
+            if self._keyboard_visible(post_elements):
+                raise RuntimeError("keyboard is still covering the Post button")
+            if find_exact(post_elements, "Post") is None:
+                raise RuntimeError("the Post button is not visible on the post screen")
         except Exception as exc:  # noqa: BLE001 - anything here is before the press
             result.reason = str(exc)
             self._shot("tiktok-before-post")
@@ -460,8 +469,18 @@ class TikTokPoster:
             else:
                 self._tap_desc("Create")
         wait_for(self.screen, CAMERA, 30)
-        self._open_gallery()
-        self._wait_past_play(GALLERY, 30)
+        time.sleep(1.0)
+        # 2026-12-03: on musically 48.0.4 the gallery tap often landed on nothing and the wait for the
+        # gallery ran out on the camera. Tap again, then fall back to the thumbnail's own point.
+        for attempt in range(3):
+            self._open_gallery(force_point=attempt == 2)
+            try:
+                self._wait_past_play(GALLERY, 12 if attempt < 2 else 20)
+                break
+            except ScreenTimeout:
+                if attempt == 2:
+                    raise
+                log.info("tiktok: still on camera after gallery tap (attempt %d); retrying", attempt + 1)
         self._pick_video(spec)
 
     def _wait_past_play(self, signature: Signature, timeout_s: float) -> None:
@@ -578,30 +597,36 @@ class TikTokPoster:
                 return True
         return True
 
-    def _open_gallery(self) -> None:
+    def _open_gallery(self, force_point: bool = False) -> None:
         """The camera's gallery entry: an "Upload" label, else the thumbnail at the bottom left.
 
         Measured 2026-11-21: this build labels nothing there - the tile is clickable with no text and
         no description, at (0, 2100)-(240, 2280) - so it is found by being a tile in the bottom-left
-        corner, and the coordinate tap is the last resort.
+        corner, and the coordinate tap is the last resort. Measured 2026-12-03 on musically 48.0.4: a
+        full-width bottom bar is clickable too, so the tightest corner tile wins and never a bar.
         """
+        width, height = self.screen.size()
+        point = (int(width * 0.11), int(height * 0.895))
+        if force_point:
+            self.phone.tap(*point)
+            return
         elements = self.screen.elements()
         for label in ("Upload", "Gallery", "Uploads"):
             button = find_exact(elements, label) or find(elements, label)
             if button is not None:
                 self.screen.tap(button)
                 return
-        width, height = self.screen.size()
         tiles = [
             e for e in elements
             if e.clickable and not is_system_nav(e) and e.bounds[3] < height * 0.95
-            and e.bounds[0] < width * 0.30 and e.bounds[1] > height * 0.80
-            and (e.bounds[2] - e.bounds[0]) > width * 0.10 and (e.bounds[3] - e.bounds[1]) > height * 0.04
+            and e.bounds[0] < width * 0.25 and e.bounds[2] < width * 0.35
+            and e.bounds[1] > height * 0.80
+            and (e.bounds[2] - e.bounds[0]) >= width * 0.06 and (e.bounds[3] - e.bounds[1]) >= height * 0.03
         ]
         if tiles:
-            self.screen.tap(tiles[0])
+            self.screen.tap(min(tiles, key=lambda e: e.area))
             return
-        self.phone.tap(int(width * 0.09), int(height * 0.89))
+        self.phone.tap(*point)
 
     def _pick_video(self, spec: PostSpec) -> None:
         elements = self.screen.elements()
@@ -675,7 +700,13 @@ class TikTokPoster:
             raise RuntimeError("the caption field is not on the post screen")
         self.screen.tap(field)
         time.sleep(0.8)
-        wanted = spec.full_caption
+        # 2026-12-03: the trill build mangles emoji ("😭" came out as "ðŸ˜"), so the caption goes in
+        # ASCII only - the same rule Instagram's field already needs.
+        raw = spec.full_caption
+        ascii_only = "".join(ch for ch in raw if ord(ch) < 128)
+        wanted = "\n".join(re.sub(r" {2,}", " ", line).rstrip() for line in ascii_only.splitlines()).strip() or ascii_only.strip()
+        if wanted != raw:
+            log.warning("tiktok: non-ASCII characters dropped from the caption (the field mangles them)")
         flat_wanted = wanted.replace("\n", "").replace("\r", "").lower()
         head, tail = flat_wanted[:20], flat_wanted[-20:]
         for attempt in (0, 1):
@@ -689,16 +720,41 @@ class TikTokPoster:
             flat_actual = actual.replace("\n", "").replace("\r", "").lower()
             # The box scrolls to the end while the keyboard is up, so only its tail may be readable.
             if actual and (head in flat_actual or tail in flat_actual):
-                self.screen.hide_keyboard()   # the Post button sits under the IME on this build
+                self._dismiss_keyboard()   # the Post button sits under the IME on this build
                 return
             if not actual:
                 # Some fields report no text while focused; the screen's own text is the fallback check.
                 page = " ".join(e.text for e in self.screen.elements()).replace("\n", "").lower()
                 if head in page or tail in page:
-                    self.screen.hide_keyboard()
+                    self._dismiss_keyboard()
                     return
             log.warning("tiktok: the caption did not stick (attempt %d): %r", attempt + 1, actual[:60])
         raise RuntimeError("the caption could not be written into the post screen")
+
+    _KEYBOARD_LABELS = ("clear text", "switch ime", "adb keyboard")
+
+    def _keyboard_visible(self, elements: list[Element]) -> bool:
+        """True while an IME is up: its own bar's labels, or the phone's input-method state."""
+        if any(e.text.strip().lower() in self._KEYBOARD_LABELS for e in elements):
+            return True
+        try:
+            out = self.phone.shell("dumpsys input_method | grep -m1 mInputShown", timeout=10)
+        except Exception:  # noqa: BLE001 - a phone that cannot answer is not proof of a keyboard
+            return False
+        return "mInputShown=true" in (out or "")
+
+    def _dismiss_keyboard(self) -> None:
+        """Close the IME; Back is the fallback when the app ignores the hide request (2026-12-03)."""
+        self.screen.hide_keyboard()
+        time.sleep(0.8)
+        for _ in range(2):
+            if not self._keyboard_visible(self.screen.elements()):
+                return
+            log.info("tiktok: the keyboard is still up; pressing Back")
+            self.screen.press_back()
+            time.sleep(1.0)
+            if not POST_SCREEN.matches(self.screen.elements()):
+                return
 
     def _hashtag_suggestion(self, tag: str) -> Element | None:
         wanted = tag.lstrip("#").lower()

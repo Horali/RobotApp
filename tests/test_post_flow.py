@@ -246,3 +246,78 @@ def test_the_next_job_may_not_press_the_same_upload_again(journal, monkeypatch) 
     assert result.outcome == "unsure_after_post"
     assert "job-1" in (result.reason or "")     # the operator can see where the press came from
     assert "Post" not in second.taps            # the composer was never pressed a second time
+
+
+class KeyboardScreen(ScriptedScreen):
+    """The post screen with the ADB Keyboard bar over the Post button (2026-12-03 08:57 WIB)."""
+
+    def __init__(self, clears_on_back: bool = True) -> None:
+        super().__init__()
+        self.ime_up = True
+        self.clears_on_back = clears_on_back
+
+    def elements(self) -> list[Element]:
+        seen = super().elements()
+        if self.state == "post" and self.ime_up:
+            return [*seen, el("Clear Text", bounds=(0, 2100, 300, 2200)), el("Switch IME", bounds=(700, 2100, 1080, 2200))]
+        return seen
+
+    def press_back(self) -> None:
+        super().press_back()
+        if self.state == "post" and self.clears_on_back:
+            self.ime_up = False
+
+
+def test_tiktok_drops_non_ascii_and_clears_the_keyboard_before_post(journal, monkeypatch) -> None:
+    monkeypatch.setattr("robotapp.post.tiktok.engage", lambda phone: 1.0)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    screen = KeyboardScreen()
+    poster = TikTokPoster(LinkedPhone(screen), screen, journal, "job-1")
+    spec = PostSpec(upload_id="u1", platform="tiktok", video=Path("x.mp4"), length_s=41.0,
+                    caption="kicked 130 members \U0001f62d #g2g")
+    result = poster.post(spec)
+    assert result.outcome == "posted"
+    assert screen.typed[0] == "kicked 130 members #g2g"
+    assert "back" in screen.taps
+    assert screen.taps.count("Post") == 1
+
+
+def test_tiktok_never_presses_while_the_keyboard_still_covers_post(journal, monkeypatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    screen = KeyboardScreen(clears_on_back=False)
+    poster = TikTokPoster(LinkedPhone(screen), screen, journal, "job-1")
+    spec = PostSpec(upload_id="u1", platform="tiktok", video=Path("x.mp4"), length_s=41.0, caption="c")
+    result = poster.post(spec)
+    assert result.outcome == "failed_before_post"
+    assert "keyboard" in (result.reason or "").lower()
+    assert "Post" not in screen.taps
+    assert journal.pressed("job-1", "u1") is False
+
+
+class WideBarCameraScreen(ScriptedScreen):
+    """musically 48.0.4: a clickable full-width bar sits over the real corner thumbnail."""
+
+    def elements(self) -> list[Element]:
+        if self.state == "camera":
+            return [
+                el("Add sound", bounds=(300, 100, 700, 200)),
+                el(desc="bottom bar", bounds=(0, 2050, 1080, 2280), clickable=True),
+                el(desc="gallery thumb", bounds=(66, 2151, 173, 2258), clickable=True),
+            ]
+        return super().elements()
+
+    def tap(self, element: Element) -> None:
+        if self.state == "camera" and (element.desc or "") == "gallery thumb":
+            self.taps.append("gallery thumb")
+            self.state = "gallery"
+            return
+        super().tap(element)
+
+
+def test_tiktok_gallery_tap_takes_the_corner_thumbnail_not_the_wide_bar(journal) -> None:
+    screen = WideBarCameraScreen()
+    poster = TikTokPoster(LinkedPhone(screen), screen, journal, "job-1")
+    spec = PostSpec(upload_id="u1", platform="tiktok", video=Path("x.mp4"), length_s=41.0, caption="c")
+    assert poster.post(spec, dry_run=True).outcome == "dry_run"
+    assert "gallery thumb" in screen.taps
+    assert "bottom bar" not in screen.taps
