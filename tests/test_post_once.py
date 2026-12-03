@@ -36,7 +36,7 @@ class StubPoster(TikTokPoster):
         self.fail_post_tap = fail_post_tap
 
     def _open(self) -> None: ...
-    def _handle(self) -> str:
+    def _handle(self, expected: str = "") -> str:
         return "@throwaway"
 
     def _pick_video(self, spec) -> None: ...
