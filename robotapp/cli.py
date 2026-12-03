@@ -55,7 +55,18 @@ EXIT_OK, EXIT_ERROR, EXIT_NEEDS, EXIT_OUTSIDE, EXIT_LOCKED = 0, 1, 2, 3, 4
 
 
 def emit(event: dict) -> None:
-    print(json.dumps(event, ensure_ascii=False), flush=True)
+    line = json.dumps(event, ensure_ascii=False)
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        try:
+            print(json.dumps(event, ensure_ascii=True), flush=True)
+        except OSError as exc:
+            log.warning("stdout unavailable while emitting %s: %s", event.get("t") or event.get("name"), exc)
+    except OSError as exc:
+        # Windows raises OSError(22, Invalid argument) or BrokenPipeError if the caller closed stdout
+        # (2026-12-03 06:18: crashed hold() and dropped space 10 back to user 0 mid-upload).
+        log.warning("stdout unavailable while emitting %s: %s", event.get("t") or event.get("name"), exc)
 
 
 def resolve_serial(settings: Settings, emit_event: bool = True) -> str:
