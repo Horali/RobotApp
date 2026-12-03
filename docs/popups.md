@@ -24,6 +24,7 @@ from a pop-up handler.
 | Instagram link not readable (Reels viewer, owner clipboard) | tile by label, More/Share menu, paste in search | `instagram._read_link`, `tools/ig_link.py` |
 | TikTok tip/promo boxes | close / cancel / not now / no thanks | `tiktok._dismiss_control` |
 | ADB Keyboard bar ("Clear Text / Enter / Switch IME") over TikTok Post button (seen 2026-12-03 08:57 WIB) | hide_keyboard, then Back up to 2x; refuse press if still up | `TikTokPoster._dismiss_keyboard` / `_keyboard_visible` |
+| YouTube promo/engagement sheet ("Remind me again", Close) over the bottom bar right after launch (seen 2026-12-04 02:45 WIB) | dismiss Close, then read the bottom bar again up to 4x | `YouTubePoster._open_you` via `_clear_dialog` |
 | Generic: not now, skip, maybe later, got it, dismiss, no thanks | tap it | `clear_blockers` (`_SAFE_DISMISS`) |
 
 Watchers of a live run: read logs and screenshots only. A `uiautomator dump` from another process

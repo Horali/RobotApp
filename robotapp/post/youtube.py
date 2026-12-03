@@ -93,6 +93,8 @@ class YouTubePoster:
     # How long the details screen may stay up after the Upload tap before the tap is called a no-op.
     # A class attribute so a test does not have to wait 25 s.
     UPLOAD_START_GRACE_S = 25.0
+    # How long to wait for a late promo sheet to clear before reading the bottom bar again.
+    YOU_TAB_RETRY_S = 1.5
 
     def __init__(
         self,
@@ -824,17 +826,27 @@ class YouTubePoster:
         """The bottom bar's "You" tab (exact label in the bottom bar).
 
         A substring match is wrong here: the top-left logo's description is "YouTube", which contains
-        "You", and tapping it opens Search (measured 2026-11-21).
+        "You", and tapping it opens Search (measured 2026-11-21). A promo/engagement sheet can also
+        arrive after the home screen is up and cover the bottom bar (2026-12-04 02:45: "Remind me
+        again" with a Close button), so a late sheet is dismissed before the tab is called missing.
         """
         height = self.screen.size()[1]
-        for element in self.screen.elements():
-            if _is_systemui(element):
+        for attempt in range(4):
+            elements = self.screen.elements()
+            for element in elements:
+                if _is_systemui(element):
+                    continue
+                label = (element.desc or element.text or "").strip()
+                if label == "You" and element.bounds[1] > height * 0.85:
+                    self.screen.tap(element)
+                    time.sleep(2.5)
+                    return
+            if self._clear_dialog(elements):
                 continue
-            label = (element.desc or element.text or "").strip()
-            if label == "You" and element.bounds[1] > height * 0.85:
-                self.screen.tap(element)
-                time.sleep(2.5)
-                return
+            if attempt == 0:
+                time.sleep(self.YOU_TAB_RETRY_S)
+                continue
+            break
         raise RuntimeError("the 'You' tab is not on the bottom bar")
 
     def _pin_comment(self, spec: PostSpec) -> None:
