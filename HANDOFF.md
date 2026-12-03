@@ -21,13 +21,16 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-04 00:27)
+## Current state (2026-12-04 03:30)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use ClipMaker
   `tools/robot_rehearsal.py <brand> --requeue` (fake 06:05, Post disabled).
 - Active brands: G2G (`f3a1aa5a`, User 0, `trill`, `no_laptop: true`, YT on phone too) and Speed
   (`a271b3cb`, Space 10, `musically 48.0.4`). Timmy (`42637bcb`) is paused (CR campaign full at `$2,500/$2,500`).
-- 2026-12-03 morning run posted 1/5 (G2G YT `jgIehoHL4Cc` + CR submitted); 4 live bugs are fixed on disk
-  and verified (`240 passed`, G2G dry run `2/2` reached Post; uncommitted in working tree — see task file).
+- 2026-12-04 queue (`ClipMaker/data/warmup.db`, 4 phone rows): Speed `#302` on YT `b27cbfc6`, TT `65bf05fc`,
+  IG `8e23f194`; G2G `#203` on TT `a2ec1216`. G2G YT waits for the 24 h views of `jgIehoHL4Cc` (09:07 WIB).
+- Tonight's fixes are pushed: `RobotApp@18f0a4a` (YouTube dismisses a late promo sheet before the You tab)
+  and `ClipMaker@a092dd3` (`ROBOT_ORDER` is YouTube -> TikTok -> Instagram; `ui_background.py` restarted).
+  Both dry runs are CLEAN: G2G `2/2` (03:11 WIB), Speed `3/3` (03:27 WIB).
 - Phone: Wi-Fi `192.168.1.8:5555` / Wireless Debugging mDNS (`PHONE_SERIAL` updated in `.env`); USB `0953925324001286` fallback.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the

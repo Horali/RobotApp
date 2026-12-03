@@ -1,38 +1,53 @@
-Status: active
-Needs user: no (fresh chat: commit & push the verified fix files + handoffs, start Chameleon, prepare the 2026-12-04 morning run before 05:15 WIB, then start docs/self-healing.md Commit 1 after 10:00 WIB)
-Updated: 2026-12-04 00:30
-Agent: T3 Code (Antigravity), handing off from chat 81a7b353 to a fresh chat
+﻿Status: active
+Needs user: no (2026-12-04 queue ready, both dry runs CLEAN; live watch 06:05 WIB; self-healing Commit 1 after 10:00 WIB)
+Updated: 2026-12-04 03:30
+Agent: T3 Code (Antigravity, Orchestrator Neon)
 Touches: ClipMaker (../ClipMaker)
 
 ## Goal and why
-Commit the verified 2026-12-03 live bug fixes, prepare and dry-run the 2026-12-04 06:00-10:00 WIB uploads for G2G and Speed (all phone work before 05:15 WIB), then start approved `docs/self-healing.md` Commit 1+ after 10:00 WIB.
+Run the 2026-12-04 06:00-10:00 WIB uploads for Speed and G2G cleanly (no posting-code edits inside the
+window), then implement `docs/self-healing.md` Commit 1+ after 10:00 WIB.
 
 ## Current state
-- **Fixes saved on disk in `RobotApp` and verified, but UNCOMMITTED (commit & push first!)**:
-  1. `robotapp/cli.py` + `tests/test_emit.py`: `emit()` catches closed stdout (`OSError`) and encoding errors, so `hold()` cannot crash.
-  2. `robotapp/sitting.py` + `tests/test_sitting_hold.py`: re-push when the video changes (`last_video`), and pass `media_uri` to posts that share a clip.
-  3. `robotapp/post/tiktok.py` + `docs/popups.md` + `tests/test_post_flow.py`: dismiss the ADB Keyboard (`Clear Text`/`Switch IME`) with `hide_keyboard` then `Back`, and refuse the press if it is still up; strip non-ASCII emoji; tighter corner gallery thumbnail tap with 3 retries.
-  4. `robotapp/post/youtube.py`: details-screen wait raised from `60 s` to `120 s`.
-  5. `tests/test_post_once.py`: `StubPoster._handle(self, expected: str = "")`.
-- **Local `.env` (gitignored, never commit)**: `PHONE_SERIAL` now `192.168.1.8:5555`.
-- **Verified**: full `RobotApp` pytest passed (`240 passed, 0 failed`). Real-phone G2G dry run (`2026-12-03 23:46-23:55 WIB`, Wi-Fi `192.168.1.8`) reached Post/Upload on `2/2` posts (`af9cc697` TT, `0895eb2a` YT); both TikTok fixes fired live, and `data/shots/tiktok-dry-run-235130.png` shows the Post button uncovered with ASCII text.
-- **2026-12-03 morning result (`warmup.db`, `0` rows queued)**: G2G YT `0895eb2a` posted (`https://youtube.com/shorts/jgIehoHL4Cc`) + CR submitted (`d448d0ec-0913-4a14-80a1-9b04ea851c24`); G2G TT `2cc425d3` failed `UNSURE` (not public); Speed `0/3` (`3ff4535a` IG `UNSURE`/not public, `b1393b32` TT paused, `71ae7e87` YT failed before Upload); Timmy paused (campaign full at `$2,500/$2,500`).
-- **Services**: Chameleon (`127.0.0.1:38100`) was offline at `23:55 WIB` (`ConnectError` skipped the CR link check).
+- Pushed `Horali/RobotApp` main `2718c9e..18f0a4a`: the six 2026-12-03 fixes (`240 passed`) and
+  `18f0a4a` (`YouTubePoster._open_you` dismisses a late promo sheet before tapping `You`,
+  `docs/popups.md`, `tests/test_youtube_you_tab.py`; targeted run 32 passed).
+- Pushed `Horali/ClipMaker` main `b545bef`, `a092dd3`: `ROBOT_ORDER = ("youtube", "tiktok", "instagram")`
+  so Instagram stays in front for `hold()` and never chokes YouTube over Space 10's slow US proxy.
+  ClipMaker `ui_background.py` restarted on the new code 03:08 WIB (PID 12080 + 53316).
+- Queue for 06:00 WIB (`ClipMaker/data/warmup.db`, 4 rows `queued`, `mode='phone'`, `sent_at IS NULL`):
+  - Speed `a271b3cb` (Space 10, `Kyv61l2vF6M_302`, CR active $796.14/$8,000): `b27cbfc6` YT,
+    `65bf05fc` TT, `8e23f194` IG.
+  - G2G `f3a1aa5a` (User 0, `no_laptop`, `trill`, `twitch_2939911007_203`, CR active $317.40/$1,000):
+    `a2ec1216` TT. G2G YT not queued: 24 h views of `jgIehoHL4Cc` due 09:07 WIB, no other clip rendered.
+  - Timmy paused ($2,500/$2,500). All 5 Speed/G2G accounts verified linked on Content Rewards.
+- Dry runs (fake 06:05 WIB, Post never pressed): G2G 03:11 WIB CLEAN 2/2 (2.5 min);
+  Speed 03:27 WIB CLEAN 3/3 (5.4 min, Space 10 VPN rebuilt by the robot).
+- Readiness 03:27 WIB: phone `192.168.1.8:5555` user 0, Asia/Jakarta, idle, no lock, Space 10 IG
+  force-stopped, 56 % at 40.4 C (cooling 2.5 h). Chameleon 401 (in `task-310`), ClipMaker 200,
+  one bridge, `ClipMaker robot watch` Ready.
 
 ## Next steps
-1. Commit & push the atomic code/test commits and the handoff commits in `Horali/RobotApp` (`-- <paths>`, zero AI attribution, never commit `.env`/`data/`); push `ClipMaker/docs/handoff.md` in `Horali/ClipMaker`.
-2. Start Chameleon detached (`CustomBrowser/app` `npm start`, unset `ELECTRON_RUN_AS_NODE`); verify ClipMaker (`http://localhost:8765/api/state`), `1` bridge, and Task `"ClipMaker robot watch"` (`Ready`).
-3. Before `05:15 WIB` (`2026-12-04`): verify the phone is under `40 C`; check Space 10 IG and User 0 TT drafts for yesterday's `UNSURE` rows (`3ff4535a`, `2cc425d3`); confirm the Speed and G2G CR campaigns are open; queue clips for Speed + G2G (not Timmy); run the Speed dry run (not run yet after the fixes) and the G2G dry run (cool `8-10 min` under `40 C` between runs).
-4. Watch the `06:00-10:00 WIB` live run (never edit posting code during the window); after `10:00 WIB`, start `docs/self-healing.md` Commit 1+.
+1. Watch 06:00-10:00 WIB from logs only (`robot_watch.log`, `RobotApp/data/logs/2026-12-04.log`,
+   `data/status.json`, `warmup.db`). No `uiautomator dump`, no posting-code edits in the window.
+   Watch `@speedexpediacli90` for yesterday's stuck `3ff4535a` finishing next to `8e23f194`.
+   Check every CR submit inside 30 min; rescue `unsure` links from the public profiles with
+   `pp.mark_posted`.
+2. After 09:08 WIB note that G2G YT's 24 h gate opened (views for `jgIehoHL4Cc`, next G2G clip).
+3. After 10:00 WIB start `docs/self-healing.md` Commit 1+.
 
 ## Open problems
-- The Speed dry run has not run yet after tonight's fixes (skipped at `23:55` to cool the battery).
-- Chameleon was offline at `23:55 WIB` and must be restarted before the CR checks and `06:00 WIB`.
-- Speed IG uploads slowly over its US proxy (`Reel uploading...` lasted 12 min+ on 2026-12-03).
+- Space 10 Instagram still holds yesterday's `3ff4535a` ("Keep Instagram open to finish posting... 45.0%").
+  It cannot be cancelled from the UI; IG is force-stopped and now runs last, so watch for a duplicate.
+- Phone is unplugged (56 % at 03:27, about 50 % at 06:00, above the 30 % gate).
+- Chameleon runs inside this session's `task-310`; keep the thread alive until 10:00 WIB.
 
 ## Decisions and lessons (keep)
-- Run RobotApp CLI and pytest with base Python 3.12 (`PYTHONPATH=RobotApp;RobotApp\.venv\Lib\site-packages`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`); the `.venv` Python breaks `adb.exe` (`0xC0000142`) and native DLLs in the sandbox.
-- Never bypass 24h view checks or edit posting code during `06:00-10:00 WIB`. Shipped earlier on 2026-12-03: `RobotApp@55d82c8`, `RobotApp@c4dfd42`, `ClipMaker@7f535e7`.
+- Keep `ROBOT_ORDER` YouTube -> TikTok -> Instagram: Instagram's upload keeps the space awake for
+  `hold()`, and its slow proxy upload starved YouTube's details screen twice (2026-12-03, 2026-12-04).
+- Use Android SDK `adb.exe` and base Python 3.12 with `PYTHONPATH`; the `.venv` Python breaks `adb.exe`.
+- Never bypass the 24 h view checks and never edit posting code during 06:00-10:00 WIB.
 
 ## Where to look
-- Spec: `docs/self-healing.md` | Popups: `docs/popups.md` | Verified shot: `data/shots/tiktok-dry-run-235130.png` | Rehearsal log: `../ClipMaker/data/logs/robot_rehearsal.log`
+- Spec `docs/self-healing.md` | Popups `docs/popups.md` | Rehearsals `../ClipMaker/data/logs/robot_rehearsal.log`
+- Robot log `data/logs/2026-12-04.log` | Status `data/status.json`
