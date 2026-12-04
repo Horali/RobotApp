@@ -143,8 +143,13 @@ def enter_space(phone, user: int) -> None:
     """The screen only shows one user at a time: to read a space's screen, that space must be in front."""
     if phone.current_user() == user:
         return
+    if user != 0:
+        try:
+            phone.start_user(user)
+        except Exception as exc:  # noqa: BLE001 - best effort; switch_user may start it too
+            log.warning("could not start user %s before switching: %s", user, exc)
     phone.switch_user(user)
-    for _ in range(10):
+    for _ in range(15):
         time.sleep(1.0)
         if phone.current_user() == user:
             time.sleep(2.0)  # let the launcher settle before uiautomator2 reads it
@@ -163,13 +168,22 @@ def _wake_screen(phone) -> None:
 
 
 def leave_space(phone) -> None:
-    """Leave the phone the way other scripts expect it ( section 9): the owner user in front."""
+    """Leave the phone the way other scripts expect it ( section 9): the owner user in front, no space running."""
     try:
         if phone.current_user() != 0:
             phone.switch_user(0)
             time.sleep(2.0)
     except Exception as exc:  # noqa: BLE001 - never mask the job's own result
         log.warning("could not switch back to the owner user: %s", exc)
+    try:
+        for u in phone.users():
+            if not u.owner and u.running:
+                try:
+                    phone.stop_user(u.id)
+                except Exception as exc:  # noqa: BLE001 - already stopped or busy is fine
+                    log.warning("could not stop secondary user %s: %s", u.id, exc)
+    except Exception as exc:  # noqa: BLE001 - never mask the job's own result
+        log.warning("could not list/stop secondary users: %s", exc)
 
 
 # -- commands --------------------------------------------------------------------------------------

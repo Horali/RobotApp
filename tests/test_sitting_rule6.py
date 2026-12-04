@@ -223,3 +223,28 @@ def test_cmd_sitting_wakes_before_running_and_clears_stayon_after(tmp_path, monk
     assert "input keyevent KEYCODE_WAKEUP" in order[:order.index("screen_for")]
     assert "svc power stayon true" in order[:order.index("screen_for")]
     assert order[-2:] == ["svc power stayon false", "leave_space"]
+
+
+def test_enter_space_starts_stopped_secondary_user_and_leave_space_stops_running_spaces(monkeypatch):
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli, "_close_popups", lambda phone: None)
+    phone = FakePhone(guard=fake_guard())
+    phone.user_rows = [
+        "Users:",
+        "\tUserInfo{0:Owner:c13} running",
+        "\tUserInfo{10:Speed Clips:410} running",
+        "\tUserInfo{11:US 1:410} ",
+        "\tUserInfo{12:Timmy Clips:410} running",
+    ]
+    cli.enter_space(phone, 10)
+    assert phone.current == 10
+    assert "am start-user 10" in phone.commands
+    assert "am switch-user 10" in phone.commands
+
+    cli.leave_space(phone)
+    assert phone.current == 0
+    assert "am switch-user 0" in phone.commands
+    assert "am stop-user -f 10" in phone.commands
+    assert "am stop-user -f 12" in phone.commands
+    assert "am stop-user -f 11" not in phone.commands
+    assert "am stop-user -f 0" not in phone.commands
