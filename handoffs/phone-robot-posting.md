@@ -1,6 +1,6 @@
 Status: active
-Needs user: no (G2G YT 24 h views of `jgIehoHL4Cc` = 106, waiting for the user's entry; ClipMaker stdout fix next)
-Updated: 2026-12-04 10:15
+Needs user: yes, two small ones: (1) approve saving G2G YT `0895eb2a` 24 h views = 106; (2) approve re-queuing Speed `#302` after the ClipMaker fix
+Updated: 2026-12-04 10:52
 Agent: T3 Code (Antigravity, Orchestrator Neon)
 Touches: ClipMaker (../ClipMaker)
 
@@ -18,13 +18,17 @@ window), then implement `docs/self-healing.md` Commit 1+ after 10:00 WIB.
   - Yesterday's stuck `3ff4535a` landed at 03:26:40 WIB during the dry run (`Dgf_C9CSb--`); ignored, not reused.
 - G2G YT `0895eb2a` (`jgIehoHL4Cc`) 24 h gate opened after 09:07 WIB: 106 public views at 09:10 WIB,
   `views_24h` still NULL. No newer G2G clip rendered or queued (`renderer/out` has no `#204+`).
-- `docs/self-healing.md` Commit 1 pushed on `Horali/RobotApp` main: `robotapp/popups.json` (17 rules),
-  `robotapp/popups.py`, `robotapp/ui.py` (`clear_blockers` delegates), `tests/test_popups.py`.
+- `docs/self-healing.md` Commit 1 pushed on `Horali/RobotApp` main (`e6ac3b0`): `robotapp/popups.json`
+  (17 rules), `robotapp/popups.py`, `robotapp/ui.py` (`clear_blockers` delegates), `tests/test_popups.py`.
+  Verified: 67 pop-up tests, 84 in the pop-up/small poster suites, 40 in post/instagram/youtube flow suites.
+- Not built yet: self-healing Commits 2-7 (incident bundles, `recovery.py` step loop, sitting + ClipMaker
+  Rule 6, migrating YT/IG/TT onto `StepRunner`). The 06:00 run today used the old code.
 
 ## Next steps
-1. Fix ClipMaker `tools/phone_robot.py` stdout crash (safe encoding in `collect()`, line ~592), then
-   re-queue Speed `#302` (`b27cbfc6`, `65bf05fc`, `8e23f194`) and check Space 10 VPN stability.
-2. Record G2G YT `0895eb2a` 24 h views (106) when the user approves.
+1. Fix ClipMaker `tools/phone_robot.py` `collect()` stdout `[Errno 22]` (non-ASCII event under
+   `pythonw.exe`), restart `ui_background.py`, then re-queue Speed `#302` once approved.
+2. Check why Space 10 VPN dropped (06:01-06:55 WIB), measure its US proxy upload speed, and compare
+   Speed's 42.8 MB render with G2G's 16.8 MB. Save G2G YT `0895eb2a` views (106) when approved.
 3. Continue `docs/self-healing.md` Commit 2 (`robotapp/incidents.py`, `new_popups.jsonl`, XML loader,
    `robotapp.cli incidents`).
 
