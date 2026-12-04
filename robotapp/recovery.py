@@ -1,0 +1,460 @@
+"""One step/recovery engine for every poster (self-healing §2-§4).
+
+A poster declares each action as a `Step` (what screen it expects, what to do, what comes next) and
+runs it through `StepRunner`. When a screen is not the expected one, `RecoveryEngine` works the same
+order every time:
+
+    Guard 0   a state no recovery may touch (heat, battery, CAPTCHA, password, logged out): stop now.
+    Guard 0.5 transport and focus: adb back, screen re-attached, screen awake, the right user, the app in front.
+    2a        a known pop-up from `popups.json`.
+    2b        an unknown dialog: only a safe dismissal or Back, and it is logged for a new rule.
+    2c        Back, resume the app, back to the step's home screen, and at most one pre-post restart.
+    2d        the environment: adb, screen, user, foreground app, and the space VPN (never on user 0).
+
+The one rule that outranks recovery: once Post/Share/Upload has been claimed, nothing here may run
+the action again (`docs/self-healing.md` §4).
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Generic, Literal, TypeVar
+
+from . import incidents, popups
+from .errors import NonRecoverableStop, StepFailed
+from .ui import Element, Signature
+
+T = TypeVar("T")
+Phase = Literal["pre_post", "press_post", "post_press"]
+
+MIN_BATTERY = 30
+MAX_TEMP_C = 42.0
+
+# Windows that may sit on top of a space without the app being "lost": Play, the permission dialogs.
+EXPECTED_OVERLAYS = (
+    "com.android.vending",
+    "com.google.android.permissioncontroller",
+    "com.android.permissioncontroller",
+    "com.android.systemui",
+    "android",
+)
+
+# A CAPTCHA or a login wall: only a human can clear it (Guard 0, brand scope).
+CAPTCHA_WORDS = ("captcha", "verify you are human", "i'm not a robot", "not a robot", "slide to verify",
+                 "puzzle", "video selfie", "confirm you're human", "confirm you are human")
+PASSWORD_WORDS = ("enter your password", "forgot password", "show password", "password is incorrect")
+CODE_WORDS = ("verification code", "security code", "enter the code", "2-step verification",
+              "two-step verification", "two-factor", "2fa", "authenticator")
+LOGGED_OUT_WORDS = ("log in to continue", "sign in to continue", "you are logged out", "you've been logged out",
+                    "you have been logged out", "session expired", "log in to instagram", "sign in to youtube",
+                    "log in to tiktok", "logged out")
+# Screens a normal post passes through: a "log in" footer on them is not a logged-out account.
+POSTING_WORDS = ("caption", "details", "upload short", "create", "edit", "post now", "share", "select",
+                 "cover", "audience", "next", "draft", "profile", "add sound", "post")
+
+
+def screen_words(seen: list[Element]) -> str:
+    return popups.screen_text(seen)
+
+
+def _has(words: str, needles: tuple[str, ...]) -> bool:
+    return any(n in words for n in needles)
+
+
+def detect_non_recoverable(phone: Any, seen: list[Element], platform: str | None = None, *,
+                           min_battery: int = MIN_BATTERY, max_temp_c: float = MAX_TEMP_C) -> tuple[str, str, str] | None:
+    """(scope, kind, why) for a state recovery must not touch, or None. Battery and heat first.
+
+    The phone is asked before the screen: heat and a flat battery stop every brand, and asking costs one
+    `dumpsys battery`. An unreadable phone is not a stop: Guard 0.5 reconnects it.
+    """
+    try:
+        battery = phone.battery()
+    except Exception:  # noqa: BLE001 - a dead adb link is Guard 0.5's job
+        battery = None
+    if battery is not None:
+        if battery.level < min_battery:
+            return "phone", "battery", f"battery at {battery.level} % (needs {min_battery} % or more)"
+        if battery.temperature_c >= max_temp_c:
+            return "phone", "heat", f"phone at {battery.temperature_c:.1f} C (needs under {max_temp_c} C)"
+    words = screen_words(seen)
+    if _has(words, CAPTCHA_WORDS):
+        return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"
+    if _has(words, PASSWORD_WORDS):
+        return "brand", "password", "a password prompt is on screen"
+    if _has(words, CODE_WORDS):
+        return "brand", "2fa", "a verification code is asked for"
+    if _has(words, LOGGED_OUT_WORDS) and not _has(words, POSTING_WORDS):
+        return "brand", "logged_out", "the account is logged out"
+    return None
+
+
+@dataclass
+class Step(Generic[T]):
+    """One action of a post: the screen it starts on, what it does, and the screen it must leave behind."""
+
+    name: str
+    action: Callable[[], T]
+    phase: Phase = "pre_post"
+    expect_before: Signature | None = None
+    expect_after: Signature | None = None
+    budget: int = 3
+    keep_labels: tuple[str, ...] = ()
+    allow_unknown_dismiss: bool = True
+    restart_from_home: Callable[[], None] | None = None
+    settle_before_s: float = 2.0
+    settle_after_s: float = 5.0
+    poll_s: float = 0.5
+
+
+@dataclass
+class RecoveryContext:
+    """Everything recovery may use. Callbacks are the caller's: recovery never invents a phone call."""
+
+    phone: Any
+    screen: Any
+    platform: str
+    package: str
+    user: int
+    incidents_dir: Path
+    job_id: str = ""
+    upload_id: str = ""
+    brand: str = ""
+    journal: Any = None
+    ensure_vpn: Callable[[], Any] | None = None
+    reconnect_screen: Callable[[], Any] | None = None
+    restart_app: Callable[[], Any] | None = None
+    leave_play: Callable[[], Any] | None = None
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
+    min_battery: int = MIN_BATTERY
+    max_temp_c: float = MAX_TEMP_C
+    popup_counts: dict[str, int] = field(default_factory=dict)
+    pre_post_restarts: int = 0
+
+    def pressed(self) -> bool:
+        """The journal's answer, per upload. Without a journal there is nothing to press twice."""
+        if self.journal is None:
+            return False
+        return bool(self.journal.pressed(self.job_id, self.upload_id))
+
+
+class RecoveryEngine:
+    """Guard 0 -> Guard 0.5 -> 2a -> 2b -> 2c -> 2d, one pass per call to `recover`."""
+
+    def __init__(self, ctx: RecoveryContext) -> None:
+        self.ctx = ctx
+        self.attempts: list[dict[str, Any]] = []
+
+    # -- helpers -----------------------------------------------------------------------------------
+    def _elements(self) -> list[Element]:
+        try:
+            return list(self.ctx.screen.elements())
+        except Exception:  # noqa: BLE001 - an unreadable screen is what Guard 0.5 is for
+            return []
+
+    def _note(self, stage: str, action: str, recovered: bool, **extra: Any) -> None:
+        self.attempts.append({"stage": stage, "action": action, "recovered": recovered, **extra})
+
+    def _save(self, step: Step, result: str, reason: str = "", trigger: str = "", elements: list[Element] | None = None,
+              xml: str | None = None) -> Path | None:
+        try:
+            return incidents.save_incident(
+                self.ctx.incidents_dir, platform=self.ctx.platform, step=step.name, phase=step.phase,
+                job_id=self.ctx.job_id, upload_id=self.ctx.upload_id, brand=self.ctx.brand, user=self.ctx.user,
+                expected_screen=(step.expect_before or step.expect_after).name if (step.expect_before or step.expect_after) else "",
+                trigger=trigger, attempts=self.attempts, result=result, reason=reason,
+                screen=self.ctx.screen, phone=self.ctx.phone, xml=xml,
+            )
+        except Exception:  # noqa: BLE001 - a bundle that cannot be written must not hide the real failure
+            return None
+
+    def _wake(self) -> None:
+        for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP"):
+            try:
+                self.ctx.phone.shell(command)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+
+    def _guard0(self, seen: list[Element]) -> None:
+        found = detect_non_recoverable(self.ctx.phone, seen, self.ctx.platform,
+                                       min_battery=self.ctx.min_battery, max_temp_c=self.ctx.max_temp_c)
+        if found is None:
+            return
+        scope, kind, why = found
+        self._note("guard0", kind, False)
+        step = getattr(self, "step", None)
+        bundle = self._save(step, "needs_human", why, trigger=kind, elements=seen) if step is not None else None
+        raise NonRecoverableStop(why, scope=scope, kind=kind, incident_dir=str(bundle) if bundle else None)
+
+    # -- the stages --------------------------------------------------------------------------------
+    def guard_transport(self) -> list[Element]:
+        """Guard 0.5: adb, the screen, the wake state, the right user, the app in front."""
+        phone, ctx = self.ctx.phone, self.ctx
+        try:
+            online = phone.online()
+        except Exception:  # noqa: BLE001
+            online = False
+        if not online:
+            relink = getattr(phone, "_relink", None)
+            if callable(relink):
+                try:
+                    relink()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                phone.close_system_dialogs()
+            except Exception:  # noqa: BLE001
+                pass
+            self._note("0.5", "adb reconnect", False)
+        if ctx.reconnect_screen is not None:
+            try:
+                ctx.reconnect_screen()
+            except Exception:  # noqa: BLE001
+                pass
+        self._wake()
+        try:
+            user = phone.current_user()
+        except Exception:  # noqa: BLE001
+            user = ctx.user
+        if user != ctx.user:
+            try:
+                phone.switch_user(ctx.user)
+                self._note("0.5", f"switch to user {ctx.user}", True)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            package, _ = phone.fore_app()
+        except Exception:  # noqa: BLE001
+            package = ""
+        if package and package != ctx.package and package not in EXPECTED_OVERLAYS:
+            try:
+                phone.start_app(ctx.package, ctx.user)
+                self._note("0.5", f"bring {ctx.package} forward", True)
+            except Exception:  # noqa: BLE001
+                pass
+        return self._elements()
+
+    def stage_2a(self, step: Step, seen: list[Element]) -> bool:
+        match = popups.match_known(seen, platform=self.ctx.platform, keep_labels=step.keep_labels,
+                                   counts=self.ctx.popup_counts)
+        if match is None:
+            return False
+        if match.limit_reached:
+            self._note("2a", f"{match.rule.id}: limit reached", False, rule=match.rule.id)
+            return False
+        done = popups.execute_known(self.ctx.screen, match, counts=self.ctx.popup_counts, sleep=self.ctx.sleep)
+        self._note("2a", f"{match.rule.id}: {match.action}", done is not None, rule=match.rule.id)
+        if match.after == "leave_play":
+            if self.ctx.leave_play is not None:
+                self.ctx.leave_play()
+            else:
+                try:
+                    self.ctx.phone.force_stop("com.android.vending", self.ctx.user)
+                    self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
+                except Exception:  # noqa: BLE001
+                    pass
+        elif match.after == "resume_app":
+            try:
+                self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
+            except Exception:  # noqa: BLE001
+                pass
+        return done is not None
+
+    def stage_2b(self, step: Step, seen: list[Element]) -> bool:
+        if not step.allow_unknown_dismiss:
+            return False
+        decision = popups.classify_unknown(seen, keep_labels=step.keep_labels)
+        if decision is None:
+            return False
+        before = screen_words(seen)
+        popups.execute_unknown(self.ctx.screen, decision, sleep=self.ctx.sleep)
+        after = screen_words(self._elements())
+        worked = after != before
+        bundle = self._save(step, "recovered", "unknown dialog", trigger="unknown_popup", elements=seen)
+        try:
+            incidents.log_unknown_popup(self.ctx.incidents_dir, platform=self.ctx.platform, step=step.name,
+                                        incident_dir=bundle or "", elements=seen,
+                                        action=f"{decision.action}:{decision.label}", worked=worked)
+        except Exception:  # noqa: BLE001
+            pass
+        self._note("2b", f"{decision.action}: {decision.label}", worked, reason=decision.reason)
+        return True
+
+    def stage_2c(self, step: Step, seen: list[Element], target: Signature | None = None) -> bool:
+        """Back, resume the app, the step's home screen, and at most one pre-post restart.
+
+        True only when the target screen is really back: a `start_app` that did not raise is not a
+        recovery. A restart is never allowed once Post is claimed (it would walk the same upload back
+        to its Post button); Back and resuming the app still are, for the post-press reads.
+        """
+        target = target if target is not None else step.expect_before
+        for _ in range(2):
+            try:
+                self.ctx.screen.press_back()
+            except Exception:  # noqa: BLE001
+                break
+            self.ctx.sleep(1.2)
+            if target is None or self._matches(target, self._elements()):
+                self._note("2c", "back", True)
+                return True
+        try:
+            self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
+        except Exception:  # noqa: BLE001
+            pass
+        if target is None or self._matches(target, self._elements()):
+            self._note("2c", "resume app", True)
+            return True
+        if step.restart_from_home is not None:
+            try:
+                step.restart_from_home()
+            except Exception:  # noqa: BLE001
+                pass
+            matched = target is None or self._matches(target, self._elements())
+            self._note("2c", "restart from home", matched)
+            if matched:
+                return True
+        if step.phase == "pre_post" and not self.ctx.pressed() and self.ctx.pre_post_restarts < 1 \
+                and self.ctx.restart_app is not None:
+            self.ctx.pre_post_restarts += 1
+            try:
+                self.ctx.restart_app()
+            except Exception:  # noqa: BLE001
+                pass
+            self._note("2c", "one pre-post restart", True)
+            return True
+        return False
+
+    def stage_2d(self) -> bool:
+        """The environment: adb, wake, user, foreground app, and the space VPN - never on user 0."""
+        repaired = False
+        self._wake()
+        try:
+            if not self.ctx.phone.online():
+                relink = getattr(self.ctx.phone, "_relink", None)
+                if callable(relink):
+                    relink()
+                repaired = True
+        except Exception:  # noqa: BLE001
+            pass
+        if self.ctx.user != 0 and self.ctx.ensure_vpn is not None:
+            try:
+                self.ctx.ensure_vpn()
+                repaired = True
+            except Exception:  # noqa: BLE001
+                pass
+        self._note("2d", "environment", repaired)
+        return repaired
+
+    # -- the loop ----------------------------------------------------------------------------------
+    def _matches(self, signature: Signature | None, seen: list[Element]) -> bool:
+        return signature is None or signature.matches(seen)
+
+    def recover(self, step: Step, seen: list[Element] | None, exc: BaseException | None = None) -> list[Element]:
+        """One recovery pass. Raises NonRecoverableStop; otherwise returns the screen as it is now."""
+        self.step = step
+        elements = list(seen) if seen is not None else self._elements()
+        self._guard0(elements)
+        elements = self.guard_transport()
+        self._guard0(elements)
+        if self.stage_2a(step, elements):
+            return self._elements()
+        if self.stage_2b(step, elements):
+            return self._elements()
+        if self.stage_2c(step, elements, step.expect_before):
+            return self._elements()
+        self.stage_2d()
+        return self._elements()
+
+
+class StepRunner(Generic[T]):
+    """Runs one `Step` with recovery, and never runs its action twice once Post is claimed."""
+
+    def __init__(self, ctx: RecoveryContext) -> None:
+        self.ctx = ctx
+
+    def _settle(self, step: Step, signature: Signature | None, timeout_s: float) -> list[Element] | None:
+        deadline = self.ctx.clock() + timeout_s
+        while True:
+            seen = self.ctx.screen.elements()
+            if signature is None or signature.matches(seen):
+                return seen
+            if self.ctx.clock() >= deadline:
+                return None
+            self.ctx.sleep(step.poll_s)
+
+    def _recover(self, engine: RecoveryEngine, step: Step, seen: list[Element] | None) -> list[Element]:
+        """One recovery pass that also settles: a pop-up closed is not a screen reached yet."""
+        elements = engine.recover(step, seen)
+        return self._settle(step, step.expect_before, step.settle_before_s) or elements
+
+    def _guard(self, engine: RecoveryEngine, step: Step) -> None:
+        """Guard 0 before every attempt, not only inside recovery: heat or a human wall stops the step."""
+        engine._guard0(self.ctx.screen.elements())
+
+    def run(self, step: Step[T]) -> T:
+        engine = RecoveryEngine(self.ctx)
+        engine.step = step
+        self._guard(engine, step)
+        seen = self._settle(step, step.expect_before, step.settle_before_s)
+        budget = step.budget
+        while not engine._matches(step.expect_before, seen or []):
+            if budget <= 0:
+                bundle = engine._save(step, "failed_before_post", f"never reached '{step.expect_before.name}'",
+                                      trigger="expect_before")
+                raise StepFailed(step.name, step.phase, f"never reached '{step.expect_before.name}'",
+                                 incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
+            budget -= 1
+            seen = self._recover(engine, step, seen)
+        if step.phase == "press_post" and self.ctx.pressed():
+            # The journal already holds this upload's press: running the action again is the one thing
+            # this engine must never do (docs/self-healing.md §4).
+            bundle = engine._save(step, "unsure_after_post", "Post already claimed in the journal; refusing a second press",
+                                  trigger="already_pressed")
+            raise StepFailed(step.name, step.phase, "Post already claimed in the journal; refusing a second press",
+                             incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
+        while True:
+            self._guard(engine, step)
+            try:
+                result = step.action()
+                break
+            except (NonRecoverableStop, StepFailed):
+                raise
+            except Exception as exc:  # noqa: BLE001 - a recoverable step error is retried, never a press
+                pressed = self.ctx.pressed()
+                if step.phase == "press_post" or pressed or budget <= 0:
+                    result_name = "unsure_after_post" if pressed else "failed_before_post"
+                    bundle = engine._save(step, result_name, f"{type(exc).__name__}: {exc}", trigger=type(exc).__name__)
+                    raise StepFailed(step.name, step.phase, f"{type(exc).__name__}: {exc}",
+                                     incident_dir=str(bundle) if bundle else None, attempts=engine.attempts) from exc
+                budget -= 1
+                seen = self._recover(engine, step, None)
+                if not engine._matches(step.expect_before, seen):
+                    continue
+        seen = self._settle(step, step.expect_after, step.settle_after_s)
+        while seen is None:
+            if budget <= 0:
+                pressed = self.ctx.pressed()
+                result_name = "unsure_after_post" if pressed else "failed_before_post"
+                bundle = engine._save(step, result_name, f"never reached '{step.expect_after.name}'",
+                                      trigger="expect_after")
+                raise StepFailed(step.name, step.phase, f"never reached '{step.expect_after.name}'",
+                                 incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
+            budget -= 1
+            recovered = engine.recover(step, seen)
+            seen = self._settle(step, step.expect_after, step.settle_after_s)
+            if seen is None and step.phase != "press_post" and not self.ctx.pressed() \
+                    and engine._matches(step.expect_before, recovered):
+                engine._note("retry", step.name, False, reason="action is idempotent before Post")
+                try:
+                    result = step.action()
+                except (NonRecoverableStop, StepFailed):
+                    raise
+                except Exception:  # noqa: BLE001 - counted as a lost attempt, the loop decides next
+                    pass
+                seen = self._settle(step, step.expect_after, step.settle_after_s)
+        if engine.attempts:
+            engine._save(step, "recovered", "recovery ran", trigger="screen")
+        return result
