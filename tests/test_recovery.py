@@ -41,7 +41,7 @@ def _bundles(tmp_path: Path) -> list[dict]:
 # -- Guard 0 ---------------------------------------------------------------------------------------
 @pytest.mark.parametrize("level,temp,scope,kind", [
     (29, 40.0, "phone", "battery"),
-    (85, 42.0, "phone", "heat"),
+    (85, 45.0, "phone", "heat"),
 ])
 def test_a_hot_or_flat_phone_stops_every_brand(level, temp, scope, kind):
     phone = FakePhone(guard=fake_guard())
@@ -63,6 +63,7 @@ def test_a_human_wall_stops_one_brand(texts, kind):
 
 def test_normal_posting_screens_are_not_a_human_wall():
     phone = FakePhone(guard=fake_guard())
+    phone.battery_temp = 445
     for screen in (EDITOR_SCREEN, POPUP,
                    [Element(text="Create"), Element(text="Log in to save your draft")],
                    [Element(text="Upload Short"), Element(text="Save draft")]):
@@ -71,7 +72,7 @@ def test_normal_posting_screens_are_not_a_human_wall():
 
 def test_guard0_saves_a_bundle_and_raises_with_the_scope(tmp_path):
     phone = FakePhone(guard=fake_guard())
-    phone.battery_temp = 425
+    phone.battery_temp = 455
     step = Step("editor", lambda: None, expect_before=EDITOR)
     with pytest.raises(NonRecoverableStop) as caught:
         StepRunner(_ctx(tmp_path, phone=phone)).run(step)

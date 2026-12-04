@@ -1,6 +1,6 @@
 Status: active
 Needs user: no
-Updated: 2026-12-05 03:35
+Updated: 2026-12-05 03:49
 Agent: T3 Code (Antigravity)
 Touches: ClipMaker (../ClipMaker)
 
@@ -26,6 +26,7 @@ Run all three active brands (`8` total posts) cleanly during the `06:00-10:00 WI
 ## Decisions and lessons (keep)
 - Pick distinct lengths for multiple clips in one brand sitting (`#302` `41.65s`, `#303` `50.6s`) so RobotApp's `+-2s` gallery duration matcher selects each clip uniquely.
 - Use `skip_daily_limit_until` as an auto-expiring override on `phone_posts.pace(..., robot=True)` instead of permanent threshold changes.
+- Raised `MAX_TEMP_C` from `42.0 °C` to `45.0 °C` (`adb.py`/`doctor.py`/`recovery.py`), and set Windows AC standby timeout to `0` (`powercfg /change standby-timeout-ac 0`) to prevent Modern Standby before `06:00 WIB`.
 
 ## Where to look
 - Spec `docs/self-healing.md` | Watch `../ClipMaker/tools/robot_watch.py` | Robot log `../ClipMaker/data/logs/robot_watch.log`

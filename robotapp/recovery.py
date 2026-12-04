@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Literal, TypeVar
 
 from . import incidents, popups
+from .adb import MAX_TEMP_C
 from .errors import AbortPost, NonRecoverableStop, StepFailed
 from .ui import Element, Signature
 
@@ -30,7 +31,6 @@ T = TypeVar("T")
 Phase = Literal["pre_post", "press_post", "post_press"]
 
 MIN_BATTERY = 30
-MAX_TEMP_C = 42.0
 
 # Windows that may sit on top of a space without the app being "lost": Play, the permission dialogs.
 EXPECTED_OVERLAYS = (

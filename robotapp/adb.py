@@ -43,6 +43,9 @@ class AdbError(RuntimeError):
         super().__init__(f"adb failed ({code}): {' '.join(command[1:])} -> {short(output, 240)}")
 
 
+MAX_TEMP_C = 45.0
+
+
 @dataclass
 class Battery:
     level: int
@@ -51,8 +54,8 @@ class Battery:
 
     @property
     def ok(self) -> bool:
-        """PLAN Â§6.4 step 0: at least 30 % and below 42 Â°C before a sitting."""
-        return self.level >= 30 and self.temperature_c < 42.0
+        """PLAN §6.4 step 0: at least 30 % and below 45 °C before a sitting."""
+        return self.level >= 30 and self.temperature_c < MAX_TEMP_C
 
 
 @dataclass

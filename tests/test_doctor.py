@@ -33,9 +33,14 @@ def test_report_reads_the_phone() -> None:
 
 
 def test_low_battery_and_heat_are_problems() -> None:
+    warm = phone()
+    warm.battery_level = 85
+    warm.battery_temp = 445
+    assert check(warm, moment=datetime(2026, 11, 18, 9, 0, tzinfo=WIB)).ok is True
+
     p = phone()
     p.battery_level = 20
-    p.battery_temp = 430
+    p.battery_temp = 460
     report = check(p, moment=datetime(2026, 11, 18, 9, 0, tzinfo=WIB))
     assert any("battery" in problem for problem in report.problems)
     assert report.ok is False

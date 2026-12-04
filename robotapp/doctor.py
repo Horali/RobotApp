@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .adb import AdbError, AndroidUser, Battery, Phone
+from .adb import AdbError, AndroidUser, Battery, MAX_TEMP_C, Phone
 from .window import describe, in_window
 
 # The apps a US space needs (§4.2). G2G's owner user has its own list (§3.3).
@@ -98,7 +98,7 @@ def check(phone: Phone, apps: dict[str, str] | None = None, moment=None) -> Repo
     if report.battery and not report.battery.ok:
         report.problems.append(
             f"battery {report.battery.level} % / {report.battery.temperature_c:.1f} °C "
-            "(needs 30 %+ and under 42 °C)"
+            f"(needs 30 %+ and under {MAX_TEMP_C:g} °C)"
         )
     # A full phone (no free user slot) only blocks making a new space, not a sitting: the users line
     # shows "(0 free)" and provisioning fails on its own (2026-11-30: this blocked every brand's posts).
