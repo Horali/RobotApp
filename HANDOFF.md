@@ -21,7 +21,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-04 12:15)
+## Current state (2026-12-04 15:40)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use ClipMaker
   `tools/robot_rehearsal.py <brand> --requeue` (fake 06:05, Post disabled).
 - Active brands: G2G (`f3a1aa5a`, User 0, `trill`, `no_laptop: true`, YT on phone too) and Speed
@@ -29,16 +29,18 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - 2026-12-04 morning run: 1 of 4 posted. G2G TT `a2ec1216` posted 06:44:43 WIB and CR-submitted
   06:51:11 WIB. Speed YT `b27cbfc6` failed before Post; Speed TT `65bf05fc` and IG `8e23f194` never
   went public (ClipMaker lost the sitting on a stdout `[Errno 22]` at 06:07:12).
-- ClipMaker stdout crash fixed (`2fa5447`); `ui_background.py` restarted via Task Scheduler
-  `ClipMaker app`. Rule 6 pauses/reconcile: ClipMaker `a68c296`, RobotApp `3fc329e`.
-- Step 2 findings: Space 10 VPN was up all sitting; Android SIGKILLed `io.nekohasekai.sfa` at
-  06:43:47 under low memory (not whitelisted). Space 10 US proxy 399-411 KB/s, 5 MB upload -> HTTP 502.
+- ClipMaker fixes: stdout crash (`2fa5447`), `ui_background.py` running via Task Scheduler, Rule 6
+  (`a68c296`), `ROBOT_PY` env override (`45cadef`).
+- Step 2 findings: Space 10 VPN stayed up; Android SIGKILLed `io.nekohasekai.sfa` at 06:43:47 under
+  low memory (not whitelisted). Space 10 US proxy 399-411 KB/s, 5 MB upload -> HTTP 502.
   Speed `#302` 40.86 MiB vs G2G `#203` 16.05 MiB: longer clip + more motion, same Remotion settings.
-- `docs/self-healing.md` Commits 1-5 pushed: `e6ac3b0` (popups), `a04a171` (incidents + CLI),
-  `c6a5604` (recovery engine), `3fc329e` (sitting + Rule 6), `86692f5` (YouTube on `StepRunner`
-  + XML replay tests). Commits 6 (Instagram) and 7 (TikTok) not built; rehearsals not run.
+- `docs/self-healing.md` Commits 1-7 all pushed: `e6ac3b0` (popups), `a04a171` (incidents + CLI),
+  `c6a5604` (recovery engine), `3fc329e` (sitting + Rule 6), `86692f5` (YouTube), `9ce9ba2`
+  (Instagram), `116ea58` (TikTok).
+- Rehearsals: G2G `1/3` CLEAN (15:39 WIB, 2/2 reached Post, 0 incidents); paused before Speed #1 on
+  phone temp 41.0 C (`>= 40.0 C` gate; left on User 0, `Asia/Jakarta`, 82% battery).
 - G2G YT `0895eb2a` (`jgIehoHL4Cc`) 24 h gate is open (106 views at 09:10 WIB); `views_24h` waits for
-  the user's entry. No newer G2G clip is rendered or queued.
+  the user's entry. Speed `#302` re-queue also awaits user approval.
 - Phone: Wi-Fi `192.168.1.8:5555` (`PHONE_SERIAL` in `.env`); USB `0953925324001286` fallback.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
