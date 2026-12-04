@@ -71,6 +71,9 @@ def push_video(phone: Phone, local: Path, user_id: int, name: str | None = None)
     remote_name = name or f"robot-{stamp}.mp4"
 
     if user_id != 0:
+        staged = _push_via_mediastore(phone, local, user_id, remote_name)
+        if staged:
+            return staged
         return _push_via_browser(phone, local, user_id, remote_name)
 
     remote_dir = f"{media_store(user_id)}/{ROBOT_FOLDER}"
@@ -87,6 +90,82 @@ def push_video(phone: Phone, local: Path, user_id: int, name: str | None = None)
     except Exception:  # noqa: BLE001 - the push already indexes it on this phone; the broadcast can hang
         pass
     return remote
+
+
+def _push_via_mediastore(phone: Phone, local: Path, user_id: int, remote_name: str) -> str | None:
+    """Stage a clip into a secondary space via `/data/local/tmp` + `content write`, avoiding Chrome."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", remote_name):
+        return None
+    download = f"/storage/emulated/{user_id}/Download/{remote_name}"
+    try:
+        phone.shell(
+            f"content insert --user {user_id} --uri content://media/external/video/media "
+            f"--bind _display_name:s:{remote_name} "
+            f"--bind mime_type:s:video/mp4 "
+            f"--bind relative_path:s:Download/",
+            timeout=20,
+        )
+        out = phone.shell(
+            f"content query --user {user_id} --uri content://media/external/video/media "
+            f"--projection _id --where \"_display_name='{remote_name}'\"",
+            timeout=15,
+        )
+    except Exception:  # noqa: BLE001 - fall back to browser download if MediaStore insert/query fails
+        return None
+    ids = re.findall(r"\b_id=(\d+)\b", out)
+    if not ids:
+        return None
+    uri = f"content://media/external/video/media/{ids[-1]}"
+
+    tmp_remote = f"/data/local/tmp/{remote_name}"
+    ok = False
+    try:
+        phone.push(local, tmp_remote)
+        phone.shell(f"content write --user {user_id} --uri {uri} < {tmp_remote}", timeout=180)
+        now_s = int(time.time())
+        try:
+            phone.shell(
+                f"content update --user {user_id} --uri {uri} --bind date_modified:i:{now_s}",
+                timeout=15,
+            )
+        except Exception:  # noqa: BLE001 - write already refreshed the entry on most builds
+            pass
+        try:
+            phone.shell(
+                f"am broadcast --user {user_id} -a android.intent.action.MEDIA_SCANNER_SCAN_FILE "
+                f"-d file://{download}",
+                timeout=15,
+            )
+        except Exception:  # noqa: BLE001 - the scan is a nudge, not a requirement
+            pass
+        expected_size = local.stat().st_size
+        deadline = time.monotonic() + 15.0
+        for _ in range(15):
+            meta = phone.shell(
+                f"content query --user {user_id} --uri {uri} --projection _id:_size:duration",
+                timeout=15,
+            )
+            size_m = re.search(r"\b_size=(\d+)\b", meta)
+            dur_m = re.search(r"\bduration=(\d+)\b", meta)
+            if size_m and int(size_m.group(1)) == expected_size and dur_m and int(dur_m.group(1)) > 0:
+                ok = True
+                return download
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(1.0)
+    except Exception:  # noqa: BLE001 - clean up partial MediaStore row and fall back to browser
+        pass
+    finally:
+        try:
+            phone.shell(f"rm -f {tmp_remote}", timeout=15)
+        except Exception:  # noqa: BLE001
+            pass
+        if not ok:
+            try:
+                phone.shell(f"content delete --user {user_id} --uri {uri}", timeout=15)
+            except Exception:  # noqa: BLE001
+                pass
+    return None
 
 
 def _serve_file(path: Path, filename: str = "", seconds: float = 180.0, host_ip: str = ""):

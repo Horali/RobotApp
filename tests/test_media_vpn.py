@@ -65,6 +65,58 @@ def test_a_secondary_users_clip_goes_in_through_that_spaces_browser(tmp_path, mo
     assert any(c == f"reverse tcp:{url_port} tcp:{url_port}" for c in phone.commands)
 
 
+def test_secondary_user_clip_stages_via_mediastore_without_browser(tmp_path) -> None:
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"fake video")
+    phone = FakePhone(guard=fake_guard())
+    phone.expect(
+        r"content query .*--projection _id:_size:duration",
+        f"Row: 0 _id=74, _size={len(b'fake video')}, duration=50800",
+    )
+    phone.expect(r"content query .*--projection _id --where", "Row: 0 _id=74")
+
+    remote = push_video(phone, clip, 10, name="robot-1.mp4")
+
+    assert remote == "/storage/emulated/10/Download/robot-1.mp4"
+    assert phone.pushes == [(str(clip), "/data/local/tmp/robot-1.mp4")]
+    assert "content write --user 10 --uri content://media/external/video/media/74 < /data/local/tmp/robot-1.mp4" in phone.commands
+    assert "rm -f /data/local/tmp/robot-1.mp4" in phone.commands
+    assert not any("com.android.chrome" in c for c in phone.commands)
+
+
+def test_secondary_user_mediastore_failure_cleans_up_and_falls_back_to_browser(tmp_path, monkeypatch) -> None:
+    from robotapp import media as media_module
+
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"fake video")
+    phone = FakePhone(guard=fake_guard())
+    phone.expect(r"content query .*--projection _id:_size:duration", "Row: 0 _id=74, _size=0, duration=NULL")
+    phone.expect(r"content query .*--projection _id --where", "Row: 0 _id=74")
+
+    class Serving:
+        def __enter__(self):
+            return "http://192.168.1.16:9999/robot-1.mp4"
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(media_module, "_serve_file", lambda *a, **k: Serving())
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    seen = {"n": 0}
+
+    def fake_uri(ph, user, remote):
+        seen["n"] += 1
+        return "content://media/external/video/media/8" if seen["n"] > 1 else None
+
+    monkeypatch.setattr(media_module, "find_media_uri", fake_uri)
+    remote = media_module.push_video(phone, clip, 10, name="robot-1.mp4")
+
+    assert remote == "/storage/emulated/10/Download/robot-1.mp4"
+    assert "rm -f /data/local/tmp/robot-1.mp4" in phone.commands
+    assert "content delete --user 10 --uri content://media/external/video/media/74" in phone.commands
+    assert any("am start --user 10" in c and "com.android.chrome" in c for c in phone.commands)
+
+
 def test_a_missing_clip_is_an_error(tmp_path) -> None:
     with pytest.raises(FileNotFoundError):
         push_video(FakePhone(guard=fake_guard()), tmp_path / "nope.mp4", 11)
