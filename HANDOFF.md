@@ -21,18 +21,19 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-04 03:30)
+## Current state (2026-12-04 10:15)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use ClipMaker
   `tools/robot_rehearsal.py <brand> --requeue` (fake 06:05, Post disabled).
 - Active brands: G2G (`f3a1aa5a`, User 0, `trill`, `no_laptop: true`, YT on phone too) and Speed
-  (`a271b3cb`, Space 10, `musically 48.0.4`). Timmy (`42637bcb`) is paused (CR campaign full at `$2,500/$2,500`).
-- 2026-12-04 queue (`ClipMaker/data/warmup.db`, 4 phone rows): Speed `#302` on YT `b27cbfc6`, TT `65bf05fc`,
-  IG `8e23f194`; G2G `#203` on TT `a2ec1216`. G2G YT waits for the 24 h views of `jgIehoHL4Cc` (09:07 WIB).
-- Tonight's fixes are pushed: `RobotApp@18f0a4a` (YouTube dismisses a late promo sheet before the You tab)
-  and `ClipMaker@a092dd3` (`ROBOT_ORDER` is YouTube -> TikTok -> Instagram; `ui_background.py` restarted).
-  Both dry runs are CLEAN: G2G `2/2` (03:11 WIB), Speed `3/3` (03:27 WIB).
-- Phone: Wi-Fi `192.168.1.8:5555` / Wireless Debugging mDNS (`PHONE_SERIAL` updated in `.env`); USB `0953925324001286` fallback.
-## Linked projects
+  (`a271b3cb`, Space 10, `musically 48.0.4`). Timmy (`42637bcb`) is paused (CR campaign full).
+- 2026-12-04 morning run: 1 of 4 posted. G2G TT `a2ec1216` posted 06:44:43 WIB and CR-submitted
+  06:51:11 WIB. Speed YT `b27cbfc6` failed before Post, Speed TT `65bf05fc` and IG `8e23f194` never
+  went public (Space 10 VPN dropped; ClipMaker lost the sitting on a stdout `[Errno 22]` at 06:07:12).
+  Details in `handoffs/phone-robot-posting.md`.
+- G2G YT `0895eb2a` (`jgIehoHL4Cc`) 24 h gate is open (106 views at 09:10 WIB); `views_24h` waits.
+- `docs/self-healing.md` Commit 1 is pushed: `robotapp/popups.json` + `popups.py` hold every known
+  pop-up, and `ui.clear_blockers` now delegates to them with the SAFE/DENY/DENY-context rules.
+- Phone: Wi-Fi `192.168.1.8:5555` (`PHONE_SERIAL` in `.env`); USB `0953925324001286` fallback.## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
 - Chameleon (`C:\Users\child\PROJECTS\CustomBrowser\app`, API http://127.0.0.1:38100) stores proxies
