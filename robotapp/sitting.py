@@ -17,13 +17,15 @@ from datetime import datetime
 from pathlib import Path
 
 from .adb import Phone
-from .errors import RobotError
+from .errors import NeedsHuman, NonRecoverableStop, RobotError
+from .incidents import save_incident
 from .journal import Journal
 from .media import find_media_uri, push_video
 from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
+from .recovery import detect_non_recoverable
 from .secrets import Chameleon
 from .ui import Screen
 from .window import WIB, build_mode, post_allowed
@@ -105,15 +107,22 @@ def run(
     shots_dir: Path | None = None,
     dry_run: bool = False,
     vpn_ok=None,
+    incidents_dir: Path | None = None,
+    reconnect_screen=None,
 ) -> list[PostResult]:
     """Run the sitting. Returns one result per post, in order; emits a `done` event per post.
 
     ``vpn_ok``: called before every post after the first (the first is checked by the caller); False
     means the space's VPN is down and could not be rebuilt, so that post and the rest are not started.
     2026-12-01: Timmy's VPN dropped mid-sitting and the uploads froze without a word.
+
+    A `NonRecoverableStop` (self-healing §6, Rule 6) ends the sitting: a `needs` event goes out once,
+    the posts that were never pressed get no `done` event (ClipMaker puts them back on the line), and
+    the stop is re-raised for `cmd_sitting` to answer with `EXIT_NEEDS`.
     """
     journal.start_job(sitting.job_id, "sitting", brand=sitting.brand, payload={"posts": len(sitting.posts)})
     results: list[PostResult] = []
+    inc_dir = incidents_dir or ((shots_dir.parent / "incidents") if shots_dir else Path("data") / "incidents")
     # The gallery shows the clip pushed last, so only a repeat of that same clip may skip the push.
     last_video: str | None = None
     last_media_uri: str | None = None
@@ -149,6 +158,12 @@ def run(
             results.append(result)
             continue
 
+        try:
+            _guard_phone(phone, spec, inc_dir, emit)
+        except NeedsHuman as stop:
+            _stop_sitting(sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run)
+            raise
+
         if spec.video and spec.video.exists():
             video_key = str(spec.video)
             if video_key != last_video:
@@ -167,15 +182,18 @@ def run(
         if spec.platform == "tiktok":
             package = sitting.tiktok_package or tiktok_package(user)
             poster = TikTokPoster(
-                phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir
+                phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
+                incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
             )
         elif spec.platform == "instagram":
             poster = InstagramPoster(
-                phone, screen, journal, sitting.job_id, package=INSTAGRAM_PACKAGE, user=user, emit=emit, shots_dir=shots_dir
+                phone, screen, journal, sitting.job_id, package=INSTAGRAM_PACKAGE, user=user, emit=emit, shots_dir=shots_dir,
+                incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
             )
         elif spec.platform == "youtube":
             poster = YouTubePoster(
-                phone, screen, journal, sitting.job_id, package=YOUTUBE_PACKAGE, user=user, emit=emit, shots_dir=shots_dir
+                phone, screen, journal, sitting.job_id, package=YOUTUBE_PACKAGE, user=user, emit=emit, shots_dir=shots_dir,
+                incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
             )
         else:
             result = PostResult(
@@ -187,7 +205,11 @@ def run(
             emit(result.as_event())
             results.append(result)
             continue
-        result = poster.post(spec, dry_run=dry_run)
+        try:
+            result = poster.post(spec, dry_run=dry_run)
+        except NeedsHuman as stop:
+            _stop_sitting(sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run)
+            raise
         emit(result.as_event())
         results.append(result)
 
@@ -195,6 +217,45 @@ def run(
     if not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
         hold(sitting, emit, vpn_ok=vpn_ok)
     return results
+
+
+def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit) -> None:
+    """Guard 0 between posts: a hot phone or a flat battery stops the sitting before the next post.
+
+    The posters check the same thing before every step; this catches the phone heating up while an
+    earlier post was uploading, before another app is opened.
+    """
+    found = detect_non_recoverable(phone, [], spec.platform)
+    if found is None:
+        return
+    scope, kind, why = found
+    if scope != "phone":   # a human wall is the poster's to find: it has the screen
+        return
+    bundle = save_incident(inc_dir, platform=spec.platform, step="between posts", upload_id=spec.upload_id,
+                           user=None, trigger=kind, result="needs_human", reason=why, phone=phone)
+    raise NonRecoverableStop(why, scope="phone", kind=kind, incident_dir=str(bundle))
+
+
+def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: Journal, emit,
+                  results: list[PostResult], vpn_ok=None, dry_run: bool = False) -> None:
+    """Rule 6: say it once, never re-open a pressed post, and let the unpressed ones wait.
+
+    A post whose Press is already in the journal gets a `done` event with `unsure_after_post`, so
+    ClipMaker keeps it claimed and looks for it; every post without one gets no `done` event, so
+    ClipMaker puts it back on the line.
+    """
+    if journal.pressed(sitting.job_id, spec.upload_id):
+        result = PostResult(spec.upload_id, spec.platform, UNSURE, reason=stop.why)
+        emit(result.as_event())
+        results.append(result)
+    event = {**stop.as_event(), "brand": sitting.brand, "post": spec.upload_id, "platform": spec.platform}
+    emit(event)
+    stop._emitted = True   # cmd_sitting must not report it a second time
+    journal.set_state(sitting.job_id, "needs_human")
+    # A brand stop may leave an earlier upload running: hold the space so it can finish. A phone stop
+    # (heat, flat battery) must let go at once, so the phone can cool or charge.
+    if stop.scope == "brand" and not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
+        hold(sitting, emit, vpn_ok=vpn_ok)
 
 
 def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,

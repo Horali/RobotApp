@@ -106,6 +106,9 @@ class YouTubePoster:
         user: int = 0,
         emit=None,
         shots_dir: Path | None = None,
+        incidents_dir: Path | None = None,
+        ensure_vpn=None,
+        reconnect_screen=None,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -115,6 +118,10 @@ class YouTubePoster:
         self.user = user
         self.emit = emit or (lambda event: None)
         self.shots_dir = shots_dir
+        # The recovery context's callbacks (docs/self-healing.md §3); the step engine uses them in Commit 5.
+        self.incidents_dir = incidents_dir
+        self.ensure_vpn = ensure_vpn
+        self.reconnect_screen = reconnect_screen
         self.channel: str | None = None
 
     # -- the whole post ----------------------------------------------------------------------------

@@ -980,7 +980,9 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     try:
         if sitting.user == 0:
             leak, results = G2GSitting(
-                phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir
+                phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir,
+                incidents_dir=settings.data_dir / "incidents",
+                reconnect_screen=lambda: screen_for(phone, settings),
             ).run(sitting, dry_run=args.dry_run)
         else:
             log.info("sitting start: checking the space VPN")
@@ -991,7 +993,14 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 sitting, phone, screen, journal, chameleon, emit, shots_dir=settings.shots_dir,
                 dry_run=args.dry_run,
                 vpn_ok=lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
+                incidents_dir=settings.data_dir / "incidents",
+                reconnect_screen=lambda: screen_for(phone, settings),
             )
+    except NeedsHuman as stop:
+        # Rule 6 (docs/self-healing.md §6): the sitting already said it once; say it if it did not.
+        if not getattr(stop, "_emitted", False):
+            emit(stop.as_event())
+        return EXIT_NEEDS
     finally:
         leave_space(phone)
     return EXIT_OK if all(r.ok or r.outcome == "dry_run" for r in results) else EXIT_ERROR

@@ -24,7 +24,8 @@ class _Journal:
 class _Poster:
     made = []
 
-    def __init__(self, phone, screen, journal, job_id, package=None, user=None, emit=None, shots_dir=None):
+    def __init__(self, phone, screen, journal, job_id, package=None, user=None, emit=None, shots_dir=None,
+                 incidents_dir=None, ensure_vpn=None, reconnect_screen=None):
         pass
 
     def post(self, spec, dry_run=False):
