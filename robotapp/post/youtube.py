@@ -19,10 +19,16 @@ from pathlib import Path
 
 from ..adb import Phone
 from ..engage import engage
+from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
-from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
+from ..recovery import RecoveryContext, Step, StepRunner
+from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
 from .base import PostResult, PostSpec
+
+# Words the details screen itself shows: recovery never taps a control carrying one (Stage 2a/2b).
+_DETAILS_KEEP = ("Caption your Short", "Upload Short", "Save draft", "Add a title", "Describe your Short",
+                 "Edit thumbnail", "Next", "I agree")
 
 log = logging.getLogger("robotapp")
 
@@ -124,53 +130,80 @@ class YouTubePoster:
         self.reconnect_screen = reconnect_screen
         self.channel: str | None = None
 
+    # -- the step engine ---------------------------------------------------------------------------
+    def _incidents_dir(self) -> Path:
+        if self.incidents_dir is not None:
+            return Path(self.incidents_dir)
+        if self.shots_dir is not None:
+            return Path(self.shots_dir).parent / "incidents"
+        return Path("data") / "incidents"
+
+    def _reconnect_screen(self) -> None:
+        """Stage 2d: a dead uiautomator2 attach is replaced by a fresh one (the sitting supplies it)."""
+        if self.reconnect_screen is None:
+            return
+        fresh = self.reconnect_screen()
+        if fresh is not None:
+            self.screen = fresh
+
+    def _restart_from_open(self) -> None:
+        """The one pre-post restart (Stage 2c): a clean app start, never after the press."""
+        self.phone.force_stop(self.package, self.user)
+        self._open()
+
+    def _runner(self, spec: PostSpec) -> StepRunner:
+        ctx = RecoveryContext(
+            phone=self.phone, screen=self.screen, platform="youtube", package=self.package, user=self.user,
+            incidents_dir=self._incidents_dir(), job_id=self.job_id, upload_id=spec.upload_id,
+            journal=self.journal,
+            # Never a VPN on the owner user (G2G): user 0 has none on purpose.
+            ensure_vpn=(self.ensure_vpn if self.user != 0 else None),
+            reconnect_screen=self._reconnect_screen, restart_app=self._restart_from_open,
+            # This module's `time`, so a test that fakes it also fakes the engine's waits.
+            sleep=lambda seconds: time.sleep(seconds), clock=lambda: time.monotonic(),
+        )
+        return StepRunner(ctx)
+
+    def _run(self, runner: StepRunner, name: str, action, *, phase: str = "pre_post",
+             expect_before: Signature | None = None, expect_after: Signature | None = None, budget: int = 3,
+             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True):
+        """One declared step through the shared engine, with this poster's screen as the context's."""
+        runner.ctx.screen = self.screen
+        step = Step(name=name, action=action, phase=phase, expect_before=expect_before,
+                    expect_after=expect_after, budget=budget, keep_labels=keep,
+                    allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
+                    settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
+        return runner.run(step)
+
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
         result = PostResult(spec.upload_id, spec.platform, FAILED)
+        runner = self._runner(spec)
         try:
             self._step(1, "open app")
-            self._open()
+            self._run(runner, "open app", self._open, expect_after=HOME, budget=2)
             self._step(2, "check channel")
-            self.channel = self._check_channel()
+            self.channel = self._run(runner, "check channel", self._check_channel, expect_before=HOME,
+                                     budget=1, restart_from_home=self._open)
             result.handle = self.channel
             self._step(3, "create")
-            self._open_create()
-            elements = wait_for(self.screen, _CAMERA_OR_PICKER, 30)
-            self._clear_draft_picker()
+            self._run(runner, "create", self._create, expect_before=HOME, budget=2, restart_from_home=self._open)
             self._step(4, "pick video")
-            if not GALLERY.matches(self.screen.elements()):
-                self._open_gallery()
-            wait_for(self.screen, GALLERY, 30)
-            self._pick_video(spec)
+            self._run(runner, "pick video", lambda: self._pick(spec), expect_before=_CAMERA_OR_PICKER, budget=2,
+                      keep=("Create from gallery", "Recents", "Next", "Create video"))
             self._step(5, "next")
-            # Picker -> editor -> details: this build shows a Next on each, and the first Shorts
-            # editor visit asks for consent ("I agree" / "No thanks") before the editor appears
-            # (measured 2026-11-21). Tap Next until the details screen is up.
-            deadline = time.monotonic() + 120
-            while time.monotonic() < deadline:
-                elements = self.screen.elements()
-                if DETAILS.matches(elements):
-                    break
-                bad_screen = _is_photo_or_bad_trim(elements, spec)
-                if bad_screen is not None:
-                    raise RuntimeError(bad_screen)
-                agree = find_exact(elements, "I agree")
-                if agree is not None:
-                    self.screen.tap(agree)
-                    time.sleep(3.0)
-                    continue
-                button = find_exact(elements, "Next")
-                if button is not None:
-                    self.screen.tap(button)
-                    time.sleep(3.0)
-                    continue
-                time.sleep(1.5)
-            wait_for(self.screen, DETAILS, 120)
+            self._run(runner, "next", lambda: self._next_to_details(spec), expect_after=DETAILS, budget=1,
+                      keep=_DETAILS_KEEP)
             self._step(6, "title")
-            self._write_title(spec)
+            self._run(runner, "title", lambda: self._write_title(spec), expect_before=DETAILS, budget=2,
+                      keep=_DETAILS_KEEP)
             self._step(7, "visibility")
-            self._set_visibility()
-            upload_btn = self._wait_exact("Upload Short")
+            self._run(runner, "visibility", self._set_visibility, expect_before=DETAILS, budget=2, keep=_DETAILS_KEEP)
+            # Before the press: the Upload button must be on screen (self-healing §4 rule 2).
+            upload_btn = self._run(runner, "find upload", lambda: self._wait_exact("Upload Short"),
+                                   expect_before=DETAILS, budget=1, keep=_DETAILS_KEEP)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - anything here is before the press
             result.reason = str(exc)
             self._shot("youtube-before-upload")
@@ -185,27 +218,40 @@ class YouTubePoster:
             log.info("youtube: dry run reached the details screen; nothing was pressed")
             return result
 
-        # From here on, never press Upload twice.
+        # From here on, never press Upload twice. The claim happens inside the action, right before the
+        # tap: claiming first would make the engine's own post-once guard refuse this very press.
         self._step(8, "press upload")
-        may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
-        if not may_press:
-            result.outcome = UNSURE
-            result.reason = why_not
-            log.warning("youtube: %s", result.reason)
-            return result
-        try:
+        refused: list[str] = []
+
+        def claim_and_press() -> None:
+            may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
+            if not may_press:
+                refused.append(why_not)
+                raise AbortPost(why_not)
             self.screen.tap(upload_btn)
+
+        try:
+            self._run(runner, "press upload", claim_and_press, phase="press_post",
+                      budget=0, unknown_dismiss=False)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001
             result.outcome = UNSURE
-            result.reason = f"could not confirm the Upload tap: {exc}"
-            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
-            self._shot("youtube-upload-tap")
+            result.reason = refused[0] if refused else f"could not confirm the Upload tap: {exc}"
+            if refused:
+                log.warning("youtube: %s", result.reason)
+            else:
+                self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
+                self._shot("youtube-upload-tap")
             return result
 
         try:
             self._step(9, "wait for upload")
-            self._wait_uploaded()
+            self._run(runner, "wait for upload", self._wait_uploaded, phase="post_press", budget=1,
+                      unknown_dismiss=False)
             result.outcome = POSTED
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - the Short may well be out; look, don't repeat
             result.outcome = UNSURE
             result.reason = f"upload pressed, not confirmed: {exc}"
@@ -215,7 +261,10 @@ class YouTubePoster:
 
         self._step(10, "read link")
         try:
-            result.url = self._read_link()
+            result.url = self._run(runner, "read link", self._read_link, phase="post_press", budget=1,
+                                   restart_from_home=self._back_to_feed, unknown_dismiss=False)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - the Short is out; the link can be asked for
             result.reason = f"posted, link not readable: {exc}"
             log.warning("youtube: %s", result.reason)
@@ -229,15 +278,55 @@ class YouTubePoster:
         if spec.pinned_comment:
             try:
                 self._pin_comment(spec)
+            except NeedsHuman:
+                raise
             except Exception as exc:  # noqa: BLE001 - the laptop pins it today when the robot cannot
                 log.warning("youtube: pinning the comment failed (%s); pin it by hand as today", exc)
         self._step(12, "engage")
         try:
             self._back_to_feed()
             result.engaged_s = engage(self.phone)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
             log.warning("youtube: engagement stopped early: %s", exc)
         return result
+
+    def _create(self) -> None:
+        """Create -> the Shorts camera, with the draft list an interrupted run leaves behind closed."""
+        self._open_create()
+        wait_for(self.screen, _CAMERA_OR_PICKER, 30)
+        self._clear_draft_picker()
+
+    def _pick(self, spec: PostSpec) -> None:
+        if not GALLERY.matches(self.screen.elements()):
+            self._open_gallery()
+        wait_for(self.screen, GALLERY, 30)
+        self._pick_video(spec)
+
+    def _next_to_details(self, spec: PostSpec) -> None:
+        # Picker -> editor -> details: this build shows a Next on each, and the first Shorts editor
+        # visit asks for consent ("I agree" / "No thanks") before the editor appears (2026-11-21).
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            elements = self.screen.elements()
+            if DETAILS.matches(elements):
+                return
+            bad_screen = _is_photo_or_bad_trim(elements, spec)
+            if bad_screen is not None:
+                raise AbortPost(bad_screen)
+            agree = find_exact(elements, "I agree")
+            if agree is not None:
+                self.screen.tap(agree)
+                time.sleep(3.0)
+                continue
+            button = find_exact(elements, "Next")
+            if button is not None:
+                self.screen.tap(button)
+                time.sleep(3.0)
+                continue
+            time.sleep(1.5)
+        raise ScreenTimeout("the YouTube details screen did not appear in 120 s")
 
     # -- steps -------------------------------------------------------------------------------------
     def _open(self) -> None:
@@ -279,21 +368,9 @@ class YouTubePoster:
         return package == self.package
 
     def _clear_dialog(self, elements: list[Element]) -> bool:
-        for label in ("Not now", "Skip", "Later", "Cancel", "Don't allow", "Dismiss", "No thanks", "Close",
-                      "Close dialog", "Dismiss dialog", "No, thanks"):
-            button = find_exact(elements, label)
-            if button is not None:
-                self.screen.tap(button)
-                time.sleep(1.0)
-                return True
-        # A promo's X often carries only a description such as "Close" or "Close promotion".
-        for element in elements:
-            desc = (element.desc or "").strip().lower()
-            if element.clickable and (desc.startswith("close") or desc.startswith("dismiss")):
-                self.screen.tap(element)
-                time.sleep(1.0)
-                return True
-        return False
+        """A pop-up over YouTube: the shared table and SAFE/DENY classifier (Stage 2a/2b) decide."""
+        done = clear_blockers(self.screen, elements, _DETAILS_KEEP, platform="youtube")
+        return done is not None
 
     def _check_channel(self) -> str | None:
         """The signed-in channel's own name, read from the You tab.
@@ -333,7 +410,7 @@ class YouTubePoster:
         else:
             self._back_to_feed()
         if name is None:
-            raise RuntimeError("YouTube shows no account name (not signed in?)")
+            raise AbortPost("YouTube shows no account name (not signed in?)")
         return name
 
     @staticmethod
@@ -526,7 +603,7 @@ class YouTubePoster:
                 fits = [t for t in labelled if abs(self._tile_length(elements, t) - spec.length_s) <= 2]
                 if not fits:
                     shown = sorted({self._tile_length(elements, t) for t in labelled})
-                    raise RuntimeError(f"the gallery shows {shown}s videos, the clip is {spec.length_s:.0f}s (no gallery video matches)")
+                    raise AbortPost(f"the gallery shows {shown}s videos, the clip is {spec.length_s:.0f}s (no gallery video matches)")
                 tile = min(fits, key=lambda e: (e.bounds[1], e.bounds[0]))
         self._assert_length(elements, spec, tile=tile)
         if tile is not None:
@@ -566,7 +643,7 @@ class YouTubePoster:
             if m:
                 shown = int(m.group(1)) * 60 + int(m.group(2))
                 if abs(shown - spec.length_s) > 2:
-                    raise RuntimeError(f"the gallery shows a {shown}s video, the clip is {spec.length_s:.0f}s")
+                    raise AbortPost(f"the gallery shows a {shown}s video, the clip is {spec.length_s:.0f}s")
                 return
 
     def _keep_full_length(self, spec: PostSpec) -> None:
@@ -732,7 +809,7 @@ class YouTubePoster:
                 return  # YouTube itself says the file is in: the link read is what proves the post
             if DETAILS.matches(elements) and find_exact(elements, "Upload Short") is not None:
                 if time.monotonic() - pressed_at > self.UPLOAD_START_GRACE_S:
-                    raise RuntimeError(
+                    raise AbortPost(
                         "the Upload Short tap did not start an upload (the details screen is still up); "
                         "nothing else was pressed"
                     )

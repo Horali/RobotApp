@@ -52,6 +52,11 @@ class NonRecoverableStop(NeedsHuman):
         return body
 
 
+class AbortPost(RobotError):
+    """A refusal before Post that recovery cannot fix: the wrong video length, a photo on the trim
+    screen, another account signed in. Retrying or restarting the app would only repeat it."""
+
+
 class StepFailed(RobotError):
     """A step used up its recovery budget: the poster ends the post safely and says why."""
 

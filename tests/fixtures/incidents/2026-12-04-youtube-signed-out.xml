@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Replay fixture: YouTube on a space whose account was signed out (2026-12-04).
+     Guard 0 must stop the brand: no recovery may type a password or press anything here. -->
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.google.android.youtube" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2460]">
+    <node index="0" text="Sign in to YouTube" resource-id="" class="android.widget.TextView" package="com.google.android.youtube" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[120,900][960,1000]" />
+    <node index="1" text="You are logged out. Sign in to continue." resource-id="" class="android.widget.TextView" package="com.google.android.youtube" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[120,1010][960,1100]" />
+    <node index="2" text="Sign in" resource-id="com.google.android.youtube:id/sign_in_button" class="android.widget.Button" package="com.google.android.youtube" content-desc="Sign in" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[300,1200][780,1300]" />
+  </node>
+</hierarchy>

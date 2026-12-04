@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Literal, TypeVar
 
 from . import incidents, popups
-from .errors import NonRecoverableStop, StepFailed
+from .errors import AbortPost, NonRecoverableStop, StepFailed
 from .ui import Element, Signature
 
 T = TypeVar("T")
@@ -411,20 +411,22 @@ class StepRunner(Generic[T]):
         if step.phase == "press_post" and self.ctx.pressed():
             # The journal already holds this upload's press: running the action again is the one thing
             # this engine must never do (docs/self-healing.md §4).
-            bundle = engine._save(step, "unsure_after_post", "Post already claimed in the journal; refusing a second press",
+            bundle = engine._save(step, "unsure_after_post", "Post already pressed in the journal; refusing a second press",
                                   trigger="already_pressed")
-            raise StepFailed(step.name, step.phase, "Post already claimed in the journal; refusing a second press",
+            raise StepFailed(step.name, step.phase, "Post already pressed in the journal; refusing a second press",
                              incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
         while True:
             self._guard(engine, step)
             try:
                 result = step.action()
                 break
-            except (NonRecoverableStop, StepFailed):
+            except (NonRecoverableStop, StepFailed, AbortPost):
                 raise
             except Exception as exc:  # noqa: BLE001 - a recoverable step error is retried, never a press
                 pressed = self.ctx.pressed()
-                if step.phase == "press_post" or pressed or budget <= 0:
+                # A post_press step (wait for upload, read link) may recover after the press; it never
+                # runs Create or the press action, so recovery here cannot post twice (§4 rule 4).
+                if step.phase == "press_post" or (pressed and step.phase != "post_press") or budget <= 0:
                     result_name = "unsure_after_post" if pressed else "failed_before_post"
                     bundle = engine._save(step, result_name, f"{type(exc).__name__}: {exc}", trigger=type(exc).__name__)
                     raise StepFailed(step.name, step.phase, f"{type(exc).__name__}: {exc}",
@@ -445,12 +447,13 @@ class StepRunner(Generic[T]):
             budget -= 1
             recovered = engine.recover(step, seen)
             seen = self._settle(step, step.expect_after, step.settle_after_s)
-            if seen is None and step.phase != "press_post" and not self.ctx.pressed() \
+            if seen is None and step.phase != "press_post" \
+                    and (step.phase == "post_press" or not self.ctx.pressed()) \
                     and engine._matches(step.expect_before, recovered):
                 engine._note("retry", step.name, False, reason="action is idempotent before Post")
                 try:
                     result = step.action()
-                except (NonRecoverableStop, StepFailed):
+                except (NonRecoverableStop, StepFailed, AbortPost):
                     raise
                 except Exception:  # noqa: BLE001 - counted as a lost attempt, the loop decides next
                     pass
