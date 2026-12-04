@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "android_anr",
+      "platforms": ["*"],
+      "match_any": ["isn't responding"],
+      "action": "tap_label",
+      "labels": ["Wait"],
+      "sleep_s": 2.0
+    },
+    {
+      "id": "android_usb_chooser",
+      "platforms": ["*"],
+      "match_any": ["use usb for", "usb preferences"],
+      "action": "back",
+      "sleep_s": 1.5
+    },
+    {
+      "id": "android_usb_ptp",
+      "platforms": ["*"],
+      "match_all": ["file transfer", "ptp"],
+      "action": "back",
+      "sleep_s": 1.5
+    },
+    {
+      "id": "android_perm_media",
+      "platforms": ["*"],
+      "match_all": ["allow "],
+      "match_any": ["while using the app", "don't allow"],
+      "exclude_if": ["notification"],
+      "action": "tap_label",
+      "labels": ["While using the app"],
+      "sleep_s": 1.2
+    },
+    {
+      "id": "android_perm_notif",
+      "platforms": ["*"],
+      "match_all": ["notification"],
+      "match_any": ["don't allow", "send you notifications"],
+      "action": "tap_label",
+      "labels": ["Don't allow"],
+      "sleep_s": 1.2
+    },
+    {
+      "id": "play_additional_files",
+      "platforms": ["tiktok"],
+      "match_any": ["additional files", "download from play", "dismiss update dialog"],
+      "action": "tap_label",
+      "labels": ["Dismiss update dialog", "Dismiss", "Close", "Not now", "Cancel"],
+      "fallback_back": true,
+      "after": "leave_play",
+      "max_per_post": 4,
+      "sleep_s": 1.5
+    },
+    {
+      "id": "tiktok_continue_editing",
+      "platforms": ["tiktok"],
+      "match_any": ["continue editing"],
+      "action": "tap_label",
+      "labels": ["Save draft"],
+      "sleep_s": 1.5
+    },
+    {
+      "id": "tiktok_precise_location",
+      "platforms": ["tiktok"],
+      "match_any": ["allow precise location"],
+      "action": "open_and_back",
+      "labels": ["Open settings"],
+      "after": "resume_app",
+      "sleep_s": 1.5
+    },
+    {
+      "id": "tiktok_add_to_desktop",
+      "platforms": ["tiktok"],
+      "match_any": [
+        "add to desktop",
+        "add to home screen",
+        "add to home",
+        "home screen shortcut",
+        "add shortcut",
+        "create shortcut"
+      ],
+      "action": "tap_label",
+      "labels": ["Cancel", "Not now", "No thanks", "Later", "Close", "Dismiss", "Deny"],
+      "fallback_back": true,
+      "sleep_s": 1.2
+    },
+    {
+      "id": "tiktok_agree_continue",
+      "platforms": ["tiktok"],
+      "match_all": ["agree and continue"],
+      "match_any": ["privacy", "terms", "policy"],
+      "action": "tap_label",
+      "labels": ["Agree and continue"],
+      "sleep_s": 1.2
+    },
+    {
+      "id": "ig_keep_editing_draft",
+      "platforms": ["instagram"],
+      "match_any": ["keep editing", "start new video"],
+      "action": "tap_label",
+      "labels": ["Start new video", "Start new"],
+      "sleep_s": 1.5
+    },
+    {
+      "id": "ig_templates_sheet",
+      "platforms": ["instagram"],
+      "match_all_labels": ["browse", "saved"],
+      "action": "back",
+      "sleep_s": 1.5
+    },
+    {
+      "id": "ig_templates_recommended",
+      "platforms": ["instagram"],
+      "match_any": ["recommended for you"],
+      "action": "back",
+      "sleep_s": 1.5
+    },
+    {
+      "id": "ig_one_time_info",
+      "platforms": ["instagram"],
+      "match_any": ["shared as reels", "download and share your reels"],
+      "action": "tap_label",
+      "labels": ["OK", "Got it", "Continue", "Not now"],
+      "sleep_s": 1.2
+    },
+    {
+      "id": "yt_draft_picker",
+      "platforms": ["youtube"],
+      "match_any": ["close draft picker"],
+      "action": "tap_desc_prefix",
+      "prefixes": ["close draft picker"],
+      "labels": ["Close draft picker"],
+      "sleep_s": 1.2
+    },
+    {
+      "id": "yt_shorts_consent",
+      "platforms": ["youtube"],
+      "match_all": ["i agree"],
+      "exclude_if": ["delete", "discard", "remove", "buy", "subscribe", "pay", "log out", "sign out"],
+      "action": "tap_label",
+      "labels": ["I agree"],
+      "sleep_s": 1.2
+    },
+    {
+      "id": "yt_fullscreen_promo",
+      "platforms": ["youtube"],
+      "require_platform": true,
+      "exclude_if": ["upload short", "add details", "drafts"],
+      "action": "tap_desc_prefix",
+      "prefixes": ["close", "dismiss"],
+      "sleep_s": 1.2
+    }
+  ]
+}

@@ -16,7 +16,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .log import Secret
 from .window import WindowGuard
@@ -366,96 +366,35 @@ class U2Screen:
 
 
 # Junk that pops over the screen the flow expects (2026-11-30: permission asks, Play's extra-files sheet,
-# Instagram's templates sheet, "Not now" prompts). Labels are matched whole and case-free, and none of
-# them is a post/share/upload/delete control, so clearing one can never publish or lose anything.
-_ALLOW_FOR_USE = ("while using the app",)
-_DECLINE = ("don't allow", "don’t allow", "deny")
-_SAFE_DISMISS = ("not now", "skip", "maybe later", "later", "no thanks", "got it", "dismiss",
-                 "dismiss update dialog", "not interested")
-_NEVER = ("post", "share", "upload", "publish", "delete", "discard", "remove", "log out", "next")
+# Instagram's templates sheet, "Not now" prompts). The rules live in `popups.json` next to this file since
+# 2026-12-04 (self-healing Stage 2a/2b); `clear_blockers` below is the robot's single entry point.
+# Imported here, after Element/Screen/is_system_nav exist: popups.py imports is_system_nav back.
+from . import popups  # noqa: E402
+
+_SAFE_DISMISS = popups.SAFE_DISMISS
+_NEVER = popups.DENY_WORDS
 
 
 def _label(e: Element) -> str:
     return ((e.text or "") + " " + (e.desc or "")).strip().lower().replace("’", "'")
 
 
-def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = ()) -> str | None:
-    """Close one known pop-up that covers the expected screen. Returns what was done, or None.
+def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = (), *, platform: str | None = None,
+                   allow_unknown_dismiss: bool = True, fallback_back: bool = False,
+                   counts: dict[str, int] | None = None,
+                   on_unknown: "Callable[[popups.UnknownDecision], None] | None" = None,
+                   sleep: "Callable[[float], None] | None" = None) -> str | None:
+    """Close one pop-up that covers the expected screen. Returns what was done, or None.
 
     `keep`: words the expected screen itself shows; a control with one of them is never tapped.
+    `platform`: the app in front (`instagram`/`tiktok`/`youtube`); None keeps the old catch-all behaviour,
+    which is why `yt_fullscreen_promo` only fires when the poster names its app.
+    `fallback_back`: press Back when the dialog only offers publishing/destructive buttons.
     """
-    labels = {_label(e): e for e in seen if (e.text or e.desc) and e.enabled}
-    keep_l = tuple(k.lower() for k in keep)
+    return popups.clear_blockers(screen, seen, keep, platform=platform,
+                                 allow_unknown_dismiss=allow_unknown_dismiss, fallback_back=fallback_back,
+                                 counts=counts, sleep=time.sleep if sleep is None else sleep, on_unknown=on_unknown)
 
-    def ok(label: str) -> bool:
-        return not any(k and k in label for k in keep_l) and not any(label == n for n in _NEVER)
-
-    words = " ".join(labels)
-    # Android's "<app> isn't responding" (ANR) box: Wait keeps every app as it is.
-    if "isn't responding" in words or "isn’t responding" in words:
-        if "wait" in labels:
-            screen.tap(labels["wait"])
-            time.sleep(2.0)
-            return "app not responding: wait"
-    # Android's own permission ask: camera/mic/media are needed to post; notifications are not.
-    if "allow " in words and ("while using the app" in words or "don't allow" in words or "don’t allow" in words):
-        if "notification" not in words:
-            for want in _ALLOW_FOR_USE:
-                if want in labels and ok(want):
-                    screen.tap(labels[want])
-                    time.sleep(1.2)
-                    return f"permission: {want}"
-        for want in ("don't allow",):
-            if want in labels and ok(want):
-                screen.tap(labels[want])
-                time.sleep(1.2)
-                return f"permission: {want}"
-    # Play's "TikTok needs to download additional files" sheet and other 'download from play' asks.
-    if "additional files" in words or "download from play" in words:
-        for e in seen:
-            lab = _label(e)
-            if (lab in ("close", "dismiss", "dismiss update dialog", "not now")) and not e.resource_id.startswith("com.android.systemui:"):
-                screen.tap(e)
-                time.sleep(1.5)
-                return f"play sheet: {lab}"
-        screen.press_back()
-        time.sleep(1.5)
-        return "play sheet: back"
-    # "Add to desktop" / "Add to home screen" shortcut asks (TikTok after Post, 2026-11-30): say no.
-    if any(k in words for k in ("add to desktop", "add to home screen", "add to home", "home screen shortcut",
-                                "add shortcut", "create shortcut")):
-        for want in ("cancel", "not now", "no thanks", "no", "later", "close", "dismiss", "deny"):
-            if want in labels and not labels[want].resource_id.startswith("com.android.systemui:"):
-                screen.tap(labels[want])
-                time.sleep(1.2)
-                return f"shortcut ask: {want}"
-        screen.press_back()
-        time.sleep(1.2)
-        return "shortcut ask: back"
-    # A draft from an earlier run: "Keep editing your draft?" (Instagram), "Continue editing?" style asks.
-    # A new post starts clean (2026-12-01, after dry runs left drafts in both spaces).
-    if "keep editing" in words or "continue editing" in words or "edit draft" in words:
-        for want in ("start new video", "start new", "discard", "start over", "new video"):
-            if want in labels and ok(want):
-                screen.tap(labels[want])
-                time.sleep(1.5)
-                return f"draft ask: {want}"
-    # Android's "Use USB for" chooser (pops up when the cable wiggles, 2026-11-30): back closes it.
-    if "use usb for" in words or "usb preferences" in words or "file transfer" in words and "ptp" in words:
-        screen.press_back()
-        time.sleep(1.5)
-        return "usb chooser: back"
-    # Instagram's templates browser (no way forward from it).
-    if ("browse" in labels and "saved" in labels) or "recommended for you" in labels:
-        screen.press_back()
-        time.sleep(1.5)
-        return "templates sheet: back"
-    for want in _SAFE_DISMISS:
-        if want in labels and ok(want) and not labels[want].resource_id.startswith("com.android.systemui:"):
-            screen.tap(labels[want])
-            time.sleep(1.2)
-            return f"dismissed: {want}"
-    return None
 
 
 def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll_s: float = 1.0,
