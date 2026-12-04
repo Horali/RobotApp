@@ -21,27 +21,25 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-05 02:52)
+## Current state (2026-12-05 03:14)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use ClipMaker
   `tools/robot_rehearsal.py <brand> --requeue` (fake 06:05, Post disabled).
-- Active brands: G2G (`f3a1aa5a`, User 0, `trill`, `no_laptop: true`, YT on phone too) and Speed
-  (`a271b3cb`, Space 10, `musically 48.0.4`, Virginia proxy `7d8a1a48`). Timmy (`42637bcb`) paused.
-- Morning queue (2026-12-05 06:05 WIB):
-  - Speed `#302` YT (`b27cbfc6`) re-queued (`Kyv61l2vF6M_302@a271b3cb.robot.mp4`, `18.98 MiB`).
-  - Speed `#302` IG (`8e23f194`, `Dghho2VSPbA`) & TT (`65bf05fc`, `7715451940989144333`) marked
-    `posted` (`submit_status='skipped'`); never re-queue.
-  - G2G YT (`0895eb2a`, `jgIehoHL4Cc`) saved `views_24h=106`; `twitch_2948508483` judged `0` kept.
-- Hardening pushed:
-  - RobotApp (`654397d`, `6acddd3`): `urltest` HTTP+SOCKS5 failover in `build_config`, Doze
-    whitelist for `io.nekohasekai.sfa` (`10238`), `sfa_alive` check + fast SFA restart in
-    `ensure_vpn`, `cmd_leave_space`, wake+keyguard in `cmd_vpn`/`setup_vpn`, `30s` mid-upload & hold
-    VPN heal + foreground app restore.
-  - ClipMaker (`7de99f2`): `--crf=23` renders, `<24 MiB` `.robot.mp4` auto-compaction, 36h unsure +
-    YT channel link recovery, journal-checked unpressed timeout retry (`2`-try cap), Telegram skip for
-    opted-in robot brands, `robot_watch.py` window-aware VPN + `leave-space` recovery.
-- Verified clean: Space 10 live Virginia `urltest` VPN rebuilt & Doze-whitelisted (`up=true`,
-  `lockdown=true`); `robot_watch.py --dry` passed 6/6; `ClipMaker app` restarted (`200 OK`); phone
-  left on User 0, `Asia/Jakarta`, `79%` battery (`38.5 C`), `lock=free`, secondary spaces stopped.
+- Active brands & `06:05 WIB` queue (6 posts across all 3 brands, ordered by `queued_at`):
+  1. Speed (`a271b3cb`, Space 10, Virginia `7d8a1a48`): `#302` YT `b27cbfc6` (`18.98 MiB` `.robot.mp4`);
+     `#302` IG (`8e23f194`, `Dghho2VSPbA`) & TT (`65bf05fc`, `7715451940989144333`) marked `posted`.
+  2. Timmy (`42637bcb`, Space 12, NY `dbe4201d`, `allow_closed_campaign: true`): `2943400511|1`
+     (`16.7 MiB` `.robot.mp4`) on YT (`3e9f70c7`), TT (`0cbb0a75`), IG (`26ac722f`); `ce28ed05`
+     views=`53` saved. CR campaign is paused; upload + submit attempt log normally.
+  3. G2G (`f3a1aa5a`, User 0, `trill`, `no_laptop: true`): `2948508483|18` (`7.1 MiB`) on YT
+     (`82b8b5f5`) & TT (`6e4c1f21`); `0895eb2a` views=`106` saved.
+- Temporary `data/phone_robot.json` `skip_24h_check_until: 2026-12-05T10:05:00+07:00` clears
+  morning 24h view prompts while preserving 1/day and 5/week caps.
+- Hardening pushed: RobotApp `654397d`, `6acddd3` (`urltest` failover, Doze whitelist, `sfa_alive`,
+  wake+keyguard on VPN setup, `leave-space`, `30s` heal/restore); ClipMaker `7de99f2`, `6cc3f02`
+  (`--crf=23`, `<24 MiB` compaction, 36h unsure + YT channel recovery, 2-try prepost cap,
+  `allow_closed_campaign`).
+- Live checks: Spaces `10` & `12` `urltest` VPNs rebuilt (`up=true`, `lockdown=true`);
+  `ClipMaker app` restarted (`200 OK`); phone left on User 0, `Asia/Jakarta`, `lock=free`.
 - Phone: Wi-Fi `192.168.1.8:5555` (`PHONE_SERIAL` in `.env`); USB `0953925324001286` fallback.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
