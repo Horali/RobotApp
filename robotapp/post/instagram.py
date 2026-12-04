@@ -19,7 +19,9 @@ from pathlib import Path
 
 from ..adb import Phone
 from ..engage import engage
+from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
+from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
 from .base import PostResult, PostSpec
@@ -27,6 +29,11 @@ from .base import PostResult, PostSpec
 log = logging.getLogger("robotapp")
 
 INSTAGRAM = "com.instagram.android"
+
+_HOME_KEEP = ("For you", "Home Feed", "Your story", "Home", "Profile", "Create")
+_PICKER_KEEP = ("Select", "Gallery", "Recents", "Next", "New post", "REEL", "Preview", "Cancel")
+_EDITOR_KEEP = ("Next", "Edit", "Trim", "Audio", "Write a caption", "Add a caption", "Share", "New post", "Cancel")
+_CAPTION_KEEP = ("Write a caption", "Add a caption", "Share", "Next")
 
 # The feed's own tabs mark the feed; "Search" is on the nav bar of every screen (the scripted test
 # caught the flow believing it was home while still on the profile).
@@ -49,6 +56,10 @@ CAPTION = Signature("instagram caption", any_of=("Write a caption", "Add a capti
 SHARED = Signature("instagram shared", any_of=("Your reel has been shared", "Reel shared", "Your reel was shared"))
 SHARE_SHEET = Signature("instagram share sheet", any_of=("Copy link", "Share to", "Copy", "Links"))
 _EDITOR_OR_CAPTION = Signature("instagram editor or caption", any_of=("Next", "Edit", "Write a caption", "Share"))
+_CAMERA_OR_PICKER = Signature(
+    "instagram camera or picker",
+    any_of=("REEL", "POST", "Preview", "Gallery", "Select", "Recents", "Next", "New post"),
+)
 
 
 OLD_LINK_SLACK_S = 15 * 60   # the shortcode's time is the upload's start, a little before Share
@@ -97,59 +108,79 @@ class InstagramPoster:
         self.handle: str | None = None
         self.sound_added = False
 
+    # -- the step engine ---------------------------------------------------------------------------
+    def _incidents_dir(self) -> Path:
+        if self.incidents_dir is not None:
+            return Path(self.incidents_dir)
+        if self.shots_dir is not None:
+            return Path(self.shots_dir).parent / "incidents"
+        return Path("data") / "incidents"
+
+    def _reconnect_screen(self) -> None:
+        """Stage 2d: a dead uiautomator2 attach is replaced by a fresh one (the sitting supplies it)."""
+        if self.reconnect_screen is None:
+            return
+        fresh = self.reconnect_screen()
+        if fresh is not None:
+            self.screen = fresh
+
+    def _restart_from_open(self) -> None:
+        """The one pre-post restart (Stage 2c): a clean app start, never after the press."""
+        self.phone.force_stop(self.package, self.user)
+        self._open()
+
+    def _runner(self, spec: PostSpec) -> StepRunner:
+        ctx = RecoveryContext(
+            phone=self.phone, screen=self.screen, platform="instagram", package=self.package, user=self.user,
+            incidents_dir=self._incidents_dir(), job_id=self.job_id, upload_id=spec.upload_id,
+            journal=self.journal,
+            # Never a VPN on the owner user (G2G): user 0 has none on purpose.
+            ensure_vpn=(self.ensure_vpn if self.user != 0 else None),
+            reconnect_screen=self._reconnect_screen, restart_app=self._restart_from_open,
+            # This module's `time`, so a test that fakes it also fakes the engine's waits.
+            sleep=lambda seconds: time.sleep(seconds), clock=lambda: time.monotonic(),
+        )
+        return StepRunner(ctx)
+
+    def _run(self, runner: StepRunner, name: str, action, *, phase: str = "pre_post",
+             expect_before: Signature | None = None, expect_after: Signature | None = None, budget: int = 3,
+             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True):
+        """One declared step through the shared engine, with this poster's screen as the context's."""
+        runner.ctx.screen = self.screen
+        step = Step(name=name, action=action, phase=phase, expect_before=expect_before,
+                    expect_after=expect_after, budget=budget, keep_labels=keep,
+                    allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
+                    settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
+        return runner.run(step)
+
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
         result = PostResult(spec.upload_id, spec.platform, FAILED)
+        runner = self._runner(spec)
         try:
             self._step(1, "open app")
-            self._open()
+            self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
             self._step(2, "check account")
-            self.handle = self._handle()
+            self.handle = self._run(runner, "check account", self._handle, expect_before=HOME, budget=1,
+                                    keep=_HOME_KEEP, restart_from_home=self._open)
             result.handle = self.handle
             self._step(3, "create")
-            self._open_reel_camera()
+            self._run(runner, "create", self._open_reel_camera, expect_before=HOME, expect_after=_CAMERA_OR_PICKER,
+                      budget=2, keep=_PICKER_KEEP, restart_from_home=self._open)
             self._step(4, "pick video")
-            # Instagram 456 lands straight on the post picker ("New post" + the video tiles), so the
-            # gallery button does not exist there; older builds show the reel camera first, whose
-            # gallery button is at the bottom left.
-            elements = self.screen.elements()
-            on_picker = any(
-                (e.text or "").strip() == "New post" or "Video thumbnail" in (e.desc or "") for e in elements
-            )
-            if not on_picker:
-                self._open_gallery()
-            wait_for(self.screen, GALLERY, 30)
-            self._pick_video(spec)
+            self._run(runner, "pick video", lambda: self._pick(spec), expect_before=_CAMERA_OR_PICKER, budget=2,
+                      keep=_PICKER_KEEP)
             self._step(5, "editor")
-            self._add_sound_if_asked(spec)
-            # One Next for the picker and one for the editor on this build; the share screen has the
-            # caption field instead. Tap Next until the field arrives, never past it, and tap away the
-            # one-time sheets that cover these screens.
-            for _ in range(6):
-                elements = self._screen_past_sheets()
-                if CAPTION.matches(elements):
-                    break
-                next_button = self._find_next(elements)
-                if next_button is None:
-                    if self._is_play_install_sheet(elements):
-                        log.info("instagram: closing Google Play sheet with Back")
-                        self.screen.press_back()
-                        time.sleep(2.0)
-                        continue
-                    if clear_blockers(self.screen, elements, ("Next", "Write a caption", "Share")):
-                        continue
-                    # Instagram 457 can open a "Browse / Saved" templates sheet over the editor
-                    # (2026-11-30): it has no Next, so close it and look again instead of giving up.
-                    words = {(e.text or "").strip() for e in elements}
-                    if {"Browse", "Saved"} <= words or "Recommended for you" in words:
-                        self.screen.press_back()
-                        time.sleep(2.0)
-                        continue
-                    break
-                self.screen.tap(next_button)
-                time.sleep(2.0)
+            self._run(runner, "editor", lambda: self._editor_to_caption(spec), expect_after=CAPTION, budget=2,
+                      keep=_EDITOR_KEEP)
             self._step(6, "caption")
-            self._write_caption(spec)
+            self._run(runner, "caption", lambda: self._write_caption(spec), expect_before=CAPTION, budget=2,
+                      keep=_CAPTION_KEEP)
+            # Before the press: the Share button must be found and enabled (self-healing §4 rule 2).
+            share_btn = self._run(runner, "find share", self._find_share, expect_before=CAPTION, budget=1,
+                                  keep=_CAPTION_KEEP, unknown_dismiss=False)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - anything here is before the press
             result.reason = str(exc)
             self._shot("instagram-before-share")
@@ -164,30 +195,45 @@ class InstagramPoster:
             log.info("instagram: dry run reached the caption screen; nothing was pressed")
             return result
 
-        # From here on, never press Share twice.
+        # From here on, never press Share twice. The claim happens inside the action, right before the
+        # tap: claiming first would make the engine's own post-once guard refuse this very press.
         self._step(7, "press share")
-        may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
-        if not may_press:
-            result.outcome = UNSURE
-            result.reason = why_not
-            log.warning("instagram: %s", result.reason)
-            return result
-        pressed_at = time.time()
-        try:
-            self._tap_share()
+        refused: list[str] = []
+        pressed_at_box: list[float] = []
+
+        def claim_and_press() -> None:
+            may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
+            if not may_press:
+                refused.append(why_not)
+                raise AbortPost(why_not)
+            pressed_at_box.append(time.time())
+            self.screen.tap(share_btn)
             time.sleep(2.0)
             self._shot("instagram-after-share-tap")
+
+        try:
+            self._run(runner, "press share", claim_and_press, phase="press_post",
+                      budget=0, unknown_dismiss=False)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001
             result.outcome = UNSURE
-            result.reason = f"could not confirm the Share tap: {exc}"
-            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
-            self._shot("instagram-share-tap")
+            result.reason = refused[0] if refused else f"could not confirm the Share tap: {exc}"
+            if refused:
+                log.warning("instagram: %s", result.reason)
+            else:
+                self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
+                self._shot("instagram-share-tap")
             return result
+        pressed_at = pressed_at_box[0] if pressed_at_box else time.time()
 
         try:
             self._step(8, "wait for shared")
-            self._wait_shared()
+            self._run(runner, "wait for shared", self._wait_shared, phase="post_press", budget=1,
+                      unknown_dismiss=False)
             result.outcome = POSTED
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - the post may well be out; look, don't repeat
             result.outcome = UNSURE
             result.reason = f"share pressed, not confirmed: {exc}"
@@ -196,21 +242,50 @@ class InstagramPoster:
             return result
 
         self._step(9, "read link")
-        result.url, result.reason = self._read_new_link(pressed_at)
+        try:
+            result.url, result.reason = self._run(
+                runner,
+                "read link",
+                lambda: self._read_new_link(pressed_at),
+                phase="post_press",
+                budget=1,
+                restart_from_home=self._back_to_feed,
+                unknown_dismiss=False,
+            )
+        except NeedsHuman:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the post is out; the link can be asked for
+            result.url, result.reason = None, f"posted, link not readable: {exc}"
+            log.warning("instagram: %s", result.reason)
         result.sound = "trending" if self.sound_added else None
 
         self._step(10, "engage")
         try:
             self._back_to_feed()
             result.engaged_s = engage(self.phone)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
             log.warning("instagram: engagement stopped early: %s", exc)
 
         if not result.url:
             log.info("instagram: retrying link read after engagement")
             try:
-                self._back_to_feed()
-                retry_url, retry_reason = self._read_new_link(pressed_at, tries=2, wait_s=15.0)
+                def _retry_read_link() -> tuple[str | None, str | None]:
+                    self._back_to_feed()
+                    return self._read_new_link(pressed_at, tries=2, wait_s=15.0)
+
+                retry_url, retry_reason = self._run(
+                    runner,
+                    "read link retry",
+                    _retry_read_link,
+                    phase="post_press",
+                    budget=1,
+                    restart_from_home=self._back_to_feed,
+                    unknown_dismiss=False,
+                )
+            except NeedsHuman:
+                raise
             except Exception as exc:  # noqa: BLE001
                 retry_url, retry_reason = None, f"posted, link not readable: {exc}"
             if retry_url:
@@ -227,6 +302,48 @@ class InstagramPoster:
         return result
 
     # -- steps -------------------------------------------------------------------------------------
+    def _pick(self, spec: PostSpec) -> None:
+        # Instagram 456 lands straight on the post picker ("New post" + the video tiles), so the
+        # gallery button does not exist there; older builds show the reel camera first, whose
+        # gallery button is at the bottom left.
+        elements = self.screen.elements()
+        on_picker = any(
+            (e.text or "").strip() == "New post" or "Video thumbnail" in (e.desc or "") for e in elements
+        )
+        if not on_picker:
+            self._open_gallery()
+        wait_for(self.screen, GALLERY, 30)
+        self._pick_video(spec)
+
+    def _editor_to_caption(self, spec: PostSpec) -> None:
+        self._add_sound_if_asked(spec)
+        # One Next for the picker and one for the editor on this build; the share screen has the
+        # caption field instead. Tap Next until the field arrives, never past it, and tap away the
+        # one-time sheets that cover these screens.
+        for _ in range(6):
+            elements = self._screen_past_sheets()
+            if CAPTION.matches(elements):
+                return
+            next_button = self._find_next(elements)
+            if next_button is None:
+                if self._is_play_install_sheet(elements):
+                    log.info("instagram: closing Google Play sheet with Back")
+                    self.screen.press_back()
+                    time.sleep(2.0)
+                    continue
+                if clear_blockers(self.screen, elements, _EDITOR_KEEP, platform="instagram"):
+                    continue
+                # Instagram 457 can open a "Browse / Saved" templates sheet over the editor
+                # (2026-11-30): it has no Next, so close it and look again instead of giving up.
+                words = {(e.text or "").strip() for e in elements}
+                if {"Browse", "Saved"} <= words or "Recommended for you" in words:
+                    self.screen.press_back()
+                    time.sleep(2.0)
+                    continue
+                return
+            self.screen.tap(next_button)
+            time.sleep(2.0)
+
     def _add_sound_if_asked(self, spec: PostSpec) -> None:
         """Section 6.6: trending audio from the editor; if it fails, post without it."""
         if spec.sound != "trending":
@@ -239,7 +356,7 @@ class InstagramPoster:
             log.info("instagram: trending audio added")
             return
         if spec.sound_required:
-            raise RuntimeError("trending audio is required but could not be added")
+            raise AbortPost("trending audio is required but could not be added")
         log.warning("instagram: no audio could be added; posting without it")
 
     def _open(self) -> None:
@@ -256,12 +373,12 @@ class InstagramPoster:
         away = 0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
+            if LOGIN.matches(elements):
+                raise AbortPost("Instagram is logged out (a login must run before posting)")
             if self._clear_dialog_if_permission(elements):
                 continue
             if not HOME.matches(elements):
-                from ..ui import clear_blockers
-
-                if clear_blockers(self.screen, elements, ("For you", "Home Feed", "Your story")):
+                if clear_blockers(self.screen, elements, _HOME_KEEP, platform="instagram"):
                     continue
             # Another app on top (Files/Downloads after the video push, the launcher): close it and
             # bring Instagram back, instead of tapping around in the wrong app (2026-11-30).
@@ -276,8 +393,6 @@ class InstagramPoster:
                     continue
             else:
                 away = 0
-            if LOGIN.matches(elements):
-                raise RuntimeError("Instagram is logged out (a login must run before posting)")
             if HOME.matches(elements) and self._in_front():
                 stable += 1
                 if stable >= 2:
@@ -306,21 +421,8 @@ class InstagramPoster:
         return package == self.package
 
     def _clear_dialog(self, elements: list[Element]) -> bool:
-        for label in ("Not now", "Skip", "Later", "Cancel", "Don't allow", "Dismiss"):
-            button = find_exact(elements, label)
-            if button is not None:
-                self.screen.tap(button)
-                time.sleep(1.0)
-                return True
-        # Android's own permission ask ("Allow Instagram to send you notifications?"): DON'T ALLOW,
-        # in capitals and with a curly apostrophe, so the exact labels above never match it.
-        for element in elements:
-            text = (element.text or "").strip().upper().replace("’", "'")
-            if text == "DON'T ALLOW" and element.enabled:
-                self.screen.tap(element)
-                time.sleep(1.0)
-                return True
-        return False
+        done = clear_blockers(self.screen, elements, _HOME_KEEP, platform="instagram")
+        return done is not None
 
     def _clear_dialog_if_permission(self, elements: list[Element]) -> bool:
         """The system permission dialog sits over Instagram (so it is not "in front"): close it first."""
@@ -454,7 +556,7 @@ class InstagramPoster:
             if m:
                 shown = int(m.group(1)) * 60 + int(m.group(2))
                 if abs(shown - spec.length_s) > 2:
-                    raise RuntimeError(f"the gallery shows a {shown}s video, the clip is {spec.length_s:.0f}s")
+                    raise AbortPost(f"the gallery shows a {shown}s video, the clip is {spec.length_s:.0f}s")
                 return
 
     # Instagram throws one-time sheets over the share screen on this build ("Video posts are now shared
@@ -488,6 +590,10 @@ class InstagramPoster:
                 log.info("instagram: closing Google Play sheet with Back")
                 self.screen.press_back()
                 time.sleep(2.0)
+                elements = self.screen.elements()
+                continue
+            if clear_blockers(self.screen, elements, _EDITOR_KEEP, platform="instagram",
+                              allow_unknown_dismiss=False) is not None:
                 elements = self.screen.elements()
                 continue
             button = next((b for b in (find_exact(elements, t) for t in self._INFO_BUTTONS) if b is not None), None)
@@ -585,6 +691,8 @@ class InstagramPoster:
                 continue
             try:
                 url = self._read_link()
+            except NeedsHuman:
+                raise
             except Exception as exc:  # noqa: BLE001 - the post is out; the link can be asked for
                 url, why = None, f"posted, link not readable: {exc}"
                 log.warning("instagram: %s", why)
@@ -699,13 +807,11 @@ class InstagramPoster:
                 return element
         return None
 
-    def _tap_share(self, timeout_s: float = 60.0) -> None:
-        """Get the Reel out: the caption screen's Next, then the "About Reels" sheet's Share.
+    def _find_share(self, timeout_s: float = 60.0) -> Element:
+        """Locate and verify an enabled Share button before claiming the press (self-healing §4 rule 2).
 
-        Measured 2026-11-21 on IG 456, step by step: the "New reel" sheet's bottom-right **Next** opens
-        an "About Reels" panel whose only button is **Share** (that panel is skipped on later posts).
-        The share control is *not* the top-right check (that only closes the keyboard) and is not in the
-        accessibility tree, so this walks the two buttons by their own labels.
+        Measured 2026-11-21 on IG 456: the "New reel" sheet's bottom-right **Next** opens an
+        "About Reels" panel whose only button is **Share** (that panel is skipped on later posts).
         """
         deadline = time.monotonic() + timeout_s
         width, height = self.screen.size()
@@ -714,12 +820,12 @@ class InstagramPoster:
             # The "About Reels" panel (first post only) carries the real Share, at the bottom.
             share = find_exact(elements, "Share")
             if share is not None and share.bounds[1] > height * 0.7:
-                self.screen.tap(share)
-                return
+                return share
             # Otherwise the caption screen's bottom-right Next opens that panel.
             nxt = [
                 e for e in elements
-                if ((e.text or "") + " " + (e.desc or "")).strip().lower().startswith("next")
+                if e.enabled
+                and ((e.text or "") + " " + (e.desc or "")).strip().lower().startswith("next")
                 and e.bounds[1] > height * 0.85
             ]
             if nxt:
@@ -728,6 +834,16 @@ class InstagramPoster:
                 continue
             time.sleep(1.5)
         raise RuntimeError("the 'Share' button is not on screen")
+
+    def _tap_share(self, timeout_s: float = 60.0) -> None:
+        """Get the Reel out: the caption screen's Next, then the "About Reels" sheet's Share.
+
+        Measured 2026-11-21 on IG 456, step by step: the "New reel" sheet's bottom-right **Next** opens
+        an "About Reels" panel whose only button is **Share** (that panel is skipped on later posts).
+        The share control is *not* the top-right check (that only closes the keyboard) and is not in the
+        accessibility tree, so this walks the two buttons by their own labels.
+        """
+        self.screen.tap(self._find_share(timeout_s=timeout_s))
 
     def _tap_exact(self, label: str, timeout_s: float = 20.0) -> None:
         deadline = time.monotonic() + timeout_s
