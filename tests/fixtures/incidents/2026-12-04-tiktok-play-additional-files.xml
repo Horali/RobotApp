@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Replay fixture: Google Play "TikTok needs to download additional files to add features" sheet (2026-12-04). -->
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.android.vending" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="TikTok needs to download additional files to add features" resource-id="" class="android.widget.TextView" package="com.android.vending" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,900][1032,1020]" />
+    <node index="1" text="Download from Play" resource-id="" class="android.widget.Button" package="com.android.vending" content-desc="Download from Play" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,1380][980,1500]" />
+    <node index="2" text="Dismiss update dialog" resource-id="" class="android.widget.Button" package="com.android.vending" content-desc="Dismiss update dialog" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,1560][980,1680]" />
+  </node>
+</hierarchy>

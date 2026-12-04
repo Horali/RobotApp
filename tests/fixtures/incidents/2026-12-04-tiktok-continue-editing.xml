@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Replay fixture: TikTok "Continue editing this post?" prompt over the profile (2026-12-04). -->
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.zhiliaoapp.musically" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="Continue editing this post?" resource-id="" class="android.widget.TextView" package="com.zhiliaoapp.musically" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,900][980,990]" />
+    <node index="1" text="Edit" resource-id="" class="android.widget.Button" package="com.zhiliaoapp.musically" content-desc="Edit" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,1040][980,1150]" />
+    <node index="2" text="Save draft" resource-id="" class="android.widget.Button" package="com.zhiliaoapp.musically" content-desc="Save draft" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,1170][980,1280]" />
+    <node index="3" text="Discard" resource-id="" class="android.widget.Button" package="com.zhiliaoapp.musically" content-desc="Discard" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,1300][980,1410]" />
+  </node>
+</hierarchy>

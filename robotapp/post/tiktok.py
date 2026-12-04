@@ -19,8 +19,10 @@ from pathlib import Path
 
 from ..adb import Phone
 from ..engage import engage
+from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
-from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, is_system_nav, wait_for
+from ..recovery import RecoveryContext, Step, StepRunner
+from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, is_system_nav, wait_for
 from ..window import WIB
 from .base import PostResult, PostSpec
 
@@ -29,6 +31,11 @@ log = logging.getLogger("robotapp")
 TIKTOK_US = "com.zhiliaoapp.musically"
 TIKTOK_ID = "com.ss.android.ugc.trill"
 
+_HOME_KEEP = ("For You", "Following", "Inbox", "Profile", "Create")
+_CAMERA_KEEP = ("Upload", "Add sound", "Flip", "Record", "Videos", "Photos", "Select", "Next")
+_EDITOR_KEEP = ("Next", "Add sound", "Edit", "Sound")
+_POST_KEEP = ("Add description", "Who can watch", "Post", "Describe your video", "Everyone can view")
+
 # Play's "TikTok needs to download additional files to add features" sheet: the installed musically is the
 # base APK, and Play wants the dynamic modules of its bundle. Measured 2026-11-20/21: it owns the screen
 # after Create and again when the camera/editor assets are asked for.
@@ -36,7 +43,7 @@ PLAY_PACKAGE = "com.android.vending"
 _PLAY_SHEET_WORDS = ("additional files", "download from play", "dismiss update dialog")
 
 
-class NotPublished(RuntimeError):
+class NotPublished(AbortPost):
     """The Profile is up and holds no video: the press published nothing (not a failed link read)."""
 
 
@@ -90,9 +97,9 @@ def check_handle(seen: str | None, expected: str, strict: bool = True) -> None:
             log.warning("tiktok: could not read the signed-in handle (expected @%s); a brand space, going on",
                         _bare(expected))
             return
-        raise RuntimeError(f"could not read the signed-in handle; expected @{_bare(expected)}: not posting")
+        raise AbortPost(f"could not read the signed-in handle; expected @{_bare(expected)}: not posting")
     if _bare(seen) != _bare(expected):
-        raise RuntimeError(f"signed in as @{_bare(seen)}, expected @{_bare(expected)}: not posting")
+        raise AbortPost(f"signed in as @{_bare(seen)}, expected @{_bare(expected)}: not posting")
 
 
 HOME = Signature("tiktok home", any_of=("For You", "Following", "Inbox", "Profile"))
@@ -141,45 +148,102 @@ class TikTokPoster:
         self.sound_added = False
         self._play_dismissals = 0
 
+    # -- the step engine ---------------------------------------------------------------------------
+    def _incidents_dir(self) -> Path:
+        if self.incidents_dir is not None:
+            return Path(self.incidents_dir)
+        if self.shots_dir is not None:
+            return Path(self.shots_dir).parent / "incidents"
+        return Path("data") / "incidents"
+
+    def _reconnect_screen(self) -> None:
+        """Stage 2d: a dead uiautomator2 attach is replaced by a fresh one (the sitting supplies it)."""
+        if self.reconnect_screen is None:
+            return
+        fresh = self.reconnect_screen()
+        if fresh is not None:
+            self.screen = fresh
+
+    def _restart_from_open(self) -> None:
+        """The one pre-post restart (Stage 2c): a clean app start, never after the press."""
+        self.phone.force_stop(self.package, self.user)
+        self._open()
+
+    def _runner(self, spec: PostSpec) -> StepRunner:
+        ctx = RecoveryContext(
+            phone=self.phone, screen=self.screen, platform="tiktok", package=self.package, user=self.user,
+            incidents_dir=self._incidents_dir(), job_id=self.job_id, upload_id=spec.upload_id,
+            journal=self.journal,
+            # Never a VPN on the owner user (G2G): user 0 has none on purpose.
+            ensure_vpn=(self.ensure_vpn if self.user != 0 else None),
+            reconnect_screen=self._reconnect_screen, restart_app=self._restart_from_open,
+            leave_play=self._leave_play,
+            # This module's `time`, so a test that fakes it also fakes the engine's waits.
+            sleep=lambda seconds: time.sleep(seconds), clock=lambda: time.monotonic(),
+        )
+        return StepRunner(ctx)
+
+    def _run(self, runner: StepRunner, name: str, action, *, phase: str = "pre_post",
+             expect_before: Signature | None = None, expect_after: Signature | None = None, budget: int = 3,
+             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True):
+        """One declared step through the shared engine, with this poster's screen as the context's."""
+        runner.ctx.screen = self.screen
+        step = Step(name=name, action=action, phase=phase, expect_before=expect_before,
+                    expect_after=expect_after, budget=budget, keep_labels=keep,
+                    allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
+                    settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
+        return runner.run(step)
+
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
         result = PostResult(spec.upload_id, spec.platform, FAILED)
+        runner = self._runner(spec)
         try:
             self._step(1, "open app")
-            self._open()
+            self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
             self._step(2, "check handle")
-            self.handle = self._handle(spec.expect_handle)
+            self.handle = self._run(
+                runner,
+                "check handle",
+                lambda: self._check_and_verify_handle(spec),
+                expect_before=HOME,
+                budget=1,
+                keep=_HOME_KEEP,
+                restart_from_home=self._open,
+            )
             result.handle = self.handle
-            check_handle(self.handle, spec.expect_handle, strict=self.user == 0)
             self._step(3, "pick video")
-            self._open_editor(spec)
-            self._wait_past_play(EDITOR, 60)
+            self._run(
+                runner,
+                "pick video",
+                lambda: self._pick_to_editor(spec),
+                expect_before=HOME,
+                expect_after=EDITOR,
+                budget=2,
+                keep=_CAMERA_KEEP,
+                restart_from_home=self._open,
+            )
             self._step(4, "editor")
-            self._add_sound_if_asked(spec)
-            # The editor animates in; a tap read while it settles lands on nothing (measured
-            # 2026-11-21: "Next" was in the tree, the tap did not advance). Wait, then retry Next.
-            time.sleep(2.0)
-            for attempt in range(3):
-                self._tap_exact("Next")
-                try:
-                    wait_for(self.screen, POST_SCREEN, 20)
-                    break
-                except ScreenTimeout:
-                    if attempt == 2:
-                        raise
+            self._run(
+                runner,
+                "editor",
+                lambda: self._editor_to_post(spec),
+                expect_before=EDITOR,
+                expect_after=POST_SCREEN,
+                budget=1,
+                keep=_EDITOR_KEEP,
+            )
             self._step(7, "caption")
-            self._write_caption(spec)
+            self._run(runner, "caption", lambda: self._write_caption(spec), expect_before=POST_SCREEN, budget=1,
+                      keep=_POST_KEEP)
             self._step(8, "settings")
-            self._ensure_public()
-            # 2026-12-03 08:57: the ADB Keyboard bar ("Clear Text / Enter / Switch IME") sat over the
-            # bottom-right Post button, the tap hit the keyboard and the composer stayed up. Never press
-            # while the IME is up: say so before the press instead of guessing after it.
-            self._dismiss_keyboard()
-            post_elements = self.screen.elements()
-            if self._keyboard_visible(post_elements):
-                raise RuntimeError("keyboard is still covering the Post button")
-            if find_exact(post_elements, "Post") is None:
-                raise RuntimeError("the Post button is not visible on the post screen")
+            self._run(runner, "settings", self._ensure_public, expect_before=POST_SCREEN, budget=1,
+                      keep=_POST_KEEP)
+            # Before the press: the keyboard must be down and Post visible/enabled (self-healing §4 rule 2).
+            self._run(runner, "find post", self._find_post, expect_before=POST_SCREEN, budget=1,
+                      keep=_POST_KEEP, unknown_dismiss=False)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - anything here is before the press
             result.reason = str(exc)
             self._shot("tiktok-before-post")
@@ -195,27 +259,40 @@ class TikTokPoster:
             log.info("tiktok: dry run reached the post screen; nothing was pressed")
             return result
 
-        # From here on, never press Post twice.
+        # From here on, never press Post twice. The claim happens inside the action, right before the
+        # tap: claiming first would make the engine's own post-once guard refuse this very press.
         self._step(9, "press post")
-        may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
-        if not may_press:
-            result.outcome = UNSURE
-            result.reason = why_not
-            log.warning("tiktok: %s", result.reason)
-            return result
-        try:
+        refused: list[str] = []
+
+        def claim_and_press() -> None:
+            may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
+            if not may_press:
+                refused.append(why_not)
+                raise AbortPost(why_not)
             self._tap_exact("Post")
+
+        try:
+            self._run(runner, "press post", claim_and_press, phase="press_post",
+                      budget=0, unknown_dismiss=False)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001
             result.outcome = UNSURE
-            result.reason = f"could not confirm the Post tap: {exc}"
-            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
-            self._shot("tiktok-post-tap")
+            result.reason = refused[0] if refused else f"could not confirm the Post tap: {exc}"
+            if refused:
+                log.warning("tiktok: %s", result.reason)
+            else:
+                self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
+                self._shot("tiktok-post-tap")
             return result
 
         try:
             self._step(10, "wait for upload")
-            self._wait_uploaded()
+            self._run(runner, "wait for upload", self._wait_uploaded, phase="post_press", budget=1,
+                      unknown_dismiss=False)
             result.outcome = POSTED
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - the post may well be out; look, don't repeat
             result.outcome = UNSURE
             result.reason = f"post pressed, upload not confirmed: {exc}"
@@ -225,7 +302,17 @@ class TikTokPoster:
 
         self._step(11, "read link")
         try:
-            result.url = self._read_link()
+            result.url = self._run(
+                runner,
+                "read link",
+                self._read_link,
+                phase="post_press",
+                budget=1,
+                restart_from_home=self._back_to_feed,
+                unknown_dismiss=False,
+            )
+        except NeedsHuman:
+            raise
         except NotPublished as exc:
             # The profile is a better witness than the overlay: nothing was published, so say that
             # instead of "posted, link not readable". The press is still claimed: no second tap.
@@ -248,9 +335,48 @@ class TikTokPoster:
         try:
             self._back_to_feed()
             result.engaged_s = engage(self.phone)
+        except NeedsHuman:
+            raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored (§6.4)
             log.warning("tiktok: engagement stopped early: %s", exc)
         return result
+
+    def _check_and_verify_handle(self, spec: PostSpec) -> str | None:
+        handle = self._handle(spec.expect_handle)
+        check_handle(handle, spec.expect_handle, strict=self.user == 0)
+        return handle
+
+    def _pick_to_editor(self, spec: PostSpec) -> None:
+        self._open_editor(spec)
+        self._wait_past_play(EDITOR, 60)
+
+    def _editor_to_post(self, spec: PostSpec) -> None:
+        self._add_sound_if_asked(spec)
+        # The editor animates in; a tap read while it settles lands on nothing (measured
+        # 2026-11-21: "Next" was in the tree, the tap did not advance). Wait, then retry Next.
+        time.sleep(2.0)
+        for attempt in range(3):
+            self._tap_exact("Next")
+            try:
+                wait_for(self.screen, POST_SCREEN, 20)
+                return
+            except ScreenTimeout:
+                if attempt == 2:
+                    raise
+
+    def _find_post(self) -> Element:
+        """Locate and verify an enabled Post button with no keyboard over it (self-healing §4 rule 2)."""
+        # 2026-12-03 08:57: the ADB Keyboard bar ("Clear Text / Enter / Switch IME") sat over the
+        # bottom-right Post button, the tap hit the keyboard and the composer stayed up. Never press
+        # while the IME is up: say so before the press instead of guessing after it.
+        self._dismiss_keyboard()
+        post_elements = self.screen.elements()
+        if self._keyboard_visible(post_elements):
+            raise AbortPost("keyboard is still covering the Post button")
+        button = find_exact(post_elements, "Post")
+        if button is None or not button.enabled:
+            raise RuntimeError("the Post button is not visible on the post screen")
+        return button
 
     def _back_to_feed(self) -> None:
         """Engagement happens on the feed, not on the video page the link was read from."""
@@ -343,33 +469,12 @@ class TikTokPoster:
         return package == self.package
 
     def _clear_dialog(self, elements: list[Element]) -> bool:
-        """TikTok's own prompts, and Android's. Returns True when something was dismissed.
-
-        The location prompt ("Allow precise location") only offers Allow / Open settings: the robot opens the
-        app's settings page and comes back, which keeps location off and the app usable.
-        """
-        text = " ".join(e.text for e in elements)
-        if "Allow precise location" in text:
-            button = find_exact(elements, "Open settings")
-            if button is not None:
-                self.screen.tap(button)
-                time.sleep(2.0)
-                self.screen.press_back()
-                return True
-        for label in ("Not now", "Skip", "Later", "Cancel", "Don't allow", "Dismiss", "Agree and continue"):
-            button = find_exact(elements, label)
-            if button is not None:
-                self.screen.tap(button)
-                return True
-        return False
+        """TikTok's own prompts, and Android's. Returns True when something was dismissed."""
+        done = clear_blockers(self.screen, elements, _HOME_KEEP, platform="tiktok")
+        return done is not None
 
     def _dismiss_popups(self, elements: list[Element]) -> None:
-        for label in ("Not now", "Skip", "Later", "Cancel", "Don't allow", "Dismiss", "Agree and continue"):
-            button = find_exact(elements, label)
-            if button is not None:
-                self.screen.tap(button)
-                time.sleep(1.0)
-                return
+        clear_blockers(self.screen, elements, _HOME_KEEP, platform="tiktok")
 
     def _handle(self, expected: str = "") -> str | None:
         """The handle on the Profile tab, so a wrong account is caught before anything is posted."""
@@ -505,9 +610,8 @@ class TikTokPoster:
                 continue
             if signature.matches(elements):
                 return
-            from ..ui import clear_blockers
-
-            if clear_blockers(self.screen, elements, tuple(signature.any_of) + tuple(signature.all_of)):
+            if clear_blockers(self.screen, elements, tuple(signature.any_of) + tuple(signature.all_of),
+                              platform="tiktok"):
                 continue
             if self._left_the_app():
                 continue
@@ -563,7 +667,7 @@ class TikTokPoster:
         time.sleep(2.0)
         self._play_dismissals += 1
         if self._play_dismissals >= 4:
-            raise RuntimeError(
+            raise AbortPost(
                 "Play's 'additional files' sheet keeps covering TikTok (4 times): the installed app is the "
                 "base APK and has no dynamic modules - install the BUNDLE variant of 47.9.1 (same signer "
                 "9041803e...cf2ab5ba) in this space, then log in again"
@@ -660,7 +764,7 @@ class TikTokPoster:
             if m:
                 shown = int(m.group(1)) * 60 + int(m.group(2))
                 if abs(shown - spec.length_s) > 2:
-                    raise RuntimeError(f"the gallery shows a {shown}s video, the clip is {spec.length_s:.0f}s")
+                    raise AbortPost(f"the gallery shows a {shown}s video, the clip is {spec.length_s:.0f}s")
                 return
 
     def _first_tile(self, elements: list[Element]) -> Element | None:
@@ -686,7 +790,7 @@ class TikTokPoster:
             log.info("tiktok: a trending sound was added")
             return
         if spec.sound_required:
-            raise RuntimeError("a trending sound is required but could not be added")
+            raise AbortPost("a trending sound is required but could not be added")
         log.warning("tiktok: no sound could be added; posting without one")
 
     def _write_caption(self, spec: PostSpec) -> None:
@@ -815,9 +919,7 @@ class TikTokPoster:
                 quiet = 0
                 # 2026-11-30: an "Add to desktop" ask sat on top after Post and the wait ran 5 min.
                 # Pop-ups only (never Post: "post" is in the never-tap list), then back into TikTok.
-                from ..ui import clear_blockers
-
-                if clear_blockers(self.screen, elements, ("Post",)) or self._left_the_app():
+                if clear_blockers(self.screen, elements, ("Post",), platform="tiktok") or self._left_the_app():
                     continue
             time.sleep(1.5)
         raise RuntimeError("the upload overlay did not finish")
