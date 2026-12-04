@@ -35,7 +35,7 @@ from .media import find_media_uri, push_video, video_length
 from .post.base import FAILED, PostResult, PostSpec, split_caption
 from .post.tiktok import TikTokPoster, tiktok_package
 from .secrets import Chameleon, ChameleonError
-from .spaces import SPACE_PACKAGES, Spaces
+from .spaces import SPACE_PACKAGES, Spaces, silence_bloatware
 from .ui import U2Screen
 from .vpn import Proxy, always_on, build_config, import_profile, serve_once, vpn_state
 from .window import (
@@ -142,6 +142,8 @@ def require_window() -> None:
 def enter_space(phone, user: int) -> None:
     """The screen only shows one user at a time: to read a space's screen, that space must be in front."""
     if phone.current_user() == user:
+        if user != 0:
+            silence_bloatware(phone, user)
         return
     if user != 0:
         try:
@@ -154,6 +156,8 @@ def enter_space(phone, user: int) -> None:
         if phone.current_user() == user:
             time.sleep(2.0)  # let the launcher settle before uiautomator2 reads it
             _close_popups(phone)
+            if user != 0:
+                silence_bloatware(phone, user)
             return
     raise RobotError(f"could not switch the phone to user {user}")
 
@@ -998,6 +1002,12 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     log.info("sitting start: screen attached (%.1fs)", time.monotonic() - started)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     journal = Journal(settings.db_path)
+    if sitting.user != 0:
+        for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+            try:
+                phone.force_stop(pkg, 0)
+            except Exception:  # noqa: BLE001 - best effort per PLAN §7.2
+                pass
     if sitting.user is not None:
         enter_space(phone, sitting.user)
         log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)

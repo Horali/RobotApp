@@ -33,7 +33,6 @@ from .window import WIB, build_mode, post_allowed
 log = logging.getLogger("robotapp")
 
 PROTO = 1
-_REAL_SLEEP = time.sleep
 
 
 @dataclass
@@ -160,9 +159,6 @@ def run(
             results.append(result)
             continue
 
-        if index > 1:
-            _cool_between_posts(phone, emit)
-
         try:
             _guard_phone(phone, spec, inc_dir, emit)
         except NeedsHuman as stop:
@@ -238,45 +234,6 @@ def run(
     if not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
         hold(sitting, emit, vpn_ok=vpn_ok)
     return results
-
-
-def _cool_between_posts(phone: Phone, emit, trigger_c: float = 40.2, target_c: float = 39.3,
-                        max_wait_s: float = 360.0, sleep=None, clock=None) -> None:
-    """Pause with screen off between posts when the phone runs warm so Guard 0 stays below 42.0 C."""
-    sleep_fn = sleep or time.sleep
-    clock_fn = clock or time.monotonic
-    if getattr(phone, "serial", "") == "fake:5555" and sleep_fn is _REAL_SLEEP:
-        return
-    try:
-        battery = phone.battery()
-    except Exception:  # noqa: BLE001 - unreadable battery is handled by recovery later
-        return
-    if battery.level < 30 or battery.temperature_c < trigger_c:
-        return
-    for command in ("svc power stayon false", "input keyevent KEYCODE_SLEEP"):
-        try:
-            phone.shell(command, timeout=10)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
-    started = clock_fn()
-    try:
-        while clock_fn() - started < max_wait_s:
-            log.info("sitting: cooling between posts (%.1f C -> < %.1f C)", battery.temperature_c, target_c)
-            emit({"t": "info", "name": "cooling", "temperature_c": battery.temperature_c})
-            sleep_fn(25.0)
-            try:
-                battery = phone.battery()
-            except Exception:  # noqa: BLE001
-                break
-            if battery.temperature_c < target_c or battery.level < 30:
-                break
-    finally:
-        for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP"):
-            try:
-                phone.shell(command, timeout=10)
-            except Exception:  # noqa: BLE001 - best effort
-                pass
-        sleep_fn(1.5)
 
 
 def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit) -> None:

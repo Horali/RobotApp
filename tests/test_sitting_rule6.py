@@ -250,41 +250,21 @@ def test_enter_space_starts_stopped_secondary_user_and_leave_space_stops_running
     assert "am stop-user -f 0" not in phone.commands
 
 
-def test_sitting_cools_between_posts_when_warm_without_stalling(rig, monkeypatch):
+def test_dry_run_sitting_prunes_robot_videos_and_stops_previous_poster(rig):
     tmp_path, journal = rig
     sitting = _sitting(tmp_path, platforms=("youtube", "tiktok"))
     phone = FakePhone(guard=fake_guard())
-    phone.battery_temp = 385  # starts cool for post 1
-
-    class WarmAfterFirst(_Poster):
-        def post(self, spec, dry_run=False):
-            res = super().post(spec, dry_run=dry_run)
-            if spec.upload_id == "up0":
-                phone.battery_temp = 410  # warms up during post 1
-            return res
+    phone.battery_temp = 410  # warm phone must not enter any mid-sitting sleep wait
 
     _Poster.script["up0"] = PostResult("up0", "youtube", "dry_run")
     _Poster.script["up1"] = PostResult("up1", "tiktok", "dry_run")
-    monkeypatch.setattr(sitting_module, "YouTubePoster", WarmAfterFirst)
-    monkeypatch.setattr(sitting_module, "TikTokPoster", WarmAfterFirst)
-
-    sleeps: list[float] = []
-
-    def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        if seconds >= 20.0:
-            phone.battery_temp = 390  # cools down while sleeping
-
-    monkeypatch.setattr(sitting_module.time, "sleep", fake_sleep)
     emitted: list[dict] = []
     results = sitting_module.run(sitting, phone, FakeScreen(), journal, None, emitted.append,
                                  dry_run=True, incidents_dir=tmp_path / "incidents")
 
     assert [r.outcome for r in results] == ["dry_run", "dry_run"]
-    assert any(e.get("t") == "info" and e.get("name") == "cooling" for e in emitted)
-    assert "svc power stayon false" in phone.commands
-    assert "input keyevent KEYCODE_SLEEP" in phone.commands
-    assert "input keyevent KEYCODE_WAKEUP" in phone.commands
+    assert not any(e.get("name") == "cooling" for e in emitted)
+    assert "input keyevent KEYCODE_SLEEP" not in phone.commands
     assert any("am force-stop --user 10 com.google.android.youtube" in c for c in phone.commands)
     assert any("content delete --user 10" in c for c in phone.commands)
     journal.close()

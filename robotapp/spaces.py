@@ -29,6 +29,30 @@ SPACE_PERMISSIONS = (
     "android.permission.CAMERA",
     "android.permission.RECORD_AUDIO",
 )
+# OEM / Meta background services that spin CPU in secondary spaces; never touched in User 0.
+SPACE_BLOATWARE = (
+    "com.transsion.phonemaster",
+    "com.transsion.kolun.assistant",
+    "com.transsion.kolun.aiservice",
+    "com.transsion.aivoiceassistant",
+    "com.transsion.notebook",
+    "com.facebook.services",
+    "com.facebook.appmanager",
+)
+
+
+def silence_bloatware(phone: Phone, user_id: int) -> None:
+    """Disable and force-stop OEM/Meta background bloatware strictly inside secondary spaces."""
+    if user_id == 0:
+        return
+    cmd = " ; ".join(
+        f"pm disable-user --user {user_id} {p} >/dev/null 2>&1; am force-stop --user {user_id} {p} >/dev/null 2>&1"
+        for p in SPACE_BLOATWARE
+    )
+    try:
+        phone.shell(cmd, timeout=15)
+    except Exception:  # noqa: BLE001 - best effort; absent OEM packages on other devices are fine
+        pass
 
 
 @dataclass
@@ -77,6 +101,8 @@ class Spaces:
         self.phone.settings_put("secure", "location_mode", "0", user_id)
         self.phone.settings_put("system", "screen_off_timeout", "1800000", user_id)  # 30 min
         self.phone.settings_put("system", "accelerometer_rotation", "0", user_id)
+        if user_id != 0:
+            silence_bloatware(self.phone, user_id)
 
     def grant_media(self, user_id: int, packages: tuple[str, ...] = SPACE_PACKAGES) -> None:
         for package in packages:
