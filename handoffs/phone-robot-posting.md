@@ -1,38 +1,31 @@
-Status: waiting
-Needs user: approve saving G2G YT 0895eb2a 24 h views = 106, re-queuing Speed #302, and optional io.nekohasekai.sfa whitelist or --crf cap
-Updated: 2026-12-04 22:12
+Status: active
+Needs user: no
+Updated: 2026-12-05 02:52
 Agent: T3 Code (Antigravity)
 Touches: ClipMaker (../ClipMaker)
 
 ## Goal and why
-Finish 3 clean rehearsals per active brand outside 06:00-10:00 WIB so morning uploads recover cleanly without duplicate posts.
+Keep the 06:00-10:00 WIB phone-robot runs reliable across shaky US proxies and recover cleanly without duplicate posts.
 
 ## Current state
-- `docs/self-healing.md` Commits 1-7 pushed on `Horali` (`e6ac3b0`..`116ea58`), plus ClipMaker `45cadef`.
-- Pushed 6 real-phone fixes on `main`:
-  - `247e127`: wake screen before `leakcheck` and bound `read_trace` wall-clock timeout.
-  - `63c8383`: stop background secondary users in `leave_space` and start in `enter_space`.
-  - `ceae942`: prune stale `robot-*.mp4` clips + per-tile duration matching (`2026-12-04-tiktok-gallery-multi-video.xml`).
-  - `bfd1afb`: drop screen-off wait with space active + silence OEM/Meta bloatware in `user != 0` + stop G2G apps before US sittings.
-  - `d7443f7`: stage secondary-space clips via MediaStore `content write` before Chrome fallback.
-  - `a11d45e`: dim secondary-space backlight (`screen_brightness = 1`) + park on User 0 with spaces stopped (`_cool_secondary_space`) between warm dry-run posts.
-- Real-phone rehearsals outside 06:00-10:00 WIB complete:
-  - G2G (`f3a1aa5a`): **3/3 CLEAN in a row** (`17:29`, `17:36`, `17:44 WIB`; 2/2 Post each, 0 incidents).
-  - Speed (`a271b3cb`): **3/3 CLEAN in a row** (`21:40`, `21:59`, `22:09 WIB`; 3/3 Post each, 0 incidents).
-- Phone left on User 0, `Asia/Jakarta`, `90%` battery (`39.4 C`), `lock=free`, secondary spaces stopped, `robot_pause.json` absent.
-- Waiting on user: G2G YT `0895eb2a` (`jgIehoHL4Cc`) 24 h views = 106; Speed `#302` re-queue; optional `sfa` whitelist / `--crf`.
+- RobotApp `654397d` & `6acddd3` pushed on `Horali`: `build_config` dual-protocol `urltest` (`http` + `socks5` failover), `io.nekohasekai.sfa` Doze whitelist (`always_on` + `reset_sfa`), `sfa_alive` check + fast SFA restart in `ensure_vpn`, `leave-space` CLI command, wake+dismiss-keyguard in `cmd_vpn`/`setup_vpn`, `30s` mid-upload + hold VPN heal and app foreground restore.
+- ClipMaker `7de99f2` pushed on `Horali`: `--crf=23` renders, `<24 MiB` `.robot.mp4` compaction (`compact_for_robot`), `youtube_link_from_channel` + `36h` unsure reconcile, `recover_unpressed_timeouts` + `2`-try `failed_before_post` cap, `robot_skip_for_telegram` in `approve.phone_tick`, window-aware `robot_watch.py` VPN checks + `leave-space`.
+- Live DB & clip prep: Speed `a271b3cb` proxy moved to Virginia `7d8a1a48`; `#302` IG (`8e23f194`) & TT (`65bf05fc`) marked `posted`; `#302` YT (`b27cbfc6`) re-queued (`18.98 MiB` `.robot.mp4`); G2G `0895eb2a` saved `views_24h=106`; `twitch_2948508483` judged `0` kept.
+- Live phone: Space 10 `urltest` Virginia VPN rebuilt (`up=true`, `lockdown=true`, `io.nekohasekai.sfa` Doze-whitelisted); `ClipMaker app` restarted (`200 OK`); `robot_watch.py --dry` passed 6/6 (`1 of 1` Speed due `06:05 WIB`); phone left on User 0, `Asia/Jakarta`, `lock=free`, secondary spaces stopped.
 
 ## Next steps
-1. Apply user decisions once Queen Hora replies (0895eb2a views, Speed #302 re-queue, optional `sfa` whitelist / `--crf` cap).
-2. Remove this task file once those live follow-ups close.
+1. Check `06:05 WIB` automated Speed `#302` YouTube sitting outcome via `robotapp status` / `robot_watch`.
+2. Verify `urltest` keeps Space 10 uploads alive and confirm `b27cbfc6` reaches `posted`.
 
 ## Open problems
-- Space 10 US proxy returned HTTP 502 on a 5 MB upload; large Speed clips risk mid-upload drops.
+- G2G has `0` kept clips from `twitch_2948508483` (`judge.json` all `keep=False`); G2G YT stays idle until a new clip is accepted/queued.
+- No Speed `#303+` Shorts queued beyond `#302` YouTube yet.
 
 ## Decisions and lessons (keep)
-- Put `journal.claim_press(...)` INSIDE `press_post`, keep `ROBOT_ORDER` YouTube -> TikTok -> Instagram, use `ROBOT_PY` base Python 3.12.
-- Never sleep with `KEYCODE_SLEEP` mid-sitting while a secondary space is running (OEM idle scans spike heat); always `leave_space` before sleeping to cool.
-- Use MediaStore `content write` instead of Chrome in secondary spaces to cut staging CPU/heat.
+- Wake screen + `wm dismiss-keyguard` inside `cmd_vpn`/`setup_vpn` so `uiautomator2` never reads empty XML when a space VPN rebuild runs from sleep.
+- Only run `sfa_alive` check on secondary users (`user != 0`): G2G User 0 leak checks rely on seeing any tunnel regardless of app/user.
+- Keep default `hold(..., vpn_every_s=60.0)` and pass `30.0` from `sitting.run`/`_stop_sitting`.
+- Exclude `.robot.mp4` from `ui.py` `older` list alongside `.phone.mp4`.
 
 ## Where to look
-- Spec `docs/self-healing.md` | Popups `docs/popups.md` | Rehearsal log `../ClipMaker/data/logs/robot_rehearsal.log`
+- Spec `docs/self-healing.md` | Watch `../ClipMaker/tools/robot_watch.py` | Robot log `../ClipMaker/data/logs/robot_watch.log`
