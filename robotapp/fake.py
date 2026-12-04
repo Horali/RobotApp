@@ -263,13 +263,36 @@ class FakeScreen:
         self.shots: list[Path] = []
         self._clipboard = clipboard
         self._size = (1080, 2400)
+        self.last_xml = ""
 
     def show(self, elements: list) -> "FakeScreen":
         self.current = elements
+        self.last_xml = self.dump_xml()
         return self
 
     def elements(self) -> list:
+        self.last_xml = self.dump_xml()
         return self.current
+
+    def dump_xml(self) -> str:
+        """The screen as a uiautomator hierarchy dump, so incident bundles have a real `hierarchy.xml`."""
+        import xml.etree.ElementTree as ET
+
+        root = ET.Element("hierarchy", rotation="0")
+        for e in self.current:
+            ET.SubElement(
+                root,
+                "node",
+                {
+                    "text": e.text or "",
+                    "content-desc": e.desc or "",
+                    "resource-id": e.resource_id or "",
+                    "bounds": f"[{e.bounds[0]},{e.bounds[1]}][{e.bounds[2]},{e.bounds[3]}]",
+                    "enabled": "true" if e.enabled else "false",
+                    "clickable": "true" if e.clickable else "false",
+                },
+            )
+        return ET.tostring(root, encoding="unicode")
 
     def tap(self, element) -> None:
         self.taps.append(element.text or element.desc)

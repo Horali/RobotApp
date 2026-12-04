@@ -90,6 +90,7 @@ class Screen(Protocol):
     def size(self) -> tuple[int, int]: ...
     def clipboard(self) -> str | None: ...
     def focused_text(self) -> str | None: ...
+    def dump_xml(self) -> str: ...
 
 
 def jitter(low_ms: int, high_ms: int) -> None:
@@ -150,12 +151,48 @@ def _close_popups_adb(serial: str) -> None:
         pass
 
 
+_BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+
+
+def parse_hierarchy_xml(xml: str) -> list[Element]:
+    """A uiautomator hierarchy dump (`<hierarchy><node …/>…`) as elements, the same way a live read gives them."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(xml)
+    out: list[Element] = []
+    for node in root.iter("node"):
+        bounds = (0, 0, 0, 0)
+        m = _BOUNDS_RE.match(node.get("bounds", ""))
+        if m:
+            bounds = tuple(int(v) for v in m.groups())  # type: ignore[assignment]
+        out.append(
+            Element(
+                text=node.get("text", ""),
+                desc=node.get("content-desc", ""),
+                resource_id=node.get("resource-id", ""),
+                bounds=bounds,  # type: ignore[arg-type]
+                enabled=node.get("enabled", "true") == "true",
+                clickable=node.get("clickable", "false") == "true",
+            )
+        )
+    return out
+
+
+def load_xml_fixture(path: str | Path) -> list[Element]:
+    """A saved hierarchy dump (an incident's `hierarchy.xml`) as elements, for replay tests.
+
+    `utf-8-sig`: Windows editors like to put a BOM in front, and ElementTree refuses one.
+    """
+    return parse_hierarchy_xml(Path(path).read_text(encoding="utf-8-sig"))
+
+
 class U2Screen:
     """The real screen, through uiautomator2."""
 
     def __init__(self, device, guard: WindowGuard | None = None) -> None:
         self.device = device
         self.guard = guard or WindowGuard()
+        self.last_xml = ""   # the last dump, so an incident bundle needs no second read
 
     @classmethod
     def connect(cls, serial: str, guard: WindowGuard | None = None, attempts: int = 3) -> "U2Screen":
@@ -196,27 +233,15 @@ class U2Screen:
                 if attempt:
                     raise
                 time.sleep(2.0)
+        self.last_xml = xml or ""
         try:
-            root = ET.fromstring(xml)
+            return parse_hierarchy_xml(self.last_xml)
         except ET.ParseError:
             return []
-        out: list[Element] = []
-        for node in root.iter("node"):
-            bounds = (0, 0, 0, 0)
-            m = re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", node.get("bounds", ""))
-            if m:
-                bounds = tuple(int(v) for v in m.groups())  # type: ignore[assignment]
-            out.append(
-                Element(
-                    text=node.get("text", ""),
-                    desc=node.get("content-desc", ""),
-                    resource_id=node.get("resource-id", ""),
-                    bounds=bounds,  # type: ignore[arg-type]
-                    enabled=node.get("enabled", "true") == "true",
-                    clickable=node.get("clickable", "false") == "true",
-                )
-            )
-        return out
+
+    def dump_xml(self) -> str:
+        """The last hierarchy dump, exactly as the phone printed it."""
+        return self.last_xml
 
     def tap(self, element: Element) -> None:
         self.guard.check("tap the screen")

@@ -20,7 +20,7 @@ import re
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from . import doctor, timezone
@@ -1025,6 +1025,25 @@ def cmd_status(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK
 
 
+def cmd_incidents(args: argparse.Namespace, settings: Settings) -> int:
+    """The incident bundles and unknown pop-ups on disk. Read-only: no phone, no lock, any time of day."""
+    from . import incidents
+
+    since = None
+    if getattr(args, "since", ""):
+        try:
+            since = date.fromisoformat(args.since)
+        except ValueError:
+            emit({"t": "error", "reason": f"--since must be YYYY-MM-DD, not {args.since!r}"})
+            return EXIT_ERROR
+    summary = incidents.summarize_incidents(settings.data_dir / "incidents", since=since, platform=args.platform)
+    if getattr(args, "incidents_json", False) or getattr(args, "json", False):
+        print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+    else:
+        print(incidents.format_incidents_table(summary), flush=True)
+    return EXIT_OK
+
+
 # -- wiring ----------------------------------------------------------------------------------------
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="robot", description="The phone robot (see PLAN.md)")
@@ -1147,6 +1166,12 @@ def parser() -> argparse.ArgumentParser:
     sc.add_argument("--save-as", default="", help="also save the elements as a test fixture with this name")
     sc.add_argument("--limit", type=int, default=40)
     sc.set_defaults(func=cmd_screen)
+
+    inc = sub.add_parser("incidents", help="what recovery and the posters recorded (reads data/incidents, never the phone)")
+    inc.add_argument("--since", default="", help="YYYY-MM-DD (default: the last 7 days)")
+    inc.add_argument("--platform", choices=("instagram", "tiktok", "youtube"), default=None)
+    inc.add_argument("--json", dest="incidents_json", action="store_true", help="structured JSON on stdout")
+    inc.set_defaults(func=cmd_incidents)
     return p
 
 
