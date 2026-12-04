@@ -605,6 +605,8 @@ def test_setup_vpn_uses_failover_by_default_and_falls_back_on_import_error(monke
     state = setup_vpn(phone, FakeScreen(), FakeChameleon(), Settings(), 10, "proxy-1", lambda e: None)
     assert state["up"] is True
     assert [c["outbounds"][0]["type"] for c in served_configs] == ["urltest", "http"]
+    assert "input keyevent KEYCODE_WAKEUP" in phone.commands
+    assert "wm dismiss-keyguard" in phone.commands
 
 
 def test_always_on_and_reset_sfa_whitelist_sfa_in_doze() -> None:

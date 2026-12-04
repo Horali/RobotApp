@@ -164,7 +164,7 @@ def enter_space(phone, user: int) -> None:
 
 def _wake_screen(phone) -> None:
     """Wake the display and keep it on for the sitting so leakcheck and UI reads never see black."""
-    for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP"):
+    for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
         try:
             phone.shell(command, timeout=10)
         except Exception as exc:  # noqa: BLE001 - best effort; Guard 0.5 retries if still asleep
@@ -431,6 +431,8 @@ def setup_vpn(
                 return False, "the phone did not fetch the profile (SFA would not open the link?)"
         return True, None
 
+    if phone is not None:
+        _wake_screen(phone)
     clear_lockdown(phone, user)
     reset_sfa(phone, user)
     use_failover = not protocol
@@ -507,7 +509,9 @@ def _tap_start_if_present(screen, emit) -> None:
 def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
     """(Re)build the VPN for one space: clear lockdown, import the profile, wait, then lock it down."""
     phone, _ = build(args, settings)
+    _wake_screen(phone)
     enter_space(phone, args.user)
+    _wake_screen(phone)
     screen = screen_for(phone, settings)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     try:
@@ -522,6 +526,10 @@ def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
             protocol=getattr(args, "protocol", None) or None,
         )
     finally:
+        try:
+            phone.shell("svc power stayon false", timeout=10)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
         leave_space(phone)
     emit({"t": "vpn", **state})
     return EXIT_OK if state.get("up") else EXIT_ERROR
