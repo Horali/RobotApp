@@ -114,3 +114,30 @@ def test_read_trace_falls_back_to_ocr_when_chrome_158_hides_webview_text(monkeyp
     ip, loc, text = read_trace(Phone(), Chrome158Screen(), 10, timeout_s=2)
     assert (ip, loc) == ("65.195.107.138", "US")
     assert "loc=US" in text
+
+
+def test_read_trace_stops_at_wall_clock_deadline_when_ocr_is_slow(monkeypatch) -> None:
+    import robotapp.leakcheck as leak_mod
+
+    fake_now = [1000.0]
+    ocr_calls = [0]
+
+    def fake_ocr(scr) -> str:
+        ocr_calls[0] += 1
+        fake_now[0] += 20.0
+        return ""
+
+    monkeypatch.setattr("robotapp.leakcheck.time.monotonic", lambda: fake_now[0])
+    monkeypatch.setattr("robotapp.leakcheck.time.sleep", lambda s: fake_now.__setitem__(0, fake_now[0] + s))
+    monkeypatch.setattr(leak_mod, "_ocr_trace_text", fake_ocr)
+
+    class BlankScreen(FakeScreen):
+        def elements(self) -> list[Element]:
+            return []
+
+        def screenshot(self, path) -> None:
+            pass
+
+    ip, loc, _ = read_trace(Phone(), BlankScreen(), 0, timeout_s=30)
+    assert (ip, loc) == (None, None)
+    assert ocr_calls[0] <= 2

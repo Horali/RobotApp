@@ -153,6 +153,15 @@ def enter_space(phone, user: int) -> None:
     raise RobotError(f"could not switch the phone to user {user}")
 
 
+def _wake_screen(phone) -> None:
+    """Wake the display and keep it on for the sitting so leakcheck and UI reads never see black."""
+    for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP"):
+        try:
+            phone.shell(command, timeout=10)
+        except Exception as exc:  # noqa: BLE001 - best effort; Guard 0.5 retries if still asleep
+            log.warning("could not wake the screen (%s): %s", command, exc)
+
+
 def leave_space(phone) -> None:
     """Leave the phone the way other scripts expect it ( section 9): the owner user in front."""
     try:
@@ -970,6 +979,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     started = time.monotonic()
     phone, _ = build(args, settings)
     log.info("sitting start: phone found (%.1fs)", time.monotonic() - started)
+    _wake_screen(phone)
     screen = screen_for(phone, settings)
     log.info("sitting start: screen attached (%.1fs)", time.monotonic() - started)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
@@ -1002,6 +1012,10 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             emit(stop.as_event())
         return EXIT_NEEDS
     finally:
+        try:
+            phone.shell("svc power stayon false", timeout=10)
+        except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
+            pass
         leave_space(phone)
     return EXIT_OK if all(r.ok or r.outcome == "dry_run" for r in results) else EXIT_ERROR
 

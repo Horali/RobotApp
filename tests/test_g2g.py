@@ -96,3 +96,26 @@ def _ok_result():
     from robotapp.leakcheck import LeakResult
 
     return LeakResult(ok=True, ip="118.136.1.1", loc="ID")
+
+
+def test_g2g_wakes_the_screen_before_checking_the_trace_page(monkeypatch, journal) -> None:
+    """2026-12-04: after cooling with screen off, check_g2g saw black because wake happened later in sitting.run."""
+    order: list[str] = []
+    phone = StrictPhone()
+    orig_shell = phone.shell
+
+    def tracked_shell(command, timeout=60):
+        if "KEYCODE_WAKEUP" in command or "stayon" in command:
+            order.append(command)
+        return orig_shell(command, timeout)
+
+    phone.shell = tracked_shell
+    monkeypatch.setattr("robotapp.leakcheck.check_g2g", lambda *a, **k: (order.append("check_g2g"), _ok_result())[1])
+    monkeypatch.setattr("robotapp.sitting.run", lambda *a, **k: [])
+
+    G2GSitting(phone, FakeScreen(), journal, chameleon=None, emit=lambda e: None).run(sitting())
+
+    assert "check_g2g" in order
+    idx = order.index("check_g2g")
+    assert any("KEYCODE_WAKEUP" in c for c in order[:idx])
+    assert any("svc power stayon true" in c for c in order[:idx])

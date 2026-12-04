@@ -191,3 +191,35 @@ def test_cmd_sitting_answers_exit_needs_and_never_says_it_twice(tmp_path, monkey
                               "db_path": tmp_path / "robot.db", "chameleon_url": "", "chameleon_token": ""})()
     assert cli.cmd_sitting(args, settings) == cli.EXIT_NEEDS
     assert [e["t"] for e in emitted] == ["left"]                 # one `needs` at most, and the space left
+
+
+def test_cmd_sitting_wakes_before_running_and_clears_stayon_after(tmp_path, monkeypatch):
+    body = {"proto": 1, "job_id": "job1", "brand": "Speed", "user": 10,
+            "posts": [{"upload_id": "up0", "platform": "tiktok", "video": str(tmp_path / "c.mp4")}]}
+    (tmp_path / "c.mp4").write_bytes(b"video")
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps(body), encoding="utf-8")
+    phone = FakePhone(guard=fake_guard())
+    order: list[str] = []
+    orig_shell = phone.shell
+
+    def tracked_shell(command, timeout=60):
+        if "KEYCODE_WAKEUP" in command or "stayon" in command:
+            order.append(command)
+        return orig_shell(command, timeout)
+
+    phone.shell = tracked_shell
+    monkeypatch.setattr(cli, "build", lambda args, settings: (phone, None))
+    monkeypatch.setattr(cli, "screen_for", lambda p, settings: (order.append("screen_for"), FakeScreen())[1])
+    monkeypatch.setattr(cli, "enter_space", lambda p, user: order.append("enter_space"))
+    monkeypatch.setattr(cli, "ensure_vpn", lambda *a, **kw: (order.append("ensure_vpn"), False)[1])
+    monkeypatch.setattr(cli, "leave_space", lambda p: order.append("leave_space"))
+    monkeypatch.setattr(cli, "emit", lambda e: None)
+    args = type("A", (), {"file": str(job), "dry_run": False})()
+    settings = type("S", (), {"shots_dir": tmp_path / "shots", "data_dir": tmp_path,
+                              "db_path": tmp_path / "robot.db", "chameleon_url": "", "chameleon_token": ""})()
+
+    assert cli.cmd_sitting(args, settings) == cli.EXIT_ERROR
+    assert "input keyevent KEYCODE_WAKEUP" in order[:order.index("screen_for")]
+    assert "svc power stayon true" in order[:order.index("screen_for")]
+    assert order[-2:] == ["svc power stayon false", "leave_space"]

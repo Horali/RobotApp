@@ -185,10 +185,15 @@ def read_trace(
     """
     open_url(phone, user, trace_url())
     dismiss_chrome_intro(screen)
+    deadline = time.monotonic() + timeout_s
     deadline_text = ""
-    for attempt in range(int(timeout_s)):
+    attempt = 0
+    while True:
         elements = screen.elements()
         if _dismiss_chrome_prompt(screen, elements):
+            attempt += 1
+            if time.monotonic() >= deadline or attempt >= max(1, int(timeout_s)):
+                break
             continue
         deadline_text = "\n".join(f"{e.text}\n{e.desc}" for e in elements if e.text or e.desc)
         ip, loc = _parse_trace(deadline_text, max_age_s=max_age_s)
@@ -201,6 +206,9 @@ def read_trace(
                 if ip and loc:
                     return ip, loc, ocr_text
                 deadline_text = ocr_text
+        attempt += 1
+        if time.monotonic() >= deadline or attempt >= max(1, int(timeout_s)):
+            break
         time.sleep(1.0)
     return None, None, deadline_text
 

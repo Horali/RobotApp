@@ -49,6 +49,11 @@ class G2GSitting:
         A failed check posts nothing: the sitting reports it and the posts wait.
         """
         self.emit({"t": "step", "job": sitting.job_id, "name": "g2g check"})
+        for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP"):
+            try:
+                self.phone.shell(command, timeout=10)
+            except Exception:  # noqa: BLE001 - best effort; screen may already be awake
+                pass
         before_dnd = self._dnd_on()
 
         leak: LeakResult | None = None
