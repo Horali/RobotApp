@@ -24,7 +24,7 @@ from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
-from .base import PostResult, PostSpec
+from .base import PostResult, PostSpec, heal_vpn_interval
 
 log = logging.getLogger("robotapp")
 
@@ -718,6 +718,7 @@ class InstagramPoster:
         twice). The screenshot is for the log; the profile check in `_read_link` is the real verdict.
         """
         start = time.monotonic()
+        last_vpn = start
         deadline = start + timeout_s
         while time.monotonic() < deadline:
             elements = self.screen.elements()
@@ -728,6 +729,7 @@ class InstagramPoster:
             if time.monotonic() - start > 12:
                 self.screen.press_back()      # leave the preview/sheet that follows Share
                 time.sleep(1.5)
+            last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(2.0)
         self._shot("instagram-share-unconfirmed")
         raise RuntimeError("the share did not finish")
@@ -747,10 +749,16 @@ class InstagramPoster:
         """
         why = None
         screen = getattr(self, "screen", None)
+        last_vpn = time.monotonic()
+        ensure_vpn = getattr(self, "ensure_vpn", None)
+        phone = getattr(self, "phone", None)
+        package = getattr(self, "package", INSTAGRAM)
+        user = getattr(self, "user", 0)
         for attempt in range(tries):
             if screen is not None and self._still_uploading(screen.elements()) and attempt + 1 < tries:
                 why = "posted, Reel still uploading on screen"
                 log.info("instagram: Reel still uploading; waiting before reading profile (try %d)", attempt + 1)
+                last_vpn = heal_vpn_interval(phone, package, user, ensure_vpn, last_vpn)
                 time.sleep(wait_s)
                 continue
             try:
@@ -768,6 +776,7 @@ class InstagramPoster:
                 log.warning("instagram: %s (try %d)", why, attempt + 1)
             if attempt + 1 < tries:
                 self._back_to_feed()
+                last_vpn = heal_vpn_interval(phone, package, user, ensure_vpn, last_vpn)
                 time.sleep(wait_s)
         return None, why
 

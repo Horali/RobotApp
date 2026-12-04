@@ -407,31 +407,41 @@ def setup_vpn(
         password=proxy_body.get("password"),
         protocol=str(protocol or proxy_body.get("protocol") or "socks5"),
     )
+    def _serve_and_import(config: dict) -> tuple[bool, str | None]:
+        phone_host = settings.serial.split(":")[0]
+        with serve_once(config, phone_host=phone_host) as (url, served):
+            port = int(url.split("://", 1)[1].split("/", 1)[0].rsplit(":", 1)[1])
+            path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+            import_url = url
+            try:
+                phone.reverse_port(port, port)
+                import_url = f"http://127.0.0.1:{port}{path}"
+            except Exception:  # noqa: BLE001 - a phone without reverse falls back to the LAN address
+                pass
+            try:
+                sfa_import(phone, screen, import_url, user, emit)
+            except RuntimeError as exc:
+                return False, str(exc)
+            for _ in range(20):
+                if served["done"]:
+                    break
+                time.sleep(1.0)
+            emit({"t": "info", "name": "profile import", "fetched": served["done"], "url_host": import_url.split("/")[2]})
+            if not served["done"]:
+                return False, "the phone did not fetch the profile (SFA would not open the link?)"
+        return True, None
+
     clear_lockdown(phone, user)
     reset_sfa(phone, user)
-    config = build_config(proxy)
-    phone_host = settings.serial.split(":")[0]
-    with serve_once(config, phone_host=phone_host) as (url, served):
-        port = int(url.split("://", 1)[1].split("/", 1)[0].rsplit(":", 1)[1])
-        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
-        import_url = url
-        try:
-            phone.reverse_port(port, port)
-            import_url = f"http://127.0.0.1:{port}{path}"
-        except Exception:  # noqa: BLE001 - a phone without reverse falls back to the LAN address
-            pass
-        try:
-            sfa_import(phone, screen, import_url, user, emit)
-        except RuntimeError as exc:
-            emit({"t": "error", "reason": str(exc)})
-            return {"up": False, "reason": str(exc)}
-        for _ in range(20):
-            if served["done"]:
-                break
-            time.sleep(1.0)
-        emit({"t": "info", "name": "profile import", "fetched": served["done"], "url_host": import_url.split("/")[2]})
-        if not served["done"]:
-            return {"up": False, "reason": "the phone did not fetch the profile (SFA would not open the link?)"}
+    use_failover = not protocol
+    ok, reason = _serve_and_import(build_config(proxy, failover=use_failover))
+    if not ok and use_failover:
+        emit({"t": "warning", "name": "vpn failover config failed, falling back to single protocol", "reason": reason})
+        reset_sfa(phone, user)
+        ok, reason = _serve_and_import(build_config(proxy, failover=False))
+    if not ok:
+        emit({"t": "error", "reason": reason or "profile import failed"})
+        return {"up": False, "reason": reason or "profile import failed"}
 
     time.sleep(2.0)
     phone.force_stop(SFA_PACKAGE, user)
@@ -996,19 +1006,34 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     73 minutes until the VPN was rebuilt by hand. With lockdown on nothing leaks, but nothing uploads
     either. Returns False when the VPN is still not up (the sitting must not post then).
     """
-    from .vpn import SFA_PACKAGE, vpn_state
+    from .vpn import SFA_PACKAGE, vpn_state, whitelist_doze
 
     def ready(s: dict) -> bool:
         return bool(s.get("up") and s.get("lockdown") and s.get("always_on_app") == SFA_PACKAGE)
 
     state = vpn_state(phone, user)
     # 2026-12-01: Android stops a space in the background, and its always-on VPN comes back by itself a
-    # few seconds after the robot enters the space again. Wait for that before rebuilding anything.
+    # few seconds after the robot enters the space again. Wait for that (or kick dead SFA awake) before
+    # paying for a full profile rebuild.
     if not ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
+        if state.get("sfa_alive") is False and phone is not None:
+            emit({"t": "warning", "name": "sfa dead, restarting", "user": user})
+            try:
+                phone.start_app(SFA_PACKAGE, user)
+            except Exception as exc:  # noqa: BLE001
+                emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
+            whitelist_doze(phone, SFA_PACKAGE)
         waited = 0.0
+        tapped = False
         while waited < wait_s and not ready(state):
             sleep(2.5)
             waited += 2.5
+            if not tapped and screen is not None:
+                tapped = True
+                try:
+                    _tap_start_if_present(screen, emit)
+                except Exception:  # noqa: BLE001
+                    pass
             state = vpn_state(phone, user)
     if ready(state):
         emit({"t": "info", "name": "vpn ok", "user": user})
@@ -1031,6 +1056,15 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         if state.get("up"):
             return True
     return False
+
+
+def cmd_leave_space(args: argparse.Namespace, settings: Settings) -> int:
+    """Switch back to owner user 0 and stop secondary spaces."""
+    phone, _ = build(args, settings)
+    leave_space(phone)
+    user = phone.current_user()
+    emit({"t": "leave_space", "current_user": user})
+    return EXIT_OK if user == 0 else EXIT_ERROR
 
 
 def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
@@ -1280,6 +1314,9 @@ def parser() -> argparse.ArgumentParser:
     inc.add_argument("--platform", choices=("instagram", "tiktok", "youtube"), default=None)
     inc.add_argument("--json", dest="incidents_json", action="store_true", help="structured JSON on stdout")
     inc.set_defaults(func=cmd_incidents)
+
+    ls = sub.add_parser("leave-space", help="switch back to owner user 0 and stop secondary spaces")
+    ls.set_defaults(func=cmd_leave_space)
     return p
 
 
@@ -1298,7 +1335,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_OUTSIDE
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
-    needs_lock = args.command in ("provision", "login", "post", "screen", "sitting", "vpn", "zone", "leak")
+    needs_lock = args.command in ("provision", "login", "post", "screen", "sitting", "vpn", "zone", "leak", "leave-space")
     if needs_lock:
         try:
             lock.acquire(wait_s=60)

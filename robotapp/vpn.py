@@ -39,7 +39,25 @@ class Proxy:
     protocol: str = "socks5"
 
 
-def build_config(proxy: Proxy, dns_server: str = "1.1.1.1") -> dict:
+def _outbound(proxy: Proxy, protocol: str, tag: str) -> dict[str, object]:
+    if protocol.lower().startswith("socks"):
+        outbound: dict[str, object] = {
+            "type": "socks",
+            "tag": tag,
+            "server": proxy.host,
+            "server_port": int(proxy.port),
+            "version": "5",
+        }
+    else:
+        outbound = {"type": "http", "tag": tag, "server": proxy.host, "server_port": int(proxy.port)}
+    if proxy.username:
+        outbound["username"] = proxy.username
+    if proxy.password is not None:
+        outbound["password"] = proxy.password.reveal()
+    return outbound
+
+
+def build_config(proxy: Proxy, dns_server: str = "1.1.1.1", failover: bool = False) -> dict:
     """A strict, leak-free profile: all traffic through the proxy, DNS through it, QUIC blocked.
 
     The format is sing-box 1.14's (the version SFA ships): DNS servers carry `type`/`server`/`server_port`
@@ -53,20 +71,25 @@ def build_config(proxy: Proxy, dns_server: str = "1.1.1.1") -> dict:
     With the old `tcp/53` DNS every hostname failed to resolve while raw-IP pages still loaded, which looked
     like a broken app (Google's account-add said "Something went wrong") and would have broken every post.
     """
-    if proxy.protocol.lower().startswith("socks"):
-        outbound: dict[str, object] = {
-            "type": "socks",
-            "tag": "proxy",
-            "server": proxy.host,
-            "server_port": int(proxy.port),
-            "version": "5",
-        }
+    if failover:
+        primary_proto = "socks" if proxy.protocol.lower().startswith("socks") else "http"
+        fallback_proto = "http" if primary_proto == "socks" else "socks"
+        primary_tag = f"proxy-{primary_proto}"
+        fallback_tag = f"proxy-{fallback_proto}"
+        outbounds: list[dict[str, object]] = [
+            {
+                "type": "urltest",
+                "tag": "proxy",
+                "outbounds": [primary_tag, fallback_tag],
+                "url": "https://www.gstatic.com/generate_204",
+                "interval": "45s",
+                "tolerance": 250,
+            },
+            _outbound(proxy, primary_proto, primary_tag),
+            _outbound(proxy, fallback_proto, fallback_tag),
+        ]
     else:
-        outbound = {"type": "http", "tag": "proxy", "server": proxy.host, "server_port": int(proxy.port)}
-    if proxy.username:
-        outbound["username"] = proxy.username
-    if proxy.password is not None:
-        outbound["password"] = proxy.password.reveal()
+        outbounds = [_outbound(proxy, proxy.protocol, "proxy")]
     return {
         "log": {"level": "warn", "timestamp": True},
         "dns": {
@@ -93,7 +116,7 @@ def build_config(proxy: Proxy, dns_server: str = "1.1.1.1") -> dict:
                 "stack": "system",
             }
         ],
-        "outbounds": [outbound],
+        "outbounds": outbounds,
         "route": {
             # Sniff packets so protocol rules match DNS (routed to proxy-dns DoH), QUIC, and raw
             # UDP 80/443 (rejected cleanly so mobile apps like TikTok TTNet fall back to TCP/HTTPS
@@ -296,11 +319,22 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
     return False
 
 
+def whitelist_doze(phone: Phone, package: str = SFA_PACKAGE) -> bool:
+    """Exempt SFA from Android Doze so background uploads keep their VPN tunnel."""
+    try:
+        phone.shell(f"dumpsys deviceidle whitelist +{package}", timeout=15)
+        return True
+    except Exception as exc:  # noqa: BLE001 - best effort; must not abort setup on transient adb issue
+        log.warning("could not Doze-whitelist %s: %s", package, exc)
+        return False
+
+
 def always_on(phone: Phone, user: int, package: str = SFA_PACKAGE) -> dict[str, str]:
     """Always-on VPN + block connections without VPN, per user. The system may ignore a plain `settings put`;
     the caller verifies and falls back to the Settings screen (§4.2 step 9)."""
     phone.settings_put("secure", "always_on_vpn_app", package, user)
     phone.settings_put("secure", "always_on_vpn_lockdown", "1", user)
+    whitelist_doze(phone, package)
     return {
         "always_on_vpn_app": phone.settings_get("secure", "always_on_vpn_app", user).strip(),
         "always_on_vpn_lockdown": phone.settings_get("secure", "always_on_vpn_lockdown", user).strip(),
@@ -331,6 +365,28 @@ def reset_sfa(phone: Phone, user: int) -> None:
         phone.appops(SFA_PACKAGE, "RUN_ANY_IN_BACKGROUND", "allow", user)
     except Exception:  # noqa: BLE001 - best effort
         pass
+    whitelist_doze(phone, SFA_PACKAGE)
+
+
+def sfa_alive(phone: Phone, user: int, package: str = SFA_PACKAGE) -> bool | None:
+    """Whether ``package`` has a live process owned by ``user`` (None when process list is unavailable)."""
+    try:
+        out = phone.shell("ps -A -o UID,ARGS", timeout=10)
+    except Exception:  # noqa: BLE001
+        return None
+    lines = [l.strip() for l in (out or "").splitlines() if l.strip()]
+    if not lines or not lines[0].startswith("UID"):
+        return None
+    for line in lines[1:]:
+        parts = line.split()
+        if not parts or not parts[0].isdigit():
+            continue
+        if package not in line:
+            continue
+        uid = int(parts[0])
+        if (user == 0 and uid < 100_000) or (user != 0 and user * 100_000 <= uid < (user + 1) * 100_000):
+            return True
+    return False
 
 
 def _vpn_lines_for_user(connectivity: str, user: int) -> list[str]:
@@ -373,14 +429,16 @@ def vpn_state(phone: Phone, user: int) -> dict[str, object]:
     except Exception as exc:  # noqa: BLE001 - an unreadable phone is not a working tunnel
         return {"up": False, "always_on_app": "", "lockdown": False, "detail": f"could not read it: {exc}"}
     matched = _vpn_lines_for_user(connectivity, user)
-    up = bool(matched)
     try:
         app = phone.settings_get("secure", "always_on_vpn_app", user).strip()
         lockdown = phone.settings_get("secure", "always_on_vpn_lockdown", user).strip()
     except Exception as exc:  # noqa: BLE001
-        return {"up": up, "always_on_app": "", "lockdown": False, "detail": f"settings unreadable: {exc}"}
+        return {"up": bool(matched), "always_on_app": "", "lockdown": False, "detail": f"settings unreadable: {exc}"}
+    alive = sfa_alive(phone, user) if (user != 0 and (not app or app == SFA_PACKAGE)) else None
+    up = bool(matched) and (alive is not False)
     return {
         "up": up,
+        "sfa_alive": alive,
         "always_on_app": app,
         "lockdown": lockdown == "1",
         "detail": " ".join(" ".join((matched or [connectivity])[:2]).split())[:200],

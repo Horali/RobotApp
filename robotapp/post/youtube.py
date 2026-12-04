@@ -24,7 +24,7 @@ from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
-from .base import PostResult, PostSpec
+from .base import PostResult, PostSpec, heal_vpn_interval
 
 # Words the details screen itself shows: recovery never taps a control carrying one (Stage 2a/2b).
 _DETAILS_KEEP = ("Caption your Short", "Upload Short", "Save draft", "Add a title", "Describe your Short",
@@ -800,6 +800,7 @@ class YouTubePoster:
         2026-11-22 on TikTok: the same one-read check called a 1.3 s no-op a success).
         """
         pressed_at = time.monotonic()
+        last_vpn = pressed_at
         deadline = pressed_at + 300
         quiet = 0
         while time.monotonic() < deadline:
@@ -820,6 +821,7 @@ class YouTubePoster:
                     return
             else:
                 quiet = 0
+            last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(1.5)
         raise RuntimeError("the upload did not finish")
 

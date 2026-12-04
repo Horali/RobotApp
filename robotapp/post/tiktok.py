@@ -24,7 +24,7 @@ from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, is_system_nav, wait_for
 from ..window import WIB
-from .base import PostResult, PostSpec
+from .base import PostResult, PostSpec, heal_vpn_interval
 
 log = logging.getLogger("robotapp")
 
@@ -944,6 +944,7 @@ class TikTokPoster:
         said out loud: the tap started nothing.
         """
         pressed_at = time.monotonic()
+        last_vpn = pressed_at
         deadline = pressed_at + 300
         quiet = 0
         while time.monotonic() < deadline:
@@ -967,6 +968,7 @@ class TikTokPoster:
                 # Pop-ups only (never Post: "post" is in the never-tap list), then back into TikTok.
                 if clear_blockers(self.screen, elements, ("Post",), platform="tiktok") or self._left_the_app():
                     continue
+            last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(1.5)
         raise RuntimeError("the upload overlay did not finish")
 

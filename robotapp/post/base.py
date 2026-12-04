@@ -8,12 +8,47 @@ button is never pressed again).
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 POSTED = "posted"
 UNSURE = "unsure_after_post"
 FAILED = "failed_before_post"
+
+
+def bring_app_to_front(phone, package: str | None, user: int) -> None:
+    """Resume ``package`` in front only when another window (for example SFA) stole focus."""
+    if phone is None or not package:
+        return
+    try:
+        focus = phone.focused_window() or ""
+    except Exception:  # noqa: BLE001
+        focus = ""
+    if package not in focus:
+        phone.start_app(package, user)
+
+
+def heal_vpn_interval(
+    phone,
+    package: str | None,
+    user: int,
+    ensure_vpn,
+    last_heal_s: float,
+    interval_s: float = 30.0,
+) -> float:
+    """Check and heal the space VPN once per ``interval_s`` during long waits, then restore the app."""
+    now = time.monotonic()
+    if ensure_vpn is None or now - last_heal_s < interval_s:
+        return last_heal_s
+    try:
+        ensure_vpn()
+    finally:
+        try:
+            bring_app_to_front(phone, package, user)
+        except Exception:  # noqa: BLE001 - best effort; never abort post/wait on resume error
+            pass
+    return time.monotonic()
 
 
 def split_caption(caption: str) -> tuple[str, list[str]]:

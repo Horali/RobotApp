@@ -160,3 +160,57 @@ def test_a_clip_is_pushed_again_after_another_one_went_in_between(tmp_path, monk
     sm.run(_sitting_with(tmp_path, [first, second, first]), _Phone(), None, _Journal(), None, lambda e: None)
     assert pushed == ["first.mp4", "second.mp4", "first.mp4"]
     assert _UriPoster.uris == ["content://media/first.mp4", "content://media/second.mp4", "content://media/first.mp4"]
+
+
+def test_hold_restores_app_after_vpn_check(tmp_path):
+    s = _sitting(tmp_path)
+    s.hold_minutes = 2
+    clock, events, calls = _Clock(), [], []
+
+    def sleep(sec):
+        clock.sleep(sec)
+        if clock.t >= 60:
+            Path(s.release_file).write_text("ok")
+
+    out = sm.hold(
+        s, events.append,
+        vpn_ok=lambda: calls.append("vpn") or True,
+        clock=clock, sleep=sleep, vpn_every_s=30.0,
+        restore_app=lambda: calls.append("restore"),
+    )
+    assert out == "released"
+    assert calls == ["vpn", "restore"]
+
+
+def test_heal_vpn_interval_restores_only_when_focus_left_poster(monkeypatch):
+    from robotapp.post.base import heal_vpn_interval
+
+    started: list[tuple[str, int]] = []
+
+    class _StubPhone:
+        def __init__(self, focus: str) -> None:
+            self._focus = focus
+
+        def focused_window(self) -> str:
+            return self._focus
+
+        def start_app(self, pkg: str, user: int) -> None:
+            started.append((pkg, user))
+
+    now = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    vpn_calls: list[int] = []
+
+    # Under 30s -> skipped
+    last = heal_vpn_interval(_StubPhone("io.nekohasekai.sfa"), "com.instagram.android", 10, lambda: vpn_calls.append(1), 85.0)
+    assert last == 85.0 and vpn_calls == []
+
+    # Over 30s, focus on poster -> VPN runs, no start_app needed
+    now[0] = 120.0
+    last = heal_vpn_interval(_StubPhone("mCurrentFocus=Window{u10 com.instagram.android/MainActivity}"), "com.instagram.android", 10, lambda: vpn_calls.append(1), 85.0)
+    assert last == 120.0 and len(vpn_calls) == 1 and started == []
+
+    # Over 30s, SFA stole focus -> poster app is brought back to front
+    now[0] = 155.0
+    last = heal_vpn_interval(_StubPhone("mCurrentFocus=Window{u10 io.nekohasekai.sfa/MainActivity}"), "com.instagram.android", 10, lambda: vpn_calls.append(1), 120.0)
+    assert last == 155.0 and len(vpn_calls) == 2 and started == [("com.instagram.android", 10)]

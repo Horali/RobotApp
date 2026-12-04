@@ -547,3 +547,140 @@ def test_find_media_uri_matches_chrome_duplicate_suffix() -> None:
         10,
         target,
     ) == "content://media/external/video/media/59"
+
+
+def test_build_config_failover_wraps_http_and_socks5_in_urltest() -> None:
+    from robotapp.secrets import Secret
+    from robotapp.vpn import Proxy, build_config
+
+    cfg = build_config(
+        Proxy(host="1.2.3.4", port=50100, username="u", password=Secret("p"), protocol="http"),
+        failover=True,
+    )
+    assert cfg["route"]["final"] == "proxy"
+    assert cfg["dns"]["servers"][0]["detour"] == "proxy"
+    urltest = cfg["outbounds"][0]
+    assert urltest["type"] == "urltest"
+    assert urltest["tag"] == "proxy"
+    assert urltest["outbounds"] == ["proxy-http", "proxy-socks"]
+    assert [o["type"] for o in cfg["outbounds"][1:]] == ["http", "socks"]
+    assert cfg["outbounds"][2]["version"] == "5"
+
+
+def test_setup_vpn_uses_failover_by_default_and_falls_back_on_import_error(monkeypatch) -> None:
+    from robotapp.cli import setup_vpn
+    from robotapp.config import Settings
+    from robotapp.fake import FakeScreen
+    from robotapp.secrets import Secret
+    import robotapp.vpn as vpn_module
+
+    phone = FakePhone(guard=fake_guard())
+    served_configs: list[dict] = []
+
+    class FakeChameleon:
+        def proxy(self, proxy_id: str) -> dict:
+            return {
+                "host": "1.2.3.4",
+                "port": 50100,
+                "username": "u",
+                "password": Secret("p"),
+                "protocol": "http",
+            }
+
+    def flaky_sfa_import(ph, scr, url, user, emit):
+        cfg = json.loads(urllib.request.urlopen(url, timeout=5).read())
+        served_configs.append(cfg)
+        if cfg["outbounds"][0]["type"] == "urltest":
+            raise RuntimeError("urltest rejected by SFA")
+        return True
+
+    monkeypatch.setattr(vpn_module, "sfa_import", flaky_sfa_import)
+    monkeypatch.setattr(
+        vpn_module,
+        "vpn_state",
+        lambda ph, u: {"up": True, "always_on_app": "io.nekohasekai.sfa", "lockdown": True, "detail": "ok"},
+    )
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    state = setup_vpn(phone, FakeScreen(), FakeChameleon(), Settings(), 10, "proxy-1", lambda e: None)
+    assert state["up"] is True
+    assert [c["outbounds"][0]["type"] for c in served_configs] == ["urltest", "http"]
+
+
+def test_always_on_and_reset_sfa_whitelist_sfa_in_doze() -> None:
+    from robotapp.vpn import SFA_PACKAGE, always_on, reset_sfa
+
+    phone = FakePhone(guard=fake_guard())
+    always_on(phone, 10)
+    reset_sfa(phone, 10)
+    assert phone.commands.count(f"dumpsys deviceidle whitelist +{SFA_PACKAGE}") == 2
+
+
+def test_vpn_state_reports_down_when_sfa_process_is_dead() -> None:
+    from robotapp.vpn import SFA_PACKAGE, vpn_state
+
+    connectivity = (
+        "  NetworkAgentInfo{network{153} ni{VPN CONNECTED} "
+        "Uids: <{1000000-1099999}>}\n"
+    )
+    phone = FakePhone(guard=fake_guard())
+    phone.expect(r"dumpsys connectivity", connectivity)
+    phone.expect(r"ps -A -o UID,ARGS", "  UID ARGS\n    0 com.android.systemui\n")
+    phone.expect(r"always_on_vpn_app", SFA_PACKAGE)
+    phone.expect(r"always_on_vpn_lockdown", "1")
+
+    state = vpn_state(phone, 10)
+    assert state["sfa_alive"] is False
+    assert state["up"] is False
+
+    phone_live = FakePhone(guard=fake_guard())
+    phone_live.expect(r"dumpsys connectivity", connectivity)
+    phone_live.expect(r"ps -A -o UID,ARGS", f"  UID ARGS\n1010238 {SFA_PACKAGE}\n")
+    phone_live.expect(r"always_on_vpn_app", SFA_PACKAGE)
+    phone_live.expect(r"always_on_vpn_lockdown", "1")
+    live_state = vpn_state(phone_live, 10)
+    assert live_state["sfa_alive"] is True
+    assert live_state["up"] is True
+
+
+def test_ensure_vpn_restarts_dead_sfa_before_full_rebuild(monkeypatch) -> None:
+    from robotapp.cli import ensure_vpn
+    from robotapp.config import Settings
+    from robotapp.vpn import SFA_PACKAGE
+    import robotapp.vpn as vpn_module
+
+    phone = FakePhone(guard=fake_guard())
+    states = iter([
+        {"up": False, "sfa_alive": False, "always_on_app": SFA_PACKAGE, "lockdown": True, "detail": "dead"},
+        {"up": True, "sfa_alive": True, "always_on_app": SFA_PACKAGE, "lockdown": True, "detail": "ok"},
+    ])
+    monkeypatch.setattr(vpn_module, "vpn_state", lambda ph, u: next(states))
+    rebuilds: list[int] = []
+    events: list[dict] = []
+
+    ok = ensure_vpn(
+        phone, None, None, Settings(), 10, "p1", events.append,
+        rebuild=lambda: rebuilds.append(1) or {"up": True}, sleep=lambda s: None,
+    )
+    assert ok is True
+    assert rebuilds == []
+    assert any(SFA_PACKAGE in c and ("monkey" in c or "start" in c) for c in phone.commands)
+    assert f"dumpsys deviceidle whitelist +{SFA_PACKAGE}" in phone.commands
+
+
+def test_cmd_leave_space_works_outside_window(monkeypatch, capsys) -> None:
+    import robotapp.cli as cli
+
+    phone = FakePhone(guard=fake_guard())
+    phone.current = 10
+    phone.user_rows = ["Users:", "\tUserInfo{0:Owner:c13} running", "\tUserInfo{10:Speed Clips:410} running"]
+    monkeypatch.setattr(cli, "build", lambda args, settings: (phone, settings))
+    monkeypatch.setattr(cli, "require_window", lambda: (_ for _ in ()).throw(AssertionError("window checked")))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    rc = cli.main(["leave-space"])
+    assert rc == 0
+    assert "am switch-user 0" in phone.commands
+    assert "am stop-user -f 10" in phone.commands
+    out = capsys.readouterr().out
+    assert '"current_user": 0' in out

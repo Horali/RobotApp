@@ -21,7 +21,7 @@ from .errors import NeedsHuman, NonRecoverableStop, RobotError
 from .incidents import save_incident
 from .journal import Journal
 from .media import find_media_uri, prune_robot_videos, push_video
-from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec
+from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
@@ -128,6 +128,7 @@ def run(
     last_video: str | None = None
     last_remote: str | None = None
     last_media_uri: str | None = None
+    last_posted_pkg: str | None = None
     pruned = False
     user = sitting.user if sitting.user is not None else _user_of(phone)
 
@@ -142,6 +143,7 @@ def run(
         emit({"t": "warning", "name": "stay awake", "reason": str(exc)})
 
     for index, spec in enumerate(sitting.posts, start=1):
+        package: str | None = None
         emit({"t": "step", "job": sitting.job_id, "post": spec.upload_id, "n": index, "of": len(sitting.posts), "name": "start"})
         if not post_allowed() and not build_mode():
             result = PostResult(spec.upload_id, spec.platform, FAILED, reason="past 09:55 WIB: no post today")
@@ -182,7 +184,10 @@ def run(
         try:
             _guard_phone(phone, spec, inc_dir, emit)
         except NeedsHuman as stop:
-            _stop_sitting(sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run)
+            _stop_sitting(
+                sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
+                restore_app=lambda: bring_app_to_front(phone, last_posted_pkg, user),
+            )
             raise
 
         if spec.video and spec.video.exists():
@@ -240,7 +245,10 @@ def run(
         try:
             result = poster.post(spec, dry_run=dry_run)
         except NeedsHuman as stop:
-            _stop_sitting(sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run)
+            _stop_sitting(
+                sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
+                restore_app=lambda pkg=(last_posted_pkg or package): bring_app_to_front(phone, pkg, user),
+            )
             raise
         finally:
             if dry_run:
@@ -248,12 +256,17 @@ def run(
                     phone.force_stop(package, user)
                 except Exception:  # noqa: BLE001 - best effort heat trim between dry-run posts
                     pass
+        if result.outcome in (POSTED, UNSURE):
+            last_posted_pkg = package
         emit(result.as_event())
         results.append(result)
 
     journal.set_state(sitting.job_id, "done" if all(r.ok for r in results) else "finished_with_failures")
     if not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
-        hold(sitting, emit, vpn_ok=vpn_ok)
+        hold(
+            sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0,
+            restore_app=lambda: bring_app_to_front(phone, last_posted_pkg, user),
+        )
     return results
 
 
@@ -275,7 +288,7 @@ def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit) -> None:
 
 
 def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: Journal, emit,
-                  results: list[PostResult], vpn_ok=None, dry_run: bool = False) -> None:
+                  results: list[PostResult], vpn_ok=None, dry_run: bool = False, restore_app=None) -> None:
     """Rule 6: say it once, never re-open a pressed post, and let the unpressed ones wait.
 
     A post whose Press is already in the journal gets a `done` event with `unsure_after_post`, so
@@ -293,15 +306,15 @@ def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: J
     # A brand stop may leave an earlier upload running: hold the space so it can finish. A phone stop
     # (heat, flat battery) must let go at once, so the phone can cool or charge.
     if stop.scope == "brand" and not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
-        hold(sitting, emit, vpn_ok=vpn_ok)
+        hold(sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0, restore_app=restore_app)
 
 
 def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,
-         vpn_every_s: float = 60.0) -> str:
+         vpn_every_s: float = 60.0, restore_app=None) -> str:
     """Keep the space in front until ClipMaker says every post is live, or the hold time ends.
 
     A space put in the background pauses its uploads (Android stops background users). The VPN is
-    checked every minute meanwhile, because a dropped VPN freezes an upload just as well. Returns
+    checked periodically meanwhile, because a dropped VPN freezes an upload just as well. Returns
     "released", "timeout" or "off" (no hold asked for). Emits a step every ``beat_s`` so a watcher
     sees the robot is alive.
     """
@@ -324,6 +337,11 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
             last_vpn = clock()
             if not vpn_ok():
                 emit({"t": "warning", "name": "vpn down while holding", "user": sitting.user})
+            if restore_app is not None:
+                try:
+                    restore_app()
+                except Exception as exc:  # noqa: BLE001
+                    emit({"t": "warning", "name": "app restore while holding", "reason": str(exc)[:120]})
         sleep(beat_s)
         emit({"t": "step", "job": sitting.job_id, "name": "holding", "waited_s": round(clock() - started)})
 
