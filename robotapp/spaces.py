@@ -42,12 +42,18 @@ SPACE_BLOATWARE = (
 
 
 def silence_bloatware(phone: Phone, user_id: int) -> None:
-    """Disable and force-stop OEM/Meta background bloatware strictly inside secondary spaces."""
+    """Disable OEM/Meta background bloatware and dim the display strictly inside secondary spaces."""
     if user_id == 0:
         return
     cmd = " ; ".join(
-        f"pm disable-user --user {user_id} {p} >/dev/null 2>&1; am force-stop --user {user_id} {p} >/dev/null 2>&1"
-        for p in SPACE_BLOATWARE
+        [
+            *(
+                f"pm disable-user --user {user_id} {p} >/dev/null 2>&1; am force-stop --user {user_id} {p} >/dev/null 2>&1"
+                for p in SPACE_BLOATWARE
+            ),
+            f"settings --user {user_id} put system screen_brightness_mode 0 >/dev/null 2>&1",
+            f"settings --user {user_id} put system screen_brightness 1 >/dev/null 2>&1",
+        ]
     )
     try:
         phone.shell(cmd, timeout=15)

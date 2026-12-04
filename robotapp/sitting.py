@@ -109,6 +109,7 @@ def run(
     vpn_ok=None,
     incidents_dir: Path | None = None,
     reconnect_screen=None,
+    cool_space=None,
 ) -> list[PostResult]:
     """Run the sitting. Returns one result per post, in order; emits a `done` event per post.
 
@@ -125,6 +126,7 @@ def run(
     inc_dir = incidents_dir or ((shots_dir.parent / "incidents") if shots_dir else Path("data") / "incidents")
     # The gallery shows the clip pushed last, so only a repeat of that same clip may skip the push.
     last_video: str | None = None
+    last_remote: str | None = None
     last_media_uri: str | None = None
     pruned = False
     user = sitting.user if sitting.user is not None else _user_of(phone)
@@ -152,6 +154,24 @@ def run(
             results.append(result)
             continue
 
+        if index > 1 and dry_run and user != 0 and cool_space is not None:
+            try:
+                bat = phone.battery()
+            except Exception:  # noqa: BLE001 - Guard 0 / 0.5 handles a dead link
+                bat = None
+            if bat is not None and bat.temperature_c >= 39.2:
+                new_screen = cool_space()
+                if new_screen is not None:
+                    screen = new_screen
+                if last_remote:
+                    refreshed = find_media_uri(phone, user, last_remote)
+                    if refreshed:
+                        last_media_uri = refreshed
+                    else:
+                        last_video = None
+                        last_remote = None
+                        last_media_uri = None
+
         if index > 1 and vpn_ok is not None and not vpn_ok():
             result = PostResult(spec.upload_id, spec.platform, FAILED,
                                 reason="the space's VPN dropped and could not be rebuilt: not posting")
@@ -178,6 +198,7 @@ def run(
                 began = time.monotonic()
                 remote = push_video(phone, spec.video, user)
                 last_video = video_key
+                last_remote = remote
                 last_media_uri = find_media_uri(phone, user, remote)
                 if user != 0:
                     try:

@@ -40,7 +40,7 @@ class _Poster:
     def __init__(self, phone, screen, journal, job_id, **kw):
         self.kw = kw
         self.journal = journal
-        _Poster.seen.append(kw)
+        _Poster.seen.append({**kw, "screen": screen})
 
     def post(self, spec, dry_run=False):
         answer = _Poster.script[spec.upload_id]
@@ -267,4 +267,48 @@ def test_dry_run_sitting_prunes_robot_videos_and_stops_previous_poster(rig):
     assert "input keyevent KEYCODE_SLEEP" not in phone.commands
     assert any("am force-stop --user 10 com.google.android.youtube" in c for c in phone.commands)
     assert any("content delete --user 10" in c for c in phone.commands)
+    journal.close()
+
+
+def test_dry_run_secondary_space_cools_on_owner_user_with_space_stopped_between_warm_posts(rig, monkeypatch):
+    tmp_path, journal = rig
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli, "_close_popups", lambda phone: None)
+    sitting = _sitting(tmp_path)
+    phone = FakePhone(guard=fake_guard())
+    phone.battery_temp = 402
+    phone.current = 10
+    phone.user_rows = [
+        "Users:",
+        "\tUserInfo{0:Owner:c13} running",
+        "\tUserInfo{10:Speed Clips:410} running",
+    ]
+    screen1 = FakeScreen()
+    screen2 = FakeScreen()
+    _Poster.script["up0"] = PostResult("up0", "tiktok", "dry_run")
+    _Poster.script["up1"] = PostResult("up1", "youtube", "dry_run")
+    emitted: list[dict] = []
+
+    results = sitting_module.run(
+        sitting,
+        phone,
+        screen1,
+        journal,
+        None,
+        emitted.append,
+        dry_run=True,
+        incidents_dir=tmp_path / "incidents",
+        cool_space=lambda: cli._cool_secondary_space(
+            phone, 10, lambda: screen2, emitted.append, poll_s=0.0,
+            sleep=lambda s: setattr(phone, "battery_temp", 386),
+        ),
+    )
+
+    assert [r.outcome for r in results] == ["dry_run", "dry_run"]
+    assert phone.commands.index("am stop-user -f 10") < phone.commands.index("input keyevent KEYCODE_SLEEP")
+    assert any(e.get("t") == "info" and e.get("name") == "cooling between posts" for e in emitted)
+    assert "am start-user 10" in phone.commands
+    assert "am switch-user 10" in phone.commands
+    assert _Poster.seen[0]["screen"] is screen1
+    assert _Poster.seen[1]["screen"] is screen2
     journal.close()

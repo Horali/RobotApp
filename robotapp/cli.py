@@ -190,6 +190,61 @@ def leave_space(phone) -> None:
         log.warning("could not list/stop secondary users: %s", exc)
 
 
+def _cool_secondary_space(
+    phone,
+    user: int,
+    reconnect_screen,
+    emit,
+    *,
+    target_c: float = 38.8,
+    relaxed_c: float = 39.1,
+    max_polls: int = 24,
+    poll_s: float = 15.0,
+    sleep=time.sleep,
+):
+    """Park on User 0 with secondary spaces stopped between dry-run posts until battery heat drops."""
+    leave_space(phone)
+    for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+        try:
+            phone.force_stop(pkg, 0)
+        except Exception:  # noqa: BLE001
+            pass
+    for command in ("svc power stayon false", "input keyevent KEYCODE_SLEEP"):
+        try:
+            phone.shell(command, timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+    for poll in range(max_polls):
+        if poll == 2:
+            for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+                try:
+                    phone.force_stop(pkg, 0)
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            bat = phone.battery()
+        except Exception:  # noqa: BLE001
+            break
+        goal = target_c if poll < 12 else relaxed_c
+        emit({"t": "info", "name": "cooling between posts", "temp_c": bat.temperature_c, "target_c": goal})
+        if bat.temperature_c <= goal:
+            break
+        sleep(poll_s)
+    _wake_screen(phone)
+    try:
+        phone.shell("wm dismiss-keyguard", timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+    for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+        try:
+            phone.force_stop(pkg, 0)
+        except Exception:  # noqa: BLE001
+            pass
+    enter_space(phone, user)
+    sleep(2.0)
+    return reconnect_screen() if reconnect_screen is not None else None
+
+
 # -- commands --------------------------------------------------------------------------------------
 def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings)
@@ -1019,6 +1074,11 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 reconnect_screen=lambda: screen_for(phone, settings),
             ).run(sitting, dry_run=args.dry_run)
         else:
+            def reattach():
+                nonlocal screen
+                screen = screen_for(phone, settings)
+                return screen
+
             log.info("sitting start: checking the space VPN")
             if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
                 emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
@@ -1028,7 +1088,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 dry_run=args.dry_run,
                 vpn_ok=lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
                 incidents_dir=settings.data_dir / "incidents",
-                reconnect_screen=lambda: screen_for(phone, settings),
+                reconnect_screen=reattach,
+                cool_space=(lambda: _cool_secondary_space(phone, sitting.user, reattach, emit)) if args.dry_run else None,
             )
     except NeedsHuman as stop:
         # Rule 6 (docs/self-healing.md §6): the sitting already said it once; say it if it did not.
