@@ -242,3 +242,20 @@ def gallery_has(phone: Phone, user_id: int, remote: str) -> bool:
     except Exception:  # noqa: BLE001 - the query is a check, not a requirement
         return False
     return "Row:" in out
+
+
+def prune_robot_videos(phone: Phone, user_id: int) -> None:
+    """Remove leftover `robot-*.mp4` clips from earlier runs so stale durations never sit atop Recents."""
+    if user_id == 0:
+        try:
+            phone.shell(f"rm -f {media_store(0)}/{ROBOT_FOLDER}/robot-*.mp4", timeout=15)
+        except Exception:  # noqa: BLE001 - best effort; MediaStore delete follows
+            pass
+    try:
+        phone.shell(
+            f"content delete --user {user_id} --uri content://media/external/video/media "
+            f"--where \"_display_name LIKE 'robot-%.mp4'\"",
+            timeout=20,
+        )
+    except Exception:  # noqa: BLE001 - gallery duration matching also guards against older clips
+        pass

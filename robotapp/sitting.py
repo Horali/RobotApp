@@ -20,7 +20,7 @@ from .adb import Phone
 from .errors import NeedsHuman, NonRecoverableStop, RobotError
 from .incidents import save_incident
 from .journal import Journal
-from .media import find_media_uri, push_video
+from .media import find_media_uri, prune_robot_videos, push_video
 from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
@@ -33,6 +33,7 @@ from .window import WIB, build_mode, post_allowed
 log = logging.getLogger("robotapp")
 
 PROTO = 1
+_REAL_SLEEP = time.sleep
 
 
 @dataclass
@@ -126,6 +127,7 @@ def run(
     # The gallery shows the clip pushed last, so only a repeat of that same clip may skip the push.
     last_video: str | None = None
     last_media_uri: str | None = None
+    pruned = False
     user = sitting.user if sitting.user is not None else _user_of(phone)
 
     # Keep the screen on for the whole sitting (measured 2026-11-23 06:05): with the phone charging
@@ -158,6 +160,9 @@ def run(
             results.append(result)
             continue
 
+        if index > 1:
+            _cool_between_posts(phone, emit)
+
         try:
             _guard_phone(phone, spec, inc_dir, emit)
         except NeedsHuman as stop:
@@ -167,6 +172,9 @@ def run(
         if spec.video and spec.video.exists():
             video_key = str(spec.video)
             if video_key != last_video:
+                if not pruned or dry_run:
+                    prune_robot_videos(phone, user)
+                    pruned = True
                 # Logged before and after: a push over Wi-Fi can take a minute, and the stall watch reads the log.
                 size_mb = spec.video.stat().st_size / 1e6
                 log.info("pushing %s (%.1f MB) to the phone", spec.video.name, size_mb)
@@ -175,6 +183,11 @@ def run(
                 remote = push_video(phone, spec.video, user)
                 last_video = video_key
                 last_media_uri = find_media_uri(phone, user, remote)
+                if user != 0:
+                    try:
+                        phone.force_stop("com.android.chrome", user)
+                    except Exception:  # noqa: BLE001 - best effort RAM/heat trim
+                        pass
                 log.info("pushed in %.1fs", time.monotonic() - began)
                 emit({"t": "info", "name": "video pushed", "remote": remote, "media_uri": last_media_uri})
             spec.media_uri = last_media_uri
@@ -186,13 +199,15 @@ def run(
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
             )
         elif spec.platform == "instagram":
+            package = INSTAGRAM_PACKAGE
             poster = InstagramPoster(
-                phone, screen, journal, sitting.job_id, package=INSTAGRAM_PACKAGE, user=user, emit=emit, shots_dir=shots_dir,
+                phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
             )
         elif spec.platform == "youtube":
+            package = YOUTUBE_PACKAGE
             poster = YouTubePoster(
-                phone, screen, journal, sitting.job_id, package=YOUTUBE_PACKAGE, user=user, emit=emit, shots_dir=shots_dir,
+                phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
             )
         else:
@@ -210,6 +225,12 @@ def run(
         except NeedsHuman as stop:
             _stop_sitting(sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run)
             raise
+        finally:
+            if dry_run:
+                try:
+                    phone.force_stop(package, user)
+                except Exception:  # noqa: BLE001 - best effort heat trim between dry-run posts
+                    pass
         emit(result.as_event())
         results.append(result)
 
@@ -217,6 +238,45 @@ def run(
     if not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
         hold(sitting, emit, vpn_ok=vpn_ok)
     return results
+
+
+def _cool_between_posts(phone: Phone, emit, trigger_c: float = 40.2, target_c: float = 39.3,
+                        max_wait_s: float = 360.0, sleep=None, clock=None) -> None:
+    """Pause with screen off between posts when the phone runs warm so Guard 0 stays below 42.0 C."""
+    sleep_fn = sleep or time.sleep
+    clock_fn = clock or time.monotonic
+    if getattr(phone, "serial", "") == "fake:5555" and sleep_fn is _REAL_SLEEP:
+        return
+    try:
+        battery = phone.battery()
+    except Exception:  # noqa: BLE001 - unreadable battery is handled by recovery later
+        return
+    if battery.level < 30 or battery.temperature_c < trigger_c:
+        return
+    for command in ("svc power stayon false", "input keyevent KEYCODE_SLEEP"):
+        try:
+            phone.shell(command, timeout=10)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+    started = clock_fn()
+    try:
+        while clock_fn() - started < max_wait_s:
+            log.info("sitting: cooling between posts (%.1f C -> < %.1f C)", battery.temperature_c, target_c)
+            emit({"t": "info", "name": "cooling", "temperature_c": battery.temperature_c})
+            sleep_fn(25.0)
+            try:
+                battery = phone.battery()
+            except Exception:  # noqa: BLE001
+                break
+            if battery.temperature_c < target_c or battery.level < 30:
+                break
+    finally:
+        for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP"):
+            try:
+                phone.shell(command, timeout=10)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+        sleep_fn(1.5)
 
 
 def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit) -> None:

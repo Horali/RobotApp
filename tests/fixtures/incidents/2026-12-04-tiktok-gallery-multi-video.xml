@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node text="" content-desc="Close" resource-id="" bounds="[30,100][130,200]" enabled="true" clickable="true" />
+  <node text="Recents" content-desc="" resource-id="" bounds="[380,100][700,200]" enabled="true" clickable="true" />
+  <node text="All" content-desc="" resource-id="" bounds="[0,230][270,330]" enabled="true" clickable="true" />
+  <node text="Videos" content-desc="" resource-id="" bounds="[270,230][540,330]" enabled="true" clickable="true" />
+  <node text="Photos" content-desc="" resource-id="" bounds="[540,230][810,330]" enabled="true" clickable="true" />
+  <node text="" content-desc="tile 0" resource-id="" bounds="[0,360][355,800]" enabled="true" clickable="true" />
+  <node text="00:42" content-desc="" resource-id="" bounds="[210,730][340,785]" enabled="true" clickable="false" />
+  <node text="" content-desc="tile 1" resource-id="" bounds="[362,360][717,800]" enabled="true" clickable="true" />
+  <node text="00:51" content-desc="" resource-id="" bounds="[570,730][700,785]" enabled="true" clickable="false" />
+  <node text="" content-desc="tile 2" resource-id="" bounds="[724,360][1080,800]" enabled="true" clickable="true" />
+  <node text="00:51" content-desc="" resource-id="" bounds="[930,730][1060,785]" enabled="true" clickable="false" />
+  <node text="Select multiple" content-desc="" resource-id="" bounds="[40,2130][430,2210]" enabled="true" clickable="true" />
+  <node text="Next" content-desc="" resource-id="" bounds="[550,2100][1030,2250]" enabled="true" clickable="true" />
+</hierarchy>

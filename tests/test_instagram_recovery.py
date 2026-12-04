@@ -424,3 +424,55 @@ def test_a_popup_after_share_clears_without_restart_second_press_or_dismiss_tap(
     assert "OK" in screen.taps
     assert "Dismiss" not in screen.taps
     assert journal.pressed("job-1", "u1") is True
+
+
+def test_new_post_switches_from_wrong_selected_video_to_matching_length(journal, monkeypatch, tmp_path) -> None:
+    """When New post pre-selects a 51s video, switch to the unselected 59s tile before Next."""
+    _fake_clock(monkeypatch)
+    selected_51 = [
+        _el("Cancel", bounds=(20, 60, 140, 200), clickable=True),
+        _el("New post", bounds=(300, 60, 700, 200)),
+        _el("Next", bounds=(900, 60, 1050, 200), clickable=True),
+        _el("Recents", bounds=(40, 1300, 300, 1400), clickable=True),
+        _el("Select", bounds=(40, 600, 300, 700), clickable=True),
+        _el("0:51", bounds=(40, 2100, 200, 2160)),
+        _el("", desc="Selected Video thumbnail created on December 4, 2026 6:01 AM",
+            bounds=(0, 1450, 353, 1750), clickable=True),
+        _el("", desc="Unselected Video thumbnail created on December 4, 2026 5:34 AM",
+            bounds=(360, 1450, 713, 1750), clickable=True),
+    ]
+    selected_59 = [
+        _el("Cancel", bounds=(20, 60, 140, 200), clickable=True),
+        _el("New post", bounds=(300, 60, 700, 200)),
+        _el("Next", bounds=(900, 60, 1050, 200), clickable=True),
+        _el("Recents", bounds=(40, 1300, 300, 1400), clickable=True),
+        _el("Select", bounds=(40, 600, 300, 700), clickable=True),
+        _el("0:59", bounds=(40, 2100, 200, 2160)),
+        _el("", desc="Unselected Video thumbnail created on December 4, 2026 6:01 AM",
+            bounds=(0, 1450, 353, 1750), clickable=True),
+        _el("", desc="Selected Video thumbnail created on December 4, 2026 5:34 AM",
+            bounds=(360, 1450, 713, 1750), clickable=True),
+    ]
+
+    class SwitchPickerScreen(ReplayScreen):
+        def tap(self, element: Element) -> None:
+            desc = (element.desc or "").strip()
+            if self.state == "new_post" and desc.startswith("Unselected Video thumbnail"):
+                self.taps.append(desc)
+                self.state = "new_post_59"
+                return
+            if self.state == "new_post_59" and (element.text or "").strip() == "Next":
+                self.taps.append("Next")
+                self.state = "editor"
+                return
+            super().tap(element)
+
+    screen = SwitchPickerScreen(_states(new_post=selected_51, new_post_59=selected_59))
+    result = _poster(screen, journal, tmp_path).post(
+        PostSpec(upload_id="u1", platform="instagram", video=Path("x.mp4"), length_s=59.25, caption="nice one"),
+        dry_run=True,
+    )
+
+    assert result.outcome == "dry_run"
+    assert any(t.startswith("Unselected Video thumbnail") for t in screen.taps)
+    assert "Share" not in screen.taps

@@ -521,25 +521,89 @@ class InstagramPoster:
         width, height = self.screen.size()
         self.phone.tap(int(width * 0.10), int(height * 0.72))
 
+    @staticmethod
+    def _shown_lengths(elements: list[Element]) -> list[int]:
+        out: list[int] = []
+        for e in elements:
+            m = re.fullmatch(r"(\d{1,2}):(\d{2})", (e.text or "").strip())
+            if m:
+                out.append(int(m.group(1)) * 60 + int(m.group(2)))
+                continue
+            desc = (e.desc or "").strip()
+            if "video thumbnail" in desc.lower():
+                for dm in re.finditer(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d|\s*(?:am|pm)\b)", desc, re.I):
+                    out.append(int(dm.group(1)) * 60 + int(dm.group(2)))
+        return out
+
+    @staticmethod
+    def _tile_length(elements: list[Element], tile: Element) -> int | None:
+        tx1, ty1, tx2, ty2 = tile.bounds
+        for e in elements:
+            m = re.fullmatch(r"(\d{1,2}):(\d{2})", (e.text or "").strip())
+            if m and tx1 <= e.center[0] <= tx2 and ty1 <= e.center[1] <= ty2:
+                return int(m.group(1)) * 60 + int(m.group(2))
+        for dm in re.finditer(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d|\s*(?:am|pm)\b)", (tile.desc or "").strip(), re.I):
+            return int(dm.group(1)) * 60 + int(dm.group(2))
+        return None
+
+    def _selected_length(self, elements: list[Element]) -> int | None:
+        sel = next((e for e in elements if (e.desc or "").strip().startswith("Selected Video thumbnail")), None)
+        if sel is not None:
+            found = self._tile_length(elements, sel)
+            if found is not None:
+                return found
+        shown = self._shown_lengths(elements)
+        return shown[0] if len(shown) == 1 else None
+
     def _pick_video(self, spec: PostSpec) -> None:
         elements = self.screen.elements()
-        self._assert_length(elements, spec)
         # IG 456 pre-selects the newest video: tapping it again would deselect it, and Next would then
         # refuse (measured 2026-11-21: the picker opened with "Selected Video thumbnail ... 0:56").
         if any((e.desc or "").strip().startswith("Selected Video thumbnail") for e in elements):
-            return
+            if not spec.length_s:
+                return
+            sel_len = self._selected_length(elements)
+            if sel_len is None or abs(sel_len - spec.length_s) <= 2:
+                return
+            unselected = sorted(
+                [e for e in elements if (e.desc or "").strip().startswith("Unselected Video thumbnail")],
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
+            matching = [t for t in unselected if (tl := self._tile_length(elements, t)) is not None and abs(tl - spec.length_s) <= 2]
+            candidates = matching + [t for t in unselected if t not in matching][:4]
+            for tile in candidates:
+                self.screen.tap(tile)
+                time.sleep(1.5)
+                elements = self.screen.elements()
+                sel_len = self._selected_length(elements)
+                if sel_len is not None and abs(sel_len - spec.length_s) <= 2:
+                    return
+            raise AbortPost(f"the gallery shows a {sel_len}s video, the clip is {spec.length_s:.0f}s")
         # A tile, not a button: the gallery's "Select" is small and clickable too, a tile is big.
         width, height = self.screen.size()
         # A real video tile first. IG 457 puts big "Templates"/"Drafts" buttons above the tiles, and the
         # old top-left rule tapped Templates, which opened a "Browse / Saved" sheet (2026-11-30).
         thumbs = [e for e in elements if "video thumbnail" in (e.desc or "").lower()]
+        skip = ("template", "draft", "camera", "photo")
+        big = [e for e in elements if e.clickable and e.area >= (width * height) * 0.02 and e.bounds[1] > height * 0.1
+               and not any(w in ((e.text or "") + " " + (e.desc or "")).lower() for w in skip)]
+        pool = thumbs or big
+        if spec.length_s and pool:
+            labelled = [(t, self._tile_length(elements, t)) for t in pool]
+            labelled = [(t, tl) for t, tl in labelled if tl is not None]
+            if labelled:
+                fits = [t for t, tl in labelled if abs(tl - spec.length_s) <= 2]
+                if not fits:
+                    shown = sorted({tl for _, tl in labelled})
+                    raise AbortPost(f"the gallery shows {shown}s videos, the clip is {spec.length_s:.0f}s")
+                self.screen.tap(min(fits, key=lambda e: (e.bounds[1], e.bounds[0])))
+                time.sleep(2.5)
+                return
+        self._assert_length(elements, spec)
         if thumbs:
             self.screen.tap(min(thumbs, key=lambda e: (e.bounds[1], e.bounds[0])))
             time.sleep(2.5)
             return
-        skip = ("template", "draft", "camera", "photo")
-        big = [e for e in elements if e.clickable and e.area >= (width * height) * 0.02 and e.bounds[1] > height * 0.1
-               and not any(w in ((e.text or "") + " " + (e.desc or "")).lower() for w in skip)]
         if big:
             tile = min(big, key=lambda e: (e.bounds[1], e.bounds[0]))   # top-left is the newest
             self.screen.tap(tile)

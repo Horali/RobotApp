@@ -550,7 +550,7 @@ class TikTokPoster:
         clip with its own Video button and lands in the same editor. The camera route stays as the fallback for
         a build where the share activity is missing.
         """
-        if spec.media_uri and self._share_video(spec):
+        if self.package != TIKTOK_US and spec.media_uri and self._share_video(spec):
             return
         # The share route can leave its own sheet (or a Play sheet) on screen, and the camera route
         # then looked for the bottom bar inside it and failed (measured 2026-11-20). Back out until
@@ -585,9 +585,9 @@ class TikTokPoster:
         # 2026-12-03: on musically 48.0.4 the gallery tap often landed on nothing and the wait for the
         # gallery ran out on the camera. Tap again, then fall back to the thumbnail's own point.
         for attempt in range(3):
-            self._open_gallery(force_point=attempt == 2)
+            self._open_gallery(force_point=attempt >= 1)
             try:
-                self._wait_past_play(GALLERY, 12 if attempt < 2 else 20)
+                self._wait_past_play(GALLERY, 8 if attempt == 0 else 15)
                 break
             except ScreenTimeout:
                 if attempt == 2:
@@ -677,7 +677,7 @@ class TikTokPoster:
     def _share_video(self, spec: PostSpec) -> bool:
         """Send the clip to TikTok's share activity; tap its Video button. False when that path is not there."""
         user = self.user
-        self.phone.force_stop(self.package)
+        self.phone.force_stop(self.package, user)
         time.sleep(0.5)
         self.phone.shell(
             f'am start --user {user} -a android.intent.action.SEND -t video/mp4 '
@@ -746,14 +746,60 @@ class TikTokPoster:
             self.screen.tap(videos_tab)
             time.sleep(1.5)
             elements = self.screen.elements()
-        self._assert_length(elements, spec)
-        tile = self._first_tile(elements)
-        if tile is not None:
-            self.screen.tap(tile)
-        else:  # the gallery grid is often one big clickable surface: tap the newest tile's corner
-            width, height = self._window()
-            self.phone.tap(int(width * 0.17), int(height * 0.34))
+        width, height = self._window()
+        durs = sorted(
+            [
+                (e, int(m.group(1)) * 60 + int(m.group(2)))
+                for e in elements
+                if (m := re.fullmatch(r"(\d{1,2}):(\d{2})", (e.text or "").strip()))
+            ],
+            key=lambda pair: (pair[0].bounds[1], pair[0].bounds[0]),
+        )
+        tapped = False
+        if spec.length_s and durs:
+            fits = [(e, sec) for e, sec in durs if abs(sec - spec.length_s) <= 2]
+            if not fits:
+                if len(durs) == 1:
+                    raise AbortPost(f"the gallery shows a {durs[0][1]}s video, the clip is {spec.length_s:.0f}s")
+                raise AbortPost(f"the gallery shows {[s for _, s in durs[:6]]}s videos, the clip is {spec.length_s:.0f}s")
+            best_dur, _ = fits[0]
+            bx, by = best_dur.center
+            grid_tiles = [
+                e for e in elements
+                if e.clickable and not is_system_nav(e)
+                and e.bounds[1] >= height * 0.14
+                and (width * height) * 0.02 < e.area < (width * height) * 0.45
+            ]
+            containing = [t for t in grid_tiles if t.bounds[0] <= bx <= t.bounds[2] and t.bounds[1] <= by <= t.bounds[3]]
+            if containing:
+                self.screen.tap(min(containing, key=lambda t: t.area))
+                tapped = True
+            elif best_dur is not durs[0][0]:
+                tx = max(40, best_dur.bounds[2] - int(width * 0.16))
+                ty = max(int(height * 0.20), best_dur.bounds[3] - int(height * 0.08))
+                self.phone.tap(tx, ty)
+                tapped = True
+        if not tapped:
+            self._assert_length(elements, spec)
+            tile = self._first_tile(elements)
+            if tile is not None:
+                self.screen.tap(tile)
+            else:  # the gallery grid is often one big clickable surface: tap the newest tile's corner
+                self.phone.tap(int(width * 0.17), int(height * 0.34))
         time.sleep(2.0)
+        for _ in range(4):
+            after = self.screen.elements()
+            still_gallery = any(
+                e.says("Videos") or e.says("Photos") or "select multiple" in ((e.text or "") + " " + (e.desc or "")).lower()
+                for e in after
+            )
+            if not still_gallery:
+                break
+            nxt = find_exact(after, "Next")
+            if nxt is None or not nxt.enabled:
+                break
+            self.screen.tap(nxt)
+            time.sleep(1.5)
 
     def _assert_length(self, elements: list[Element], spec: PostSpec) -> None:
         """The tile shows the clip's length; a different one means the wrong video (§6.4 step 5)."""
@@ -772,7 +818,7 @@ class TikTokPoster:
         if not clickable:
             return None
         width, height = self._window()
-        grid = [e for e in clickable if e.bounds[1] > height * 0.15 and e.area > (width * height) * 0.02]
+        grid = [e for e in clickable if e.bounds[1] >= height * 0.14 and e.area > (width * height) * 0.02]
         if not grid:
             return None
         grid.sort(key=lambda e: (e.bounds[1], e.bounds[0]))

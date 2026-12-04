@@ -451,3 +451,39 @@ def test_not_published_escapes_step_runner_and_reports_unsure(journal, monkeypat
     assert "published nothing" in (result.reason or "")
     assert screen.taps.count("Post") == 1
     assert journal.pressed("job-1", "u1") is True
+
+
+def test_gallery_multi_video_fixture_picks_matching_duration_and_taps_next(journal, monkeypatch, tmp_path) -> None:
+    """2026-12-04: Recents showed 00:42 before 00:51 in Select-multiple mode; pick tile 1 and tap Next."""
+    _fake_clock(monkeypatch)
+    gallery_multi = load_xml_fixture(FIXTURES / "2026-12-04-tiktok-gallery-multi-video.xml")
+
+    class MultiGalleryScreen(ReplayScreen):
+        def __init__(self) -> None:
+            super().__init__(_states(gallery=gallery_multi), state="home")
+            self.picked_tile = ""
+
+        def tap(self, element: Element) -> None:
+            label = (element.text or element.desc or "").strip()
+            if self.state == "gallery" and label in ("tile 0", "tile 1", "tile 2"):
+                self.taps.append(label)
+                self.picked_tile = label
+                return
+            if self.state == "gallery" and label == "Next":
+                self.taps.append("gallery_Next")
+                if self.picked_tile:
+                    self.state = "editor"
+                return
+            super().tap(element)
+
+    screen = MultiGalleryScreen()
+    result = _poster(screen, journal, tmp_path).post(
+        PostSpec(upload_id="u1", platform="tiktok", video=Path("x.mp4"), length_s=50.8, caption="nice one"),
+        dry_run=True,
+    )
+
+    assert result.outcome == "dry_run"
+    assert "tile 1" in screen.taps
+    assert "tile 0" not in screen.taps
+    assert "gallery_Next" in screen.taps
+    assert "Post" not in screen.taps
