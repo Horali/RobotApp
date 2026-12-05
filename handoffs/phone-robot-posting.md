@@ -1,32 +1,34 @@
 Status: active
 Needs user: no
-Updated: 2026-12-05 03:49
+Updated: 2026-12-05 10:20
 Agent: T3 Code (Antigravity)
 Touches: ClipMaker (../ClipMaker)
 
 ## Goal and why
-Run all three active brands (`8` total posts) cleanly during the `06:00-10:00 WIB` morning window across shaky proxies and recover without duplicate posts.
+Run all three active brands (`Speed`, `Timmy`, `G2G`) cleanly during `06:00-10:00 WIB` across shaky proxies and auto-recover from UI/session failures without double-posting.
 
 ## Current state
-- RobotApp `654397d` & `6acddd3` pushed (`Horali`); ClipMaker `7de99f2`, `6cc3f02` (`allow_closed_campaign`), `1124f57` (`skip_daily_limit_until`) pushed (`Horali`).
-- Live morning queue (`8` posts across all `3` brands):
-  1. Speed (`a271b3cb`, Space 10, Virginia `7d8a1a48`): `#302` YT `b27cbfc6` (`18.98 MiB` `41.65s`) + `#303` (`Kyv61l2vF6M_303`, `19.71 MiB` `50.6s`) on TT `ce811361` & IG `20b3d3fd`; `#302` IG/TT marked `posted`.
-  2. Timmy (`42637bcb`, Space 12, NY `dbe4201d`, `allow_closed_campaign: true`): `2943400511|1` (`16.7 MiB`) on YT `3e9f70c7`, TT `0cbb0a75`, IG `26ac722f` (`ce28ed05` views=`53`).
-  3. G2G (`f3a1aa5a`, User 0, `trill`): `2948508483|18` (`7.1 MiB`, `29.4s`) on YT `82b8b5f5` & TT `6e4c1f21` (`0895eb2a` views=`106`).
-- `phone_robot.json` sets `"skip_24h_check_until"` and `"skip_daily_limit_until"` to `"2026-12-05T10:05:00+07:00"`.
-- Both Space `10` & Space `12` `urltest` VPNs rebuilt live (`up=true`, `lockdown=true`, `io.nekohasekai.sfa` Doze-whitelisted); `ClipMaker app` restarted (`200 OK`).
+- `2026-12-05` morning result (**7/8 posted**, **5/5 active CR submitted**):
+  - Speed (Space 10): YT `b27cbfc6`, TT `ce811361`, IG `20b3d3fd` all `posted` + CR `submitted`.
+  - G2G (User 0): TT `6e4c1f21` `posted` + CR `submitted`; YT `82b8b5f5` fixed `Private -> Public` (`https://youtube.com/shorts/qImQY7t9ddE`) + `posted` + CR `submitted` (`d03b48a4`).
+  - Timmy (Space 12, `allow_closed_campaign: true`): YT `3e9f70c7` & TT `0cbb0a75` `posted` (CR HTTP 422 paused campaign); IG `26ac722f` (`@timmyclips92`) relogged in Space 12, passed live `--dry-run`, waits `queued` (`robot_pause.json == {}`) for `06:05 WIB` tomorrow.
+- Auto-healing fixes added today:
+  - SystemUI notification isolation (`_is_systemui` / `" notification:"` filtering): ignores `YouTube notification: Uploading 1 video` bleed in TT and `Google Play services notification` bleed in IG `_is_play_install_sheet`.
+  - YT `_wait_uploaded` waits for uploading banner to clear + `_publish_if_private` auto-publishes stuck `Private` Shorts (`Edit video` Litho row 0 -> `Set visibility` row 1 `Public` -> `Got it` -> `Save`) before `Share -> Copy link`.
+  - IG saved-profile chooser (`Continue` -> spinner), mid-run `auto_login` via `Chameleon.login_identity` (`sitting.py` + `PostSpec.profile_id` + `phone_robot._sitting_json`), and `InstagramLogin` `"Use another profile"` + `"Save"` + `logged_in=True`.
+  - `recovery.stage_2c` verifies target screen + foreground package; `ABORT_TEMP_C = 46.5 °C` (`1.5 °C` cooling hysteresis above `MAX_TEMP_C = 45.0 °C`).
 
 ## Next steps
-1. Verify all `8` morning posts across `Speed` (`3`), `Timmy` (`3`), and `G2G` (`2`) settle to `posted` after `06:00-10:00 WIB` (`warmup.db` + Content Rewards `submit_status`).
-2. Review whether to keep or remove `allow_closed_campaign` on Timmy (`42637bcb`) after the morning run.
+1. Let `26ac722f` (Timmy IG `@timmyclips92`) and next queued clips run at `06:05 WIB` tomorrow and confirm clean `posted` outcomes.
+2. Decide whether to turn off `allow_closed_campaign` on Timmy (`42637bcb`) once the SkiiMaskTimmy campaign pause status is reviewed.
 
 ## Open problems
-- Timmy's `$2,500 SkiiMaskTimmy Streamer Campaign` is `paused` on Whop/CR (`submit_status` may log a rejection after upload, per user instruction to upload and log regardless).
+- Timmy's Whop/CR campaign returns HTTP 422 `"Campaign is not active"` on CR submit (`allow_closed_campaign: true` remains enabled per user request).
 
 ## Decisions and lessons (keep)
-- Pick distinct lengths for multiple clips in one brand sitting (`#302` `41.65s`, `#303` `50.6s`) so RobotApp's `+-2s` gallery duration matcher selects each clip uniquely.
-- Use `skip_daily_limit_until` as an auto-expiring override on `phone_posts.pace(..., robot=True)` instead of permanent threshold changes.
-- Raised `MAX_TEMP_C` from `42.0 °C` to `45.0 °C` (`adb.py`/`doctor.py`/`recovery.py`), and set Windows AC standby timeout to `0` (`powercfg /change standby-timeout-ac 0`) to prevent Modern Standby before `06:00 WIB`.
+- On Android 13, SystemUI status-bar icons expose `"<App> notification: ..."` with empty `resource_id`: filter SystemUI notifications from poster text/progress heuristics.
+- YouTube `Edit video` (v21.47) renders Visibility (`row 0`) and Audience (`row 1`) as unlabelled Litho `ViewGroup`s, `Set visibility` renders `Public` as `row 1`, and `Save` (`upload_menu_button`) is `enabled=True, clickable=False`.
+- Never use `cmd_login --email @handle` when Chameleon holds the account's Gmail: omit `--email` so Chameleon resolves `login_identity`.
 
 ## Where to look
 - Spec `docs/self-healing.md` | Watch `../ClipMaker/tools/robot_watch.py` | Robot log `../ClipMaker/data/logs/robot_watch.log`

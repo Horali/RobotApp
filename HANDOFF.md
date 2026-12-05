@@ -21,27 +21,23 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-05 03:35)
-- Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use ClipMaker
-  `tools/robot_rehearsal.py <brand> --requeue` (fake 06:05, Post disabled).
-- Active brands & `06:05 WIB` queue (**8 posts** across all 3 brands, ordered by `queued_at`):
-  1. Speed (`a271b3cb`, Space 10, Virginia `7d8a1a48`): `#302` YT `b27cbfc6` (`18.98 MiB` `41.65s`) +
-     `#303` (`Kyv61l2vF6M_303`, `19.71 MiB` `50.6s`) on TT (`ce811361`) & IG (`20b3d3fd`); `#302`
-     IG (`8e23f194`) & TT (`65bf05fc`) remain `posted`.
-  2. Timmy (`42637bcb`, Space 12, NY `dbe4201d`, `allow_closed_campaign: true`): `2943400511|1`
-     (`16.7 MiB` `.robot.mp4`) on YT (`3e9f70c7`), TT (`0cbb0a75`), IG (`26ac722f`); `ce28ed05`
-     views=`53` saved. CR campaign is paused; upload + submit attempt log normally.
-  3. G2G (`f3a1aa5a`, User 0, `trill`, `no_laptop: true`): `2948508483|18` (`7.1 MiB`) on YT
-     (`82b8b5f5`) & TT (`6e4c1f21`); `0895eb2a` views=`106` saved.
-- Temporary `data/phone_robot.json` switches expire `2026-12-05T10:05:00+07:00`:
-  `skip_24h_check_until` & `skip_daily_limit_until` (allowing 8 morning posts while keeping 5/week).
-- Hardening pushed: RobotApp `654397d`, `6acddd3` (`urltest` failover, Doze whitelist, `sfa_alive`,
-  wake+keyguard on VPN setup, `leave-space`, `30s` heal/restore); ClipMaker `7de99f2`, `6cc3f02`,
-  `1124f57` (`--crf=23`, `<24 MiB` compaction, 36h unsure + YT channel recovery, 2-try prepost cap,
-  `allow_closed_campaign`, `skip_daily_limit_until`).
-- Live checks: Spaces `10` & `12` `urltest` VPNs rebuilt (`up=true`, `lockdown=true`);
-  `ClipMaker app` restarted (`200 OK`); phone left on User 0, `Asia/Jakarta`, `lock=free`.
-- Phone: Wi-Fi `192.168.1.8:5555` (`PHONE_SERIAL` in `.env`); USB `0953925324001286` fallback.
+## Current state (2026-12-05 10:20)
+- Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use
+  `tools/robot_rehearsal.py <brand> --requeue` (outside 06:00-10:00 WIB only).
+- `2026-12-05` morning result (**7/8 posted**, **5/5 active CR submitted**):
+  1. Speed (`a271b3cb`, Space 10): YT `b27cbfc6` (`jnGJxH18wvw`), TT `ce811361` (`7715592859822394637`),
+     IG `20b3d3fd` (`Dgi4kqhSV2W`) — all `posted` and CR `submitted`.
+  2. G2G (`f3a1aa5a`, User 0): TT `6e4c1f21` (`7715617746221829428`) `posted` + CR `submitted`;
+     YT `82b8b5f5` recovered from `Private` -> `Public` (`qImQY7t9ddE`), `posted` + CR `submitted`.
+  3. Timmy (`42637bcb`, Space 12, `allow_closed_campaign: true`): YT `3e9f70c7` (`H3g5igojWAc`) &
+     TT `0cbb0a75` (`7715606052208643341`) `posted` (CR logged HTTP 422 paused campaign);
+     IG `26ac722f` (`@timmyclips92`) relogged in Space 12, passed live `--dry-run`, and waits
+     cleanly `queued` (`robot_pause.json == {}`) for `06:05 WIB` tomorrow.
+- Auto-healing & reliability fixes ready for next run:
+  - SystemUI notification isolation across YT/TT/IG (`Uploading 1 video` & `Google Play services` bleed).
+  - YT `_publish_if_private` (Litho `Edit video` / `Set visibility -> Public -> Save`), IG Meta chooser +
+    `auto_login` via `Chameleon.login_identity`, `stage_2c` real check, and `46.5 °C` stop / `45.0 °C` cool hysteresis.
+- Phone: Wi-Fi `192.168.1.8:5555`, USB `0953925324001286`, User 0, `Asia/Jakarta`, `lock=free`, `stayon=0`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
