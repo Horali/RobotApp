@@ -268,11 +268,6 @@ class YouTubePoster:
         except Exception as exc:  # noqa: BLE001 - the Short is out; the link can be asked for
             result.reason = f"posted, link not readable: {exc}"
             log.warning("youtube: %s", result.reason)
-        self.journal.mark(self.job_id, POSTED, spec.upload_id, spec.platform, {"url": result.url})
-        if not result.url:
-            result.outcome = UNSURE
-            result.reason = result.reason or "posted, link not readable"
-            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
 
         self._step(11, "pinned comment")
         if spec.pinned_comment:
@@ -290,6 +285,38 @@ class YouTubePoster:
             raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
             log.warning("youtube: engagement stopped early: %s", exc)
+
+        if not result.url:
+            log.info("youtube: retrying link read after engagement")
+            try:
+                def _retry_read_link() -> str | None:
+                    self._back_to_feed()
+                    return self._read_link()
+
+                retry_url = self._run(
+                    runner,
+                    "read link retry",
+                    _retry_read_link,
+                    phase="post_press",
+                    budget=1,
+                    restart_from_home=self._back_to_feed,
+                    unknown_dismiss=False,
+                )
+            except NeedsHuman:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                retry_url = None
+                log.warning("youtube: link retry after engage failed: %s", exc)
+            if retry_url:
+                result.url = retry_url
+                result.outcome = POSTED
+                result.reason = None
+
+        self.journal.mark(self.job_id, POSTED, spec.upload_id, spec.platform, {"url": result.url})
+        if not result.url:
+            result.outcome = UNSURE
+            result.reason = result.reason or "posted, link not readable"
+            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
         return result
 
     def _create(self) -> None:
@@ -791,36 +818,80 @@ class YouTubePoster:
                 self.screen.press_back()
             wait_for(self.screen, DETAILS, 10)
 
-    def _wait_uploaded(self) -> None:
-        """Upload + processing, up to 5 minutes; done when YouTube says it took the file, or the feed is back.
+    @staticmethod
+    def _own_elements_text(elements: list[Element]) -> str:
+        """Screen text belonging to YouTube or YouTube's own notifications, excluding other apps' status alerts."""
+        parts: list[str] = []
+        for e in elements:
+            combined = f"{e.text} {e.desc}".strip()
+            if not combined:
+                continue
+            low = combined.lower()
+            if (_is_systemui(e) and "youtube" not in low) or (
+                " notification:" in low and "youtube notification:" not in low
+            ):
+                continue
+            parts.append(low)
+        return " ".join(parts)
 
-        The first read after the tap can still be the details tree (or the previous screen): a single
-        HOME match is not proof, so the feed has to hold for three reads in a row, and a details screen
-        that is still up after 25 s is reported as "the tap did not start an upload" (measured
-        2026-11-22 on TikTok: the same one-read check called a 1.3 s no-op a success).
+    @classmethod
+    def _upload_done_banner(cls, elements: list[Element]) -> bool:
+        txt = cls._own_elements_text(elements)
+        return any(w in txt for w in ("upload complete", "uploaded to your videos", "ready to watch", "short uploaded"))
+
+    @classmethod
+    def _still_uploading(cls, elements: list[Element]) -> bool:
+        if cls._upload_done_banner(elements):
+            return False
+        txt = cls._own_elements_text(elements)
+        return any(w in txt for w in ("uploading", "processing", "% uploaded", "preparing"))
+
+    def _wait_uploaded(self) -> None:
+        """Upload + processing, up to 5 minutes; keep YouTube foregrounded until upload finishes.
+
+        2026-12-05: matching bare "uploading" caused an early exit after 2 s while Android's
+        status bar showed "YouTube notification: Uploading 1 video", and opening TikTok next
+        killed YouTube's background upload. Stay inside YouTube until the banner clears or
+        completion text appears, emitting a 30 s heartbeat for StallWatch.
         """
         pressed_at = time.monotonic()
         last_vpn = pressed_at
+        last_beat = pressed_at
         deadline = pressed_at + 300
+        saw_uploading = False
         quiet = 0
         while time.monotonic() < deadline:
+            now = time.monotonic()
             elements = self.screen.elements()
-            text = " ".join(e.text + " " + e.desc for e in elements).lower()
-            if any(word in text for word in ("uploading", "upload complete", "uploaded", "processing")):
-                return  # YouTube itself says the file is in: the link read is what proves the post
-            if DETAILS.matches(elements) and find_exact(elements, "Upload Short") is not None:
-                if time.monotonic() - pressed_at > self.UPLOAD_START_GRACE_S:
+            if self._upload_done_banner(elements):
+                return
+            if self._still_uploading(elements):
+                saw_uploading = True
+                quiet = 0
+                if not self._in_front():
+                    try:
+                        self.phone.start_app(self.package, self.user)
+                    except Exception:  # noqa: BLE001
+                        pass
+            elif DETAILS.matches(elements) and find_exact(elements, "Upload Short") is not None:
+                if now - pressed_at > self.UPLOAD_START_GRACE_S:
                     raise AbortPost(
                         "the Upload Short tap did not start an upload (the details screen is still up); "
                         "nothing else was pressed"
                     )
                 quiet = 0
-            elif HOME.matches(elements):
-                quiet += 1
-                if quiet >= 3:
-                    return
+            elif HOME.matches(elements) or (
+                saw_uploading and self._in_front() and not DETAILS.matches(elements)
+            ):
+                if saw_uploading or now - pressed_at >= 6.0:
+                    quiet += 1
+                    if quiet >= 3:
+                        return
             else:
                 quiet = 0
+            if now - last_beat >= 30.0:
+                last_beat = now
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at)})
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(1.5)
         raise RuntimeError("the upload did not finish")
@@ -834,6 +905,14 @@ class YouTubePoster:
         - Android 13 hides secondary-user clipboard reads from `device.clipboard` (`None`), so when
           direct clipboard read returns nothing we paste (`KEYCODE_PASTE`) into YouTube's Search bar.
         """
+        last_vpn = time.monotonic()
+        for attempt in range(3):
+            if not self._still_uploading(self.screen.elements()):
+                break
+            log.info("youtube: still uploading; waiting before reading link (try %d)", attempt + 1)
+            self.emit({"t": "info", "name": "waiting for upload", "step": "read link", "try": attempt + 1})
+            last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
+            time.sleep(15.0)
         self._open_you()
         time.sleep(1.5)
         you_els = [e for e in self.screen.elements() if not _is_systemui(e)]
@@ -852,6 +931,7 @@ class YouTubePoster:
             key=lambda e: (e.bounds[1], e.bounds[0]),
         )
         if more_actions:
+            els, more_actions = self._publish_if_private(els, more_actions)
             self.screen.tap(more_actions[0])
             time.sleep(2.0)
             menu_els = [e for e in self.screen.elements() if not _is_systemui(e)]
@@ -907,6 +987,146 @@ class YouTubePoster:
             self.screen.press_back()
             time.sleep(0.6)
         return url
+
+    def _publish_if_private(
+        self, els: list[Element], more_actions: list[Element]
+    ) -> tuple[list[Element], list[Element]]:
+        """Flip a stuck 'Private' Short to 'Public' (2026-12-05: early exit left Short Private)."""
+        first_more = more_actions[0]
+        is_private = any(
+            not e.clickable
+            and (e.desc or e.text or "").strip().lower() == "private"
+            and abs(e.bounds[1] - first_more.bounds[1]) <= 120
+            and 0 <= first_more.bounds[0] - e.bounds[0] <= 700
+            for e in els
+        )
+        if not is_private:
+            return els, more_actions
+
+        log.info("youtube: newest video shows Private; switching visibility to Public before Share")
+        try:
+            width, height = self.screen.size()
+            self.screen.tap(first_more)
+            time.sleep(2.0)
+            menu_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            edit_btn = find_exact(menu_els, "Edit") or find(menu_els, "Edit")
+            if edit_btn is None:
+                log.warning("youtube: Private video menu has no 'Edit' item")
+                self.screen.press_back()
+                time.sleep(1.0)
+                return els, more_actions
+            self.screen.tap(edit_btn)
+            time.sleep(2.5)
+
+            edit_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            vis_row = find(edit_els, "Visibility") or find(edit_els, "Private")
+            if vis_row is None:
+                show_more = find_exact(edit_els, "Show more") or find(edit_els, "Show more")
+                show_more_top = show_more.bounds[1] if show_more else int(height * 0.85)
+                top_bottoms = [
+                    e.bounds[3]
+                    for e in edit_els
+                    if height * 0.12 <= e.bounds[1] < height * 0.35
+                    and ((e.text or "").strip() or (e.desc or "").strip())
+                    and not e.says("Edit video")
+                    and not e.says("Save")
+                ]
+                header_bottom = max(top_bottoms, default=int(height * 0.25))
+                edit_rows = sorted(
+                    [
+                        e
+                        for e in edit_els
+                        if e.clickable
+                        and not (e.text or e.desc).strip()
+                        and e.bounds[0] <= 48
+                        and (e.bounds[2] - e.bounds[0]) >= width * 0.85
+                        and header_bottom <= e.bounds[1] < show_more_top
+                    ],
+                    key=lambda e: e.bounds[1],
+                )
+                if edit_rows:
+                    vis_row = edit_rows[0]
+            if vis_row is None:
+                log.warning("youtube: could not locate Visibility row on Edit video")
+                self.screen.press_back()
+                time.sleep(1.5)
+                return els, more_actions
+
+            self.screen.tap(vis_row)
+            time.sleep(2.0)
+            vis_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            pub_btn = (
+                find_exact(vis_els, "Public")
+                or next(
+                    (e for e in vis_els if e.clickable and "public" in f"{e.text} {e.desc}".lower()),
+                    None,
+                )
+                or find(vis_els, "Public")
+            )
+            if pub_btn is None:
+                vis_rows = sorted(
+                    [
+                        e
+                        for e in vis_els
+                        if e.clickable
+                        and e.bounds[0] <= 48
+                        and (e.bounds[2] - e.bounds[0]) >= width * 0.85
+                        and 80 <= (e.bounds[3] - e.bounds[1]) <= int(height * 0.25)
+                        and (e.desc or e.text or "").strip().lower() != "back"
+                    ],
+                    key=lambda e: e.bounds[1],
+                )
+                if len(vis_rows) >= 2:
+                    pub_btn = vis_rows[1]
+            if pub_btn is None:
+                log.warning("youtube: could not locate Public option on Set visibility")
+                return els, more_actions
+
+            self.screen.tap(pub_btn)
+            time.sleep(1.5)
+
+            save_btn = None
+            for _ in range(3):
+                after_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+                got_it = find_exact(after_els, "Got it") or find(after_els, "Got it")
+                if got_it is not None:
+                    self.screen.tap(got_it)
+                    time.sleep(1.5)
+                    continue
+                save_btn = next(
+                    (
+                        e
+                        for e in after_els
+                        if e.resource_id == "com.google.android.youtube:id/upload_menu_button" or e.says("Save")
+                    ),
+                    None,
+                )
+                if save_btn is not None:
+                    break
+                back_btn = find_exact(after_els, "Back")
+                if back_btn is not None:
+                    self.screen.tap(back_btn)
+                else:
+                    self.screen.press_back()
+                time.sleep(1.5)
+
+            if save_btn is None or not save_btn.enabled:
+                log.warning("youtube: Save button unavailable or disabled after Public selection")
+                return els, more_actions
+
+            self.screen.tap(save_btn)
+            time.sleep(4.0)
+            self.emit({"t": "info", "name": "published_private_short", "step": "read link"})
+
+            new_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            new_more = sorted(
+                (e for e in new_els if e.enabled and (e.desc or e.text or "").strip() == "More actions"),
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
+            return new_els, (new_more or more_actions)
+        except Exception as exc:  # noqa: BLE001 - fall through to Share attempt
+            log.warning("youtube: failed to publish Private short before Share: %s", exc)
+            return els, more_actions
 
     def _open_you(self) -> None:
         """The bottom bar's "You" tab (exact label in the bottom bar).

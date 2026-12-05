@@ -33,7 +33,7 @@ class NonRecoverableStop(NeedsHuman):
     """A screen or phone state no recovery may touch (self-healing Guard 0): stop, never retry.
 
     `scope="brand"`: only this brand stops (a CAPTCHA, a password or 2FA prompt, a logged-out account).
-    `scope="phone"`: the whole phone stops (battery under 30 %, temperature at or above 45.0 C).
+    `scope="phone"`: the whole phone stops (battery under 30 %, temperature at or above 46.5 C).
     """
 
     def __init__(self, why: str, scope: str = "brand", kind: str = "", screenshot: str | None = None,

@@ -487,3 +487,23 @@ def test_gallery_multi_video_fixture_picks_matching_duration_and_taps_next(journ
     assert "tile 0" not in screen.taps
     assert "gallery_Next" in screen.taps
     assert "Post" not in screen.taps
+
+
+def test_wait_uploaded_ignores_other_apps_systemui_notification(journal, monkeypatch, tmp_path) -> None:
+    """2026-12-05: SystemUI 'YouTube notification: Uploading 1 video' on For You must not stall TikTok."""
+    _fake_clock(monkeypatch)
+    monkeypatch.setattr("robotapp.post.tiktok.engage", lambda phone: 0.0)
+
+    class CrossAppNotifyScreen(ReplayScreen):
+        def elements(self) -> list[Element]:
+            base = super().elements()
+            if self.state == "home":
+                return base + [
+                    Element(desc="YouTube notification: Uploading 1 video", resource_id="com.android.systemui:id/icon")
+                ]
+            return base
+
+    screen = CrossAppNotifyScreen(_states(), state="home")
+    poster = _poster(screen, journal, tmp_path)
+    poster._wait_uploaded()
+    assert screen.state == "home"

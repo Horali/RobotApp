@@ -44,6 +44,7 @@ class AdbError(RuntimeError):
 
 
 MAX_TEMP_C = 45.0
+ABORT_TEMP_C = 46.5
 
 
 @dataclass

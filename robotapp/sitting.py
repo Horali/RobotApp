@@ -74,6 +74,7 @@ class Sitting:
                     sound_required=bool(row.get("sound_required")),
                     pinned_comment=str(row.get("pinned_comment") or ""),
                     expect_handle=str(row.get("account_handle") or ""),
+                    profile_id=str(row.get("profile_id") or ""),
                 )
             )
         window = tuple(body.get("engage_minutes") or (3, 5))
@@ -129,6 +130,7 @@ def run(
     last_remote: str | None = None
     last_media_uri: str | None = None
     last_posted_pkg: str | None = None
+    unsure_pkgs: list[str] = []
     pruned = False
     user = sitting.user if sitting.user is not None else _user_of(phone)
 
@@ -226,6 +228,27 @@ def run(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
             )
+            if chameleon is not None and spec.profile_id and hasattr(poster, "auto_login"):
+                def _auto_login_instagram(pid: str = spec.profile_id, pkg: str = package) -> bool:
+                    from .login.instagram import InstagramLogin
+
+                    try:
+                        email, _ = chameleon.login_identity(pid, "instagram")
+                        if not email:
+                            log.warning("instagram auto_login: no email in Chameleon for profile %s", pid)
+                            return False
+                        login = InstagramLogin(
+                            phone, screen, chameleon, emit=emit, shots_dir=shots_dir, user=user,
+                        )
+                        res = login.login(pid, email, pkg)
+                    except NeedsHuman:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - fall back to AbortPost on relogin error
+                        log.warning("instagram auto_login failed for %s: %s", pid, exc)
+                        return False
+                    return bool(res and res.logged_in)
+
+                poster.auto_login = _auto_login_instagram
         elif spec.platform == "youtube":
             package = YOUTUBE_PACKAGE
             poster = YouTubePoster(
@@ -258,14 +281,38 @@ def run(
                     pass
         if result.outcome in (POSTED, UNSURE):
             last_posted_pkg = package
+        if result.outcome == UNSURE and package and package not in unsure_pkgs:
+            unsure_pkgs.append(package)
+        if (
+            not dry_run
+            and user != 0
+            and result.outcome == POSTED
+            and result.url
+            and index < len(sitting.posts)
+            and sitting.posts[index].platform != spec.platform
+        ):
+            try:
+                phone.force_stop(package, user)
+            except Exception:  # noqa: BLE001 - best effort RAM trim before next app opens
+                pass
         emit(result.as_event())
         results.append(result)
 
     journal.set_state(sitting.job_id, "done" if all(r.ok for r in results) else "finished_with_failures")
     if not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
+        restore_turn = [0]
+
+        def _restore_hold_app() -> None:
+            targets = unsure_pkgs or ([last_posted_pkg] if last_posted_pkg else [])
+            if not targets:
+                return
+            pkg = targets[restore_turn[0] % len(targets)]
+            restore_turn[0] += 1
+            bring_app_to_front(phone, pkg, user)
+
         hold(
             sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0,
-            restore_app=lambda: bring_app_to_front(phone, last_posted_pkg, user),
+            restore_app=_restore_hold_app,
         )
     return results
 

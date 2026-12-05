@@ -98,7 +98,7 @@ def test_a_phone_stop_after_a_posted_one_keeps_the_post_and_never_holds(rig, mon
     tmp_path, journal = rig
     sitting = _sitting(tmp_path, hold=20)
     _Poster.script["up0"] = PostResult("up0", "tiktok", POSTED, url="https://t.tiktok.com/x")
-    _Poster.script["up1"] = NonRecoverableStop("phone at 45.5 C", scope="phone", kind="heat")
+    _Poster.script["up1"] = NonRecoverableStop("phone at 47.0 C", scope="phone", kind="heat")
     held = []
     monkeypatch.setattr(sitting_module, "hold", lambda *a, **kw: held.append(1))
     emitted = []
@@ -133,7 +133,7 @@ def test_a_hot_phone_between_posts_stops_before_the_next_poster(rig):
     tmp_path, journal = rig
     sitting = _sitting(tmp_path)
     phone = FakePhone(guard=fake_guard())
-    phone.battery_temp = 455
+    phone.battery_temp = 470
     _Poster.script["up0"] = PostResult("up0", "tiktok", POSTED, url="https://t.tiktok.com/x")
     emitted = []
     with pytest.raises(NonRecoverableStop) as caught:

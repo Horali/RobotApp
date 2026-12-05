@@ -744,3 +744,156 @@ def test_pick_video_skips_image_tiles_even_without_length(journal) -> None:
     no_len = PostSpec(upload_id="u-nolen", platform="youtube", video=Path("x.mp4"), length_s=None, title="T")
     YouTubePoster(LinkedPhone(screen), screen, journal, "job-nolen")._pick_video(no_len)
     assert [t.desc for t in screen.tapped] == ["clip.mp4"]
+
+
+def test_wait_uploaded_waits_for_uploading_notification_to_clear(journal, monkeypatch) -> None:
+    """2026-12-05: SystemUI 'YouTube notification: Uploading 1 video' must keep _wait_uploaded waiting."""
+    from types import SimpleNamespace
+    from robotapp import ui as ui_module
+    from robotapp.post import youtube as yt_module
+
+    now = [0.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(yt_module, "time", clock)
+    monkeypatch.setattr(ui_module, "time", clock)
+
+    reads = [0]
+
+    class UploadingNotifyScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            reads[0] += 1
+            base = list(SCREENS["home"])
+            if reads[0] < 4:
+                return base + [el(desc="YouTube notification: Uploading 1 video")]
+            return base + [el("Upload complete")]
+
+    screen = UploadingNotifyScreen("home")
+    events: list[dict] = []
+    poster = YouTubePoster(LinkedPhone(screen), screen, journal, "job-yt-wait", emit=events.append)
+    poster._wait_uploaded()
+
+    assert reads[0] >= 4
+    assert now[0] >= 4.5
+
+
+def test_read_link_publishes_private_short_before_sharing(journal, monkeypatch) -> None:
+    """2026-12-05: _publish_if_private ignores 'Private' pill + Drafts col-0, handles Litho Edit/Visibility -> Public."""
+    from types import SimpleNamespace
+    from robotapp import ui as ui_module
+    from robotapp.post import youtube as yt_module
+
+    now = [0.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(yt_module, "time", clock)
+    monkeypatch.setattr(ui_module, "time", clock)
+
+    class PrivateShortScreen(ScriptedScreen):
+        def __init__(self) -> None:
+            super().__init__("home")
+            self.is_private = True
+
+        def elements(self) -> list[Element]:
+            if self.state == "videos":
+                els = [
+                    el(desc="Private", bounds=(525, 900, 731, 996), clickable=True),
+                    el(desc="Drafts", bounds=(0, 1020, 358, 1617), clickable=True),
+                    el(desc="He asks where the defense", bounds=(361, 1020, 719, 1617), clickable=True),
+                    el(desc="More actions", bounds=(653, 1044, 707, 1098), clickable=True),
+                ]
+                if self.is_private:
+                    els.append(el(desc="Private", bounds=(385, 1044, 582, 1101), clickable=False))
+                return els
+            if self.state == "more_sheet":
+                return [
+                    el("Share", bounds=(180, 1330, 305, 1395), clickable=True),
+                    el("Edit", bounds=(180, 1618, 262, 1683), clickable=True),
+                ]
+            if self.state == "edit_video":
+                return [
+                    el(desc="Navigate up", bounds=(0, 108, 168, 252), clickable=True),
+                    el("Edit video", bounds=(216, 139, 481, 220)),
+                    Element(
+                        text="Save",
+                        bounds=(832, 120, 1020, 240),
+                        resource_id="com.google.android.youtube:id/upload_menu_button",
+                        clickable=False,
+                        enabled=not self.is_private,
+                    ),
+                    el("He asks where the defense", bounds=(329, 360, 1044, 588), clickable=True),
+                    el("", bounds=(0, 753, 1080, 921), clickable=True),
+                    el("", bounds=(0, 921, 1080, 1089), clickable=True),
+                    el(desc="Show more", bounds=(36, 1101, 1044, 1245), clickable=True),
+                ]
+            if self.state == "set_visibility":
+                return [
+                    el(desc="Back", bounds=(24, 108, 168, 252), clickable=True),
+                    el("", bounds=(0, 252, 1080, 444), clickable=True),
+                    el("", bounds=(0, 444, 1080, 660), clickable=True),
+                    el("", bounds=(0, 663, 1080, 879), clickable=True),
+                    el("", bounds=(0, 882, 1080, 1098), clickable=True),
+                ]
+            if self.state == "got_it":
+                return [el(desc="Got it", bounds=(84, 2112, 996, 2232), clickable=True)]
+            return super().elements()
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            if self.state == "home" and label == "You":
+                self.taps.append("You")
+                self.state = "you"
+                return
+            if self.state == "you" and label == "View channel":
+                self.taps.append("View channel")
+                self.state = "videos"
+                return
+            if self.state == "videos" and label == "More actions":
+                self.taps.append("More actions")
+                self.state = "more_sheet"
+                return
+            if self.state == "more_sheet":
+                if label == "Edit":
+                    self.taps.append("Edit")
+                    self.state = "edit_video"
+                    return
+                if label == "Share":
+                    self.taps.append("Share")
+                    self.state = "share_sheet"
+                    return
+            if self.state == "edit_video":
+                if element.bounds == (0, 753, 1080, 921):
+                    self.taps.append("edit:visibility")
+                    self.state = "set_visibility"
+                    return
+                if label == "Save":
+                    self.taps.append("Save")
+                    self.state = "videos"
+                    return
+            if self.state == "set_visibility":
+                if element.bounds == (0, 444, 1080, 660):
+                    self.taps.append("vis:Public")
+                    self.is_private = False
+                    self.state = "got_it"
+                    return
+                if label == "Back":
+                    self.taps.append("vis:Back")
+                    self.state = "edit_video"
+                    return
+            if self.state == "got_it" and label == "Got it":
+                self.taps.append("Got it")
+                self.state = "set_visibility"
+                return
+            super().tap(element)
+
+    screen = PrivateShortScreen()
+    events: list[dict] = []
+    poster = YouTubePoster(LinkedPhone(screen), screen, journal, "job-yt-private", emit=events.append)
+    url = poster._read_link()
+
+    assert url == "https://youtube.com/shorts/j1a7ETNYOAI"
+    assert screen.is_private is False
+    assert "edit:visibility" in screen.taps
+    assert "vis:Public" in screen.taps
+    assert "Got it" in screen.taps
+    assert "Save" in screen.taps
+    assert "Share" in screen.taps
+    assert any(ev.get("name") == "published_private_short" for ev in events)

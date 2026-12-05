@@ -41,7 +41,7 @@ def _bundles(tmp_path: Path) -> list[dict]:
 # -- Guard 0 ---------------------------------------------------------------------------------------
 @pytest.mark.parametrize("level,temp,scope,kind", [
     (29, 40.0, "phone", "battery"),
-    (85, 45.0, "phone", "heat"),
+    (85, 46.5, "phone", "heat"),
 ])
 def test_a_hot_or_flat_phone_stops_every_brand(level, temp, scope, kind):
     phone = FakePhone(guard=fake_guard())
@@ -63,7 +63,7 @@ def test_a_human_wall_stops_one_brand(texts, kind):
 
 def test_normal_posting_screens_are_not_a_human_wall():
     phone = FakePhone(guard=fake_guard())
-    phone.battery_temp = 445
+    phone.battery_temp = 452
     for screen in (EDITOR_SCREEN, POPUP,
                    [Element(text="Create"), Element(text="Log in to save your draft")],
                    [Element(text="Upload Short"), Element(text="Save draft")]):
@@ -72,7 +72,7 @@ def test_normal_posting_screens_are_not_a_human_wall():
 
 def test_guard0_saves_a_bundle_and_raises_with_the_scope(tmp_path):
     phone = FakePhone(guard=fake_guard())
-    phone.battery_temp = 455
+    phone.battery_temp = 470
     step = Step("editor", lambda: None, expect_before=EDITOR)
     with pytest.raises(NonRecoverableStop) as caught:
         StepRunner(_ctx(tmp_path, phone=phone)).run(step)
@@ -220,6 +220,15 @@ def test_no_restart_once_post_is_claimed(tmp_path):
                                                      phase="press_post"), []) is False
     assert restarts == [] and screen.taps == ["back", "back"]
     journal.close()
+
+
+def test_stage_2c_does_not_pass_when_expect_after_is_unmatched(tmp_path):
+    phone = FakePhone(guard=fake_guard())
+    phone._fore = "com.transsion.XOSLauncher"
+    screen = FakeScreen([Element(text="Launcher")])
+    ctx = _ctx(tmp_path, phone=phone, screen=screen)
+    step = Step("open app", lambda: None, expect_before=None, expect_after=EDITOR)
+    assert recovery.RecoveryEngine(ctx).stage_2c(step, screen.current) is False
 
 
 # -- Stage 2d --------------------------------------------------------------------------------------

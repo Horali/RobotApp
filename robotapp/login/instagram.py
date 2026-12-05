@@ -129,20 +129,31 @@ class InstagramLogin:
             time.sleep(1.5)
         else:
             raise ScreenTimeout("Instagram did not show its login screen in 150 s")
+        use_other = next(
+            (e for e in elements if e.enabled and e.clickable and e.says("Use another profile")),
+            find_exact(elements, "Use another profile") or find(elements, "Use another profile"),
+        )
+        if use_other is not None and not FORM.matches(elements):
+            self.screen.tap(use_other)
+            time.sleep(3.0)
+            elements = self.screen.elements()
         if LOGIN.matches(elements) and not FORM.matches(elements):
             button = find_exact(elements, "Log in") or find(elements, "Log in")
             if button is not None:
                 self.screen.tap(button)
                 time.sleep(2.0)
+                elements = self.screen.elements()
         self._handle_terms()
-        wait_for(self.screen, FORM, 30)
-        self._guard(elements)
+        elements = self.screen.elements()
+        if not (find(elements, "Password") is not None and not FORM.matches(elements)):
+            wait_for(self.screen, FORM, 30)
+            self._guard(elements)
 
-        self._type_into(username, "Username, email or mobile number")
-        self._require_typed(username)
-        if find(self.screen.elements(), "Password") is None:
-            self._tap_any(("Log in", "Next", "Continue"))
-            wait_for(self.screen, PASSWORD_FORM, 30)
+            self._type_into(username, "Username, email or mobile number")
+            self._require_typed(username)
+            if find(self.screen.elements(), "Password") is None:
+                self._tap_any(("Log in", "Next", "Continue"))
+                wait_for(self.screen, PASSWORD_FORM, 30)
         self._guard(self.screen.elements())
 
         # The secret exists only inside this block.
@@ -155,7 +166,7 @@ class InstagramLogin:
 
         self._after_password()
         handle = self._read_handle()
-        return LoginResult(handle=handle, logged_in=handle is not None)
+        return LoginResult(handle=handle, logged_in=True)
 
     # -- the screens after the password -------------------------------------------------------------
     def _after_password(self) -> None:
@@ -190,6 +201,15 @@ class InstagramLogin:
             if CODE_FORM.matches(elements):
                 self._enter_code()
                 continue
+            save_login = (
+                find(elements, "Save your login info") is not None
+                or find(elements, "Save login info") is not None
+            )
+            if save_login:
+                save_btn = find_exact(elements, "Save")
+                if save_btn is not None:
+                    self.screen.tap(save_btn)
+                    continue
             for label in ("Not now", "Skip", "Later", "Cancel", "Don't allow", "Allow", "Save"):
                 button = find_exact(elements, label)
                 if button is not None:

@@ -561,3 +561,157 @@ def test_backs_out_of_google_play_edits_install_sheet_without_tapping_install(jo
     assert "Install" not in screen.taps
     assert "back" in screen.taps
     assert "Share" not in screen.taps
+
+
+def test_open_taps_continue_on_saved_profile_chooser(journal, monkeypatch) -> None:
+    """2026-12-05: Space 12 opened on Meta's saved-profile chooser ('timmyclips92 / Continue')."""
+    _fake_clock(monkeypatch)
+
+    class SavedProfileScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            if self.state == "chooser":
+                return [
+                    el("timmyclips92", bounds=(200, 1200, 800, 1280)),
+                    el("Continue", bounds=(100, 1400, 980, 1520), clickable=True),
+                    el("Use another profile", bounds=(200, 1600, 800, 1680), clickable=True),
+                    el("Create new account", bounds=(100, 2000, 980, 2120), clickable=True),
+                    el("Meta"),
+                ]
+            return super().elements()
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            if self.state == "chooser" and label == "Continue":
+                self.taps.append("Continue")
+                self.state = "home"
+                return
+            super().tap(element)
+
+    screen = SavedProfileScreen("chooser")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-chooser")
+    poster._expect_handle = "@timmyclips92"
+    poster._open()
+    assert screen.state == "home"
+    assert "Continue" in screen.taps
+
+
+def test_saved_profile_chooser_rejects_wrong_handle(journal, monkeypatch) -> None:
+    _fake_clock(monkeypatch)
+    from robotapp.errors import NonRecoverableStop
+
+    class WrongChooserScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            return [
+                el("otheraccount", bounds=(200, 1200, 800, 1280)),
+                el("Continue", bounds=(100, 1400, 980, 1520), clickable=True),
+                el("Use another profile", bounds=(200, 1600, 800, 1680), clickable=True),
+            ]
+
+    screen = WrongChooserScreen("home")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-wrong")
+    poster._expect_handle = "@timmyclips92"
+    with pytest.raises(NonRecoverableStop) as caught:
+        poster._handle_saved_profile_chooser(screen.elements())
+    assert caught.value.scope == "brand" and caught.value.kind == "logged_out"
+
+
+def test_play_install_sheet_ignores_google_play_services_notification(journal, monkeypatch) -> None:
+    """2026-12-05: Status bar 'Google Play services notification' must not trigger Play-sheet Back loop."""
+    _fake_clock(monkeypatch)
+
+    class PlayNotifyScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            base = list(super().elements())
+            if self.state == "caption":
+                return base + [el(desc="Google Play services notification: Akun Google diperbarui")]
+            return base
+
+    screen = PlayNotifyScreen("home")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-play-notify")
+    assert poster._is_play_install_sheet([el(desc="Google Play services notification: Akun Google diperbarui")]) is False
+    assert poster._is_play_install_sheet([el("Google Play"), el("Updates available")]) is False
+    assert poster._is_play_install_sheet([el("Google Play"), el("Edits: Video Editor"), el("Install")]) is True
+
+    result = poster.post(spec(), dry_run=True)
+    assert result.outcome == "dry_run"
+    assert screen.taps.count("back") == 1  # only Profile -> Home, never a Play-sheet Back loop during caption
+
+
+def test_open_triggers_auto_login_when_logged_out(journal, monkeypatch) -> None:
+    """2026-12-05: Logged-out Instagram runs auto_login once inside _open before aborting."""
+    _fake_clock(monkeypatch)
+    screen = ScriptedScreen("login")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-autologin")
+    calls = [0]
+
+    def fake_auto_login() -> bool:
+        calls[0] += 1
+        screen.state = "home"
+        return True
+
+    poster.auto_login = fake_auto_login
+    poster._auto_login_tried = False
+    poster._open()
+    assert calls[0] == 1
+    assert screen.state == "home"
+
+
+def test_login_taps_use_another_profile_and_save(monkeypatch) -> None:
+    """2026-12-05: Meta saved chooser taps 'Use another profile', 'Save login info' prefers 'Save' over 'Not now'."""
+    from types import SimpleNamespace
+    from robotapp.login import instagram as ig_login_mod
+
+    now = [0.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(ig_login_mod, "time", clock)
+    _fake_clock(monkeypatch)
+
+    class MetaChooserScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            extra = {
+                "meta_chooser": [
+                    el("timmyclips92", bounds=(200, 1200, 800, 1280)),
+                    el("Continue", bounds=(100, 1400, 980, 1520), clickable=True),
+                    el("Use another profile", bounds=(200, 1600, 800, 1680), clickable=True),
+                    el("Create new account", bounds=(100, 2000, 980, 2120), clickable=True),
+                    el("Meta"),
+                ],
+                "save_login_info": [
+                    el("Save your login info?"),
+                    el("Save", bounds=(100, 1500, 980, 1620), clickable=True),
+                    el("Not now", bounds=(100, 1680, 980, 1800), clickable=True),
+                ],
+                "home_no_profile": [
+                    el("For you"),
+                    el("Your story"),
+                    el("Create", bounds=(450, 2200, 620, 2320), clickable=True),
+                ],
+            }
+            return extra[self.state] if self.state in extra else super().elements()
+
+        def tap(self, element: Element) -> None:
+            label = element.text or element.desc
+            if self.state == "meta_chooser" and label == "Use another profile":
+                self.taps.append(label)
+                self.state = "login"
+                return
+            if self.state == "password_form" and label == "Log in":
+                self.taps.append(label)
+                self.state = "save_login_info"
+                return
+            if self.state == "save_login_info" and label in ("Save", "Not now"):
+                self.taps.append(label)
+                self.state = "home_no_profile"
+                return
+            super().tap(element)
+
+    screen = MetaChooserScreen("meta_chooser")
+    login = InstagramLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())
+    result = login.login("profile-1", "horalixscripts6@gmail.com", INSTAGRAM)
+
+    assert result.logged_in is True
+    assert "Use another profile" in screen.taps
+    assert "Save" in screen.taps
+    assert "Not now" not in screen.taps
+    assert "horalixscripts6@gmail.com" in screen.typed
+    assert screen.secrets == [PASSWORD]

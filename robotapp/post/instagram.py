@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ..adb import Phone
 from ..engage import engage
-from ..errors import AbortPost, NeedsHuman
+from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
@@ -107,6 +107,8 @@ class InstagramPoster:
         self.reconnect_screen = reconnect_screen
         self.handle: str | None = None
         self.sound_added = False
+        self.auto_login = None
+        self._auto_login_tried = False
 
     # -- the step engine ---------------------------------------------------------------------------
     def _incidents_dir(self) -> Path:
@@ -155,6 +157,8 @@ class InstagramPoster:
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
+        self._expect_handle = spec.expect_handle
+        self._auto_login_tried = False
         result = PostResult(spec.upload_id, spec.platform, FAILED)
         runner = self._runner(spec)
         try:
@@ -371,9 +375,21 @@ class InstagramPoster:
         stable = 0
         home_taps = 0
         away = 0
+        self._chooser_taps = 0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
+            if self._handle_saved_profile_chooser(elements):
+                stable = 0
+                continue
             if LOGIN.matches(elements):
+                if callable(getattr(self, "auto_login", None)) and not self._auto_login_tried:
+                    self._auto_login_tried = True
+                    log.info("instagram: LOGIN screen detected; attempting auto_login")
+                    self.emit({"t": "info", "name": "auto_login", "step": "open"})
+                    if self.auto_login():
+                        deadline = max(deadline, time.monotonic() + 45.0)
+                        stable = 0
+                        continue
                 raise AbortPost("Instagram is logged out (a login must run before posting)")
             if self._clear_dialog_if_permission(elements):
                 continue
@@ -410,6 +426,80 @@ class InstagramPoster:
             time.sleep(1.5)
         self._shot("instagram-open")
         raise ScreenTimeout("Instagram did not reach its home screen in 90 s")
+
+    def _handle_saved_profile_chooser(self, elements: list[Element]) -> bool:
+        """Auto-continue past Meta's one-tap saved profile chooser when it matches the expected handle.
+
+        2026-12-05: Instagram in Space 12 opened on 'timmyclips92 / Continue / Use another profile /
+        Create new account' (neither HOME nor LOGIN). Over the US proxy, Meta Bloks swaps 'Continue'
+        for a spinner while keeping the other links visible, so never fail just because Continue is absent.
+        """
+        markers = ("Use another profile", "Log into another account", "Log in to another account")
+        has_marker = any(find(elements, m) is not None for m in markers) or (
+            find(elements, "Create new account") is not None
+            and not LOGIN.matches(elements)
+            and find(elements, "Password") is None
+        )
+        if not has_marker:
+            return False
+        btn = (
+            next((e for e in elements if e.enabled and e.clickable and e.says("Continue")), None)
+            or find_exact(elements, "Continue")
+            or next(
+                (
+                    e for e in elements
+                    if e.enabled
+                    and (
+                        (e.text or "").strip().lower().startswith("continue as ")
+                        or (e.desc or "").strip().lower().startswith("continue as ")
+                    )
+                ),
+                None,
+            )
+        )
+        if btn is None or getattr(self, "_chooser_taps", 0) >= 2:
+            return False
+        expected = (getattr(self, "_expect_handle", "") or "").strip().lstrip("@").lower()
+        if expected:
+            ignore = {
+                "", "continue", "use another profile", "create new account",
+                "log into another account", "log in to another account", "meta",
+                "meta logo", "instagram from meta", "back", "home", "overview",
+                "settings", "k/s", "...",
+            }
+            cands: list[str] = []
+            for e in elements:
+                if e.resource_id.startswith("com.android.systemui:"):
+                    continue
+                for raw in (e.text, e.desc):
+                    s = (raw or "").strip()
+                    if not s:
+                        continue
+                    low = s.lower()
+                    if " notification:" in low or low in ignore or low.endswith(", profile photo"):
+                        continue
+                    if low.startswith("continue as "):
+                        s = s[len("continue as "):].strip()
+                        low = s.lower()
+                    if re.fullmatch(r"\d+(?:[.,]\d+)?(?:\s*[kmg]?/s)?|\d{1,2}:\d{2}(?:\s*[ap]m)?", low):
+                        continue
+                    if 2 <= len(s) <= 40:
+                        cands.append(s)
+            if cands and not any(expected in c.lower().lstrip("@") for c in cands):
+                raise NonRecoverableStop(
+                    f"Instagram chooser shows {cands[0]!r}, expected @{expected}",
+                    scope="brand",
+                    kind="logged_out",
+                )
+        self._chooser_taps = getattr(self, "_chooser_taps", 0) + 1
+        log.info("instagram: tapping Continue on saved-profile chooser")
+        self.screen.tap(btn)
+        for _ in range(10):
+            time.sleep(2.0)
+            cur = self.screen.elements()
+            if HOME.matches(cur) or LOGIN.matches(cur) or find(cur, "Password") is not None:
+                break
+        return True
 
     def _in_front(self) -> bool:
         try:
@@ -630,19 +720,25 @@ class InstagramPoster:
 
     def _is_play_install_sheet(self, elements: list[Element]) -> bool:
         """True when Google Play's 'Edits: Video Editor' install promo covers Instagram (2026-12-03)."""
-        text = " ".join(f"{e.text} {e.desc}" for e in elements).lower()
-        if "google play" in text:
-            return True
-        if "install" in text and any(
-            marker in text for marker in ("edits: video editor", "in-app purchases", "about this app")
-        ):
-            return True
         try:
             package, _ = self.phone.fore_app()
             if package == "com.android.vending":
                 return True
         except Exception:  # noqa: BLE001
             pass
+        own_parts = [
+            f"{e.text} {e.desc}".lower()
+            for e in elements
+            if not (e.resource_id or "").startswith("com.android.systemui:")
+            and " notification:" not in (e.desc or "").lower()
+            and " notification:" not in (e.text or "").lower()
+        ]
+        text = " ".join(own_parts).replace("google play services", " ")
+        promo_markers = ("edits: video editor", "in-app purchases", "about this app")
+        if "google play" in text and ("install" in text or any(marker in text for marker in promo_markers)):
+            return True
+        if "install" in text and any(marker in text for marker in promo_markers):
+            return True
         return False
 
     def _screen_past_sheets(self, timeout_s: float = 45.0) -> list[Element]:
@@ -719,16 +815,21 @@ class InstagramPoster:
         """
         start = time.monotonic()
         last_vpn = start
+        last_beat = start
         deadline = start + timeout_s
         while time.monotonic() < deadline:
+            now = time.monotonic()
             elements = self.screen.elements()
             if SHARED.matches(elements):
                 return
             if HOME.matches(elements):
                 return
-            if time.monotonic() - start > 12:
+            if now - start > 12:
                 self.screen.press_back()      # leave the preview/sheet that follows Share
                 time.sleep(1.5)
+            if now - last_beat >= 30.0:
+                last_beat = now
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - start)})
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(2.0)
         self._shot("instagram-share-unconfirmed")
@@ -736,8 +837,19 @@ class InstagramPoster:
 
     @staticmethod
     def _still_uploading(elements: list[Element]) -> bool:
-        """True while Instagram's status-bar/in-app text still says the Reel is uploading."""
-        text = " ".join(f"{e.text} {e.desc}" for e in elements).lower()
+        """True while Instagram's own UI or Reel notification still says the Reel is uploading."""
+        parts: list[str] = []
+        for e in elements:
+            combined = f"{e.text} {e.desc}".strip()
+            if not combined:
+                continue
+            low = combined.lower()
+            if (e.resource_id.startswith("com.android.systemui:") and "instagram" not in low and "reel" not in low) or (
+                " notification:" in low and "instagram notification:" not in low and "reel" not in low
+            ):
+                continue
+            parts.append(low)
+        text = " ".join(parts)
         return any(word in text for word in ("reel uploading", "uploading…", "uploading...", "finishing up", "posting…"))
 
     def _read_new_link(self, pressed_at: float, tries: int = 4, wait_s: float = 30.0) -> tuple[str | None, str | None]:

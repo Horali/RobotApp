@@ -934,6 +934,30 @@ class TikTokPoster:
                     self.screen.tap(everyone)
                 break
 
+    @staticmethod
+    def _still_uploading(elements: list[Element]) -> bool:
+        """True while TikTok's own UI or TikTok status notification shows an active upload.
+
+        2026-12-05: SystemUI notifications from *other* apps (e.g. 'YouTube notification:
+        Uploading 1 video') and finished phrasing ('uploaded') matched the bare substring check
+        and froze TikTok's upload wait for 10 minutes after returning to For You.
+        """
+        parts: list[str] = []
+        for e in elements:
+            combined = f"{e.text} {e.desc}".strip()
+            if not combined:
+                continue
+            low = combined.lower()
+            if (e.resource_id.startswith("com.android.systemui:") and "tiktok" not in low) or (
+                " notification:" in low and "tiktok notification:" not in low
+            ):
+                continue
+            parts.append(low)
+        txt = " ".join(parts)
+        for done_phrase in ("upload complete", "uploaded", "your video is live", "video posted"):
+            txt = txt.replace(done_phrase, " ")
+        return any(word in txt for word in ("uploading", "posting", "processing"))
+
     def _wait_uploaded(self) -> None:
         """The upload overlay: up to 5 minutes (§6.4 step 10). Done when the composer stays gone.
 
@@ -945,15 +969,16 @@ class TikTokPoster:
         """
         pressed_at = time.monotonic()
         last_vpn = pressed_at
+        last_beat = pressed_at
         deadline = pressed_at + 300
         quiet = 0
         while time.monotonic() < deadline:
+            now = time.monotonic()
             elements = self.screen.elements()
-            text = " ".join(e.text + " " + e.desc for e in elements).lower()
-            if any(word in text for word in ("uploading", "uploaded", "posting", "processing")):
+            if self._still_uploading(elements):
                 quiet = 0
             elif POST_SCREEN.matches(elements) and find_exact(elements, "Post") is not None:
-                if time.monotonic() - pressed_at > 25:
+                if now - pressed_at > 25:
                     raise RuntimeError(
                         "the Post tap did not start an upload (the composer is still up); nothing else was pressed"
                     )
@@ -968,6 +993,9 @@ class TikTokPoster:
                 # Pop-ups only (never Post: "post" is in the never-tap list), then back into TikTok.
                 if clear_blockers(self.screen, elements, ("Post",), platform="tiktok") or self._left_the_app():
                     continue
+            if now - last_beat >= 30.0:
+                last_beat = now
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at)})
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(1.5)
         raise RuntimeError("the upload overlay did not finish")

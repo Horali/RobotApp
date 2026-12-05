@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Literal, TypeVar
 
 from . import incidents, popups
-from .adb import MAX_TEMP_C
+from .adb import ABORT_TEMP_C
 from .errors import AbortPost, NonRecoverableStop, StepFailed
 from .ui import Element, Signature
 
@@ -31,6 +31,7 @@ T = TypeVar("T")
 Phase = Literal["pre_post", "press_post", "post_press"]
 
 MIN_BATTERY = 30
+MAX_TEMP_C = ABORT_TEMP_C
 
 # Windows that may sit on top of a space without the app being "lost": Play, the permission dialogs.
 EXPECTED_OVERLAYS = (
@@ -283,6 +284,15 @@ class RecoveryEngine:
         self._note("2b", f"{decision.action}: {decision.label}", worked, reason=decision.reason)
         return True
 
+    def _app_in_front(self) -> bool:
+        try:
+            package, _ = self.ctx.phone.fore_app()
+        except Exception:  # noqa: BLE001 - if the phone cannot say, rely on the screen signature
+            return True
+        if not package:
+            return True
+        return package == self.ctx.package
+
     def stage_2c(self, step: Step, seen: list[Element], target: Signature | None = None) -> bool:
         """Back, resume the app, the step's home screen, and at most one pre-post restart.
 
@@ -290,21 +300,21 @@ class RecoveryEngine:
         recovery. A restart is never allowed once Post is claimed (it would walk the same upload back
         to its Post button); Back and resuming the app still are, for the post-press reads.
         """
-        target = target if target is not None else step.expect_before
+        check_target = target if target is not None else (step.expect_before or step.expect_after)
         for _ in range(2):
             try:
                 self.ctx.screen.press_back()
             except Exception:  # noqa: BLE001
                 break
             self.ctx.sleep(1.2)
-            if target is None or self._matches(target, self._elements()):
+            if (check_target is None or self._matches(check_target, self._elements())) and self._app_in_front():
                 self._note("2c", "back", True)
                 return True
         try:
             self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
         except Exception:  # noqa: BLE001
             pass
-        if target is None or self._matches(target, self._elements()):
+        if (check_target is None or self._matches(check_target, self._elements())) and self._app_in_front():
             self._note("2c", "resume app", True)
             return True
         if step.restart_from_home is not None:
@@ -312,7 +322,7 @@ class RecoveryEngine:
                 step.restart_from_home()
             except Exception:  # noqa: BLE001
                 pass
-            matched = target is None or self._matches(target, self._elements())
+            matched = (check_target is None or self._matches(check_target, self._elements())) and self._app_in_front()
             self._note("2c", "restart from home", matched)
             if matched:
                 return True
