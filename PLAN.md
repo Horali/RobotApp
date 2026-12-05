@@ -5,8 +5,11 @@ Status: **building.** Plan finished 2026-11-18; P1 (the Chameleon route) is buil
 
 ## Progress
 
-Last updated: 2026-12-05, 15:52 WIB. **Native Android account warmup built (`robotapp/warmup/*`, `00:00–05:00 WIB`, Guard 0 `ChallengeActivity` instant stop) and live-verified in `User 11`.**
-- **Phone account warmup (`robot warmup`)**: added `warmup` mode to `WindowGuard` (`00:00–04:45 WIB` launch cutoff, `04:55` hard stop, `check_post` blocked), native YouTube/TikTok/Instagram warmup drivers reusing `Humanizer`, `ChallengeActivity` detection in `recovery.py`/`post/instagram.py` via `NonRecoverableStop`, and `FakeWarmupScreen` end-to-end tests (`46` warmup/core + `84` recovery/poster tests passing; live `User 11` YT 25s + TT 26s & 45 °C pause + IG Guard 0 stop verified).
+Last updated: 2026-12-05, 19:16 WIB. **Native Android account warmup Phase 2 built (`profile_setup.py`, `comments_liked`, Chameleon sync) and live-verified `20/20` across all 4 active brands (`User 0/10/11/12`).**
+- **Phone account warmup (`robot warmup`)**:
+  - Core & scheduling: `WindowGuard(mode="warmup")` (`00:00–04:45 WIB` launch cutoff, `04:55` hard stop, `check_post` blocked), native YouTube/TikTok/Instagram drivers reusing `Humanizer`, and Guard 0 `ChallengeActivity` instant stop via `NonRecoverableStop`.
+  - Profile setup & comment upgrades: `robotapp/warmup/profile_setup.py` (`dry_run` check + live avatar, YouTube banner, display name, bio), `push_image()` in `robotapp/media.py`, `comments_liked` + `:id/qtd`/`instance=1` TT comment & IG `:id/like_button` rail fixes, and YouTube `View channel` / `Edit channel` cold-load poll.
+  - Verification: `71` unit tests pass (`test_media_vpn.py`, `test_warmup_plan.py`, `test_warmup_flows.py`, `test_window.py`, `test_doctor.py`); `20/20` consecutive live runs passed (`2/2` per active account: `vtubers` User 11 YT/TT live setup + Day 1 done, `Speed` User 10 IG/TT/YT, `Timmy` User 12 IG/TT/YT, `G2G` User 0 TT/YT; `@vtubersclips90` left at `ChallengeActivity` for Queen Hora).
 
 Last updated: 2026-11-29, 19:20 WIB. **All 6/6 brand logins (Speed Expedia Clips in User 10, Timmy Clips in User 12) are signed in and verified; Chrome 158 leakcheck OCR fallback is live-verified.**
 - **Brand logins & VPN/Leakcheck fixes (`6fe97d4`, `c77ec6a`, `be388e0`, plus today's fixes)**:

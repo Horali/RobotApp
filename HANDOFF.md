@@ -37,9 +37,10 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   - Cubic Bezier + sigmoid easing (`swipePoints`), Fitts's Law tap timing + Gaussian scatter + hold,
     log-normal watch dwell, and Gaussian per-char typing (`digraph speedup`, safe prose typos).
   - Verified with `152` passing tests across `14` files, live Space `12` `--dry-run`, and live Shorts swipe check.
-- Native phone warmup (`robot warmup`, `robotapp/warmup/{plan,base,tiktok,instagram,youtube}.py`, 46 passing tests):
-  - Verified live (`--test-mode`, Space `11` `vtubers Clips`): YouTube (25s), TikTok (search ok, 45.0 C thermal pause + 26s retry), and Instagram Guard 0 `ChallengeActivity` instant stop (`@vtubersclips90` needs human challenge check before warming/posting).
-- Phone: Wi-Fi ADB (`192.168.1.8:5555` / mDNS), USB `0953925324001286`, User 0, `Asia/Jakarta`, `lock=free`.
+- Native phone warmup (`robot warmup`, `robotapp/warmup/{plan,base,profile_setup,tiktok,instagram,youtube}.py`, 71 targeted tests passing):
+  - Supports `profile_setup` (PFP/banner/name/bio + `dry_run`), niche search, comment reads/hearts (`comments_liked`), and Guard 0 `ChallengeActivity` instant stop.
+  - Verified `20/20` consecutive live runs (`2/2` each): `vtubers` User 11 YT & TT (live setup + Day 1 done), `Speed` User 10 IG/TT/YT, `Timmy` User 12 IG/TT/YT, `G2G` User 0 TT/YT (`@vtubersclips90` IG stopped safely at human-check prompt for Queen Hora).
+- Phone: Wi-Fi ADB (`192.168.1.8:5555` / mDNS), USB `0953925324001286`, User 0 (`Asleep`, `stay_on=0`), `Asia/Jakarta`, `lock=free`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
