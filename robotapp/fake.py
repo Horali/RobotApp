@@ -37,6 +37,7 @@ class FakePhone:
         self.zone = "Asia/Jakarta"
         self.current = 0
         self._fore = ""        # fore_app's answer; "" means "the phone did not say"
+        self.focus = ""        # focused_window's answer
         self.versions = {"com.zhiliaoapp.musically": "39.5.4", "com.ss.android.ugc.trill": "47.8.3"}
 
     # -- fixture helpers ---------------------------------------------------------------------------
@@ -170,7 +171,7 @@ class FakePhone:
         return "Success: switched"
 
     def focused_window(self) -> str:
-        return ""
+        return self.focus
 
     def close_system_dialogs(self) -> str:
         self.guard.check("close system pop-ups")
@@ -251,10 +252,17 @@ def fake_guard(moment: datetime | None = None) -> WindowGuard:
     return WindowGuard(clock=lambda: fixed)
 
 
+def fake_warmup_guard(moment: datetime | None = None) -> WindowGuard:
+    """A guard frozen at a time inside the warmup window (02:00 WIB by default)."""
+    fixed = moment or datetime(2026, 11, 18, 2, 0, tzinfo=WIB)
+    return WindowGuard(clock=lambda: fixed, mode="warmup")
+
+
 class FakeScreen:
     """A screen whose contents a test sets by hand. Records taps, typing and screenshots."""
 
     def __init__(self, elements: list | None = None, clipboard: str | None = None) -> None:
+        from .human import Humanizer
         from .ui import Element
 
         self.current: list[Element] = elements or []
@@ -264,6 +272,8 @@ class FakeScreen:
         self._clipboard = clipboard
         self._size = (1080, 2400)
         self.last_xml = ""
+        self.human = Humanizer(seed=0)
+        self.swipe_plans: list = []
 
     def show(self, elements: list) -> "FakeScreen":
         self.current = elements
@@ -320,6 +330,10 @@ class FakeScreen:
 
     def swipe_up(self) -> None:
         self.taps.append("swipe")
+
+    def swipe_curve(self, plan) -> None:
+        self.swipe_plans.append(plan)
+        self.taps.append("swipe_curve")
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 20) -> None:
         self.taps.append(f"drag {x1},{y1}->{x2},{y2}")

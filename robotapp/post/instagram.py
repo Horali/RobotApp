@@ -21,7 +21,7 @@ from ..adb import Phone
 from ..engage import engage
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
-from ..recovery import RecoveryContext, Step, StepRunner
+from ..recovery import RecoveryContext, Step, StepRunner, detect_non_recoverable
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
 from .base import PostResult, PostSpec, heal_vpn_interval
@@ -381,6 +381,9 @@ class InstagramPoster:
         self._chooser_taps = 0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
+            found = detect_non_recoverable(self.phone, elements, "instagram")
+            if found is not None and found[1] in ("captcha", "2fa", "password"):
+                raise NonRecoverableStop(found[2], scope=found[0], kind=found[1])
             if self._handle_saved_profile_chooser(elements):
                 stable = 0
                 continue

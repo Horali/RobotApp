@@ -9,10 +9,15 @@ from robotapp.window import (
     OutsideWindow,
     WindowGuard,
     describe,
+    describe_warmup,
+    in_warmup_window,
     in_window,
     next_window_start,
     post_allowed,
     seconds_left,
+    warmup_active_allowed,
+    warmup_seconds_left,
+    warmup_start_allowed,
 )
 
 
@@ -73,3 +78,46 @@ def test_seconds_left_and_next_start() -> None:
     assert seconds_left(at(11, 0)) == 0
     assert next_window_start(at(3, 0)) == at(6, 0)
     assert next_window_start(at(11, 0)) == datetime(2026, 11, 19, 6, 0, tzinfo=WIB)
+
+
+@pytest.mark.parametrize(
+    "moment, inside",
+    [
+        (at(0, 0), True),
+        (at(4, 59), True),
+        (at(5, 0), False),
+        (at(6, 30), False),
+        (at(23, 59), False),
+    ],
+)
+def test_in_warmup_window(moment: datetime, inside: bool) -> None:
+    assert in_warmup_window(moment) is inside
+    assert in_window(at(2, 0)) is False
+
+
+def test_warmup_cutoffs_and_hard_post_block(monkeypatch) -> None:
+    assert warmup_start_allowed(at(0, 0)) is True
+    assert warmup_start_allowed(at(4, 44)) is True
+    assert warmup_start_allowed(at(4, 45)) is False
+    assert warmup_active_allowed(at(4, 54)) is True
+    assert warmup_active_allowed(at(4, 55)) is False
+    assert warmup_seconds_left(at(4, 50)) == 300
+    assert warmup_seconds_left(at(5, 0)) == 0
+
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    w_guard = WindowGuard(clock=lambda: at(2, 0), mode="warmup")
+    w_guard.check("read the screen")
+    with pytest.raises(OutsideWindow):
+        w_guard.check_post("press Post")
+
+    # Even with build mode or allow_outside, warmup guard NEVER allows check_post
+    monkeypatch.setenv("ROBOTAPP_BUILD_MODE", "1")
+    with pytest.raises(OutsideWindow):
+        WindowGuard(clock=lambda: at(2, 0), allow_outside=True, mode="warmup").check_post("press Share")
+
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    for bad_hour in (at(5, 5), at(7, 0)):
+        with pytest.raises(OutsideWindow) as caught:
+            WindowGuard(clock=lambda: bad_hour, mode="warmup").check("touch the phone")
+        assert "00:00-05:00" in str(caught.value)
+    assert "warmup window" in describe_warmup(at(2, 0))

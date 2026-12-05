@@ -3,12 +3,12 @@
 from datetime import datetime
 
 from robotapp.doctor import SPACE_APPS, check, format_report
-from robotapp.fake import FakePhone, fake_guard
+from robotapp.fake import FakePhone, fake_guard, fake_warmup_guard
 from robotapp.window import WIB
 
 
-def phone() -> FakePhone:
-    p = FakePhone(guard=fake_guard())
+def phone(warmup: bool = False) -> FakePhone:
+    p = FakePhone(guard=fake_warmup_guard() if warmup else fake_guard())
     p.expect(r"getprop ro.product.model", "Infinix X6815D")
     p.expect(r"getprop ro.build.version.release", "13")
     p.expect(r"getprop ro.build.version.sdk", "33")
@@ -64,3 +64,13 @@ def test_report_is_printable() -> None:
     assert "Infinix X6815D" in text
     assert "users      3 of 4" in text
     assert "all checks passed" in text
+
+
+def test_warmup_doctor_window() -> None:
+    ok_rep = check(phone(warmup=True), apps=SPACE_APPS, moment=datetime(2026, 11, 18, 2, 0, tzinfo=WIB), mode="warmup")
+    assert ok_rep.ok is True
+    assert "warmup window" in ok_rep.window
+
+    bad_rep = check(phone(warmup=True), apps=SPACE_APPS, moment=datetime(2026, 11, 18, 5, 30, tzinfo=WIB), mode="warmup")
+    assert bad_rep.ok is False
+    assert any("warmup window" in p for p in bad_rep.problems)

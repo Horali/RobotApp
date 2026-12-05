@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .adb import AdbError, AndroidUser, Battery, MAX_TEMP_C, Phone
-from .window import describe, in_window
+from .window import describe, describe_warmup, in_warmup_window, in_window
 
 # The apps a US space needs (§4.2). G2G's owner user has its own list (§3.3).
 SPACE_APPS = {
@@ -72,9 +72,10 @@ class Report:
         }
 
 
-def check(phone: Phone, apps: dict[str, str] | None = None, moment=None) -> Report:
+def check(phone: Phone, apps: dict[str, str] | None = None, moment=None, *, mode: str = "post") -> Report:
     """Gather the facts. Never raises for a missing phone: the report says what is wrong."""
-    report = Report(window=describe(moment))
+    warmup = mode == "warmup"
+    report = Report(window=describe_warmup(moment) if warmup else describe(moment))
     report.online = phone.online()
     if not report.online:
         report.problems.append("the phone is not reachable over adb")
@@ -104,7 +105,10 @@ def check(phone: Phone, apps: dict[str, str] | None = None, moment=None) -> Repo
     # shows "(0 free)" and provisioning fails on its own (2026-11-30: this blocked every brand's posts).
     if not any(u.owner for u in report.users):
         report.problems.append("the owner user (0) is missing")
-    if not in_window(moment):
+    if warmup:
+        if not in_warmup_window(moment):
+            report.problems.append(f"outside the warmup window ({describe_warmup(moment)})")
+    elif not in_window(moment):
         report.problems.append(f"outside the work window ({describe(moment)})")
     return report
 

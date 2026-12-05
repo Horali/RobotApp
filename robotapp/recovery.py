@@ -44,7 +44,8 @@ EXPECTED_OVERLAYS = (
 
 # A CAPTCHA or a login wall: only a human can clear it (Guard 0, brand scope).
 CAPTCHA_WORDS = ("captcha", "verify you are human", "i'm not a robot", "not a robot", "slide to verify",
-                 "puzzle", "video selfie", "confirm you're human", "confirm you are human")
+                 "puzzle", "video selfie", "confirm you're human", "confirm you are human",
+                 "confirm your info", "we suspended your account", "help us confirm")
 PASSWORD_WORDS = ("enter your password", "forgot password", "show password", "password is incorrect")
 CODE_WORDS = ("verification code", "security code", "enter the code", "2-step verification",
               "two-step verification", "two-factor", "2fa", "authenticator")
@@ -80,6 +81,12 @@ def detect_non_recoverable(phone: Any, seen: list[Element], platform: str | None
             return "phone", "battery", f"battery at {battery.level} % (needs {min_battery} % or more)"
         if battery.temperature_c >= max_temp_c:
             return "phone", "heat", f"phone at {battery.temperature_c:.1f} C (needs under {max_temp_c} C)"
+    try:
+        focus_low = (getattr(phone, "focused_window", lambda: "")() or "").lower()
+    except Exception:  # noqa: BLE001
+        focus_low = ""
+    if "challengeactivity" in focus_low or "checkpoint" in focus_low:
+        return "brand", "captcha", "app challenge/checkpoint screen is in front"
     words = screen_words(seen)
     if _has(words, CAPTCHA_WORDS):
         return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"

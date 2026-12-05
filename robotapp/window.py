@@ -28,6 +28,11 @@ WINDOW_START = dtime(6, 0)
 WINDOW_END = dtime(10, 0)
 NO_POST_AFTER = dtime(9, 55)
 
+WARMUP_START = dtime(0, 0)
+WARMUP_END = dtime(5, 0)
+NO_WARMUP_START_AFTER = dtime(4, 45)
+WARMUP_HARD_STOP = dtime(4, 55)
+
 # Build mode: while the robot is being built there is no other script on the phone, so the user allowed it to be
 # used at any hour (2026-11-18). Off unless this variable is set, and every use is logged loudly.
 BUILD_MODE_ENV = "ROBOTAPP_BUILD_MODE"
@@ -38,7 +43,7 @@ def build_mode() -> bool:
     return os.environ.get(BUILD_MODE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _warn_build_mode(action: str, moment: datetime) -> None:
+def _warn_build_mode(action: str, moment: datetime, window_label: str = "06:00-10:00", desc: str | None = None) -> None:
     """Once per process: using the phone outside the window must never be silent."""
     global _build_warned
     if _build_warned:
@@ -47,17 +52,18 @@ def _warn_build_mode(action: str, moment: datetime) -> None:
     import logging
 
     logging.getLogger("robotapp").warning(
-        "BUILD MODE (%s=1): %s at %s, outside the 06:00-10:00 window (%s). "
+        "BUILD MODE (%s=1): %s at %s, outside the %s window (%s). "
         "Unset it before any other script shares this phone.",
         BUILD_MODE_ENV,
         action,
         moment.strftime("%H:%M"),
-        describe(moment),
+        window_label,
+        desc or describe(moment),
     )
 
 
 class OutsideWindow(RuntimeError):
-    """Raised instead of touching the phone outside 06:00-10:00 WIB."""
+    """Raised instead of touching the phone outside the allowed WIB window."""
 
 
 class LockHeld(RuntimeError):
@@ -106,22 +112,83 @@ def describe(moment: datetime | None = None) -> str:
     return f"after the window (closed {end:%H:%M} WIB)"
 
 
+def warmup_window_bounds(day: date | None = None) -> tuple[datetime, datetime]:
+    """Today's warmup window (00:00-05:00 WIB) as two aware datetimes."""
+    day = day or now_wib().date()
+    return (
+        datetime.combine(day, WARMUP_START, WIB),
+        datetime.combine(day, WARMUP_END, WIB),
+    )
+
+
+def in_warmup_window(moment: datetime | None = None) -> bool:
+    moment = moment or now_wib()
+    start, end = warmup_window_bounds(moment.date())
+    return start <= moment < end
+
+
+def warmup_start_allowed(moment: datetime | None = None) -> bool:
+    """New warmup sessions only start during 00:00-04:45 WIB so the phone cools before 06:00."""
+    moment = moment or now_wib()
+    start, _ = warmup_window_bounds(moment.date())
+    return start <= moment < datetime.combine(moment.date(), NO_WARMUP_START_AFTER, WIB)
+
+
+def warmup_active_allowed(moment: datetime | None = None) -> bool:
+    """Running warmup sessions hard-stop at 04:55 WIB to cool before 06:00."""
+    moment = moment or now_wib()
+    start, _ = warmup_window_bounds(moment.date())
+    return start <= moment < datetime.combine(moment.date(), WARMUP_HARD_STOP, WIB)
+
+
+def warmup_seconds_left(moment: datetime | None = None) -> float:
+    """Seconds until the 04:55 WIB hard stop, or 0.0 outside the active warmup window."""
+    moment = moment or now_wib()
+    if not warmup_active_allowed(moment):
+        return 0.0
+    cutoff = datetime.combine(moment.date(), WARMUP_HARD_STOP, WIB)
+    return max(0.0, (cutoff - moment).total_seconds())
+
+
+def describe_warmup(moment: datetime | None = None) -> str:
+    moment = moment or now_wib()
+    if in_warmup_window(moment):
+        _, end = warmup_window_bounds(moment.date())
+        return f"inside the warmup window, {(end - moment).total_seconds() / 60:.0f} min left"
+    next_open = datetime.combine(moment.date() + timedelta(days=1), WARMUP_START, WIB)
+    return f"outside the 00:00-05:00 warmup window (opens {next_open:%H:%M} WIB, in {(next_open - moment).total_seconds() / 60:.0f} min)"
+
+
 class WindowGuard:
     """The gate every phone command passes. `clock` is injectable so tests can move time.
 
+    `mode`: ``"post"`` (06:00-10:00 WIB) or ``"warmup"`` (00:00-05:00 WIB, never allows posting).
     `allow_outside` overrides the window for a test; the build-mode switch is the environment variable, so a
     normal run can never be outside the window by accident.
     """
 
-    def __init__(self, clock=now_wib, allow_outside: bool | None = None) -> None:
+    def __init__(self, clock=now_wib, allow_outside: bool | None = None, mode: str = "post") -> None:
+        if mode not in ("post", "warmup"):
+            raise ValueError(f"unknown WindowGuard mode {mode!r}")
         self._clock = clock
         self._allow_outside = allow_outside
+        self.mode = mode
 
     def _outside_ok(self) -> bool:
         return self._allow_outside if self._allow_outside is not None else build_mode()
 
     def check(self, action: str = "touch the phone") -> None:
         moment = self._clock()
+        if self.mode == "warmup":
+            if in_warmup_window(moment):
+                return
+            if self._outside_ok():
+                _warn_build_mode(action, moment, "00:00-05:00", describe_warmup(moment))
+                return
+            raise OutsideWindow(
+                f"refusing to {action}: it is {moment:%H:%M} WIB, outside the 00:00-05:00 warmup window "
+                f"({describe_warmup(moment)})."
+            )
         if in_window(moment):
             return
         if self._outside_ok():
@@ -133,6 +200,8 @@ class WindowGuard:
         )
 
     def check_post(self, action: str = "press Post") -> None:
+        if self.mode == "warmup":
+            raise OutsideWindow(f"refusing to {action}: warmup mode never presses Post/Share/Upload.")
         moment = self._clock()
         if post_allowed(moment):
             return
