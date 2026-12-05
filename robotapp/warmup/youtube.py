@@ -85,7 +85,7 @@ class YouTubeWarmup:
             return self.driver.build_result("done")
         except SessionCutoff as stop:
             log.info("youtube warmup ended early (%s): %s", stop.reason_code, stop)
-            return self.driver.build_result("partial", reason=str(stop))
+            return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
         except NeedsHuman:
             raise
         except Exception as exc:  # noqa: BLE001

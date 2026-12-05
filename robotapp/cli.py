@@ -1209,7 +1209,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         if spec.user == 0:
             if not is_fake and vpn_state(phone, 0).get("up"):
                 journal.set_state(spec.job_id, "failed")
-                emit({"t": "error", "reason": "owner user 0 has an active VPN; refusing G2G warmup"})
+                emit({"t": "error", "reason_code": "owner_vpn_active", "reason": "owner user 0 has an active VPN; refusing G2G warmup"})
                 return EXIT_ERROR
             vpn_ok = lambda: True  # noqa: E731
         elif is_fake:
@@ -1217,7 +1217,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         else:
             if not ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit):
                 journal.set_state(spec.job_id, "failed")
-                emit({"t": "error", "reason": f"space {spec.user} VPN is not up: refusing warmup"})
+                emit({"t": "error", "reason_code": "vpn_down", "reason": f"space {spec.user} VPN is not up: refusing warmup"})
                 return EXIT_ERROR
             vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit)  # noqa: E731
 
@@ -1244,7 +1244,13 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         emit(result.as_event())
         return EXIT_OK if result.ok else EXIT_ERROR
     except NeedsHuman as stop:
-        emit({**stop.as_event(), "profile_id": spec.profile_id, "platform": spec.platform, "brand": spec.brand})
+        emit({
+            **stop.as_event(),
+            "reason_code": stop.kind,
+            "profile_id": spec.profile_id,
+            "platform": spec.platform,
+            "brand": spec.brand,
+        })
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
     finally:
@@ -1466,7 +1472,7 @@ def main(argv: list[str] | None = None) -> int:
             require_window(window_mode)
         except OutsideWindow as exc:
             log.error("%s", exc)
-            emit({"t": "error", "reason": str(exc)})
+            emit({"t": "error", "reason_code": "outside_window", "reason": str(exc)})
             return EXIT_OUTSIDE
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
@@ -1478,7 +1484,7 @@ def main(argv: list[str] | None = None) -> int:
             lock.acquire(wait_s=60)
         except LockHeld as exc:
             log.error("%s", exc)
-            emit({"t": "error", "reason": str(exc)})
+            emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
             return EXIT_LOCKED
         write_status(settings.data_dir / "status.json", {"job": args.command, "state": "running", "pid": None})
 
@@ -1490,7 +1496,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERROR
     except OutsideWindow as exc:
         log.error("%s", exc)
-        emit({"t": "error", "reason": str(exc)})
+        emit({"t": "error", "reason_code": "outside_window", "reason": str(exc)})
         return EXIT_OUTSIDE
     except Exception as exc:  # noqa: BLE001 - the CLI is the top level: report, never traceback at the user
         log.exception("unexpected error")

@@ -171,6 +171,8 @@ class WarmupResult:
     profile_setup_ok: bool | None = None
     handle: str | None = None
     reason: str | None = None
+    reason_code: str | None = None
+    battery_temp_c: float | None = None
 
     @property
     def ok(self) -> bool:
@@ -243,6 +245,7 @@ class WarmupSessionDriver:
         self.off_niche_videos = 0
         self.profile_setup_ok: bool | None = None
         self.handle: str | None = None
+        self.last_battery_temp_c: float | None = None
         self.engaged: dict[str, set[str]] = {k: set(v) for k, v in spec.already_engaged.items()}
         self._canned_idx = 0
         self._last_battery = self.clock()
@@ -278,6 +281,7 @@ class WarmupSessionDriver:
             except Exception:  # noqa: BLE001
                 bat = None
             if bat is not None:
+                self.last_battery_temp_c = float(bat.temperature_c)
                 if bat.temperature_c >= ABORT_TEMP_C:
                     raise NonRecoverableStop(
                         f"phone at {bat.temperature_c:.1f} C (abort >= {ABORT_TEMP_C:g} C)",
@@ -308,6 +312,7 @@ class WarmupSessionDriver:
                     "name": "watching",
                     "watch_s": int(round(self.watch_s)),
                     "videos_seen": self.videos_seen,
+                    "temperature_c": self.last_battery_temp_c,
                 }
             )
 
@@ -490,7 +495,20 @@ class WarmupSessionDriver:
             }
         )
 
-    def build_result(self, outcome: str = "done", reason: str | None = None) -> WarmupResult:
+    def build_result(
+        self,
+        outcome: str = "done",
+        reason: str | None = None,
+        *,
+        reason_code: str | None = None,
+    ) -> WarmupResult:
+        if self.last_battery_temp_c is None:
+            try:
+                bat = self.phone.battery()
+                if bat is not None:
+                    self.last_battery_temp_c = float(bat.temperature_c)
+            except Exception:  # noqa: BLE001
+                pass
         return WarmupResult(
             profile_id=self.spec.profile_id,
             platform=self.spec.platform,
@@ -509,6 +527,8 @@ class WarmupSessionDriver:
             profile_setup_ok=self.profile_setup_ok,
             handle=self.handle,
             reason=reason,
+            reason_code=reason_code,
+            battery_temp_c=self.last_battery_temp_c,
         )
 
     def shot(self, name: str) -> None:

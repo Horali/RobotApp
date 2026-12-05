@@ -122,6 +122,8 @@ def test_thermal_45c_stops_partial_cleanly() -> None:
     worker.poster._open = lambda: None
     res = worker.run()
     assert res.outcome == "partial"
+    assert res.reason_code == "thermal_pause"
+    assert res.battery_temp_c == pytest.approx(45.2)
     assert "45" in (res.reason or "")
 
 
@@ -250,3 +252,22 @@ def test_profile_setup_dry_run_and_live_plus_comment_likes(tmp_path: Path, platf
     assert res.comments_liked >= 1
     if platform == "instagram":
         assert screen.tapped_like_count is False
+
+
+def test_cli_infra_exits_emit_reason_codes(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    monkeypatch.setattr("robotapp.config.Settings.load", classmethod(lambda cls: cls(data_dir=tmp_path / "data")))
+
+    def _fail_window(_mode="post"):
+        raise cli.OutsideWindow("outside window")
+
+    monkeypatch.setattr(cli, "require_window", _fail_window)
+    assert cli.main(["--fake", "warmup", "--file", str(tmp_path / "missing.json")]) == cli.EXIT_OUTSIDE
+    out_ev = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out_ev["reason_code"] == "outside_window"
+
+    monkeypatch.setattr(cli, "require_window", lambda _m="post": None)
+    monkeypatch.setattr(cli.PhoneLock, "acquire", lambda *_a, **_kw: (_ for _ in ()).throw(cli.LockHeld("held")))
+    assert cli.main(["--fake", "warmup", "--file", str(tmp_path / "missing.json")]) == cli.EXIT_LOCKED
+    lock_ev = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert lock_ev["reason_code"] == "lock_held"
