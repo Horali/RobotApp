@@ -1,6 +1,6 @@
 Status: active
 Needs user: no
-Updated: 2026-12-05 10:20
+Updated: 2026-12-05 13:12
 Agent: T3 Code (Antigravity)
 Touches: ClipMaker (../ClipMaker)
 
@@ -12,11 +12,11 @@ Run all three active brands (`Speed`, `Timmy`, `G2G`) cleanly during `06:00-10:0
   - Speed (Space 10): YT `b27cbfc6`, TT `ce811361`, IG `20b3d3fd` all `posted` + CR `submitted`.
   - G2G (User 0): TT `6e4c1f21` `posted` + CR `submitted`; YT `82b8b5f5` fixed `Private -> Public` (`https://youtube.com/shorts/qImQY7t9ddE`) + `posted` + CR `submitted` (`d03b48a4`).
   - Timmy (Space 12, `allow_closed_campaign: true`): YT `3e9f70c7` & TT `0cbb0a75` `posted` (CR HTTP 422 paused campaign); IG `26ac722f` (`@timmyclips92`) relogged in Space 12, passed live `--dry-run`, waits `queued` (`robot_pause.json == {}`) for `06:05 WIB` tomorrow.
-- Auto-healing fixes added today:
-  - SystemUI notification isolation (`_is_systemui` / `" notification:"` filtering): ignores `YouTube notification: Uploading 1 video` bleed in TT and `Google Play services notification` bleed in IG `_is_play_install_sheet`.
-  - YT `_wait_uploaded` waits for uploading banner to clear + `_publish_if_private` auto-publishes stuck `Private` Shorts (`Edit video` Litho row 0 -> `Set visibility` row 1 `Public` -> `Got it` -> `Save`) before `Share -> Copy link`.
-  - IG saved-profile chooser (`Continue` -> spinner), mid-run `auto_login` via `Chameleon.login_identity` (`sitting.py` + `PostSpec.profile_id` + `phone_robot._sitting_json`), and `InstagramLogin` `"Use another profile"` + `"Save"` + `logged_in=True`.
-  - `recovery.stage_2c` verifies target screen + foreground package; `ABORT_TEMP_C = 46.5 °C` (`1.5 °C` cooling hysteresis above `MAX_TEMP_C = 45.0 °C`).
+- Mathematical humanizer added (`robotapp/human.py`) and wired into `ui.py`, `engage.py`, `adb.py`, and all three posters:
+  - Swipes: cubic Bezier thumb arcs + normalized sigmoid velocity easing + micro-jitter (`swipePoints` with `segmentSteps` timed for 5 ms/step and Android 13 edge-gesture clamping).
+  - Taps: Fitts's Law prep pause + Gaussian target scatter + `35-115 ms` press hold + log-normal post-tap settle.
+  - Dwell & typing: log-normal watch dwell (`14 %` quick-skips) + Gaussian progressive `setText` streaming with `50 %` digraph speedup, thinking/word pauses, and safe prose-only typos (never on `#tags`, `@handles`, URLs, OTPs, or passwords).
+  - Verified with `152` passing tests across `14` RobotApp suites, live Space `12` `--dry-run`, and live YouTube Shorts `swipePoints` check.
 
 ## Next steps
 1. Let `26ac722f` (Timmy IG `@timmyclips92`) and next queued clips run at `06:05 WIB` tomorrow and confirm clean `posted` outcomes.

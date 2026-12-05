@@ -21,7 +21,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-05 10:20)
+## Current state (2026-12-05 13:12)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use
   `tools/robot_rehearsal.py <brand> --requeue` (outside 06:00-10:00 WIB only).
 - `2026-12-05` morning result (**7/8 posted**, **5/5 active CR submitted**):
@@ -33,11 +33,11 @@ Repo: github.com/Horali/RobotApp, branch `main`.
      TT `0cbb0a75` (`7715606052208643341`) `posted` (CR logged HTTP 422 paused campaign);
      IG `26ac722f` (`@timmyclips92`) relogged in Space 12, passed live `--dry-run`, and waits
      cleanly `queued` (`robot_pause.json == {}`) for `06:05 WIB` tomorrow.
-- Auto-healing & reliability fixes ready for next run:
-  - SystemUI notification isolation across YT/TT/IG (`Uploading 1 video` & `Google Play services` bleed).
-  - YT `_publish_if_private` (Litho `Edit video` / `Set visibility -> Public -> Save`), IG Meta chooser +
-    `auto_login` via `Chameleon.login_identity`, `stage_2c` real check, and `46.5 °C` stop / `45.0 °C` cool hysteresis.
-- Phone: Wi-Fi `192.168.1.8:5555`, USB `0953925324001286`, User 0, `Asia/Jakarta`, `lock=free`, `stayon=0`.
+- Mathematical humanizer (`robotapp/human.py`) now drives `ui.py`, `engage.py`, and `adb.py`:
+  - Cubic Bezier + sigmoid easing (`swipePoints`), Fitts's Law tap timing + Gaussian scatter + hold,
+    log-normal watch dwell, and Gaussian per-char typing (`digraph speedup`, safe prose typos).
+  - Verified with `152` passing tests across `14` files, live Space `12` `--dry-run`, and live Shorts swipe check.
+- Phone: Wi-Fi ADB (`192.168.1.8:5555` / mDNS), USB `0953925324001286`, User 0, `Asia/Jakarta`, `lock=free`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
