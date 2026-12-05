@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -167,15 +168,56 @@ def _find_form_field(elements: list[Element], y_min: float, y_max: float) -> Ele
     return cands[0]
 
 
-def _extract_setup(driver: WarmupSessionDriver) -> tuple[bool, str, str, str, str]:
+def _extract_setup(driver: WarmupSessionDriver) -> tuple[bool, str, str, str, str, set[str]]:
     cfg = driver.spec.profile_setup or {}
+    raw_fields = cfg.get("fields")
+    fields = {str(f).strip().lower() for f in raw_fields if str(f).strip()} if raw_fields else {"avatar", "name", "bio"}
     return (
         bool(cfg.get("dry_run")),
         str(cfg.get("display_name") or cfg.get("name") or "").strip(),
         str(cfg.get("bio") or "").strip(),
         str(cfg.get("avatar_path") or cfg.get("avatar") or "").strip(),
         str(cfg.get("banner_path") or cfg.get("banner") or "").strip(),
+        fields,
     )
+
+
+def _record_name_cooldown(driver: WarmupSessionDriver, platform: str, verified: dict[str, Any]) -> None:
+    verified["name"] = "cooldown"
+    days = 7 if platform == "tiktok" else 14
+    verified["name_retry_after"] = (driver.wall_clock() + timedelta(days=days)).astimezone(timezone.utc).isoformat()
+
+
+def _evaluate_setup_verified(
+    fields: set[str],
+    display_name: str,
+    bio: str,
+    avatar_path: str,
+    verified: dict[str, Any],
+) -> tuple[bool, str]:
+    wanted: list[str] = []
+    if "avatar" in fields and avatar_path:
+        wanted.append("avatar")
+    if "name" in fields and display_name:
+        wanted.append("name")
+    if "bio" in fields and bio:
+        wanted.append("bio")
+    if not wanted:
+        return False, "no profile fields requested"
+
+    avatar_ok = verified.get("avatar") is True
+    bio_ok = verified.get("bio") is True
+    name_val = verified.get("name")
+    non_name_wanted = [w for w in wanted if w != "name"]
+    non_name_ok = all((avatar_ok if w == "avatar" else bio_ok) for w in non_name_wanted)
+    name_ok = (bool(name_val) and name_val != "cooldown") or (
+        name_val == "cooldown" and bool(non_name_wanted) and non_name_ok
+    )
+    passed = {"avatar": avatar_ok, "name": name_ok, "bio": bio_ok}
+    failed = [w for w in wanted if not passed[w]]
+    if failed:
+        return False, f"missing: {', '.join(failed)}"
+    return True, ""
 
 
 def _apply_avatar(driver: WarmupSessionDriver, avatar_path: str, *, suffix: str) -> str:
@@ -188,7 +230,7 @@ def _apply_avatar(driver: WarmupSessionDriver, avatar_path: str, *, suffix: str)
 
 def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
     """Open IG Edit profile; verify controls in ``dry_run`` or update avatar, name, and bio."""
-    dry_run, display_name, bio, avatar_path, _ = _extract_setup(driver)
+    dry_run, display_name, bio, avatar_path, _, fields = _extract_setup(driver)
     driver.emit({"t": "step", "job": driver.spec.job_id, "name": "profile_setup", "platform": "instagram", "dry_run": dry_run})
     if not poster._tap_nav("Profile"):
         driver.emit_profile_setup(False, dry_run=dry_run, error="Profile tab not found")
@@ -233,7 +275,7 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
     verified: dict[str, Any] = {}
     _, height = driver.screen.size()
     try:
-        if avatar_path and pic_btn is not None and _apply_avatar(driver, avatar_path, suffix="ig") == "pushed":
+        if "avatar" in fields and avatar_path and pic_btn is not None and _apply_avatar(driver, avatar_path, suffix="ig") == "pushed":
             if _safe_tap(driver, pic_btn):
                 driver.sleep(1.5)
                 sels = filter_app_elements(driver.screen.elements())
@@ -245,7 +287,7 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     driver.screen.press_back()
                 _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
 
-        if display_name:
+        if "name" in fields and display_name:
             eels = filter_app_elements(driver.screen.elements())
             nr = next((e for e in eels if e.enabled and e.resource_id.endswith(":id/full_name")), None) or find_exact(eels, "Name")
             if _safe_tap(driver, nr):
@@ -269,13 +311,13 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                         verified["name"] = display_name[:30]
                         driver.sleep(1.5)
                     else:
-                        verified["name"] = "cooldown"
+                        _record_name_cooldown(driver, "instagram", verified)
                         driver.screen.press_back()
                 else:
                     driver.screen.press_back()
                 _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
 
-        if bio:
+        if "bio" in fields and bio:
             eels = filter_app_elements(driver.screen.elements())
             br = next((e for e in eels if e.enabled and e.resource_id.endswith(":id/bio")), None) or find_exact(eels, "Bio")
             if _safe_tap(driver, br):
@@ -308,14 +350,14 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         poster._tap_nav("Reels")
         driver.sleep(1.5)
 
-    ok = bool(verified.get("avatar") or verified.get("name") or verified.get("bio"))
-    driver.emit_profile_setup(ok, dry_run=False, verified=verified, error="" if ok else "no IG profile fields updated")
+    ok, err = _evaluate_setup_verified(fields, display_name, bio, avatar_path, verified)
+    driver.emit_profile_setup(ok, dry_run=False, verified=verified, error=err)
     return ok
 
 
 def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
     """Inspect or update TikTok Profile (supports both Edit profile screen and inline teq/tax/bw8 UI)."""
-    dry_run, display_name, bio, avatar_path, _ = _extract_setup(driver)
+    dry_run, display_name, bio, avatar_path, _, fields = _extract_setup(driver)
     driver.emit({"t": "step", "job": driver.spec.job_id, "name": "profile_setup", "platform": "tiktok", "dry_run": dry_run})
     if not poster._tap_nav("Profile"):
         driver.emit_profile_setup(False, dry_run=dry_run, error="Profile tab not found")
@@ -382,7 +424,7 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         return _on_profile_root(cur)
 
     try:
-        if avatar_path and _apply_avatar(driver, avatar_path, suffix="tt") == "pushed":
+        if "avatar" in fields and avatar_path and _apply_avatar(driver, avatar_path, suffix="tt") == "pushed":
             cur = filter_app_elements(driver.screen.elements())
             p_target = (
                 (find(cur, "Change photo") or find(cur, "photo") or find(cur, "avatar"))
@@ -404,7 +446,7 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 verified_live["avatar"] = _pick_recent_photo_and_confirm(driver)
                 _back_until(driver, _on_step_screen, max_steps=3)
 
-        if display_name:
+        if "name" in fields and display_name:
             cur = filter_app_elements(driver.screen.elements())
             n_target = (
                 (find_exact(cur, "Name") or find(cur, "Name"))
@@ -418,7 +460,7 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 sub = filter_app_elements(driver.screen.elements())
                 low_all = " ".join(f"{e.text} {e.desc}".lower() for e in sub)
                 if "once every 7 days" in low_all or ("change your nickname" in low_all and "days" in low_all):
-                    verified_live["name"] = "cooldown"
+                    _record_name_cooldown(driver, "tiktok", verified_live)
                     driver.screen.press_back()
                 else:
                     field = _find_form_field(sub, height * 0.12, height * 0.40)
@@ -433,7 +475,7 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                         verified_live["name"] = display_name[:30]
                 _back_until(driver, _on_step_screen, max_steps=3)
 
-        if bio:
+        if "bio" in fields and bio:
             cur = filter_app_elements(driver.screen.elements())
             b_target = (
                 (find_exact(cur, "Bio") or find(cur, "Bio"))
@@ -461,14 +503,14 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         poster._tap_nav("Home")
         driver.sleep(1.5)
 
-    ok = bool(verified_live.get("avatar") or verified_live.get("name") or verified_live.get("bio"))
-    driver.emit_profile_setup(ok, dry_run=False, verified=verified_live, error="" if ok else "no TikTok profile fields updated")
+    ok, err = _evaluate_setup_verified(fields, display_name, bio, avatar_path, verified_live)
+    driver.emit_profile_setup(ok, dry_run=False, verified=verified_live, error=err)
     return ok
 
 
 def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
     """Open YT You -> View channel -> Edit channel; verify or update name, description, avatar, and banner."""
-    dry_run, display_name, bio, avatar_path, banner_path = _extract_setup(driver)
+    dry_run, display_name, bio, avatar_path, banner_path, fields = _extract_setup(driver)
     driver.emit({"t": "step", "job": driver.spec.job_id, "name": "profile_setup", "platform": "youtube", "dry_run": dry_run})
     poster._open_you()
     driver.sleep(1.8)
@@ -484,6 +526,11 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         driver.emit_profile_setup(False, dry_run=dry_run, error="View channel button not found")
         return False
     driver.sleep(1.8)
+    if driver.handle is None:
+        from .youtube import extract_youtube_handle
+
+        ch_els = driver.screen.elements()
+        driver.handle = extract_youtube_handle(ch_els, driver.screen.size()[1])
 
     ed = None
     for idx in range(4):
@@ -530,7 +577,7 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         return any(e.says("Edit channel") or e.says("Edit name") for e in cur)
 
     try:
-        if display_name and _safe_tap(driver, name_btn):
+        if "name" in fields and display_name and _safe_tap(driver, name_btn):
             driver.sleep(1.5)
             sub = filter_app_elements(driver.screen.elements())
             field = _find_form_field(sub, height * 0.45, height * 0.80)
@@ -547,13 +594,13 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     verified["name"] = display_name[:100]
                     driver.sleep(1.5)
                 else:
-                    verified["name"] = "cooldown"
+                    _record_name_cooldown(driver, "youtube", verified)
                     driver.screen.press_back()
             else:
                 driver.screen.press_back()
             _back_until(driver, _on_edit_channel, max_steps=3)
 
-        if bio:
+        if "bio" in fields and bio:
             desc_btn = find(filter_app_elements(driver.screen.elements()), "Edit description")
             if _safe_tap(driver, desc_btn):
                 driver.sleep(1.5)
@@ -577,7 +624,7 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     driver.screen.press_back()
                 _back_until(driver, _on_edit_channel, max_steps=3)
 
-        if avatar_path and _apply_avatar(driver, avatar_path, suffix="yt") == "pushed":
+        if "avatar" in fields and avatar_path and _apply_avatar(driver, avatar_path, suffix="yt") == "pushed":
             photo_btn = find(filter_app_elements(driver.screen.elements()), "Update profile photo")
             if _safe_tap(driver, photo_btn):
                 driver.sleep(1.5)
@@ -594,7 +641,7 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 verified["avatar"] = _pick_recent_photo_and_confirm(driver)
                 _back_until(driver, _on_edit_channel, max_steps=3)
 
-        if banner_path and Path(banner_path).is_file():
+        if ("avatar" in fields or "banner" in fields) and banner_path and Path(banner_path).is_file():
             push_image(driver.phone, Path(banner_path), driver.spec.user, name=f"banner-{driver.spec.profile_id[:8]}.png")
             banner_btn = find(filter_app_elements(driver.screen.elements()), "Update channel banner")
             if _safe_tap(driver, banner_btn):
@@ -613,6 +660,6 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
             _safe_tap(driver, home_tab)
         driver.sleep(1.5)
 
-    ok = bool(verified.get("name") or verified.get("bio") or verified.get("avatar"))
-    driver.emit_profile_setup(ok, dry_run=False, verified=verified, error="" if ok else "no YouTube channel fields updated")
+    ok, err = _evaluate_setup_verified(fields, display_name, bio, avatar_path, verified)
+    driver.emit_profile_setup(ok, dry_run=False, verified=verified, error=err)
     return ok

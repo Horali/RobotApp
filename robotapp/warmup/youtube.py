@@ -27,6 +27,25 @@ from .profile_setup import setup_youtube_profile
 
 log = logging.getLogger("robotapp")
 
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
+
+
+def extract_youtube_handle(elements: list[Element], height: int = 2400) -> str | None:
+    """Extract a YouTube ``@handle`` from header elements on You/Channel screens (ignoring emails)."""
+    for e in filter_app_elements(elements):
+        if e.bounds[1] < 80 or e.bounds[1] > height * 0.60:
+            continue
+        for raw in (e.text, e.desc):
+            txt = (raw or "").strip()
+            if not txt or "@" not in txt:
+                continue
+            cleaned = _EMAIL_RE.sub("", txt)
+            m = _YT_HANDLE_RE.search(cleaned)
+            if m:
+                return f"@{m.group(1)}"
+    return None
+
 
 class YouTubeWarmup:
     """Native YouTube warmup: channel check -> Search + long-form watch -> Shorts feed."""
@@ -57,11 +76,9 @@ class YouTubeWarmup:
             self.driver.check_environment(self.screen.elements())
 
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "check channel", "platform": "youtube"})
-            try:
-                channel = self.poster._check_channel()
-            except AbortPost as exc:
-                raise NonRecoverableStop(str(exc), scope="brand", kind="logged_out") from exc
-            self.driver.handle = channel
+            channel, yt_handle = self._read_you_channel_and_handle()
+            self.driver.channel_name = channel
+            self.driver.handle = yt_handle
 
             total_watch_s = float(spec.targets.get("watch_time_s") or 0)
             if (spec.profile_setup or {}).get("enabled"):
@@ -92,6 +109,41 @@ class YouTubeWarmup:
             log.warning("youtube warmup failed: %s", exc)
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
+
+    def _read_you_channel_and_handle(self) -> tuple[str | None, str | None]:
+        """Open You tab to read both display channel_name and @handle without leaving SystemUI active."""
+        self.poster._open_you()
+        height = self.screen.size()[1]
+        elements: list[Element] = []
+        channel: str | None = None
+        yt_handle: str | None = None
+        for attempt in range(6):
+            elements = self.screen.elements()
+            channel = self.poster._channel_in(elements, height)
+            yt_handle = extract_youtube_handle(elements, height)
+            if channel is not None or yt_handle is not None:
+                break
+            if self.poster._clear_dialog(elements):
+                continue
+            self.driver.sleep(5.0)
+            if attempt in (1, 3):
+                try:
+                    self.poster._open_you()
+                except RuntimeError:
+                    pass
+        home_tabs = [
+            e
+            for e in filter_app_elements(elements)
+            if (e.desc or e.text or "").strip() == "Home" and e.bounds[1] > height * 0.85
+        ]
+        if home_tabs:
+            self.driver.safe_tap(min(home_tabs, key=lambda e: e.bounds[1]))
+            self.driver.sleep(2.0)
+        else:
+            self.poster._back_to_feed()
+        if channel is None and yt_handle is None:
+            raise NonRecoverableStop("YouTube shows no account name (not signed in?)", scope="brand", kind="logged_out")
+        return channel, yt_handle
 
     def _search_and_watch_long(self, phase_target_s: float) -> None:
         query = self.spec.anchor_query or self.spec.search_queries[0]

@@ -293,3 +293,94 @@ def test_stop_file_triggers_clean_partial_exit(tmp_path: Path) -> None:
     assert res.outcome == "partial"
     assert res.reason_code == "stopped"
     assert 0 < res.watch_s < 120
+
+
+def test_profile_setup_per_field_cooldown_and_retry(monkeypatch, tmp_path: Path) -> None:
+    from robotapp.warmup import profile_setup as ps
+    from robotapp.warmup.profile_setup import setup_tiktok_profile
+
+    avatar = tmp_path / "avatar.png"
+    avatar.write_bytes(b"fake png")
+    spec = _spec(
+        "tiktok",
+        targets={"watch_time_s": 0, "likes": 0, "saves": 0, "follows": 0, "comments": 0},
+        profile_setup={
+            "enabled": True,
+            "display_name": "Marcus",
+            "bio": "chill viewer",
+            "avatar_path": str(avatar),
+        },
+    )
+
+    mono_now = [0.0]
+    monkeypatch.setattr(ps.time, "monotonic", lambda: mono_now[0])
+
+    def _fast_sleep(_s: float) -> None:
+        mono_now[0] += 5.0
+
+    class _CooldownAvatarFailScreen(FakeWarmupScreen):
+        def __init__(self, s: WarmupSpec) -> None:
+            super().__init__(s)
+            self.fail_avatar = True
+
+        def _build(self) -> list[Element]:
+            if self.state == "photo_picker" and self.fail_avatar:
+                return []
+            if self.state == "edit_name":
+                return [
+                    Element(text="You can change your nickname once every 7 days", bounds=(48, 300, 1000, 420)),
+                ]
+            return super()._build()
+
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = _CooldownAvatarFailScreen(spec)
+    events: list[dict] = []
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, sleep=_fast_sleep)
+    worker = TikTokWarmup(driver)
+
+    # Avatar failed + name on cooldown + bio ok -> ok=False, name_retry_after recorded
+    ok1 = setup_tiktok_profile(driver, worker.poster)
+    assert ok1 is False
+    ev1 = events[-1]
+    assert ev1["t"] == "profile_setup"
+    assert ev1["verified"]["bio"] is True
+    assert ev1["verified"]["name"] == "cooldown"
+    assert "name_retry_after" in ev1["verified"]
+    assert "avatar" in ev1["error"]
+
+    # Retry only ["avatar"] when avatar now succeeds -> ok=True without touching name/bio
+    screen.fail_avatar = False
+    spec.profile_setup = {**spec.profile_setup, "fields": ["avatar"]}
+    ok2 = setup_tiktok_profile(driver, worker.poster)
+    assert ok2 is True
+    ev2 = events[-1]
+    assert ev2["verified"] == {"avatar": True}
+
+
+def test_youtube_extract_handle_ignores_email_and_separates_channel_name() -> None:
+    from robotapp.warmup.youtube import extract_youtube_handle
+
+    els = [
+        Element(text="View channel", bounds=(200, 320, 500, 385), clickable=True),
+        Element(text="marcus@gmail.com", bounds=(200, 390, 620, 430)),
+        Element(text="Marcus", bounds=(200, 440, 550, 490)),
+    ]
+    assert extract_youtube_handle(els) is None
+
+    els_with_handle = els + [Element(text="@HoraliCript", bounds=(200, 495, 550, 540))]
+    assert extract_youtube_handle(els_with_handle) == "@HoraliCript"
+
+    spec = _spec(
+        "youtube",
+        account_handle="HoraliCript",
+        targets={"watch_time_s": 0, "likes": 0, "saves": 0, "subscribes": 0, "comments": 0},
+    )
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    events: list[dict] = []
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, sleep=lambda _s: None)
+    worker = YouTubeWarmup(driver)
+    worker.poster._open = lambda: None
+    res = worker.run()
+    assert res.handle == "@HoraliCript"
+    assert res.channel_name == "HoraliCript"

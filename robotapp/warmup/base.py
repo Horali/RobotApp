@@ -174,6 +174,7 @@ class WarmupResult:
     off_niche_videos: int = 0
     profile_setup_ok: bool | None = None
     handle: str | None = None
+    channel_name: str | None = None
     reason: str | None = None
     reason_code: str | None = None
     battery_temp_c: float | None = None
@@ -249,6 +250,7 @@ class WarmupSessionDriver:
         self.off_niche_videos = 0
         self.profile_setup_ok: bool | None = None
         self.handle: str | None = None
+        self.channel_name: str | None = None
         self.last_battery_temp_c: float | None = None
         self.engaged: dict[str, set[str]] = {k: set(v) for k, v in spec.already_engaged.items()}
         self._canned_idx = 0
@@ -532,6 +534,7 @@ class WarmupSessionDriver:
             off_niche_videos=self.off_niche_videos,
             profile_setup_ok=self.profile_setup_ok,
             handle=self.handle,
+            channel_name=self.channel_name,
             reason=reason,
             reason_code=reason_code,
             battery_temp_c=self.last_battery_temp_c,

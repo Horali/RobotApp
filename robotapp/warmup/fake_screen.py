@@ -169,6 +169,8 @@ class FakeWarmupScreen(FakeScreen):
             ]
         if self.state == "channel":
             return [
+                Element(text=self.profile_saved.get("name") or h_name.lstrip("@"), bounds=(200, 320, 550, 385)),
+                Element(text=h_name, bounds=(200, 390, 550, 435)),
                 Element(desc="Edit channel", bounds=(860, 320, 1020, 440), clickable=True),
             ]
         if self.state == "edit_channel":
@@ -259,8 +261,9 @@ class FakeWarmupScreen(FakeScreen):
         # youtube
         if self.state == "you":
             return [
-                Element(text="View channel", bounds=(200, 320, 500, 390), clickable=True),
-                Element(text=h_name.lstrip("@"), bounds=(200, 420, 550, 490)),
+                Element(text="View channel", bounds=(200, 320, 500, 385), clickable=True),
+                Element(text=h_name, bounds=(200, 390, 550, 435)),
+                Element(text=self.profile_saved.get("name") or h_name.lstrip("@"), bounds=(200, 440, 550, 490)),
                 Element(desc="Home", bounds=(0, 2200, 270, 2340), clickable=True),
                 Element(desc="Shorts", bounds=(270, 2200, 540, 2340), clickable=True),
                 Element(desc="Search", bounds=(936, 108, 1080, 252), clickable=True),
