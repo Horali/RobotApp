@@ -27,6 +27,7 @@ from .plan import (
     should_read_comments,
     stable_target_id,
 )
+from .profile_setup import setup_instagram_profile
 
 log = logging.getLogger("robotapp")
 
@@ -75,6 +76,15 @@ class InstagramWarmup:
                 )
             self.driver.handle = handle
 
+            if (spec.profile_setup or {}).get("enabled"):
+                pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
+                total_w = float(spec.targets.get("watch_time_s") or 0)
+                self._open_reels_tab()
+                if total_w > 0:
+                    self.driver.watch_slice_loop(min(pre_s, total_w))
+                    self.driver.videos_seen += 1
+                setup_instagram_profile(self.driver, self.poster)
+
             if spec.anchor_query or spec.search_queries:
                 query = spec.anchor_query or spec.search_queries[0]
                 self._search_steer(query, off_niche=False)
@@ -93,13 +103,18 @@ class InstagramWarmup:
             return self.driver.build_result("failed", reason=str(exc))
 
     def _open_reels_tab(self) -> None:
-        if not self.poster._tap_nav("Reels"):
-            # Fallback if Reels tab is absent on a narrow layout
+        for _ in range(3):
+            if self.poster._tap_nav("Reels"):
+                self.driver.sleep(2.0)
+                return
             els = filter_app_elements(self.screen.elements())
             btn = find_exact(els, "Reels")
-            if btn is not None:
+            if btn is not None and btn.bounds[1] > self.screen.size()[1] * 0.75:
                 self.driver.safe_tap(btn)
-        self.driver.sleep(2.0)
+                self.driver.sleep(2.0)
+                return
+            self.screen.press_back()
+            self.driver.sleep(1.0)
 
     def _search_steer(self, query: str, *, off_niche: bool = False, max_reels: int | None = None) -> None:
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
@@ -311,11 +326,38 @@ class InstagramWarmup:
                         )
 
     def _find_rail(self, els: list[Element], width: int, exact_or_prefix: tuple[str, ...]) -> Element | None:
+        id_map = {
+            "like": (":id/like_button",),
+            "liked": (":id/like_button",),
+            "unlike": (":id/like_button",),
+            "comment": (":id/comment_button",),
+            "comments": (":id/comment_button",),
+            "save": (":id/save_button",),
+        }
+        want_ids = tuple(rid for k in exact_or_prefix for rid in id_map.get(k, ()))
+        if want_ids:
+            by_id = next(
+                (
+                    e for e in els
+                    if e.enabled and e.bounds[0] >= width * 0.72 and e.resource_id.endswith(want_ids)
+                ),
+                None,
+            )
+            if by_id is not None:
+                label = (by_id.desc or by_id.text or "").strip().lower()
+                if any(label == k or label.startswith(k + " ") or label.startswith(k + ",") for k in exact_or_prefix):
+                    return by_id
+                return None
+
+        bad_ids = (":id/like_count", ":id/comment_count", ":id/save_count", ":id/repost_count", ":id/direct_share_button")
+        bad_words = ("share", "remix", "repost", "reshare", "like number", "comment number", "save number", "view likes", "view comments")
         for e in els:
             if not e.enabled or e.bounds[0] < width * 0.72:
                 continue
+            if e.resource_id.endswith(bad_ids):
+                continue
             label = (e.desc or e.text or "").strip().lower()
-            if "share" in label or "remix" in label:
+            if any(b in label for b in bad_words):
                 continue
             if any(label == k or label.startswith(k + " ") or label.startswith(k + ",") for k in exact_or_prefix):
                 return e
@@ -348,6 +390,22 @@ class InstagramWarmup:
             return False
         self.driver.sleep(1.5)
         self.driver.scroll_comment_sheet()
+        if self.spec.test_mode or self.driver.rng.random() < 0.35:
+            c_els = filter_app_elements(self.screen.elements())
+            heart = next(
+                (
+                    e
+                    for e in c_els
+                    if e.enabled
+                    and e.clickable
+                    and e.bounds[0] >= width * 0.78
+                    and ("tap to like comment" in (e.desc or "").lower() or "double tap to like comment" in (e.desc or "").lower())
+                ),
+                None,
+            )
+            if heart is not None and self.driver.safe_tap(heart):
+                self.driver.comments_liked += 1
+                self.driver.sleep(0.5)
         self.screen.press_back()
         self.driver.sleep(1.0)
         return True
@@ -358,14 +416,26 @@ class InstagramWarmup:
             return False
         self.driver.sleep(1.8)
         sheet = filter_app_elements(self.screen.elements())
-        box = find(sheet, "Add a comment") or find(sheet, "comment")
+        box = (
+            next((e for e in sheet if e.enabled and e.resource_id.endswith(":id/layout_comment_thread_edittext_multiline")), None)
+            or find(sheet, "Join the conversation")
+            or find(sheet, "Add a comment")
+            or find(sheet, "comment")
+        )
         if box is not None:
             self.driver.safe_tap(box)
-            self.driver.sleep(0.5)
+            self.driver.sleep(0.6)
         self.screen.set_text(text)
         self.driver.sleep(0.8)
         after = filter_app_elements(self.screen.elements())
-        post_btn = find_exact(after, "Post") or find_exact(after, "Send")
+        post_btn = (
+            next(
+                (e for e in after if e.enabled and e.resource_id.endswith(":id/layout_comment_thread_post_button_icon")),
+                None,
+            )
+            or find_exact(after, "Post")
+            or find_exact(after, "Send")
+        )
         if post_btn is None:
             self.screen.press_back()
             self.driver.sleep(0.8)
@@ -381,8 +451,21 @@ class InstagramWarmup:
         creator = ""
         caption_parts: list[str] = []
         for e in els:
-            t = (e.text or "").strip()
-            d = (e.desc or "").strip()
+            if e.resource_id.endswith(":id/clips_author_username"):
+                val = " ".join((e.text or e.desc or "").replace("\xa0", " ").split())
+                if val:
+                    creator = val
+                    break
+        if not creator:
+            for e in els:
+                if e.resource_id.endswith(":id/inline_follow_button"):
+                    d = (e.desc or "").strip()
+                    if d.lower().startswith("follow "):
+                        creator = d[7:].strip()
+                        break
+        for e in els:
+            t = (e.text or "").replace("\xa0", " ").strip()
+            d = (e.desc or "").replace("\xa0", " ").strip()
             if (
                 not creator
                 and t
@@ -390,13 +473,13 @@ class InstagramWarmup:
                 and " " not in t
                 and not t.isdigit()
                 and e.bounds[0] < width * 0.72
-                and height * 0.60 <= e.bounds[1] <= height * 0.84
+                and height * 0.60 <= e.bounds[1] <= height * 0.90
                 and t.lower() not in ("follow", "following", "reels", "home", "profile")
             ):
                 creator = t
-            elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.86:
+            elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.90:
                 val = t or d
-                if val.lower() not in ("follow", "following"):
+                if val.lower() not in ("follow", "following") and val != creator:
                     caption_parts.append(val)
         return creator, " ".join(caption_parts).strip()
 

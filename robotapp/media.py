@@ -94,19 +94,44 @@ def push_video(phone: Phone, local: Path, user_id: int, name: str | None = None)
 
 def _push_via_mediastore(phone: Phone, local: Path, user_id: int, remote_name: str) -> str | None:
     """Stage a clip into a secondary space via `/data/local/tmp` + `content write`, avoiding Chrome."""
+    return _stage_via_mediastore(
+        phone,
+        local,
+        user_id,
+        remote_name,
+        collection="video",
+        mime="video/mp4",
+        rel_dir="Download",
+        check_duration=True,
+    )
+
+
+def _stage_via_mediastore(
+    phone: Phone,
+    local: Path,
+    user_id: int,
+    remote_name: str,
+    *,
+    collection: str,
+    mime: str,
+    rel_dir: str,
+    check_duration: bool,
+) -> str | None:
+    """Stage a media file into a secondary space via `/data/local/tmp` + `content write`."""
     if not re.fullmatch(r"[A-Za-z0-9._-]+", remote_name):
         return None
-    download = f"/storage/emulated/{user_id}/Download/{remote_name}"
+    dest = f"/storage/emulated/{user_id}/{rel_dir}/{remote_name}"
+    media_uri = f"content://media/external/{collection}/media"
     try:
         phone.shell(
-            f"content insert --user {user_id} --uri content://media/external/video/media "
+            f"content insert --user {user_id} --uri {media_uri} "
             f"--bind _display_name:s:{remote_name} "
-            f"--bind mime_type:s:video/mp4 "
-            f"--bind relative_path:s:Download/",
+            f"--bind mime_type:s:{mime} "
+            f"--bind relative_path:s:{rel_dir}/",
             timeout=20,
         )
         out = phone.shell(
-            f"content query --user {user_id} --uri content://media/external/video/media "
+            f"content query --user {user_id} --uri {media_uri} "
             f"--projection _id --where \"_display_name='{remote_name}'\"",
             timeout=15,
         )
@@ -115,10 +140,11 @@ def _push_via_mediastore(phone: Phone, local: Path, user_id: int, remote_name: s
     ids = re.findall(r"\b_id=(\d+)\b", out)
     if not ids:
         return None
-    uri = f"content://media/external/video/media/{ids[-1]}"
+    uri = f"{media_uri}/{ids[-1]}"
 
     tmp_remote = f"/data/local/tmp/{remote_name}"
     ok = False
+    proj = "_id:_size:duration" if check_duration else "_id:_size"
     try:
         phone.push(local, tmp_remote)
         phone.shell(f"content write --user {user_id} --uri {uri} < {tmp_remote}", timeout=180)
@@ -133,7 +159,7 @@ def _push_via_mediastore(phone: Phone, local: Path, user_id: int, remote_name: s
         try:
             phone.shell(
                 f"am broadcast --user {user_id} -a android.intent.action.MEDIA_SCANNER_SCAN_FILE "
-                f"-d file://{download}",
+                f"-d file://{dest}",
                 timeout=15,
             )
         except Exception:  # noqa: BLE001 - the scan is a nudge, not a requirement
@@ -142,18 +168,21 @@ def _push_via_mediastore(phone: Phone, local: Path, user_id: int, remote_name: s
         deadline = time.monotonic() + 15.0
         for _ in range(15):
             meta = phone.shell(
-                f"content query --user {user_id} --uri {uri} --projection _id:_size:duration",
+                f"content query --user {user_id} --uri {uri} --projection {proj}",
                 timeout=15,
             )
             size_m = re.search(r"\b_size=(\d+)\b", meta)
-            dur_m = re.search(r"\bduration=(\d+)\b", meta)
-            if size_m and int(size_m.group(1)) == expected_size and dur_m and int(dur_m.group(1)) > 0:
+            dur_ok = True
+            if check_duration:
+                dur_m = re.search(r"\bduration=(\d+)\b", meta)
+                dur_ok = bool(dur_m and int(dur_m.group(1)) > 0)
+            if size_m and int(size_m.group(1)) == expected_size and dur_ok:
                 ok = True
-                return download
+                return dest
             if time.monotonic() >= deadline:
                 break
             time.sleep(1.0)
-    except Exception:  # noqa: BLE001 - clean up partial MediaStore row and fall back to browser
+    except Exception:  # noqa: BLE001 - clean up partial MediaStore row and fall back if applicable
         pass
     finally:
         try:
@@ -166,6 +195,45 @@ def _push_via_mediastore(phone: Phone, local: Path, user_id: int, remote_name: s
             except Exception:  # noqa: BLE001
                 pass
     return None
+
+
+def push_image(phone: Phone, local: Path, user_id: int, name: str | None = None) -> str:
+    """Copy a PNG/JPEG avatar or banner into the user's Pictures gallery and index it."""
+    if not local.exists():
+        raise FileNotFoundError(f"image not found: {local}")
+    ext = local.suffix.lower() if local.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else ".png"
+    stamp = datetime.now(WIB).strftime("%Y%m%d-%H%M%S")
+    remote_name = name or f"robot-avatar-{stamp}{ext}"
+    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
+
+    if user_id != 0:
+        staged = _stage_via_mediastore(
+            phone,
+            local,
+            user_id,
+            remote_name,
+            collection="images",
+            mime=mime,
+            rel_dir="Pictures",
+            check_duration=False,
+        )
+        if staged:
+            return staged
+        raise RuntimeError(f"could not stage image {local.name} into space {user_id} Pictures")
+
+    remote_dir = f"{media_store(user_id)}/Pictures/Robot"
+    phone.shell(f"mkdir -p {remote_dir}", timeout=15)
+    remote = f"{remote_dir}/{remote_name}"
+    phone.push(local, remote)
+    try:
+        phone.shell(f"touch {remote}", timeout=15)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        phone.scan_media(remote)
+    except Exception:  # noqa: BLE001
+        pass
+    return remote
 
 
 def _serve_file(path: Path, filename: str = "", seconds: float = 180.0, host_ip: str = ""):

@@ -68,6 +68,7 @@ class WarmupSpec:
     must_finish_by: datetime | None = None
     comment_cmd: list[str] | None = None
     canned_comments: list[str] = field(default_factory=list)
+    profile_setup: dict[str, Any] | None = None
     test_mode: bool = False
 
     @classmethod
@@ -120,6 +121,8 @@ class WarmupSpec:
         cmd_raw = body.get("comment_cmd")
         cmd = [str(c) for c in cmd_raw] if isinstance(cmd_raw, list) and cmd_raw else None
         canned = [str(c) for c in (body.get("canned_comments") or []) if str(c).strip()]
+        raw_setup = body.get("profile_setup")
+        profile_setup = dict(raw_setup) if isinstance(raw_setup, dict) else None
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
@@ -142,6 +145,7 @@ class WarmupSpec:
             must_finish_by=deadline,
             comment_cmd=cmd,
             canned_comments=canned,
+            profile_setup=profile_setup,
             test_mode=test_mode,
         )
 
@@ -161,8 +165,10 @@ class WarmupResult:
     subscribes: int = 0
     comments: int = 0
     comments_read: int = 0
+    comments_liked: int = 0
     searches: int = 0
     off_niche_videos: int = 0
+    profile_setup_ok: bool | None = None
     handle: str | None = None
     reason: str | None = None
 
@@ -232,8 +238,10 @@ class WarmupSessionDriver:
         self.subscribes = 0
         self.comments = 0
         self.comments_read = 0
+        self.comments_liked = 0
         self.searches = 0
         self.off_niche_videos = 0
+        self.profile_setup_ok: bool | None = None
         self.handle: str | None = None
         self.engaged: dict[str, set[str]] = {k: set(v) for k, v in spec.already_engaged.items()}
         self._canned_idx = 0
@@ -458,6 +466,30 @@ class WarmupSessionDriver:
             }
         )
 
+    def emit_profile_setup(
+        self,
+        ok: bool,
+        *,
+        verified: dict[str, Any] | None = None,
+        error: str = "",
+        dry_run: bool = False,
+    ) -> None:
+        """Emit a ``profile_setup`` event so ClipMaker logs PFP/name/bio results live."""
+        self.profile_setup_ok = ok
+        self.emit(
+            {
+                "t": "profile_setup",
+                "job": self.spec.job_id,
+                "profile_id": self.spec.profile_id,
+                "platform": self.spec.platform,
+                "day_index": self.spec.day_index,
+                "ok": ok,
+                "dry_run": dry_run,
+                "verified": verified or {},
+                "error": error,
+            }
+        )
+
     def build_result(self, outcome: str = "done", reason: str | None = None) -> WarmupResult:
         return WarmupResult(
             profile_id=self.spec.profile_id,
@@ -471,8 +503,10 @@ class WarmupSessionDriver:
             subscribes=self.subscribes,
             comments=self.comments,
             comments_read=self.comments_read,
+            comments_liked=self.comments_liked,
             searches=self.searches,
             off_niche_videos=self.off_niche_videos,
+            profile_setup_ok=self.profile_setup_ok,
             handle=self.handle,
             reason=reason,
         )

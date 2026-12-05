@@ -686,3 +686,22 @@ def test_cmd_leave_space_works_outside_window(monkeypatch, capsys) -> None:
     assert "am stop-user -f 10" in phone.commands
     out = capsys.readouterr().out
     assert '"current_user": 0' in out
+
+
+def test_push_image_owner_and_secondary_space(tmp_path) -> None:
+    from robotapp.media import push_image
+
+    img = tmp_path / "avatar.png"
+    img.write_bytes(b"fake png bytes")
+
+    phone0 = FakePhone(guard=fake_guard())
+    remote0 = push_image(phone0, img, 0, name="avatar.png")
+    assert remote0 == "/storage/emulated/0/Pictures/Robot/avatar.png"
+    assert phone0.pushes == [(str(img), remote0)]
+    assert any("am broadcast" in c and remote0 in c for c in phone0.commands)
+
+    phone11 = FakePhone(guard=fake_guard())
+    remote11 = push_image(phone11, img, 11, name="avatar.png")
+    assert remote11 == "/storage/emulated/11/Pictures/avatar.png"
+    assert phone11.pushes == [(str(img), "/data/local/tmp/avatar.png")]
+    assert any("content write --user 11 --uri content://media/external/images/media/" in c for c in phone11.commands)

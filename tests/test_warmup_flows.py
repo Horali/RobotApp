@@ -200,3 +200,53 @@ def test_cli_fake_warmup_end_to_end_and_cleanup(monkeypatch, tmp_path, capsys) -
     assert done["outcome"] == "done"
     assert done["likes"] >= 1
     assert cli.PhoneLock(fallback=tmp_path / "data" / "phone.lock").read() is None
+
+
+@pytest.mark.parametrize("platform", ["tiktok", "instagram", "youtube"])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_profile_setup_dry_run_and_live_plus_comment_likes(tmp_path: Path, platform: str, dry_run: bool) -> None:
+    avatar = tmp_path / "avatar.png"
+    avatar.write_bytes(b"fake png")
+    spec = _spec(
+        platform,
+        targets={
+            "watch_time_s": 12,
+            "likes": 1,
+            "saves": 1 if platform == "instagram" else 0,
+            "follows": 0,
+            "subscribes": 0,
+            "comments": 0,
+        },
+        profile_setup={
+            "enabled": True,
+            "dry_run": dry_run,
+            "display_name": "Marcus",
+            "bio": "lurking in chat for chaos and snacks",
+            "avatar_path": str(avatar),
+        },
+    )
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    events: list[dict] = []
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, sleep=lambda _s: None)
+
+    cls = {"tiktok": TikTokWarmup, "instagram": InstagramWarmup, "youtube": YouTubeWarmup}[platform]
+    worker = cls(driver)
+    worker.poster._open = lambda: None
+    res = worker.run()
+
+    assert res.ok is True
+    assert res.profile_setup_ok is True
+    setup_events = [ev for ev in events if ev.get("t") == "profile_setup"]
+    assert len(setup_events) == 1
+    assert setup_events[0]["ok"] is True
+    assert setup_events[0]["dry_run"] is dry_run
+    if dry_run:
+        assert screen.profile_saved == {}
+    else:
+        assert screen.profile_saved.get("name") == "Marcus"
+        assert screen.profile_saved.get("bio")
+        assert screen.profile_saved.get("avatar") == "saved"
+    assert res.comments_liked >= 1
+    if platform == "instagram":
+        assert screen.tapped_like_count is False

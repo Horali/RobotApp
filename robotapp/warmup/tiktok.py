@@ -8,7 +8,7 @@ from typing import Any
 
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
-from ..post.tiktok import HOME, PROFILE, TikTokPoster, check_handle, tiktok_package
+from ..post.tiktok import HOME, PLAY_PACKAGE, PROFILE, TikTokPoster, _dismiss_control, _says_play_sheet, check_handle, tiktok_package
 from ..ui import Element, ScreenTimeout, find, find_exact
 from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, filter_app_elements
 from .plan import (
@@ -28,6 +28,7 @@ from .plan import (
     should_read_comments,
     stable_target_id,
 )
+from .profile_setup import setup_tiktok_profile
 
 log = logging.getLogger("robotapp")
 
@@ -60,6 +61,7 @@ class TikTokWarmup:
         try:
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "tiktok"})
             self.poster._open()
+            self._dismiss_play_sheet()
             self.driver.check_environment(self.screen.elements())
 
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "check handle", "platform": "tiktok"})
@@ -72,6 +74,15 @@ class TikTokWarmup:
             finally:
                 self._return_to_foryou()
             self.driver.handle = handle
+
+            if (spec.profile_setup or {}).get("enabled"):
+                pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
+                total_w = float(spec.targets.get("watch_time_s") or 0)
+                if total_w > 0:
+                    self.driver.watch_slice_loop(min(pre_s, total_w))
+                    self.driver.videos_seen += 1
+                setup_tiktok_profile(self.driver, self.poster)
+                self._return_to_foryou()
 
             if spec.anchor_query or spec.search_queries:
                 query = spec.anchor_query or spec.search_queries[0]
@@ -89,19 +100,42 @@ class TikTokWarmup:
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
 
+    def _dismiss_play_sheet(self) -> None:
+        for _ in range(2):
+            els = self.screen.elements()
+            if _says_play_sheet(els) or self.phone.fore_app()[0] == PLAY_PACKAGE:
+                btn = _dismiss_control(els)
+                if btn is not None:
+                    self.screen.tap(btn)
+                else:
+                    self.screen.press_back()
+                self.driver.sleep(1.2)
+                continue
+            break
+
     def _search_steer(self, query: str, *, off_niche: bool = False, max_videos: int | None = None) -> None:
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+        self._dismiss_play_sheet()
         els = filter_app_elements(self.screen.elements())
         width, height = self.screen.size()
-        search_btn = next(
-            (
-                e for e in els
-                if e.enabled
-                and e.clickable
-                and e.bounds[1] < height * 0.25
-                and (e.says("Search") or "search" in (e.desc or "").lower())
-            ),
-            None,
+        search_btn = (
+            next(
+                (
+                    e for e in els
+                    if e.enabled
+                    and e.bounds[1] < height * 0.25
+                    and e.bounds[0] >= width * 0.70
+                    and (e.resource_id.endswith((":id/kf7", ":id/vpr")) or e.says("Search") or "search" in (e.desc or "").lower())
+                ),
+                None,
+            )
+            or next(
+                (
+                    e for e in els
+                    if e.enabled and e.clickable and e.bounds[1] < height * 0.25 and "search" in f"{e.text} {e.desc}".lower()
+                ),
+                None,
+            )
         )
         if search_btn is None:
             log.info("tiktok warmup: search button not found; skipping search")
@@ -109,13 +143,39 @@ class TikTokWarmup:
             return
         self.driver.safe_tap(search_btn)
         self.driver.sleep(1.8)
+        self._dismiss_play_sheet()
+        s_els = filter_app_elements(self.screen.elements())
+        edit_box = next(
+            (
+                e for e in s_els
+                if e.enabled
+                and e.bounds[1] < height * 0.22
+                and (
+                    e.resource_id.endswith(":id/i2t")
+                    or (e.clickable and e.bounds[0] <= width * 0.35 and e.bounds[2] >= width * 0.45)
+                )
+            ),
+            None,
+        )
+        if edit_box is not None:
+            self.driver.safe_tap(edit_box)
+            self.driver.sleep(0.5)
+        if hasattr(self.screen, "clear_field"):
+            try:
+                self.screen.clear_field()
+            except Exception:  # noqa: BLE001
+                pass
         self.screen.set_text(query)
         self.driver.sleep(0.8)
         submit_els = filter_app_elements(self.screen.elements())
         submit_btn = next(
             (
                 e for e in submit_els
-                if e.enabled and e.clickable and e.bounds[0] >= width * 0.70 and e.bounds[1] < height * 0.22 and e.says("Search")
+                if e.enabled
+                and e.clickable
+                and e.bounds[0] >= width * 0.70
+                and e.bounds[1] < height * 0.22
+                and (e.says("Search") or e.resource_id.endswith(":id/tv_search_textview"))
             ),
             None,
         )
@@ -124,6 +184,7 @@ class TikTokWarmup:
         else:
             self.phone.shell("input keyevent 66", timeout=15)
         self.driver.sleep(3.0)
+        self._dismiss_play_sheet()
 
         res_els = filter_app_elements(self.screen.elements())
         videos_tab = find_exact(res_els, "Videos")
@@ -339,8 +400,28 @@ class TikTokWarmup:
         btn = self._find_rail_button(els, width, ("read or add comments", "comments", "comment"))
         if btn is None or not self.driver.safe_tap(btn):
             return False
-        self.driver.sleep(1.5)
+        self.driver.sleep(1.8)
+        self._dismiss_play_sheet()
         self.driver.scroll_comment_sheet()
+        if self.spec.test_mode or self.driver.rng.random() < 0.35:
+            c_els = filter_app_elements(self.screen.elements())
+            _, height = self.screen.size()
+            heart = next(
+                (
+                    e
+                    for e in c_els
+                    if e.enabled
+                    and e.clickable
+                    and e.bounds[0] >= width * 0.78
+                    and height * 0.38 <= e.bounds[1] <= height * 0.88
+                    and "like" in f"{e.desc} {e.text}".lower()
+                    and "liked" not in f"{e.desc} {e.text}".lower()
+                ),
+                None,
+            )
+            if heart is not None and self.driver.safe_tap(heart):
+                self.driver.comments_liked += 1
+                self.driver.sleep(0.5)
         self._return_to_foryou()
         return True
 
@@ -349,15 +430,47 @@ class TikTokWarmup:
         if btn is None or not self.driver.safe_tap(btn):
             return False
         self.driver.sleep(1.8)
+        self._dismiss_play_sheet()
         sheet_els = filter_app_elements(self.screen.elements())
-        box = find(sheet_els, "Add comment") or find(sheet_els, "comment")
+        box = (
+            next((e for e in sheet_els if e.enabled and e.resource_id.endswith(":id/erj")), None)
+            or find(sheet_els, "Add comment")
+            or find(sheet_els, "comment")
+        )
+        erjs = []
         if box is not None:
             self.driver.safe_tap(box)
-            self.driver.sleep(0.5)
-        self.screen.set_text(text)
+            self.driver.sleep(1.0)
+            self._dismiss_play_sheet()
+            open_els = filter_app_elements(self.screen.elements())
+            erjs = [e for e in open_els if e.enabled and e.clickable and (e.resource_id.endswith(":id/erj") or e.says("Add comment"))]
+            if len(erjs) > 1:
+                self.driver.safe_tap(erjs[-1])
+                self.driver.sleep(0.4)
+        if len(erjs) >= 2 and not hasattr(self.screen, "state"):
+            self.screen.type_text(text, index=1)
+        else:
+            self.screen.set_text(text)
         self.driver.sleep(0.8)
         after = filter_app_elements(self.screen.elements())
-        send = find_exact(after, "Send") or find_exact(after, "Post") or find(after, "Send")
+        d9a_enabled = any(e.enabled and e.resource_id.endswith(":id/d9a") for e in after)
+        if not d9a_enabled and any(e.resource_id.endswith(":id/qtd") for e in after):
+            self.screen.press_back()
+            self.driver.sleep(0.6)
+            after = filter_app_elements(self.screen.elements())
+        send = (
+            find_exact(after, "Send")
+            or find_exact(after, "Post")
+            or find(after, "Send")
+            or next(
+                (
+                    e
+                    for e in after
+                    if e.enabled and e.clickable and e.resource_id.endswith((":id/d9a", ":id/ev7"))
+                ),
+                None,
+            )
+        )
         if send is None:
             self._return_to_foryou()
             return False

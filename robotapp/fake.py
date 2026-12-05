@@ -21,6 +21,7 @@ class FakePhone:
         self.guard = guard or WindowGuard()
         self.commands: list[str] = []
         self.pushes: list[tuple[str, str]] = []
+        self._pushed_sizes: dict[str, int] = {}
         self.shots: list[Path] = []
         self.responses: list[tuple[re.Pattern[str], str]] = []
         self.default = ""
@@ -86,6 +87,12 @@ class FakePhone:
             new_id = (max(ids) if ids else 0) + 1
             self.user_rows.append(f"\tUserInfo{{{new_id}:{name}:10}} ")
             return f"Success: created user id {new_id}"
+        if command.startswith("content query ") and "media/external/images" in command:
+            ans = self._answer(command)
+            if ans:
+                return ans
+            last = next((sz for sz in self._pushed_sizes.values()), 0)
+            return f"Row: 0 _id=101 _size={last}"
         return self._answer(command)
 
     def prop(self, name: str) -> str:
@@ -96,6 +103,7 @@ class FakePhone:
     def push(self, local: Path, remote: str) -> None:
         self.guard.check("copy a file to the phone")
         self.pushes.append((str(local), remote))
+        self._pushed_sizes[remote] = local.stat().st_size if local.exists() else 0
 
     def reverse_port(self, device_port: int, host_port: int) -> str:
         self.guard.check("open a port back to the laptop")

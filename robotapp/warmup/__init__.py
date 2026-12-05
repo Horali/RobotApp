@@ -22,6 +22,7 @@ from .plan import (
     should_read_comments,
     stable_target_id,
 )
+from .profile_setup import setup_instagram_profile, setup_tiktok_profile, setup_youtube_profile
 from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup
 
@@ -49,6 +50,9 @@ __all__ = [
     "plan_short_watch_s",
     "save_delay_s",
     "save_probability",
+    "setup_instagram_profile",
+    "setup_tiktok_profile",
+    "setup_youtube_profile",
     "should_read_comments",
     "stable_target_id",
 ]

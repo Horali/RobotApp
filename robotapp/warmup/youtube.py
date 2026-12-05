@@ -23,6 +23,7 @@ from .plan import (
     should_read_comments,
     stable_target_id,
 )
+from .profile_setup import setup_youtube_profile
 
 log = logging.getLogger("robotapp")
 
@@ -63,6 +64,13 @@ class YouTubeWarmup:
             self.driver.handle = channel
 
             total_watch_s = float(spec.targets.get("watch_time_s") or 0)
+            if (spec.profile_setup or {}).get("enabled"):
+                pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
+                if total_watch_s > 0:
+                    self.driver.watch_slice_loop(min(pre_s, total_watch_s))
+                    self.driver.videos_seen += 1
+                setup_youtube_profile(self.driver, self.poster)
+
             if total_watch_s <= 0:
                 return self.driver.build_result("done")
 
@@ -117,13 +125,33 @@ class YouTubeWarmup:
         )
 
         def _video_cards(elements: list[Element]) -> list[Element]:
+            sp_boxes = [
+                e.bounds
+                for e in elements
+                if ("sponsored" in f"{e.text} {e.desc}".lower() or "install" in f"{e.text} {e.desc}".lower())
+                and e.area >= (width * height) * 0.03
+            ]
             out: list[Element] = []
             for e in elements:
                 if not (e.enabled and e.clickable):
                     continue
                 if not (height * 0.18 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
                     continue
-                label = f"{e.text} {e.desc}".strip()
+                if any(
+                    e.bounds[0] >= sb[0] - 8
+                    and e.bounds[2] <= sb[2] + 8
+                    and e.bounds[1] >= sb[1] - 8
+                    and e.bounds[3] <= sb[3] + 8
+                    for sb in sp_boxes
+                ):
+                    continue
+                child_txt = " ".join(
+                    f"{c.text} {c.desc}".strip()
+                    for c in elements
+                    if e.bounds[0] <= (c.bounds[0] + c.bounds[2]) * 0.5 <= e.bounds[2]
+                    and e.bounds[1] <= (c.bounds[1] + c.bounds[3]) * 0.5 <= e.bounds[3]
+                )
+                label = f"{e.text} {e.desc} {child_txt}".strip()
                 low = label.lower()
                 if len(label) < 12 or parse_duration_s(label) is None:
                     continue
@@ -132,22 +160,28 @@ class YouTubeWarmup:
                 out.append(e)
             return out
 
-        cards = _video_cards(filter_app_elements(self.screen.elements()))
-        for _ in range(2):
+        res_els = filter_app_elements(self.screen.elements())
+        vchip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.30 and e.says("Videos")), None)
+        if vchip is not None and self.driver.safe_tap(vchip):
+            self.driver.sleep(2.2)
+            res_els = filter_app_elements(self.screen.elements())
+
+        cards = _video_cards(res_els)
+        for _ in range(3):
             if cards:
                 break
             if hasattr(self.screen, "swipe_curve"):
                 plan = self.driver.human.curve_swipe(
-                    (width * 0.5, height * 0.76),
-                    (width * 0.5, height * 0.24),
+                    (width * 0.5, height * 0.72),
+                    (width * 0.5, height * 0.28),
                     width=width,
                     height=height,
-                    duration_s=0.35,
+                    duration_s=0.65,
                 )
                 self.screen.swipe_curve(plan)
             else:
-                self.phone.swipe(int(width * 0.5), int(height * 0.76), int(width * 0.5), int(height * 0.24), 350)
-            self.driver.sleep(2.0)
+                self.phone.swipe(int(width * 0.5), int(height * 0.72), int(width * 0.5), int(height * 0.28), 650)
+            self.driver.sleep(2.2)
             cards = _video_cards(filter_app_elements(self.screen.elements()))
         if not cards:
             self.driver.emit_search(query, ok=False)
@@ -336,6 +370,28 @@ class YouTubeWarmup:
             if btn is not None and self.driver.safe_tap(btn):
                 self.driver.sleep(1.5)
                 self.driver.scroll_comment_sheet()
+                if self.spec.test_mode or self.driver.rng.random() < 0.35:
+                    width, height = self.screen.size()
+                    c_els = filter_app_elements(self.screen.elements())
+                    heart = next(
+                        (
+                            e
+                            for e in c_els
+                            if e.enabled
+                            and e.clickable
+                            and height * 0.30 <= e.bounds[1] <= height * 0.88
+                            and "dislike" not in f"{e.desc} {e.text}".lower()
+                            and (
+                                "like this comment" in f"{e.desc} {e.text}".lower()
+                                or "like comment" in f"{e.desc} {e.text}".lower()
+                                or (e.bounds[0] < width * 0.45 and e.says("Like"))
+                            )
+                        ),
+                        None,
+                    )
+                    if heart is not None and self.driver.safe_tap(heart):
+                        self.driver.comments_liked += 1
+                        self.driver.sleep(0.5)
                 self.screen.press_back()
                 self.driver.sleep(1.0)
                 self.driver.comments_read += 1
