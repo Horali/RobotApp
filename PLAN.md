@@ -5,6 +5,9 @@ Status: **building.** Plan finished 2026-11-18; P1 (the Chameleon route) is buil
 
 ## Progress
 
+Last updated: 2026-12-05, 15:52 WIB. **Native Android account warmup built (`robotapp/warmup/*`, `00:00–05:00 WIB`, Guard 0 `ChallengeActivity` instant stop) and live-verified in `User 11`.**
+- **Phone account warmup (`robot warmup`)**: added `warmup` mode to `WindowGuard` (`00:00–04:45 WIB` launch cutoff, `04:55` hard stop, `check_post` blocked), native YouTube/TikTok/Instagram warmup drivers reusing `Humanizer`, `ChallengeActivity` detection in `recovery.py`/`post/instagram.py` via `NonRecoverableStop`, and `FakeWarmupScreen` end-to-end tests (`46` warmup/core + `84` recovery/poster tests passing; live `User 11` YT 25s + TT 26s & 45 °C pause + IG Guard 0 stop verified).
+
 Last updated: 2026-11-29, 19:20 WIB. **All 6/6 brand logins (Speed Expedia Clips in User 10, Timmy Clips in User 12) are signed in and verified; Chrome 158 leakcheck OCR fallback is live-verified.**
 - **Brand logins & VPN/Leakcheck fixes (`6fe97d4`, `c77ec6a`, `be388e0`, plus today's fixes)**:
   - `robotapp/vpn.py`: reject UDP `80`/`443` after QUIC reject so TikTok TTNet falls back to TCP over `SOCKS5`; fixed `sfa_import` to use `find_exact` for `"OK"` and dismiss Google Play's update sheet.
