@@ -271,3 +271,25 @@ def test_cli_infra_exits_emit_reason_codes(monkeypatch, tmp_path: Path, capsys) 
     assert cli.main(["--fake", "warmup", "--file", str(tmp_path / "missing.json")]) == cli.EXIT_LOCKED
     lock_ev = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert lock_ev["reason_code"] == "lock_held"
+
+
+def test_stop_file_triggers_clean_partial_exit(tmp_path: Path) -> None:
+    stop_file = tmp_path / "job.stop"
+    spec = _spec("tiktok", stop_file=str(stop_file), targets={"watch_time_s": 120, "likes": 0, "saves": 0, "follows": 0, "comments": 0})
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    events: list[dict] = []
+
+    def _sleep(sec: float) -> None:
+        _ = sec
+        if driver.watch_s >= 5.0 and not stop_file.exists():
+            stop_file.write_text("stop", encoding="utf-8")
+
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, sleep=_sleep)
+    worker = TikTokWarmup(driver)
+    worker.poster._open = lambda: None
+    res = worker.run()
+
+    assert res.outcome == "partial"
+    assert res.reason_code == "stopped"
+    assert 0 < res.watch_s < 120

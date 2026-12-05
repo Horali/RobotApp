@@ -69,6 +69,7 @@ class WarmupSpec:
     comment_cmd: list[str] | None = None
     canned_comments: list[str] = field(default_factory=list)
     profile_setup: dict[str, Any] | None = None
+    stop_file: Path | None = None
     test_mode: bool = False
 
     @classmethod
@@ -123,6 +124,8 @@ class WarmupSpec:
         canned = [str(c) for c in (body.get("canned_comments") or []) if str(c).strip()]
         raw_setup = body.get("profile_setup")
         profile_setup = dict(raw_setup) if isinstance(raw_setup, dict) else None
+        stop_raw = str(body.get("stop_file") or "").strip()
+        stop_file = Path(stop_raw) if stop_raw else None
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
@@ -146,6 +149,7 @@ class WarmupSpec:
             comment_cmd=cmd,
             canned_comments=canned,
             profile_setup=profile_setup,
+            stop_file=stop_file,
             test_mode=test_mode,
         )
 
@@ -266,7 +270,9 @@ class WarmupSessionDriver:
         return bool(target_id) and target_id in self.engaged.get(action_type, ())
 
     def check_environment(self, elements: list[Element] | None = None) -> None:
-        """Check window cutoff, battery/heat limits, Guard 0 checkpoints, and secondary VPN."""
+        """Check stop request, window cutoff, battery/heat limits, Guard 0 checkpoints, and secondary VPN."""
+        if self.spec.stop_file is not None and self.spec.stop_file.exists():
+            raise SessionCutoff("stopped", "stop requested by caller")
         now_dt = self.wall_clock()
         if not warmup_active_allowed(now_dt) and not build_mode():
             raise SessionCutoff("window_cutoff", f"past 04:55 WIB cutoff ({now_dt:%H:%M})")
