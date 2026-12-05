@@ -384,3 +384,86 @@ def test_youtube_extract_handle_ignores_email_and_separates_channel_name() -> No
     res = worker.run()
     assert res.handle == "@HoraliCript"
     assert res.channel_name == "HoraliCript"
+
+
+def test_already_liked_backfills_without_tapping_and_empty_caption_skips_comment() -> None:
+    # TikTok: already-selected Like button triggers backfill=True without tapping; empty caption skips comment
+    spec_tt = _spec("tiktok", targets={"watch_time_s": 8, "likes": 1, "saves": 0, "follows": 0, "comments": 1})
+    phone = FakePhone(guard=fake_warmup_guard())
+
+    class _PreLikedEmptyCapTTScreen(FakeWarmupScreen):
+        def _build(self) -> list[Element]:
+            els = super()._build()
+            if self.state == "home":
+                out: list[Element] = []
+                for e in els:
+                    if e.desc == "Like video":
+                        out.append(Element(desc="Like video", bounds=e.bounds, clickable=True, selected=True))
+                    elif e.resource_id.endswith(":id/desc"):
+                        continue
+                    else:
+                        out.append(e)
+                return out
+            return els
+
+    events_tt: list[dict] = []
+    screen_tt = _PreLikedEmptyCapTTScreen(spec_tt)
+    driver_tt = WarmupSessionDriver(spec_tt, phone, screen_tt, events_tt.append, sleep=lambda _s: None)
+    req_calls: list[str] = []
+    driver_tt.request_comment = lambda title, creator="", description="": req_calls.append(title) or "cool"  # type: ignore[method-assign]
+    TikTokWarmup(driver_tt)._maybe_engage(screen_tt.elements(), "tt:creator0:abc", "creator0", "", 2.0)
+
+    like_evs = [e for e in events_tt if e.get("t") == "engagement" and e.get("action_type") == "like"]
+    assert len(like_evs) == 1 and like_evs[0]["backfill"] is True
+    assert driver_tt.likes == 0
+    assert not any("like video" in t.lower() for t in screen_tt.taps)
+    assert req_calls == []
+
+    # YouTube: desc="Remove like" triggers backfill=True without tapping
+    spec_yt = _spec("youtube", targets={"watch_time_s": 8, "likes": 1, "saves": 0, "subscribes": 0, "comments": 0})
+    events_yt: list[dict] = []
+    screen_yt = FakeWarmupScreen(spec_yt)
+    driver_yt = WarmupSessionDriver(spec_yt, phone, screen_yt, events_yt.append, sleep=lambda _s: None)
+    els_yt = [
+        Element(desc="Remove like", bounds=(900, 1300, 1060, 1450), clickable=True),
+    ]
+    YouTubeWarmup(driver_yt)._like_if_due(els_yt, "yt:creator0:def", "creator0", "Clip title", 2.0)
+    assert driver_yt.likes == 0
+    assert events_yt == [{
+        "t": "engagement", "job": spec_yt.job_id, "profile_id": spec_yt.profile_id,
+        "platform": "youtube", "day_index": 1, "action_type": "like", "target_id": "yt:creator0:def",
+        "target_kind": "video", "author_handle": "creator0", "url": "", "niche": "", "text": "", "backfill": True,
+    }]
+    assert screen_yt.taps == []
+
+
+def test_unverified_comment_returns_false_and_ig_action_blocked_cuts_off() -> None:
+    spec_tt = _spec("tiktok", canned_comments=["actually funny clip"], targets={"watch_time_s": 8, "comments": 1})
+    phone = FakePhone(guard=fake_warmup_guard())
+
+    class _DropCommentScreen(FakeWarmupScreen):
+        def tap(self, element: Element) -> None:
+            label = (element.text or element.desc or "").strip().lower()
+            if self.state == "comments" and label in ("send", "post"):
+                # Simulate silently dropped comment (never renders in comment list)
+                return
+            super().tap(element)
+
+    screen = _DropCommentScreen(spec_tt)
+    driver = WarmupSessionDriver(spec_tt, phone, screen, lambda _e: None, sleep=lambda _s: None)
+    assert TikTokWarmup(driver)._post_comment(screen.elements(), 1080, "actually funny clip") is False
+
+    # Instagram action_blocked raises SessionCutoff("action_blocked") -> outcome="partial", reason_code="action_blocked"
+    spec_ig = _spec("instagram", targets={"watch_time_s": 12, "likes": 1})
+
+    class _BlockedIGScreen(FakeWarmupScreen):
+        def _build(self) -> list[Element]:
+            return super()._build() + [Element(text="Try Again Later: We limit how often you do certain things", bounds=(80, 900, 1000, 1100))]
+
+    ig_screen = _BlockedIGScreen(spec_ig)
+    ig_driver = WarmupSessionDriver(spec_ig, phone, ig_screen, lambda _e: None, sleep=lambda _s: None)
+    ig = InstagramWarmup(ig_driver)
+    ig.poster._open = lambda: None
+    res = ig.run()
+    assert res.outcome == "partial"
+    assert res.reason_code == "action_blocked"

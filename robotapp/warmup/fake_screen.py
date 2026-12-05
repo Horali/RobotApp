@@ -20,6 +20,7 @@ class FakeWarmupScreen(FakeScreen):
         self.subscribed = False
         self.followed = False
         self.comment_liked = False
+        self.posted_comments: list[str] = []
         self.profile_saved: dict[str, str] = {}
         self.item_idx = 0
         self.niche_word = (spec.search_queries[0] if spec.search_queries else "Jynxzi").split()[0]
@@ -89,6 +90,8 @@ class FakeWarmupScreen(FakeScreen):
             self.subscribed = True
         elif label in ("follow", "follow back"):
             self.followed = True
+        elif self.state == "comments" and label in ("send", "post") and self._last_typed:
+            self.posted_comments.append(self._last_typed)
         elif " profile" in label:
             self.state = "creator_profile"
         elif "comment" in label or "join the conversation" in label:
@@ -125,6 +128,7 @@ class FakeWarmupScreen(FakeScreen):
         self.saved = False
         self.subscribed = False
         self.followed = False
+        self.posted_comments.clear()
 
     def _build(self) -> list[Element]:
         h_name = "@" + (self.spec.account_handle.lstrip("@") or "testbrand")
@@ -202,7 +206,11 @@ class FakeWarmupScreen(FakeScreen):
                     Element(text=f"{self.niche_word} highlight clip #{self.item_idx}", bounds=(40, 560, 500, 1200), clickable=True),
                 ]
             if self.state == "comments":
-                return [
+                rendered = [
+                    Element(text=c, bounds=(80, 900 + i * 90, 900, 980 + i * 90))
+                    for i, c in enumerate(self.posted_comments)
+                ]
+                return rendered + [
                     Element(desc="Like comment", bounds=(920, 1200, 1040, 1320), clickable=True),
                     Element(text="Add comment...", resource_id="com.zhiliaoapp.musically:id/erj", bounds=(60, 2100, 800, 2200), clickable=True),
                     Element(text="Send", bounds=(860, 2100, 1020, 2200), clickable=True),
@@ -236,7 +244,11 @@ class FakeWarmupScreen(FakeScreen):
                     Element(text=f"{self.niche_word} reel #{self.item_idx}", bounds=(40, 560, 500, 1200), clickable=True),
                 ]
             if self.state == "comments":
-                return [
+                rendered = [
+                    Element(text=c, bounds=(80, 900 + i * 90, 900, 980 + i * 90))
+                    for i, c in enumerate(self.posted_comments)
+                ]
+                return rendered + [
                     Element(desc="Tap to like comment", bounds=(912, 1308, 1060, 1450), clickable=True),
                     Element(text="Join the conversation…", resource_id="com.instagram.android:id/layout_comment_thread_edittext_multiline", bounds=(60, 2100, 800, 2200), clickable=True),
                     Element(desc="Post", resource_id="com.instagram.android:id/layout_comment_thread_post_button_icon", bounds=(860, 2100, 1020, 2200), clickable=True),
@@ -281,7 +293,11 @@ class FakeWarmupScreen(FakeScreen):
                 Element(text="Comments", bounds=(40, 1040, 980, 1180), clickable=True),
             ]
         if self.state == "comments":
-            return [
+            rendered = [
+                Element(text=c, bounds=(80, 860 + i * 90, 900, 940 + i * 90))
+                for i, c in enumerate(self.posted_comments)
+            ]
+            return rendered + [
                 Element(desc="Like this comment", bounds=(120, 1100, 260, 1220), clickable=True),
                 Element(text="Add a comment...", bounds=(60, 2100, 800, 2200), clickable=True),
                 Element(text="Send", bounds=(860, 2100, 1020, 2200), clickable=True),

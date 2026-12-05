@@ -277,12 +277,15 @@ def parse_duration_s(text: str) -> float | None:
 
 
 def stable_target_id(platform: str, creator: str, caption: str, explicit_id: str = "") -> str:
-    """Deterministic ledger key for ``content_targets`` and ``engagement_ledger``."""
+    """Deterministic ledger key for ``content_targets`` and ``engagement_ledger`` (empty when unidentifiable)."""
     clean_id = (explicit_id or "").strip()
     if clean_id:
         return clean_id
-    prefix = (platform or "xx").lower()[:2]
-    author = norm_handle(creator) or "anon"
+    author = norm_handle(creator)
     norm_cap = " ".join((caption or "").lower().split())[:160]
-    digest = hashlib.sha1(f"{prefix}|{author}|{norm_cap}".encode("utf-8")).hexdigest()[:12]
-    return f"{prefix}:{author}:{digest}"
+    if not author and not norm_cap:
+        return ""
+    prefix = (platform or "xx").lower()[:2]
+    author_part = author or "anon"
+    digest = hashlib.sha1(f"{prefix}|{author_part}|{norm_cap}".encode("utf-8")).hexdigest()[:12]
+    return f"{prefix}:{author_part}:{digest}"

@@ -106,6 +106,8 @@ def test_short_and_long_watch_plans_and_skip_guard() -> None:
     assert parse_duration_s("Highlight 12:34") == 754.0
     assert parse_duration_s("YUY_IX Vtuber Clips - 2 minutes, 8 seconds") == 128.0
     assert stable_target_id("tiktok", "@Foo", "Big clip") == stable_target_id("tiktok", "foo", "  big   clip ")
+    assert stable_target_id("tiktok", "", "") == ""
+    assert stable_target_id("youtube", "   ", " ") == ""
 
 
 def test_spec_rejects_gta6_and_non_g2g_user0() -> None:

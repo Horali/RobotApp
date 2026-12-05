@@ -9,7 +9,7 @@ from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.instagram import HOME, INSTAGRAM, PROFILE, InstagramPoster
 from ..ui import Element, find, find_exact
-from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, filter_app_elements
+from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -204,8 +204,8 @@ class InstagramWarmup:
             self.driver.check_environment(els)
             app_els = filter_app_elements(els)
             if self._action_blocked(app_els):
-                log.warning("instagram warmup: action blocked notice seen; stopping early safely")
-                break
+                log.warning("instagram warmup: action blocked notice seen; stopping cleanly")
+                raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
 
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
@@ -246,9 +246,20 @@ class InstagramWarmup:
             if is_skip:
                 skips += 1
 
+            fresh_els = filter_app_elements(self.screen.elements())
+            if self._action_blocked(fresh_els):
+                raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+            f_creator, f_caption = self._extract_meta(fresh_els)
+            creator = f_creator or creator
+            caption = f_caption or caption
+            combined = f"{creator} {caption}".strip()
+            matched = bool(niche_match(combined, self.spec.niche_keywords))
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)
-                self._maybe_engage(app_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S))
+                if tid:
+                    self._maybe_engage(
+                        fresh_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
+                    )
 
             if not off_searched and off_quota > 0:
                 shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
@@ -263,8 +274,11 @@ class InstagramWarmup:
                 self.driver.swipe_next_feed_item()
 
     def _maybe_engage(self, els: list[Element], tid: str, creator: str, caption: str, est_left: float) -> None:
+        if not tid:
+            return
         width, _ = self.screen.size()
         liked_here = False
+        did_action = False
 
         # 1. Like
         l_owed = likes_owed(
@@ -284,39 +298,59 @@ class InstagramWarmup:
                     if btn is not None and self.driver.safe_tap(btn):
                         self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
                         liked_here = True
+                        did_action = True
+
+        if did_action:
+            els = filter_app_elements(self.screen.elements())
+            if self._action_blocked(els):
+                raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+            did_action = False
 
         # 2. Save (only on liked reels; never Share)
         s_owed = self.driver.remaining("saves")
         if liked_here and s_owed > 0 and not self.driver.has_engaged("save", tid):
             if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
                 self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
+                els = filter_app_elements(self.screen.elements())
                 if self._save_reel(els, width):
                     self.driver.emit_engagement("save", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                    did_action = True
 
-        # 3. Comment or Read Comments
+        # 3. Comment or Read Comments (skip if caption is empty)
+        if did_action:
+            els = filter_app_elements(self.screen.elements())
+            if self._action_blocked(els):
+                raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+            did_action = False
         c_owed = self.driver.remaining("comments")
         commented = False
-        if c_owed > 0 and not self.driver.has_engaged("comment", tid):
+        if c_owed > 0 and (caption or "").strip() and not self.driver.has_engaged("comment", tid):
             if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
-                text = self.driver.request_comment(caption or "Instagram Reel", creator)
+                text = self.driver.request_comment(caption, creator)
                 if text and self._post_comment(els, width, text):
                     self.driver.emit_engagement(
                         "comment", tid, author_handle=norm_handle(creator), niche=caption[:80], text=text
                     )
                     commented = True
+                    did_action = True
         if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
             if self._read_comments(els, width):
                 self.driver.comments_read += 1
+                did_action = True
 
         # 4. Follow (0 on Days 1-7 via safety_caps)
         f_owed = self.driver.remaining("follows")
         handle_key = norm_handle(creator)
         if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
             if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
+                if did_action:
+                    els = filter_app_elements(self.screen.elements())
                 btn = find_exact(els, "Follow")
                 if btn is not None and self.driver.safe_tap(btn):
                     self.driver.sleep(1.2)
                     after = filter_app_elements(self.screen.elements())
+                    if self._action_blocked(after):
+                        raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
                     if find_exact(after, "Following") or find_exact(after, "Follow") is None:
                         self.driver.emit_engagement(
                             "follow",
@@ -442,9 +476,14 @@ class InstagramWarmup:
             return False
         self.driver.safe_tap(post_btn)
         self.driver.sleep(2.0)
+        sent_els = self.screen.elements()
+        if self._action_blocked(filter_app_elements(sent_els)):
+            self.screen.press_back()
+            raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+        posted = comment_appears_in_sheet(sent_els, text, self.screen.size()[1])
         self.screen.press_back()
         self.driver.sleep(1.0)
-        return True
+        return posted
 
     def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()

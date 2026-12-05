@@ -31,6 +31,8 @@ class Element:
     bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
     enabled: bool = True
     clickable: bool = False
+    selected: bool = False
+    checked: bool = False
 
     @property
     def center(self) -> tuple[int, int]:
@@ -177,6 +179,8 @@ def parse_hierarchy_xml(xml: str) -> list[Element]:
                 bounds=bounds,  # type: ignore[arg-type]
                 enabled=node.get("enabled", "true") == "true",
                 clickable=node.get("clickable", "false") == "true",
+                selected=node.get("selected", "false") == "true",
+                checked=node.get("checked", "false") == "true",
             )
         )
     return out

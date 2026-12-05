@@ -9,7 +9,7 @@ from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.youtube import HOME, YOUTUBE, YouTubePoster
 from ..ui import Element, find, find_exact
-from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, filter_app_elements
+from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -279,7 +279,8 @@ class YouTubeWarmup:
                     self.driver.watch_s >= self.spec.engage_after_s
                 ):
                     tid = stable_target_id("youtube", creator, title)
-                    self._maybe_engage_watch(watch_els, tid, creator, title, est_left=2.0)
+                    if tid:
+                        self._maybe_engage_watch(watch_els, tid, creator, title, est_left=2.0)
             self.poster._back_to_feed()
 
     def _skip_preroll_if_present(self) -> None:
@@ -346,23 +347,38 @@ class YouTubeWarmup:
             if is_skip:
                 skips += 1
 
+            fresh_els = filter_app_elements(self.screen.elements())
+            f_creator, f_title = self._extract_shorts_meta(fresh_els)
+            creator = f_creator or creator
+            title = f_title or title
+            combined = f"{creator} {title}".strip()
+            matched = bool(niche_match(combined, self.spec.niche_keywords))
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("youtube", creator, title)
-                self._maybe_engage_shorts(
-                    app_els, tid, creator, title, max(1.0, (total_target_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
-                )
+                if tid:
+                    self._maybe_engage_shorts(
+                        fresh_els, tid, creator, title, max(1.0, (total_target_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
+                    )
 
             if self.driver.watch_s < total_target_s:
                 self.driver.swipe_next_feed_item()
 
     def _maybe_engage_watch(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
+        if not tid:
+            return
         self._like_if_due(els, tid, creator, title, est_left)
+        els = filter_app_elements(self.screen.elements())
         self._subscribe_if_due(els, creator, est_left)
+        els = filter_app_elements(self.screen.elements())
         self._comment_or_read(els, tid, creator, title, est_left, is_shorts=False)
 
     def _maybe_engage_shorts(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
+        if not tid:
+            return
         self._like_if_due(els, tid, creator, title, est_left)
+        els = filter_app_elements(self.screen.elements())
         self._subscribe_if_due(els, creator, est_left)
+        els = filter_app_elements(self.screen.elements())
         self._comment_or_read(els, tid, creator, title, est_left, is_shorts=True)
 
     def _like_if_due(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
@@ -376,12 +392,18 @@ class YouTubeWarmup:
                 e for e in els
                 if e.enabled
                 and "dislike" not in f"{e.desc} {e.text}".lower()
-                and ("like this video" in f"{e.desc} {e.text}".lower() or e.says("Like"))
+                and (
+                    any(k in f"{e.desc} {e.text}".lower() for k in ("like this video", "unlike", "remove like", "liked"))
+                    or e.says("Like")
+                )
             ),
             None,
         )
-        if like_btn is not None and self.driver.safe_tap(like_btn):
-            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
+        if like_btn is not None:
+            if is_already_liked(like_btn):
+                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
+            elif self.driver.safe_tap(like_btn):
+                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
 
     def _subscribe_if_due(self, els: list[Element], creator: str, est_left: float) -> None:
         sub_owed = self.driver.remaining("subscribes")
@@ -411,9 +433,9 @@ class YouTubeWarmup:
     def _comment_or_read(self, els: list[Element], tid: str, creator: str, title: str, est_left: float, *, is_shorts: bool) -> None:
         c_owed = self.driver.remaining("comments")
         commented = False
-        if c_owed > 0 and not self.driver.has_engaged("comment", tid):
+        if c_owed > 0 and (title or "").strip() and not self.driver.has_engaged("comment", tid):
             if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
-                text = self.driver.request_comment(title or "YouTube video", creator)
+                text = self.driver.request_comment(title, creator)
                 if text and self._post_comment(els, text):
                     self.driver.emit_engagement("comment", tid, author_handle=norm_handle(creator), niche=title[:80], text=text)
                     commented = True
@@ -478,9 +500,10 @@ class YouTubeWarmup:
             return False
         self.driver.safe_tap(send)
         self.driver.sleep(2.0)
+        posted = comment_appears_in_sheet(self.screen.elements(), text, self.screen.size()[1])
         self.screen.press_back()
         self.driver.sleep(1.0)
-        return True
+        return posted
 
     def _extract_watch_meta(self, els: list[Element]) -> tuple[str, str]:
         _, height = self.screen.size()

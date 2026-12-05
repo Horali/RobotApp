@@ -208,6 +208,31 @@ def is_safe_warmup_target(element: Element) -> bool:
     return not any(bad in low for bad in FORBIDDEN_PRESS_LABELS)
 
 
+def is_already_liked(element: Element) -> bool:
+    """True when a Like control already reflects an active liked state."""
+    low = f"{element.desc} {element.text}".strip().lower()
+    return bool(element.selected or element.checked or any(w in low for w in ("liked", "unlike", "remove like")))
+
+
+def comment_appears_in_sheet(elements: list[Element], text: str, height: int = 2400) -> bool:
+    """True when a normalized prefix of ``text`` renders above the composer in the open comment sheet."""
+    snippet = " ".join((text or "").strip().lower().split())[:24]
+    if not snippet:
+        return False
+    cutoff_y = int(height * 0.80)
+    for e in filter_app_elements(elements):
+        if e.bounds[1] >= cutoff_y:
+            continue
+        if e.resource_id.endswith((":id/erj", ":id/layout_comment_thread_edittext_multiline")):
+            continue
+        txt = " ".join(f"{e.text} {e.desc}".lower().split())
+        if txt.startswith(("add comment", "add a comment", "join the conversation")):
+            continue
+        if snippet in txt:
+            return True
+    return False
+
+
 class WarmupSessionDriver:
     """Manages time/thermal/VPN checks, watch slices, events, and comment generation."""
 
