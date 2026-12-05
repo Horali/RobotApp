@@ -467,3 +467,82 @@ def test_unverified_comment_returns_false_and_ig_action_blocked_cuts_off() -> No
     res = ig.run()
     assert res.outcome == "partial"
     assert res.reason_code == "action_blocked"
+
+
+def test_tiktok_tap_nav_skips_systemui_and_yt_cards_accept_action_menu_and_long_shorts_title() -> None:
+    from robotapp.fake import FakeScreen
+    from robotapp.post.tiktok import TikTokPoster
+
+    # SystemUI Home sits in bottom nav (y >= 0.85 * height) and must be ignored
+    sys_only = FakeScreen([
+        Element(desc="Home", resource_id="com.android.systemui:id/home", bounds=(420, 2240, 660, 2340), clickable=True),
+    ])
+    poster = TikTokPoster.__new__(TikTokPoster)
+    poster.screen = sys_only
+    assert poster._tap_nav("Home") is False
+    assert sys_only.taps == []
+
+    tapped_ids: list[str] = []
+
+    class _TrackingScreen(FakeScreen):
+        def tap(self, element: Element) -> None:
+            tapped_ids.append(element.resource_id)
+            super().tap(element)
+
+    screen = _TrackingScreen([
+        Element(desc="Home", resource_id="com.android.systemui:id/home", bounds=(420, 2240, 660, 2340), clickable=True),
+        Element(text="Home", resource_id="com.zhiliaoapp.musically:id/tab_home", bounds=(0, 2100, 216, 2220), clickable=True),
+    ])
+    poster.screen = screen
+    assert poster._tap_nav("Home") is True
+    assert tapped_ids == ["com.zhiliaoapp.musically:id/tab_home"]
+
+    # YouTube _video_cards: long video with "Shorts" in title + child "Action menu" passes, while 0:45 Short fails
+    spec_yt = _spec("youtube")
+    yt_screen = FakeWarmupScreen(spec_yt)
+    yt_driver = WarmupSessionDriver(spec_yt, FakePhone(guard=fake_warmup_guard()), yt_screen, lambda _e: None, sleep=lambda _s: None)
+    yt = YouTubeWarmup(yt_driver)
+    els = [
+        Element(text="Best VTuber Shorts Moments 12:34", bounds=(40, 500, 1040, 1150), clickable=True),
+        Element(desc="Action menu", bounds=(950, 980, 1030, 1080), clickable=True),
+        Element(text="Quick clip 0:45", bounds=(40, 1200, 1040, 1800), clickable=True),
+    ]
+    cards = yt._video_cards(els, 1080, 2400)
+    assert len(cards) == 1
+    assert "Best VTuber Shorts Moments" in cards[0].text
+
+
+def test_off_niche_streak_five_triggers_mid_session_research() -> None:
+    spec = _spec(
+        "tiktok",
+        search_queries=["vtuber clips", "hololive funny moments"],
+        anchor_query="",
+        targets={"watch_time_s": 40, "likes": 0, "saves": 0, "follows": 0, "comments": 0},
+    )
+
+    class _OffNicheFeedScreen(FakeWarmupScreen):
+        def _build(self) -> list[Element]:
+            els = super()._build()
+            if self.state == "home":
+                out: list[Element] = []
+                for e in els:
+                    if e.resource_id.endswith(":id/desc"):
+                        out.append(Element(text="cooking pasta recipe #fyp", resource_id=e.resource_id, bounds=e.bounds))
+                    else:
+                        out.append(e)
+                return out
+            return els
+
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = _OffNicheFeedScreen(spec)
+    events: list[dict] = []
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, sleep=lambda _s: None)
+    worker = TikTokWarmup(driver)
+    worker.poster._open = lambda: None
+    res = worker.run()
+
+    assert res.ok is True
+    searches = [ev for ev in events if ev.get("t") == "search" and not ev.get("off_niche")]
+    # Initial search ("vtuber clips") + mid-session re-search after 5 off-niche items ("hololive funny moments")
+    assert len(searches) >= 2
+    assert searches[1]["query"] == "hololive funny moments"

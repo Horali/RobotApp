@@ -537,9 +537,12 @@ class TikTokPoster:
 
         A substring search is wrong here: the feed's overlay says "Officialicarus profile", and tapping that
         opens the video author's profile instead of your own (which is how step 2 went wrong the first time).
+        SystemUI nav buttons (Home, Overview, Back) must also be skipped.
         """
         width, height = self.screen.size()
         for element in self.screen.elements():
+            if is_system_nav(element) or (element.resource_id or "").startswith("com.android.systemui:"):
+                continue
             if element.enabled and element.says(label) and element.bounds[1] >= height * 0.85:
                 self.screen.tap(element)
                 return True

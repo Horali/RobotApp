@@ -145,8 +145,50 @@ class YouTubeWarmup:
             raise NonRecoverableStop("YouTube shows no account name (not signed in?)", scope="brand", kind="logged_out")
         return channel, yt_handle
 
-    def _search_and_watch_long(self, phase_target_s: float) -> None:
-        query = self.spec.anchor_query or self.spec.search_queries[0]
+    def _video_cards(self, elements: list[Element], width: int, height: int) -> list[Element]:
+        sp_boxes = [
+            e.bounds
+            for e in elements
+            if ("sponsored" in f"{e.text} {e.desc}".lower() or "install" in f"{e.text} {e.desc}".lower())
+            and e.area >= (width * height) * 0.03
+        ]
+        child_skip = ("action menu", "more options", "go to channel", "subscribe")
+        reject_words = ("sponsored", "view channel", "go to channel", "subscribe to", "latest videos")
+        out: list[Element] = []
+        for e in elements:
+            if not (e.enabled and e.clickable):
+                continue
+            if not (height * 0.18 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
+                continue
+            own_low = f"{e.text} {e.desc}".strip().lower()
+            if own_low.startswith(("action menu", "more options")):
+                continue
+            if any(
+                e.bounds[0] >= sb[0] - 8
+                and e.bounds[2] <= sb[2] + 8
+                and e.bounds[1] >= sb[1] - 8
+                and e.bounds[3] <= sb[3] + 8
+                for sb in sp_boxes
+            ):
+                continue
+            child_txt = " ".join(
+                f"{c.text} {c.desc}".strip()
+                for c in elements
+                if e.bounds[0] <= (c.bounds[0] + c.bounds[2]) * 0.5 <= e.bounds[2]
+                and e.bounds[1] <= (c.bounds[1] + c.bounds[3]) * 0.5 <= e.bounds[3]
+                and not any(s in f"{c.text} {c.desc}".lower() for s in child_skip)
+            )
+            label = f"{e.text} {e.desc} {child_txt}".strip()
+            low = label.lower()
+            dur = parse_duration_s(label)
+            if len(label) < 12 or dur is None or dur < 65.0:
+                continue
+            if any(w in low for w in reject_words):
+                continue
+            out.append(e)
+        return out
+
+    def _run_search_query(self, query: str) -> list[Element]:
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         els = filter_app_elements(self.screen.elements())
         _, height = self.screen.size()
@@ -156,7 +198,7 @@ class YouTubeWarmup:
         )
         if search_btn is None:
             self.driver.emit_search(query, ok=False)
-            return
+            return []
         self.driver.safe_tap(search_btn)
         self.driver.sleep(1.2)
         self.screen.type_text(query, index=0)
@@ -165,60 +207,13 @@ class YouTubeWarmup:
         self.driver.sleep(2.5)
 
         width, height = self.screen.size()
-        reject_words = (
-            "sponsored",
-            "shorts",
-            "view channel",
-            "go to channel",
-            "subscribe to",
-            "action menu",
-            "more options",
-            "latest videos",
-        )
-
-        def _video_cards(elements: list[Element]) -> list[Element]:
-            sp_boxes = [
-                e.bounds
-                for e in elements
-                if ("sponsored" in f"{e.text} {e.desc}".lower() or "install" in f"{e.text} {e.desc}".lower())
-                and e.area >= (width * height) * 0.03
-            ]
-            out: list[Element] = []
-            for e in elements:
-                if not (e.enabled and e.clickable):
-                    continue
-                if not (height * 0.18 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
-                    continue
-                if any(
-                    e.bounds[0] >= sb[0] - 8
-                    and e.bounds[2] <= sb[2] + 8
-                    and e.bounds[1] >= sb[1] - 8
-                    and e.bounds[3] <= sb[3] + 8
-                    for sb in sp_boxes
-                ):
-                    continue
-                child_txt = " ".join(
-                    f"{c.text} {c.desc}".strip()
-                    for c in elements
-                    if e.bounds[0] <= (c.bounds[0] + c.bounds[2]) * 0.5 <= e.bounds[2]
-                    and e.bounds[1] <= (c.bounds[1] + c.bounds[3]) * 0.5 <= e.bounds[3]
-                )
-                label = f"{e.text} {e.desc} {child_txt}".strip()
-                low = label.lower()
-                if len(label) < 12 or parse_duration_s(label) is None:
-                    continue
-                if any(w in low for w in reject_words):
-                    continue
-                out.append(e)
-            return out
-
         res_els = filter_app_elements(self.screen.elements())
         vchip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.30 and e.says("Videos")), None)
         if vchip is not None and self.driver.safe_tap(vchip):
             self.driver.sleep(2.2)
             res_els = filter_app_elements(self.screen.elements())
 
-        cards = _video_cards(res_els)
+        cards = self._video_cards(res_els, width, height)
         for _ in range(3):
             if cards:
                 break
@@ -234,13 +229,35 @@ class YouTubeWarmup:
             else:
                 self.phone.swipe(int(width * 0.5), int(height * 0.72), int(width * 0.5), int(height * 0.28), 650)
             self.driver.sleep(2.2)
-            cards = _video_cards(filter_app_elements(self.screen.elements()))
+            cards = self._video_cards(filter_app_elements(self.screen.elements()), width, height)
         if not cards:
             self.driver.emit_search(query, ok=False)
             self.poster._back_to_feed()
-            return
+            return []
         self.driver.emit_search(query, ok=True)
+        return cards
 
+    def _search_and_watch_long(self, phase_target_s: float, *, query_override: str | None = None) -> None:
+        if query_override is not None:
+            candidates = [query_override]
+        else:
+            candidates = []
+            for q in [self.spec.anchor_query, *self.spec.search_queries]:
+                q = (q or "").strip()
+                if q and q not in candidates:
+                    candidates.append(q)
+                if len(candidates) >= 2:
+                    break
+        cards: list[Element] = []
+        for q in candidates:
+            cards = self._run_search_query(q)
+            if cards:
+                break
+        if not cards:
+            return
+
+        width, _ = self.screen.size()
+        total_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         max_videos = 1 if self.spec.test_mode else 2
         for card in cards[:max_videos]:
             if self.driver.watch_s >= phase_target_s:
@@ -258,6 +275,7 @@ class YouTubeWarmup:
             self.driver.watch_slice_loop(half)
             # Gentle mid-watch scroll on description/comments below player
             if not self.spec.test_mode and hasattr(self.screen, "swipe_curve"):
+                height = self.screen.size()[1]
                 plan = self.driver.human.curve_swipe(
                     (width * 0.5, height * 0.72),
                     (width * 0.5, height * 0.52),
@@ -280,7 +298,8 @@ class YouTubeWarmup:
                 ):
                     tid = stable_target_id("youtube", creator, title)
                     if tid:
-                        self._maybe_engage_watch(watch_els, tid, creator, title, est_left=2.0)
+                        est_left = max(1.0, (total_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if total_watch_s > self.driver.watch_s else 2.0
+                        self._maybe_engage_watch(watch_els, tid, creator, title, est_left=est_left)
             self.poster._back_to_feed()
 
     def _skip_preroll_if_present(self) -> None:
@@ -297,7 +316,7 @@ class YouTubeWarmup:
             else:
                 return
 
-    def _shorts_loop(self, total_target_s: float) -> None:
+    def _open_shorts_tab(self) -> bool:
         els = filter_app_elements(self.screen.elements())
         _, height = self.screen.size()
         shorts_tab = next(
@@ -305,10 +324,19 @@ class YouTubeWarmup:
             None,
         )
         if shorts_tab is None or not self.driver.safe_tap(shorts_tab):
-            return
+            return False
         self.driver.sleep(2.5)
+        return True
+
+    def _shorts_loop(self, total_target_s: float) -> None:
+        if not self._open_shorts_tab():
+            return
         skipped_prev = False
         skips = 0
+        off_streak = 0
+        re_searches = 0
+        queries = [q for q in self.spec.search_queries if q.strip()]
+        re_q_idx = 1 if len(queries) > 1 else 0
 
         for _ in range(60):
             if self.driver.watch_s >= total_target_s:
@@ -343,6 +371,9 @@ class YouTubeWarmup:
             self.driver.videos_seen += 1
             if off_item:
                 self.driver.off_niche_videos += 1
+                off_streak += 1
+            elif matched:
+                off_streak = 0
             skipped_prev = is_skip
             if is_skip:
                 skips += 1
@@ -359,6 +390,17 @@ class YouTubeWarmup:
                     self._maybe_engage_shorts(
                         fresh_els, tid, creator, title, max(1.0, (total_target_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
                     )
+
+            if off_streak >= 5 and re_searches < 2 and queries and self.driver.watch_s < total_target_s:
+                re_q = queries[re_q_idx % len(queries)]
+                re_q_idx += 1
+                re_searches += 1
+                off_streak = 0
+                self.poster._back_to_feed()
+                self._search_and_watch_long(total_target_s, query_override=re_q)
+                if not self._open_shorts_tab():
+                    break
+                continue
 
             if self.driver.watch_s < total_target_s:
                 self.driver.swipe_next_feed_item()

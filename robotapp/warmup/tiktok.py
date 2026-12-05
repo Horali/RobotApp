@@ -182,25 +182,34 @@ class TikTokWarmup:
         if submit_btn is not None:
             self.driver.safe_tap(submit_btn)
         else:
+            self.phone.shell("input keyevent 84", timeout=15)
+            self.driver.sleep(0.5)
             self.phone.shell("input keyevent 66", timeout=15)
-        self.driver.sleep(3.0)
+        self.driver.sleep(2.5)
         self._dismiss_play_sheet()
 
-        res_els = filter_app_elements(self.screen.elements())
-        videos_tab = find_exact(res_els, "Videos")
-        if videos_tab is not None:
-            self.driver.safe_tap(videos_tab)
-            self.driver.sleep(2.0)
-            res_els = filter_app_elements(self.screen.elements())
-
         width, height = self.screen.size()
-        tiles = sorted(
-            [
-                e for e in res_els
-                if e.enabled and e.clickable and e.bounds[1] > height * 0.22 and e.area >= (width * height) * 0.03
-            ],
-            key=lambda e: (e.bounds[1], e.bounds[0]),
-        )
+        res_els: list[Element] = []
+        tiles: list[Element] = []
+        for attempt in range(3):
+            res_els = filter_app_elements(self.screen.elements())
+            videos_tab = find_exact(res_els, "Videos")
+            if videos_tab is not None:
+                self.driver.safe_tap(videos_tab)
+                self.driver.sleep(2.0)
+                res_els = filter_app_elements(self.screen.elements())
+            tiles = sorted(
+                [
+                    e for e in res_els
+                    if e.enabled and e.clickable and e.bounds[1] > height * 0.22 and e.area >= (width * height) * 0.03
+                ],
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
+            if tiles:
+                break
+            if attempt < 2:
+                self.driver.sleep(1.5)
+                self._dismiss_play_sheet()
         if not tiles:
             self.driver.emit_search(query, ok=False, off_niche=off_niche)
             self._return_to_foryou()
@@ -209,6 +218,7 @@ class TikTokWarmup:
         self.driver.sleep(2.0)
         self.driver.emit_search(query, ok=True, off_niche=off_niche)
 
+        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         count = max_videos if max_videos is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
         for idx in range(count):
             cur = filter_app_elements(self.screen.elements())
@@ -229,10 +239,17 @@ class TikTokWarmup:
             else:
                 after_els = filter_app_elements(self.screen.elements())
                 creator, caption = self._extract_meta(after_els)
-                if not is_own_account(creator, self.spec.own_handles) and self.driver.watch_s >= self.spec.engage_after_s:
+                combined = f"{creator} {caption}".strip()
+                matched = bool(niche_match(combined, self.spec.niche_keywords))
+                if (
+                    not is_own_account(creator, self.spec.own_handles)
+                    and (matched or not self.spec.niche_keywords)
+                    and self.driver.watch_s >= self.spec.engage_after_s
+                ):
                     tid = stable_target_id("tiktok", creator, caption or query)
                     if tid:
-                        self._maybe_engage(after_els, tid, creator, caption or query, max(1.0, float(count - idx)))
+                        rem_s = max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if target_watch_s > self.driver.watch_s else max(1.0, float(count - idx))
+                        self._maybe_engage(after_els, tid, creator, caption or query, rem_s)
             if idx + 1 < count:
                 self.driver.swipe_next_feed_item()
         self._return_to_foryou()
@@ -250,12 +267,18 @@ class TikTokWarmup:
             if self._on_foryou(els):
                 return
             if PROFILE.matches(els) and self.poster._tap_nav("Home"):
-                self.driver.sleep(1.5)
+                for _ in range(3):
+                    self.driver.sleep(1.0)
+                    if self._on_foryou(self.screen.elements()):
+                        return
                 continue
             self.screen.press_back()
             self.driver.sleep(1.2)
-        self.poster._tap_nav("Home")
-        self.driver.sleep(1.5)
+        if self.poster._tap_nav("Home"):
+            for _ in range(3):
+                self.driver.sleep(1.0)
+                if self._on_foryou(self.screen.elements()):
+                    return
 
     def _feed_loop(self) -> None:
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
@@ -265,6 +288,10 @@ class TikTokWarmup:
         skipped_prev = False
         skips = 0
         off_searched = False
+        off_streak = 0
+        re_searches = 0
+        queries = [q for q in self.spec.search_queries if q.strip()]
+        re_q_idx = 1 if len(queries) > 1 else 0
 
         for _ in range(_MAX_ITERS):
             if self.driver.watch_s >= target_watch_s:
@@ -311,6 +338,9 @@ class TikTokWarmup:
             self.driver.videos_seen += 1
             if off_item:
                 self.driver.off_niche_videos += 1
+                off_streak += 1
+            elif matched:
+                off_streak = 0
             skipped_prev = is_skip
             if is_skip:
                 skips += 1
@@ -331,6 +361,14 @@ class TikTokWarmup:
                         caption,
                         max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S),
                     )
+
+            if off_streak >= 5 and re_searches < 2 and queries and self.driver.watch_s < target_watch_s:
+                re_q = queries[re_q_idx % len(queries)]
+                re_q_idx += 1
+                re_searches += 1
+                off_streak = 0
+                self._search_steer(re_q, off_niche=False, max_videos=1 if self.spec.test_mode else 2)
+                continue
 
             if not off_searched and off_quota > 0:
                 shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)

@@ -137,8 +137,24 @@ class InstagramWarmup:
             self.driver.sleep(0.8)
         self.screen.type_text(query, index=0)
         self.driver.sleep(0.5)
+        self.phone.shell("input keyevent 84", timeout=15)
+        self.driver.sleep(0.4)
         self.phone.shell("input keyevent 66", timeout=15)
         self.driver.sleep(2.5)
+
+        width, height = self.screen.size()
+
+        def _extract_tiles(elements: list[Element]) -> list[Element]:
+            return sorted(
+                [
+                    e for e in elements
+                    if e.enabled
+                    and e.clickable
+                    and height * 0.14 <= e.bounds[1] < height * 0.85
+                    and e.area >= (width * height) * 0.03
+                ],
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
 
         res_els = filter_app_elements(self.screen.elements())
         reels_sub = next(
@@ -150,17 +166,31 @@ class InstagramWarmup:
             self.driver.sleep(2.0)
             res_els = filter_app_elements(self.screen.elements())
 
-        width, height = self.screen.size()
-        tiles = sorted(
-            [
-                e for e in res_els
-                if e.enabled
-                and e.clickable
-                and height * 0.22 <= e.bounds[1] < height * 0.85
-                and e.area >= (width * height) * 0.03
-            ],
-            key=lambda e: (e.bounds[1], e.bounds[0]),
-        )
+        tiles = _extract_tiles(res_els)
+        if not tiles:
+            hint = query.split()[0].lower()
+            suggestion = next(
+                (
+                    e for e in res_els
+                    if e.enabled
+                    and e.clickable
+                    and height * 0.14 <= e.bounds[1] < height * 0.70
+                    and hint in f"{e.text} {e.desc}".lower()
+                ),
+                None,
+            )
+            if suggestion is not None and self.driver.safe_tap(suggestion):
+                self.driver.sleep(2.2)
+                res_els = filter_app_elements(self.screen.elements())
+                reels_sub = next(
+                    (e for e in res_els if e.enabled and e.says("Reels") and e.bounds[1] < height * 0.35),
+                    None,
+                )
+                if reels_sub is not None:
+                    self.driver.safe_tap(reels_sub)
+                    self.driver.sleep(2.0)
+                    res_els = filter_app_elements(self.screen.elements())
+                tiles = _extract_tiles(res_els)
         if not tiles:
             self.driver.emit_search(query, ok=False, off_niche=off_niche)
             return
@@ -196,6 +226,10 @@ class InstagramWarmup:
         skipped_prev = False
         skips = 0
         off_searched = False
+        off_streak = 0
+        re_searches = 0
+        queries = [q for q in self.spec.search_queries if q.strip()]
+        re_q_idx = 1 if len(queries) > 1 else 0
 
         for _ in range(_MAX_ITERS):
             if self.driver.watch_s >= target_watch_s:
@@ -242,6 +276,9 @@ class InstagramWarmup:
             self.driver.videos_seen += 1
             if off_item:
                 self.driver.off_niche_videos += 1
+                off_streak += 1
+            elif matched:
+                off_streak = 0
             skipped_prev = is_skip
             if is_skip:
                 skips += 1
@@ -260,6 +297,15 @@ class InstagramWarmup:
                     self._maybe_engage(
                         fresh_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
                     )
+
+            if off_streak >= 5 and re_searches < 2 and queries and self.driver.watch_s < target_watch_s:
+                re_q = queries[re_q_idx % len(queries)]
+                re_q_idx += 1
+                re_searches += 1
+                off_streak = 0
+                self._search_steer(re_q, off_niche=False, max_reels=1 if self.spec.test_mode else 2)
+                self._open_reels_tab()
+                continue
 
             if not off_searched and off_quota > 0:
                 shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
