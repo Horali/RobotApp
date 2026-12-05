@@ -1,0 +1,420 @@
+"""Native Android TikTok warmup flow (musically / trill) reusing Humanizer."""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
+from ..journal import Journal
+from ..post.tiktok import HOME, PROFILE, TikTokPoster, check_handle, tiktok_package
+from ..ui import Element, ScreenTimeout, find, find_exact
+from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, filter_app_elements
+from .plan import (
+    AVG_FEED_ITEM_S,
+    action_probability,
+    is_off_niche,
+    is_own_account,
+    likes_owed,
+    niche_match,
+    norm_handle,
+    off_niche_quota,
+    off_niche_shortfall,
+    pick_off_niche_query,
+    plan_short_watch_s,
+    save_delay_s,
+    save_probability,
+    should_read_comments,
+    stable_target_id,
+)
+
+log = logging.getLogger("robotapp")
+
+_MAX_ITERS = 80
+
+
+class TikTokWarmup:
+    """Native TikTok warmup: handle verify -> search steer -> For You watch & light engagement."""
+
+    def __init__(self, driver: WarmupSessionDriver, journal: Journal | None = None) -> None:
+        self.driver = driver
+        self.spec = driver.spec
+        self.phone = driver.phone
+        self.screen = driver.screen
+        self.package = self.spec.tiktok_package or tiktok_package(self.spec.user)
+        self.poster = TikTokPoster(
+            self.phone,
+            self.screen,
+            journal,  # type: ignore[arg-type]
+            self.spec.job_id,
+            package=self.package,
+            user=self.spec.user,
+            emit=driver.emit,
+            shots_dir=driver.shots_dir,
+            ensure_vpn=driver.ensure_vpn,
+        )
+
+    def run(self) -> WarmupResult:
+        spec = self.spec
+        try:
+            self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "tiktok"})
+            self.poster._open()
+            self.driver.check_environment(self.screen.elements())
+
+            self.driver.emit({"t": "step", "job": spec.job_id, "name": "check handle", "platform": "tiktok"})
+            try:
+                handle = self.poster._handle(spec.account_handle)
+                if spec.account_handle:
+                    check_handle(handle, spec.account_handle, strict=(spec.user == 0))
+            except AbortPost as exc:
+                raise NonRecoverableStop(str(exc), scope="brand", kind="logged_out") from exc
+            finally:
+                self._return_to_foryou()
+            self.driver.handle = handle
+
+            if spec.anchor_query or spec.search_queries:
+                query = spec.anchor_query or spec.search_queries[0]
+                self._search_steer(query, off_niche=False)
+
+            self._feed_loop()
+            return self.driver.build_result("done")
+        except SessionCutoff as stop:
+            log.info("tiktok warmup ended early (%s): %s", stop.reason_code, stop)
+            return self.driver.build_result("partial", reason=str(stop))
+        except NeedsHuman:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("tiktok warmup failed: %s", exc)
+            self.driver.shot("failed")
+            return self.driver.build_result("failed", reason=str(exc))
+
+    def _search_steer(self, query: str, *, off_niche: bool = False, max_videos: int | None = None) -> None:
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+        els = filter_app_elements(self.screen.elements())
+        width, height = self.screen.size()
+        search_btn = next(
+            (
+                e for e in els
+                if e.enabled
+                and e.clickable
+                and e.bounds[1] < height * 0.25
+                and (e.says("Search") or "search" in (e.desc or "").lower())
+            ),
+            None,
+        )
+        if search_btn is None:
+            log.info("tiktok warmup: search button not found; skipping search")
+            self.driver.emit_search(query, ok=False, off_niche=off_niche)
+            return
+        self.driver.safe_tap(search_btn)
+        self.driver.sleep(1.8)
+        self.screen.set_text(query)
+        self.driver.sleep(0.8)
+        submit_els = filter_app_elements(self.screen.elements())
+        submit_btn = next(
+            (
+                e for e in submit_els
+                if e.enabled and e.clickable and e.bounds[0] >= width * 0.70 and e.bounds[1] < height * 0.22 and e.says("Search")
+            ),
+            None,
+        )
+        if submit_btn is not None:
+            self.driver.safe_tap(submit_btn)
+        else:
+            self.phone.shell("input keyevent 66", timeout=15)
+        self.driver.sleep(3.0)
+
+        res_els = filter_app_elements(self.screen.elements())
+        videos_tab = find_exact(res_els, "Videos")
+        if videos_tab is not None:
+            self.driver.safe_tap(videos_tab)
+            self.driver.sleep(2.0)
+            res_els = filter_app_elements(self.screen.elements())
+
+        width, height = self.screen.size()
+        tiles = sorted(
+            [
+                e for e in res_els
+                if e.enabled and e.clickable and e.bounds[1] > height * 0.22 and e.area >= (width * height) * 0.03
+            ],
+            key=lambda e: (e.bounds[1], e.bounds[0]),
+        )
+        if not tiles:
+            self.driver.emit_search(query, ok=False, off_niche=off_niche)
+            self._return_to_foryou()
+            return
+        self.driver.safe_tap(tiles[0])
+        self.driver.sleep(2.0)
+        self.driver.emit_search(query, ok=True, off_niche=off_niche)
+
+        count = max_videos if max_videos is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
+        for idx in range(count):
+            cur = filter_app_elements(self.screen.elements())
+            self.driver.check_environment(cur)
+            dur, _ = plan_short_watch_s(
+                self.driver.human,
+                is_niche=not off_niche,
+                off_niche_owed=1 if off_niche else 0,
+                skipped_prev=False,
+                skips_so_far=0,
+                seen_so_far=idx,
+                test_mode=self.spec.test_mode,
+            )
+            self.driver.watch_slice_loop(dur)
+            self.driver.videos_seen += 1
+            if off_niche:
+                self.driver.off_niche_videos += 1
+            else:
+                after_els = filter_app_elements(self.screen.elements())
+                creator, caption = self._extract_meta(after_els)
+                if not is_own_account(creator, self.spec.own_handles) and self.driver.watch_s >= self.spec.engage_after_s:
+                    tid = stable_target_id("tiktok", creator, caption or query)
+                    self._maybe_engage(after_els, tid, creator, caption or query, max(1.0, float(count - idx)))
+            if idx + 1 < count:
+                self.driver.swipe_next_feed_item()
+        self._return_to_foryou()
+
+    @staticmethod
+    def _on_foryou(els: list[Element]) -> bool:
+        app = filter_app_elements(els)
+        if any(e.says("Edit profile") or e.says("Videos") for e in app):
+            return False
+        return any(e.says("For You") for e in app)
+
+    def _return_to_foryou(self) -> None:
+        for _ in range(5):
+            els = self.screen.elements()
+            if self._on_foryou(els):
+                return
+            if PROFILE.matches(els) and self.poster._tap_nav("Home"):
+                self.driver.sleep(1.5)
+                continue
+            self.screen.press_back()
+            self.driver.sleep(1.2)
+        self.poster._tap_nav("Home")
+        self.driver.sleep(1.5)
+
+    def _feed_loop(self) -> None:
+        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+        if target_watch_s <= 0:
+            return
+        off_quota = max(int(self.spec.targets.get("off_niche") or 0), off_niche_quota(self.spec.day_index, self.driver.rng, self.spec.test_mode))
+        skipped_prev = False
+        skips = 0
+        off_searched = False
+
+        for _ in range(_MAX_ITERS):
+            if self.driver.watch_s >= target_watch_s:
+                break
+            els = self.screen.elements()
+            self.driver.check_environment(els)
+            if not self._on_foryou(els):
+                self._return_to_foryou()
+                els = self.screen.elements()
+
+            app_els = filter_app_elements(els)
+            creator, caption = self._extract_meta(app_els)
+            combined = f"{creator} {caption}".strip()
+
+            if self._is_ad_or_live(app_els):
+                self.driver.watch_slice_loop(1.5 if self.spec.test_mode else self.driver.rng.uniform(3.5, 6.5))
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                skipped_prev = False
+                continue
+
+            if is_own_account(creator, self.spec.own_handles):
+                log.info("tiktok warmup: skipping own account @%s", norm_handle(creator))
+                self.driver.swipe_next_feed_item()
+                continue
+
+            matched = bool(niche_match(combined, self.spec.niche_keywords))
+            off_item = is_off_niche(combined, self.spec.niche_keywords)
+            off_owed = max(0, off_quota - self.driver.off_niche_videos)
+
+            watch_s, is_skip = plan_short_watch_s(
+                self.driver.human,
+                is_niche=matched,
+                off_niche_owed=off_owed if off_item else 0,
+                skipped_prev=skipped_prev,
+                skips_so_far=skips,
+                seen_so_far=self.driver.videos_seen,
+                test_mode=self.spec.test_mode,
+            )
+            rem_session = max(1.0, target_watch_s - self.driver.watch_s)
+            watch_s = min(watch_s, rem_session) if self.spec.test_mode else watch_s
+
+            self.driver.watch_slice_loop(watch_s)
+            self.driver.videos_seen += 1
+            if off_item:
+                self.driver.off_niche_videos += 1
+            skipped_prev = is_skip
+            if is_skip:
+                skips += 1
+
+            if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
+                tid = stable_target_id("tiktok", creator, caption)
+                self._maybe_engage(app_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S))
+
+            if not off_searched and off_quota > 0:
+                shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
+                if shortfall > 0:
+                    off_searched = True
+                    q = pick_off_niche_query(self.driver.rng, self.spec.niche_keywords, self.spec.off_niche_queries)
+                    self._search_steer(q, off_niche=True, max_videos=min(2, shortfall))
+                    continue
+
+            if self.driver.watch_s < target_watch_s:
+                self.driver.swipe_next_feed_item()
+
+    def _maybe_engage(self, els: list[Element], tid: str, creator: str, caption: str, est_left: float) -> None:
+        width, _ = self.screen.size()
+        liked_here = False
+
+        # 1. Like
+        l_owed = likes_owed(
+            int(self.spec.targets.get("likes") or 0),
+            self.driver.likes,
+            int(self.spec.targets.get("saves") or 0),
+            self.driver.saves,
+        )
+        if l_owed > 0 and not self.driver.has_engaged("like", tid):
+            if self.driver.rng.random() < action_probability(l_owed, est_left, self.spec.test_mode):
+                like_btn = self._find_rail_button(els, width, ("like video", "like"))
+                if like_btn is not None and self.driver.safe_tap(like_btn):
+                    self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                    liked_here = True
+
+        # 2. Save (Favorites) — only on liked items
+        s_owed = self.driver.remaining("saves")
+        if liked_here and s_owed > 0 and not self.driver.has_engaged("save", tid):
+            if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
+                self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
+                save_btn = self._find_rail_button(els, width, ("favorites", "favorite", "bookmark"))
+                if save_btn is not None and self.driver.safe_tap(save_btn):
+                    self.driver.emit_engagement("save", tid, author_handle=norm_handle(creator), niche=caption[:80])
+
+        # 3. Comment or Read Comments
+        c_owed = self.driver.remaining("comments")
+        commented = False
+        if c_owed > 0 and not self.driver.has_engaged("comment", tid):
+            if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
+                text = self.driver.request_comment(caption or "TikTok video", creator)
+                if text and self._post_comment(els, width, text):
+                    self.driver.emit_engagement(
+                        "comment", tid, author_handle=norm_handle(creator), niche=caption[:80], text=text
+                    )
+                    commented = True
+        if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
+            if self._read_comments(els, width):
+                self.driver.comments_read += 1
+
+        # 4. Follow via creator profile
+        f_owed = self.driver.remaining("follows")
+        handle_key = norm_handle(creator)
+        if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
+            if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
+                if self._follow_creator(els, width):
+                    self.driver.emit_engagement(
+                        "follow",
+                        f"handle:@{handle_key}",
+                        target_kind="channel",
+                        author_handle=handle_key,
+                    )
+
+    def _find_rail_button(self, els: list[Element], width: int, keywords: tuple[str, ...]) -> Element | None:
+        cands = [
+            e for e in els
+            if e.enabled and e.bounds[0] >= width * 0.72
+            and any(k in f"{e.desc} {e.text}".lower() for k in keywords)
+            and "share" not in f"{e.desc} {e.text}".lower()
+        ]
+        if not cands:
+            return None
+        clickable = [e for e in cands if e.clickable]
+        return clickable[0] if clickable else cands[0]
+
+    def _read_comments(self, els: list[Element], width: int) -> bool:
+        btn = self._find_rail_button(els, width, ("read or add comments", "comments", "comment"))
+        if btn is None or not self.driver.safe_tap(btn):
+            return False
+        self.driver.sleep(1.5)
+        self.driver.scroll_comment_sheet()
+        self._return_to_foryou()
+        return True
+
+    def _post_comment(self, els: list[Element], width: int, text: str) -> bool:
+        btn = self._find_rail_button(els, width, ("read or add comments", "comments", "comment"))
+        if btn is None or not self.driver.safe_tap(btn):
+            return False
+        self.driver.sleep(1.8)
+        sheet_els = filter_app_elements(self.screen.elements())
+        box = find(sheet_els, "Add comment") or find(sheet_els, "comment")
+        if box is not None:
+            self.driver.safe_tap(box)
+            self.driver.sleep(0.5)
+        self.screen.set_text(text)
+        self.driver.sleep(0.8)
+        after = filter_app_elements(self.screen.elements())
+        send = find_exact(after, "Send") or find_exact(after, "Post") or find(after, "Send")
+        if send is None:
+            self._return_to_foryou()
+            return False
+        self.driver.safe_tap(send)
+        self.driver.sleep(2.0)
+        self._return_to_foryou()
+        return True
+
+    def _follow_creator(self, els: list[Element], width: int) -> bool:
+        avatar = next(
+            (e for e in els if e.enabled and e.bounds[0] >= width * 0.72 and " profile" in (e.desc or "").lower()),
+            None,
+        )
+        if avatar is None or not self.driver.safe_tap(avatar):
+            return False
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                p_els = filter_app_elements(self.screen.elements())
+                if PROFILE.matches(p_els) or find_exact(p_els, "Follow") is not None:
+                    break
+                self.driver.sleep(1.0)
+            p_els = filter_app_elements(self.screen.elements())
+            if find_exact(p_els, "Following") or find_exact(p_els, "Friends") or find_exact(p_els, "Requested"):
+                return False
+            btn = find_exact(p_els, "Follow") or find_exact(p_els, "Follow back")
+            if btn is None or not self.driver.safe_tap(btn):
+                return False
+            self.driver.sleep(1.5)
+            after = filter_app_elements(self.screen.elements())
+            return bool(find_exact(after, "Following") or find_exact(after, "Friends") or find_exact(after, "Message"))
+        finally:
+            self._return_to_foryou()
+
+    def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
+        width, height = self.screen.size()
+        creator = ""
+        caption_parts: list[str] = []
+        for e in els:
+            d = (e.desc or "").strip()
+            t = (e.text or "").strip()
+            if not creator and d.lower().endswith(" profile"):
+                creator = d[: -len(" profile")].strip()
+            if e.resource_id.endswith(":id/title") and t and not creator:
+                creator = t
+            if e.resource_id.endswith(":id/desc") and (t or d):
+                caption_parts.append(t or d)
+            elif (
+                t
+                and e.bounds[0] < width * 0.78
+                and height * 0.68 <= e.bounds[1] <= height * 0.85
+                and not e.says("Follow")
+            ):
+                caption_parts.append(t)
+        return creator, " ".join(caption_parts).strip()
+
+    @staticmethod
+    def _is_ad_or_live(els: list[Element]) -> bool:
+        words = " ".join(f"{e.text} {e.desc}".lower() for e in els)
+        return any(m in words for m in ("tap to watch live", "live now", "sponsored", "shop now", "learn more"))

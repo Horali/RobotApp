@@ -1,0 +1,406 @@
+"""Native Android Instagram warmup flow (Reels + Search) reusing Humanizer."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
+from ..journal import Journal
+from ..post.instagram import HOME, INSTAGRAM, PROFILE, InstagramPoster
+from ..ui import Element, find, find_exact
+from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, filter_app_elements
+from .plan import (
+    AVG_FEED_ITEM_S,
+    action_probability,
+    is_off_niche,
+    is_own_account,
+    likes_owed,
+    niche_match,
+    norm_handle,
+    off_niche_quota,
+    off_niche_shortfall,
+    pick_off_niche_query,
+    plan_short_watch_s,
+    save_delay_s,
+    save_probability,
+    should_read_comments,
+    stable_target_id,
+)
+
+log = logging.getLogger("robotapp")
+
+_MAX_ITERS = 80
+
+
+class InstagramWarmup:
+    """Native Instagram warmup: handle verify -> search Reels -> Reels feed watch & light engagement."""
+
+    def __init__(self, driver: WarmupSessionDriver, journal: Journal | None = None) -> None:
+        self.driver = driver
+        self.spec = driver.spec
+        self.phone = driver.phone
+        self.screen = driver.screen
+        self.package = INSTAGRAM
+        self.poster = InstagramPoster(
+            self.phone,
+            self.screen,
+            journal,  # type: ignore[arg-type]
+            self.spec.job_id,
+            package=self.package,
+            user=self.spec.user,
+            emit=driver.emit,
+            shots_dir=driver.shots_dir,
+            ensure_vpn=driver.ensure_vpn,
+        )
+        self.poster._expect_handle = self.spec.account_handle
+
+    def run(self) -> WarmupResult:
+        spec = self.spec
+        try:
+            self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "instagram"})
+            self.poster._open()
+            self.driver.check_environment(self.screen.elements())
+
+            self.driver.emit({"t": "step", "job": spec.job_id, "name": "check handle", "platform": "instagram"})
+            try:
+                handle = self.poster._handle()
+            except AbortPost as exc:
+                raise NonRecoverableStop(str(exc), scope="brand", kind="logged_out") from exc
+            if spec.account_handle and handle and norm_handle(handle) != norm_handle(spec.account_handle):
+                raise NonRecoverableStop(
+                    f"Instagram signed in as {handle}, expected @{norm_handle(spec.account_handle)}",
+                    scope="brand",
+                    kind="logged_out",
+                )
+            self.driver.handle = handle
+
+            if spec.anchor_query or spec.search_queries:
+                query = spec.anchor_query or spec.search_queries[0]
+                self._search_steer(query, off_niche=False)
+
+            self._open_reels_tab()
+            self._reels_loop()
+            return self.driver.build_result("done")
+        except SessionCutoff as stop:
+            log.info("instagram warmup ended early (%s): %s", stop.reason_code, stop)
+            return self.driver.build_result("partial", reason=str(stop))
+        except NeedsHuman:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("instagram warmup failed: %s", exc)
+            self.driver.shot("failed")
+            return self.driver.build_result("failed", reason=str(exc))
+
+    def _open_reels_tab(self) -> None:
+        if not self.poster._tap_nav("Reels"):
+            # Fallback if Reels tab is absent on a narrow layout
+            els = filter_app_elements(self.screen.elements())
+            btn = find_exact(els, "Reels")
+            if btn is not None:
+                self.driver.safe_tap(btn)
+        self.driver.sleep(2.0)
+
+    def _search_steer(self, query: str, *, off_niche: bool = False, max_reels: int | None = None) -> None:
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+        if not self.poster._tap_nav("Search and explore"):
+            els = filter_app_elements(self.screen.elements())
+            btn = find(els, "Search and explore") or find(els, "Search")
+            if btn is None:
+                self.driver.emit_search(query, ok=False, off_niche=off_niche)
+                return
+            self.driver.safe_tap(btn)
+        self.driver.sleep(1.5)
+        els = filter_app_elements(self.screen.elements())
+        _, height = self.screen.size()
+        box = next(
+            (e for e in els if e.enabled and e.bounds[1] < height * 0.25 and "search" in f"{e.text} {e.desc}".lower()),
+            None,
+        )
+        if box is not None:
+            self.driver.safe_tap(box)
+            self.driver.sleep(0.8)
+        self.screen.type_text(query, index=0)
+        self.driver.sleep(0.5)
+        self.phone.shell("input keyevent 66", timeout=15)
+        self.driver.sleep(2.5)
+
+        res_els = filter_app_elements(self.screen.elements())
+        reels_sub = next(
+            (e for e in res_els if e.enabled and e.says("Reels") and e.bounds[1] < height * 0.35),
+            None,
+        )
+        if reels_sub is not None:
+            self.driver.safe_tap(reels_sub)
+            self.driver.sleep(2.0)
+            res_els = filter_app_elements(self.screen.elements())
+
+        width, height = self.screen.size()
+        tiles = sorted(
+            [
+                e for e in res_els
+                if e.enabled
+                and e.clickable
+                and height * 0.22 <= e.bounds[1] < height * 0.85
+                and e.area >= (width * height) * 0.03
+            ],
+            key=lambda e: (e.bounds[1], e.bounds[0]),
+        )
+        if not tiles:
+            self.driver.emit_search(query, ok=False, off_niche=off_niche)
+            return
+        self.driver.safe_tap(tiles[0])
+        self.driver.sleep(2.0)
+        self.driver.emit_search(query, ok=True, off_niche=off_niche)
+
+        count = max_reels if max_reels is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
+        for idx in range(count):
+            cur = filter_app_elements(self.screen.elements())
+            self.driver.check_environment(cur)
+            dur, _ = plan_short_watch_s(
+                self.driver.human,
+                is_niche=not off_niche,
+                off_niche_owed=1 if off_niche else 0,
+                skipped_prev=False,
+                skips_so_far=0,
+                seen_so_far=idx,
+                test_mode=self.spec.test_mode,
+            )
+            self.driver.watch_slice_loop(dur)
+            self.driver.videos_seen += 1
+            if off_niche:
+                self.driver.off_niche_videos += 1
+            if idx + 1 < count:
+                self.driver.swipe_next_feed_item()
+
+    def _reels_loop(self) -> None:
+        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+        if target_watch_s <= 0:
+            return
+        off_quota = max(int(self.spec.targets.get("off_niche") or 0), off_niche_quota(self.spec.day_index, self.driver.rng, self.spec.test_mode))
+        skipped_prev = False
+        skips = 0
+        off_searched = False
+
+        for _ in range(_MAX_ITERS):
+            if self.driver.watch_s >= target_watch_s:
+                break
+            els = self.screen.elements()
+            self.driver.check_environment(els)
+            app_els = filter_app_elements(els)
+            if self._action_blocked(app_els):
+                log.warning("instagram warmup: action blocked notice seen; stopping early safely")
+                break
+
+            creator, caption = self._extract_meta(app_els)
+            combined = f"{creator} {caption}".strip()
+
+            if "sponsored" in combined.lower():
+                self.driver.watch_slice_loop(1.2 if self.spec.test_mode else self.driver.rng.uniform(2.5, 4.5))
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                skipped_prev = False
+                continue
+
+            if is_own_account(creator, self.spec.own_handles):
+                log.info("instagram warmup: skipping own account @%s", norm_handle(creator))
+                self.driver.swipe_next_feed_item()
+                continue
+
+            matched = bool(niche_match(combined, self.spec.niche_keywords))
+            off_item = is_off_niche(combined, self.spec.niche_keywords)
+            off_owed = max(0, off_quota - self.driver.off_niche_videos)
+
+            watch_s, is_skip = plan_short_watch_s(
+                self.driver.human,
+                is_niche=matched,
+                off_niche_owed=off_owed if off_item else 0,
+                skipped_prev=skipped_prev,
+                skips_so_far=skips,
+                seen_so_far=self.driver.videos_seen,
+                test_mode=self.spec.test_mode,
+            )
+            rem_session = max(1.0, target_watch_s - self.driver.watch_s)
+            watch_s = min(watch_s, rem_session) if self.spec.test_mode else watch_s
+
+            self.driver.watch_slice_loop(watch_s)
+            self.driver.videos_seen += 1
+            if off_item:
+                self.driver.off_niche_videos += 1
+            skipped_prev = is_skip
+            if is_skip:
+                skips += 1
+
+            if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
+                tid = stable_target_id("instagram", creator, caption)
+                self._maybe_engage(app_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S))
+
+            if not off_searched and off_quota > 0:
+                shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
+                if shortfall > 0:
+                    off_searched = True
+                    q = pick_off_niche_query(self.driver.rng, self.spec.niche_keywords, self.spec.off_niche_queries)
+                    self._search_steer(q, off_niche=True, max_reels=min(2, shortfall))
+                    self._open_reels_tab()
+                    continue
+
+            if self.driver.watch_s < target_watch_s:
+                self.driver.swipe_next_feed_item()
+
+    def _maybe_engage(self, els: list[Element], tid: str, creator: str, caption: str, est_left: float) -> None:
+        width, _ = self.screen.size()
+        liked_here = False
+
+        # 1. Like
+        l_owed = likes_owed(
+            int(self.spec.targets.get("likes") or 0),
+            self.driver.likes,
+            int(self.spec.targets.get("saves") or 0),
+            self.driver.saves,
+        )
+        if l_owed > 0 and not self.driver.has_engaged("like", tid):
+            if self.driver.rng.random() < action_probability(l_owed, est_left, self.spec.test_mode):
+                already = self._find_rail(els, width, ("liked", "unlike"))
+                if already is not None:
+                    self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
+                    liked_here = True
+                else:
+                    btn = self._find_rail(els, width, ("like",))
+                    if btn is not None and self.driver.safe_tap(btn):
+                        self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                        liked_here = True
+
+        # 2. Save (only on liked reels; never Share)
+        s_owed = self.driver.remaining("saves")
+        if liked_here and s_owed > 0 and not self.driver.has_engaged("save", tid):
+            if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
+                self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
+                if self._save_reel(els, width):
+                    self.driver.emit_engagement("save", tid, author_handle=norm_handle(creator), niche=caption[:80])
+
+        # 3. Comment or Read Comments
+        c_owed = self.driver.remaining("comments")
+        commented = False
+        if c_owed > 0 and not self.driver.has_engaged("comment", tid):
+            if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
+                text = self.driver.request_comment(caption or "Instagram Reel", creator)
+                if text and self._post_comment(els, width, text):
+                    self.driver.emit_engagement(
+                        "comment", tid, author_handle=norm_handle(creator), niche=caption[:80], text=text
+                    )
+                    commented = True
+        if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
+            if self._read_comments(els, width):
+                self.driver.comments_read += 1
+
+        # 4. Follow (0 on Days 1-7 via safety_caps)
+        f_owed = self.driver.remaining("follows")
+        handle_key = norm_handle(creator)
+        if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
+            if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
+                btn = find_exact(els, "Follow")
+                if btn is not None and self.driver.safe_tap(btn):
+                    self.driver.sleep(1.2)
+                    after = filter_app_elements(self.screen.elements())
+                    if find_exact(after, "Following") or find_exact(after, "Follow") is None:
+                        self.driver.emit_engagement(
+                            "follow",
+                            f"handle:@{handle_key}",
+                            target_kind="channel",
+                            author_handle=handle_key,
+                        )
+
+    def _find_rail(self, els: list[Element], width: int, exact_or_prefix: tuple[str, ...]) -> Element | None:
+        for e in els:
+            if not e.enabled or e.bounds[0] < width * 0.72:
+                continue
+            label = (e.desc or e.text or "").strip().lower()
+            if "share" in label or "remix" in label:
+                continue
+            if any(label == k or label.startswith(k + " ") or label.startswith(k + ",") for k in exact_or_prefix):
+                return e
+        return None
+
+    def _save_reel(self, els: list[Element], width: int) -> bool:
+        direct = self._find_rail(els, width, ("save", "bookmark"))
+        if direct is not None:
+            return self.driver.safe_tap(direct)
+        more = self._find_rail(els, width, ("more", "more actions", "more options"))
+        if more is None or not self.driver.safe_tap(more):
+            return False
+        self.driver.sleep(1.2)
+        sheet = filter_app_elements(self.screen.elements())
+        save_btn = find_exact(sheet, "Save") or find(sheet, "Save")
+        if save_btn is None:
+            self.screen.press_back()
+            self.driver.sleep(0.8)
+            return False
+        ok = self.driver.safe_tap(save_btn)
+        self.driver.sleep(0.8)
+        if find_exact(filter_app_elements(self.screen.elements()), "Save") is not None:
+            self.screen.press_back()
+            self.driver.sleep(0.6)
+        return ok
+
+    def _read_comments(self, els: list[Element], width: int) -> bool:
+        btn = self._find_rail(els, width, ("comment", "comments"))
+        if btn is None or not self.driver.safe_tap(btn):
+            return False
+        self.driver.sleep(1.5)
+        self.driver.scroll_comment_sheet()
+        self.screen.press_back()
+        self.driver.sleep(1.0)
+        return True
+
+    def _post_comment(self, els: list[Element], width: int, text: str) -> bool:
+        btn = self._find_rail(els, width, ("comment", "comments"))
+        if btn is None or not self.driver.safe_tap(btn):
+            return False
+        self.driver.sleep(1.8)
+        sheet = filter_app_elements(self.screen.elements())
+        box = find(sheet, "Add a comment") or find(sheet, "comment")
+        if box is not None:
+            self.driver.safe_tap(box)
+            self.driver.sleep(0.5)
+        self.screen.set_text(text)
+        self.driver.sleep(0.8)
+        after = filter_app_elements(self.screen.elements())
+        post_btn = find_exact(after, "Post") or find_exact(after, "Send")
+        if post_btn is None:
+            self.screen.press_back()
+            self.driver.sleep(0.8)
+            return False
+        self.driver.safe_tap(post_btn)
+        self.driver.sleep(2.0)
+        self.screen.press_back()
+        self.driver.sleep(1.0)
+        return True
+
+    def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
+        width, height = self.screen.size()
+        creator = ""
+        caption_parts: list[str] = []
+        for e in els:
+            t = (e.text or "").strip()
+            d = (e.desc or "").strip()
+            if (
+                not creator
+                and t
+                and 2 <= len(t) <= 32
+                and " " not in t
+                and not t.isdigit()
+                and e.bounds[0] < width * 0.72
+                and height * 0.60 <= e.bounds[1] <= height * 0.84
+                and t.lower() not in ("follow", "following", "reels", "home", "profile")
+            ):
+                creator = t
+            elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.86:
+                val = t or d
+                if val.lower() not in ("follow", "following"):
+                    caption_parts.append(val)
+        return creator, " ".join(caption_parts).strip()
+
+    @staticmethod
+    def _action_blocked(els: list[Element]) -> bool:
+        text = " ".join(f"{e.text} {e.desc}".lower() for e in els)
+        return "try again later" in text or "action blocked" in text or "we limit how often" in text

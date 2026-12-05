@@ -1,0 +1,403 @@
+"""Native Android YouTube warmup flow (Search + Long-form + Shorts) reusing Humanizer."""
+
+from __future__ import annotations
+
+import logging
+import re
+
+from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
+from ..journal import Journal
+from ..post.youtube import HOME, YOUTUBE, YouTubePoster
+from ..ui import Element, find, find_exact
+from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, filter_app_elements
+from .plan import (
+    AVG_FEED_ITEM_S,
+    action_probability,
+    is_off_niche,
+    is_own_account,
+    niche_match,
+    norm_handle,
+    parse_duration_s,
+    plan_long_watch_s,
+    plan_short_watch_s,
+    should_read_comments,
+    stable_target_id,
+)
+
+log = logging.getLogger("robotapp")
+
+
+class YouTubeWarmup:
+    """Native YouTube warmup: channel check -> Search + long-form watch -> Shorts feed."""
+
+    def __init__(self, driver: WarmupSessionDriver, journal: Journal | None = None) -> None:
+        self.driver = driver
+        self.spec = driver.spec
+        self.phone = driver.phone
+        self.screen = driver.screen
+        self.package = YOUTUBE
+        self.poster = YouTubePoster(
+            self.phone,
+            self.screen,
+            journal,  # type: ignore[arg-type]
+            self.spec.job_id,
+            package=self.package,
+            user=self.spec.user,
+            emit=driver.emit,
+            shots_dir=driver.shots_dir,
+            ensure_vpn=driver.ensure_vpn,
+        )
+
+    def run(self) -> WarmupResult:
+        spec = self.spec
+        try:
+            self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "youtube"})
+            self.poster._open()
+            self.driver.check_environment(self.screen.elements())
+
+            self.driver.emit({"t": "step", "job": spec.job_id, "name": "check channel", "platform": "youtube"})
+            try:
+                channel = self.poster._check_channel()
+            except AbortPost as exc:
+                raise NonRecoverableStop(str(exc), scope="brand", kind="logged_out") from exc
+            self.driver.handle = channel
+
+            total_watch_s = float(spec.targets.get("watch_time_s") or 0)
+            if total_watch_s <= 0:
+                return self.driver.build_result("done")
+
+            # Half Search + long-form watching, half Shorts feed (or both shortened in test_mode)
+            long_target_s = total_watch_s * 0.50 if (spec.anchor_query or spec.search_queries) else 0.0
+            if long_target_s > 0:
+                self._search_and_watch_long(long_target_s)
+
+            if self.driver.watch_s < total_watch_s:
+                self._shorts_loop(total_watch_s)
+
+            return self.driver.build_result("done")
+        except SessionCutoff as stop:
+            log.info("youtube warmup ended early (%s): %s", stop.reason_code, stop)
+            return self.driver.build_result("partial", reason=str(stop))
+        except NeedsHuman:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("youtube warmup failed: %s", exc)
+            self.driver.shot("failed")
+            return self.driver.build_result("failed", reason=str(exc))
+
+    def _search_and_watch_long(self, phase_target_s: float) -> None:
+        query = self.spec.anchor_query or self.spec.search_queries[0]
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+        els = filter_app_elements(self.screen.elements())
+        _, height = self.screen.size()
+        search_btn = next(
+            (e for e in els if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")),
+            None,
+        )
+        if search_btn is None:
+            self.driver.emit_search(query, ok=False)
+            return
+        self.driver.safe_tap(search_btn)
+        self.driver.sleep(1.2)
+        self.screen.type_text(query, index=0)
+        self.driver.sleep(0.5)
+        self.phone.shell("input keyevent 66", timeout=15)
+        self.driver.sleep(2.5)
+
+        width, height = self.screen.size()
+        reject_words = (
+            "sponsored",
+            "shorts",
+            "view channel",
+            "go to channel",
+            "subscribe to",
+            "action menu",
+            "more options",
+            "latest videos",
+        )
+
+        def _video_cards(elements: list[Element]) -> list[Element]:
+            out: list[Element] = []
+            for e in elements:
+                if not (e.enabled and e.clickable):
+                    continue
+                if not (height * 0.18 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
+                    continue
+                label = f"{e.text} {e.desc}".strip()
+                low = label.lower()
+                if len(label) < 12 or parse_duration_s(label) is None:
+                    continue
+                if any(w in low for w in reject_words):
+                    continue
+                out.append(e)
+            return out
+
+        cards = _video_cards(filter_app_elements(self.screen.elements()))
+        for _ in range(2):
+            if cards:
+                break
+            if hasattr(self.screen, "swipe_curve"):
+                plan = self.driver.human.curve_swipe(
+                    (width * 0.5, height * 0.76),
+                    (width * 0.5, height * 0.24),
+                    width=width,
+                    height=height,
+                    duration_s=0.35,
+                )
+                self.screen.swipe_curve(plan)
+            else:
+                self.phone.swipe(int(width * 0.5), int(height * 0.76), int(width * 0.5), int(height * 0.24), 350)
+            self.driver.sleep(2.0)
+            cards = _video_cards(filter_app_elements(self.screen.elements()))
+        if not cards:
+            self.driver.emit_search(query, ok=False)
+            self.poster._back_to_feed()
+            return
+        self.driver.emit_search(query, ok=True)
+
+        max_videos = 1 if self.spec.test_mode else 2
+        for card in cards[:max_videos]:
+            if self.driver.watch_s >= phase_target_s:
+                break
+            card_label = f"{card.text} {card.desc}".strip()
+            parsed_dur = parse_duration_s(card_label)
+            if not self.driver.safe_tap(card):
+                continue
+            self.driver.sleep(2.5)
+            self._skip_preroll_if_present()
+
+            want_s = plan_long_watch_s(self.driver.rng, parsed_dur, test_mode=self.spec.test_mode)
+            want_s = min(want_s, max(6.0, phase_target_s - self.driver.watch_s))
+            half = want_s / 2.0
+            self.driver.watch_slice_loop(half)
+            # Gentle mid-watch scroll on description/comments below player
+            if not self.spec.test_mode and hasattr(self.screen, "swipe_curve"):
+                plan = self.driver.human.curve_swipe(
+                    (width * 0.5, height * 0.72),
+                    (width * 0.5, height * 0.52),
+                    width=width,
+                    height=height,
+                    duration_s=0.3,
+                )
+                self.screen.swipe_curve(plan)
+            self.driver.watch_slice_loop(max(0.0, want_s - half))
+            self.driver.videos_seen += 1
+
+            watch_els = filter_app_elements(self.screen.elements())
+            self.driver.check_environment(watch_els)
+            title, creator = self._extract_watch_meta(watch_els)
+            title = title or card_label
+            if not is_own_account(creator, self.spec.own_handles):
+                combined = f"{title} {creator}".strip()
+                if (niche_match(combined, self.spec.niche_keywords) or not self.spec.niche_keywords) and (
+                    self.driver.watch_s >= self.spec.engage_after_s
+                ):
+                    tid = stable_target_id("youtube", creator, title)
+                    self._maybe_engage_watch(watch_els, tid, creator, title, est_left=2.0)
+            self.poster._back_to_feed()
+
+    def _skip_preroll_if_present(self) -> None:
+        for _ in range(3):
+            els = filter_app_elements(self.screen.elements())
+            skip = find_exact(els, "Skip") or find(els, "Skip ad") or find(els, "Skip Ads")
+            if skip is not None:
+                self.driver.sleep(1.2)
+                self.driver.safe_tap(skip)
+                self.driver.sleep(1.0)
+                return
+            if any("sponsored" in f"{e.text} {e.desc}".lower() for e in els):
+                self.driver.sleep(2.0)
+            else:
+                return
+
+    def _shorts_loop(self, total_target_s: float) -> None:
+        els = filter_app_elements(self.screen.elements())
+        _, height = self.screen.size()
+        shorts_tab = next(
+            (e for e in els if e.enabled and e.bounds[1] > height * 0.85 and e.says("Shorts")),
+            None,
+        )
+        if shorts_tab is None or not self.driver.safe_tap(shorts_tab):
+            return
+        self.driver.sleep(2.5)
+        skipped_prev = False
+        skips = 0
+
+        for _ in range(60):
+            if self.driver.watch_s >= total_target_s:
+                break
+            app_els = filter_app_elements(self.screen.elements())
+            self.driver.check_environment(app_els)
+            creator, title = self._extract_shorts_meta(app_els)
+            if "sponsored" in f"{creator} {title}".lower():
+                self.driver.watch_slice_loop(1.2 if self.spec.test_mode else 3.0)
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                continue
+            if is_own_account(creator, self.spec.own_handles):
+                self.driver.swipe_next_feed_item()
+                continue
+
+            combined = f"{creator} {title}".strip()
+            matched = bool(niche_match(combined, self.spec.niche_keywords))
+            off_item = is_off_niche(combined, self.spec.niche_keywords)
+            watch_s, is_skip = plan_short_watch_s(
+                self.driver.human,
+                is_niche=matched,
+                off_niche_owed=0,
+                skipped_prev=skipped_prev,
+                skips_so_far=skips,
+                seen_so_far=self.driver.videos_seen,
+                test_mode=self.spec.test_mode,
+            )
+            if self.spec.test_mode:
+                watch_s = min(watch_s, max(1.0, total_target_s - self.driver.watch_s))
+            self.driver.watch_slice_loop(watch_s)
+            self.driver.videos_seen += 1
+            if off_item:
+                self.driver.off_niche_videos += 1
+            skipped_prev = is_skip
+            if is_skip:
+                skips += 1
+
+            if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
+                tid = stable_target_id("youtube", creator, title)
+                self._maybe_engage_shorts(
+                    app_els, tid, creator, title, max(1.0, (total_target_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
+                )
+
+            if self.driver.watch_s < total_target_s:
+                self.driver.swipe_next_feed_item()
+
+    def _maybe_engage_watch(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
+        self._like_if_due(els, tid, creator, title, est_left)
+        self._subscribe_if_due(els, creator, est_left)
+        self._comment_or_read(els, tid, creator, title, est_left, is_shorts=False)
+
+    def _maybe_engage_shorts(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
+        self._like_if_due(els, tid, creator, title, est_left)
+        self._subscribe_if_due(els, creator, est_left)
+        self._comment_or_read(els, tid, creator, title, est_left, is_shorts=True)
+
+    def _like_if_due(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
+        l_owed = self.driver.remaining("likes")
+        if l_owed <= 0 or self.driver.has_engaged("like", tid):
+            return
+        if self.driver.rng.random() >= action_probability(l_owed, est_left, self.spec.test_mode):
+            return
+        like_btn = next(
+            (
+                e for e in els
+                if e.enabled
+                and "dislike" not in f"{e.desc} {e.text}".lower()
+                and ("like this video" in f"{e.desc} {e.text}".lower() or e.says("Like"))
+            ),
+            None,
+        )
+        if like_btn is not None and self.driver.safe_tap(like_btn):
+            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
+
+    def _subscribe_if_due(self, els: list[Element], creator: str, est_left: float) -> None:
+        sub_owed = self.driver.remaining("subscribes")
+        ch_key = norm_handle(creator)
+        if sub_owed <= 0 or not ch_key or self.driver.has_engaged("subscribe", f"handle:@{ch_key}"):
+            return
+        if self.driver.rng.random() >= action_probability(sub_owed, est_left, self.spec.test_mode):
+            return
+        if find_exact(els, "Subscribed") is not None:
+            self.driver.emit_engagement(
+                "subscribe", f"handle:@{ch_key}", target_kind="channel", author_handle=ch_key, backfill=True
+            )
+            return
+        sub_btn = next(
+            (
+                e for e in els
+                if e.enabled and (e.says("Subscribe") or (e.desc or "").strip().lower().startswith("subscribe to "))
+            ),
+            None,
+        )
+        if sub_btn is not None and self.driver.safe_tap(sub_btn):
+            self.driver.sleep(1.2)
+            self.driver.emit_engagement(
+                "subscribe", f"handle:@{ch_key}", target_kind="channel", author_handle=ch_key
+            )
+
+    def _comment_or_read(self, els: list[Element], tid: str, creator: str, title: str, est_left: float, *, is_shorts: bool) -> None:
+        c_owed = self.driver.remaining("comments")
+        commented = False
+        if c_owed > 0 and not self.driver.has_engaged("comment", tid):
+            if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
+                text = self.driver.request_comment(title or "YouTube video", creator)
+                if text and self._post_comment(els, text):
+                    self.driver.emit_engagement("comment", tid, author_handle=norm_handle(creator), niche=title[:80], text=text)
+                    commented = True
+        if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
+            btn = self._find_comments_button(els)
+            if btn is not None and self.driver.safe_tap(btn):
+                self.driver.sleep(1.5)
+                self.driver.scroll_comment_sheet()
+                self.screen.press_back()
+                self.driver.sleep(1.0)
+                self.driver.comments_read += 1
+
+    @staticmethod
+    def _find_comments_button(els: list[Element]) -> Element | None:
+        return next(
+            (
+                e for e in els
+                if e.enabled and any(k in f"{e.desc} {e.text}".lower() for k in ("view comments", "comments"))
+            ),
+            None,
+        )
+
+    def _post_comment(self, els: list[Element], text: str) -> bool:
+        btn = self._find_comments_button(els)
+        if btn is not None:
+            self.driver.safe_tap(btn)
+            self.driver.sleep(1.8)
+        sheet = filter_app_elements(self.screen.elements())
+        box = find(sheet, "Add a comment") or find(sheet, "comment")
+        if box is None:
+            return False
+        self.driver.safe_tap(box)
+        self.driver.sleep(0.5)
+        self.screen.set_text(text)
+        self.driver.sleep(0.8)
+        after = filter_app_elements(self.screen.elements())
+        send = find_exact(after, "Send") or find_exact(after, "Comment") or find(after, "Send")
+        if send is None:
+            self.screen.press_back()
+            return False
+        self.driver.safe_tap(send)
+        self.driver.sleep(2.0)
+        self.screen.press_back()
+        self.driver.sleep(1.0)
+        return True
+
+    def _extract_watch_meta(self, els: list[Element]) -> tuple[str, str]:
+        _, height = self.screen.size()
+        texts = [
+            (e.text or e.desc or "").strip()
+            for e in els
+            if height * 0.25 <= e.bounds[1] <= height * 0.65 and (e.text or e.desc or "").strip()
+        ]
+        skip = {"subscribe", "subscribed", "share", "download", "save", "like", "dislike", "comments"}
+        clean = [t for t in texts if t.lower() not in skip and not re.fullmatch(r"\d+(?:\.\d+)?[KMB]?", t)]
+        title = clean[0] if clean else ""
+        creator = next((t for t in clean[1:] if len(t) <= 45), "")
+        return title, creator
+
+    def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
+        width, height = self.screen.size()
+        creator = ""
+        title_parts: list[str] = []
+        for e in els:
+            t = (e.text or "").strip()
+            d = (e.desc or "").strip()
+            if not creator and t.startswith("@"):
+                creator = t
+            elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.85:
+                val = t or d
+                if val.lower() not in ("subscribe", "subscribed"):
+                    title_parts.append(val)
+        return creator, " ".join(title_parts).strip()

@@ -28,7 +28,7 @@ from .adb import AdbPhone
 from .apk import ApkRejected, install as install_apk, install_bundle, verify as verify_apk
 from .config import Settings
 from .errors import NeedsCode, NeedsHuman, RobotError
-from .fake import FakePhone, fake_guard
+from .fake import FakePhone, fake_guard, fake_warmup_guard
 from .journal import Journal, write_status
 from .log import setup
 from .media import find_media_uri, push_video, video_length
@@ -43,10 +43,14 @@ from .window import (
     LockHeld,
     OutsideWindow,
     PhoneLock,
+    WindowGuard,
     build_mode,
     describe,
+    describe_warmup,
+    in_warmup_window,
     in_window,
     seconds_left,
+    warmup_seconds_left,
 )
 
 log = logging.getLogger("robotapp")
@@ -94,13 +98,14 @@ def resolve_serial(settings: Settings, emit_event: bool = True) -> str:
     return serial
 
 
-def build(args: argparse.Namespace, settings: Settings):
+def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post"):
     """The phone and the screen for this run: the real ones, or the fakes with `--fake`."""
     if args.fake:
-        phone = FakePhone(guard=fake_guard())
+        guard = fake_warmup_guard() if mode == "warmup" else fake_guard()
+        phone = FakePhone(guard=guard)
         return phone, None
     serial = resolve_serial(settings, emit_event=not getattr(args, "json", False))
-    return AdbPhone(settings.adb, serial), serial
+    return AdbPhone(settings.adb, serial, guard=WindowGuard(mode=mode)), serial
 
 
 def screen_for(phone, settings: Settings):
@@ -110,7 +115,7 @@ def screen_for(phone, settings: Settings):
 
         return FakeScreen()
     _close_popups(phone)
-    return U2Screen.connect(phone.serial)
+    return U2Screen.connect(phone.serial, guard=getattr(phone, "guard", None))
 
 
 def _close_popups(phone) -> None:
@@ -123,7 +128,21 @@ def _close_popups(phone) -> None:
         log.warning("could not close system pop-ups: %s", exc)
 
 
-def require_window() -> None:
+def require_window(mode: str = "post") -> None:
+    if mode == "warmup":
+        if in_warmup_window():
+            return
+        if build_mode():
+            log.warning(
+                "BUILD MODE is on (%s=1): using the phone at %s, outside 00:00-05:00 WIB. "
+                "Unset it before any other script shares this phone.",
+                BUILD_MODE_ENV,
+                datetime.now().strftime("%H:%M"),
+            )
+            return
+        raise OutsideWindow(
+            f"it is {datetime.now().strftime('%H:%M')} WIB and warmup only works 00:00-05:00 ({describe_warmup()})"
+        )
     if in_window():
         return
     if build_mode():
@@ -247,9 +266,10 @@ def _cool_secondary_space(
 
 # -- commands --------------------------------------------------------------------------------------
 def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
-    phone, _ = build(args, settings)
+    mode = "warmup" if getattr(args, "warmup", False) else "post"
+    phone, _ = build(args, settings, mode=mode)
     apps = doctor.OWNER_APPS if args.owner else doctor.SPACE_APPS
-    report = doctor.check(phone, apps)
+    report = doctor.check(phone, apps, mode=mode)
     if args.json:
         emit(report.as_dict())
     else:
@@ -258,12 +278,22 @@ def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_window(args: argparse.Namespace, settings: Settings) -> int:
-    body = {
-        "now": datetime.now().isoformat(timespec="seconds"),
-        "inside": in_window(),
-        "describe": describe(),
-        "seconds_left": round(seconds_left()),
-    }
+    if getattr(args, "warmup", False):
+        body = {
+            "now": datetime.now().isoformat(timespec="seconds"),
+            "mode": "warmup",
+            "inside": in_warmup_window(),
+            "describe": describe_warmup(),
+            "seconds_left": round(warmup_seconds_left()),
+        }
+    else:
+        body = {
+            "now": datetime.now().isoformat(timespec="seconds"),
+            "mode": "post",
+            "inside": in_window(),
+            "describe": describe(),
+            "seconds_left": round(seconds_left()),
+        }
     emit(body) if args.json else print(f"{body['now']}  {body['describe']}")
     return EXIT_OK
 
@@ -1147,6 +1177,95 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK if all(r.ok or r.outcome == "dry_run" for r in results) else EXIT_ERROR
 
 
+def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
+    """Run one native Android account warmup session inside 00:00-05:00 WIB (never posts)."""
+    from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
+    from .warmup.fake_screen import FakeWarmupScreen
+
+    body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+    spec = WarmupSpec.from_json(body, force_test_mode=bool(getattr(args, "test_mode", False)))
+    phone, _ = build(args, settings, mode="warmup")
+    is_fake = isinstance(phone, FakePhone)
+    screen = FakeWarmupScreen(spec) if is_fake else screen_for(phone, settings)
+    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
+    journal = Journal(settings.db_path)
+    journal.start_job(
+        spec.job_id,
+        "warmup",
+        brand=spec.brand,
+        payload={"platform": spec.platform, "profile_id": spec.profile_id, "user": spec.user},
+    )
+
+    if spec.user != 0:
+        for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+            try:
+                phone.force_stop(pkg, 0)
+            except Exception:  # noqa: BLE001
+                pass
+    _wake_screen(phone)
+    enter_space(phone, spec.user)
+    package = ""
+    try:
+        if spec.user == 0:
+            if not is_fake and vpn_state(phone, 0).get("up"):
+                journal.set_state(spec.job_id, "failed")
+                emit({"t": "error", "reason": "owner user 0 has an active VPN; refusing G2G warmup"})
+                return EXIT_ERROR
+            vpn_ok = lambda: True  # noqa: E731
+        elif is_fake:
+            vpn_ok = lambda: True  # noqa: E731
+        else:
+            if not ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit):
+                journal.set_state(spec.job_id, "failed")
+                emit({"t": "error", "reason": f"space {spec.user} VPN is not up: refusing warmup"})
+                return EXIT_ERROR
+            vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit)  # noqa: E731
+
+        driver = WarmupSessionDriver(
+            spec,
+            phone,
+            screen,
+            emit,
+            ensure_vpn=vpn_ok,
+            shots_dir=settings.shots_dir,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+        if spec.platform == "tiktok":
+            worker = TikTokWarmup(driver, journal=journal)
+        elif spec.platform == "instagram":
+            worker = InstagramWarmup(driver, journal=journal)
+        else:
+            worker = YouTubeWarmup(driver, journal=journal)
+        package = worker.package
+        if is_fake:
+            worker.poster._open = lambda: None  # skip real-phone splash sleep in fake integration runs
+        result = worker.run()
+        journal.set_state(spec.job_id, "done" if result.ok else "failed")
+        emit(result.as_event())
+        return EXIT_OK if result.ok else EXIT_ERROR
+    except NeedsHuman as stop:
+        emit({**stop.as_event(), "profile_id": spec.profile_id, "platform": spec.platform, "brand": spec.brand})
+        journal.set_state(spec.job_id, "needs_human")
+        return EXIT_NEEDS
+    finally:
+        if package:
+            try:
+                phone.force_stop(package, spec.user)
+            except Exception:  # noqa: BLE001
+                pass
+        for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
+            try:
+                phone.shell(cmd, timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            if phone.timezone() != "Asia/Jakarta":
+                timezone.to_jakarta(phone)
+        except Exception:  # noqa: BLE001
+            pass
+        leave_space(phone)
+
+
 def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
     """Read a post's views from its own profile (PLAN section 6.8): the newest tile's play count."""
     from .views import read_views
@@ -1203,9 +1322,11 @@ def parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("doctor", help="is the phone ready?")
     d.add_argument("--owner", action="store_true", help="check G2G's apps in the owner user")
+    d.add_argument("--warmup", action="store_true", help="check against the 00:00-05:00 WIB warmup window")
     d.set_defaults(func=cmd_doctor)
 
     w = sub.add_parser("window", help="is the robot inside 06:00-10:00 WIB?")
+    w.add_argument("--warmup", action="store_true", help="check the 00:00-05:00 WIB warmup window instead")
     w.set_defaults(func=cmd_window)
 
     co = sub.add_parser("connect", help="find the phone after a reboot (mDNS, then the cable)")
@@ -1286,6 +1407,11 @@ def parser() -> argparse.ArgumentParser:
     si.add_argument("--dry-run", action="store_true", help="walk every post up to its Post button, then stop")
     si.set_defaults(func=cmd_sitting)
 
+    wm = sub.add_parser("warmup", help="one account's warmup session (JSON, 00:00-05:00 WIB)")
+    wm.add_argument("--file", default="", help="the warmup JSON; stdin when omitted")
+    wm.add_argument("--test-mode", action="store_true", help="short session lengths for smoke verification")
+    wm.set_defaults(func=cmd_warmup)
+
     bd = sub.add_parser("brand", help="the robot's own brand/space registry")
     bd.add_argument("action", choices=("add", "list"))
     bd.add_argument("--file", default="", help="the brand JSON (stdin when omitted)")
@@ -1334,16 +1460,19 @@ def main(argv: list[str] | None = None) -> int:
     settings.ensure_dirs()
     setup(settings.logs_dir)
 
-    if args.command in ("doctor", "provision", "login", "post", "screen", "sitting", "vpn", "zone", "leak"):
+    if args.command in ("doctor", "provision", "login", "post", "screen", "sitting", "vpn", "zone", "leak", "warmup"):
+        window_mode = "warmup" if (args.command == "warmup" or getattr(args, "warmup", False)) else "post"
         try:
-            require_window()
+            require_window(window_mode)
         except OutsideWindow as exc:
             log.error("%s", exc)
             emit({"t": "error", "reason": str(exc)})
             return EXIT_OUTSIDE
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
-    needs_lock = args.command in ("provision", "login", "post", "screen", "sitting", "vpn", "zone", "leak", "leave-space")
+    needs_lock = args.command in (
+        "provision", "login", "post", "screen", "sitting", "vpn", "zone", "leak", "leave-space", "warmup"
+    )
     if needs_lock:
         try:
             lock.acquire(wait_s=60)

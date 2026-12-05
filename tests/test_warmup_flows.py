@@ -1,0 +1,202 @@
+"""Scripted flow and real-fixture tests for native Android warmup workers + `robot --fake warmup`."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from robotapp import cli
+from robotapp.errors import NeedsHuman
+from robotapp.fake import FakePhone, fake_warmup_guard
+from robotapp.ui import Element, parse_hierarchy_xml
+from robotapp.warmup import (
+    InstagramWarmup,
+    TikTokWarmup,
+    WarmupSessionDriver,
+    WarmupSpec,
+    YouTubeWarmup,
+)
+from robotapp.warmup.base import FORBIDDEN_PRESS_LABELS, is_safe_warmup_target
+from robotapp.warmup.fake_screen import FakeWarmupScreen
+from robotapp.window import WIB
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "screens"
+
+
+def _spec(platform: str, **overrides) -> WarmupSpec:
+    body = {
+        "proto": 1,
+        "job_id": f"test-{platform}",
+        "brand": "vtubers Clips",
+        "brand_id": "a3fbbea9b9fb493bb1473577aa94ad95",
+        "user": 11,
+        "proxy_id": "7d8a1a48-e530-474b-8ba3-632dbf879ff9",
+        "profile_id": f"prof-{platform}",
+        "platform": platform,
+        "account_handle": "vtubersclips70" if platform == "tiktok" else ("vtubersclips90" if platform == "instagram" else "HoraliCript"),
+        "day_index": 1,
+        "targets": {
+            "watch_time_s": 18,
+            "likes": 1,
+            "saves": 1 if platform in ("tiktok", "instagram") else 0,
+            "follows": 1 if platform == "tiktok" else 0,
+            "subscribes": 1 if platform == "youtube" else 0,
+            "comments": 1,
+        },
+        "search_queries": ["vtuber clips"],
+        "anchor_query": "vtubers",
+        "niche_keywords": ["vtuber", "vtubers", "clutch"],
+        "own_handles": ["owncreator"],
+        "canned_comments": ["that clutch ending caught me off guard"],
+        "test_mode": True,
+    }
+    body.update(overrides)
+    return WarmupSpec.from_json(body)
+
+
+def test_real_feed_fixtures_extract_meta_and_block_posting_buttons() -> None:
+    tt_data = json.loads((FIXTURES / "tiktok-feed.json").read_text(encoding="utf-8"))
+    tt_els = [Element(**{**e, "bounds": tuple(e["bounds"])}) for e in tt_data["elements"]]
+    ig_data = json.loads((FIXTURES / "instagram-home.json").read_text(encoding="utf-8"))
+    ig_els = [Element(**{**e, "bounds": tuple(e["bounds"])}) for e in ig_data["elements"]]
+
+    spec = _spec("tiktok")
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    driver = WarmupSessionDriver(spec, phone, screen, lambda _ev: None, sleep=lambda _s: None)
+    tt = TikTokWarmup(driver)
+    creator, caption = tt._extract_meta(tt_els)
+    assert "Timnas Indonesia" in creator
+    assert "Shayne" in caption
+    like_btn = tt._find_rail_button(tt_els, 1080, ("like video",))
+    fav_btn = tt._find_rail_button(tt_els, 1080, ("favorites",))
+    assert like_btn is not None and is_safe_warmup_target(like_btn)
+    assert fav_btn is not None and is_safe_warmup_target(fav_btn)
+
+    ig = InstagramWarmup(driver)
+    assert any(e.says("Reels") for e in ig_els)
+    for bad in FORBIDDEN_PRESS_LABELS:
+        assert not is_safe_warmup_target(Element(text=bad.title(), bounds=(0, 0, 100, 100), clickable=True))
+
+
+@pytest.mark.parametrize("platform", ["tiktok", "instagram", "youtube"])
+def test_scripted_warmup_flows_complete_with_engagements(platform: str) -> None:
+    spec = _spec(platform)
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    events: list[dict] = []
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, sleep=lambda _s: None)
+
+    cls = {"tiktok": TikTokWarmup, "instagram": InstagramWarmup, "youtube": YouTubeWarmup}[platform]
+    worker = cls(driver)
+    worker.poster._open = lambda: None
+    res = worker.run()
+
+    assert res.ok is True
+    assert res.outcome == "done"
+    assert res.watch_s >= 10
+    assert res.videos_seen >= 2
+    assert res.likes >= 1
+    assert res.comments >= 1
+    if platform in ("tiktok", "instagram"):
+        assert res.saves >= 1
+    if platform == "tiktok":
+        assert res.follows >= 1
+    if platform == "youtube":
+        assert res.subscribes >= 1
+    assert len(screen.swipe_plans) >= 1, "must swipe using Humanizer Bezier SwipePlan"
+    assert any(ev.get("t") == "search" for ev in events)
+    assert any(ev.get("t") == "engagement" for ev in events)
+
+
+def test_thermal_45c_stops_partial_cleanly() -> None:
+    spec = _spec("tiktok", targets={"watch_time_s": 300, "likes": 0, "saves": 0, "follows": 0, "comments": 0})
+    phone = FakePhone(guard=fake_warmup_guard())
+    phone.battery_temp = 452  # 45.2 °C >= MAX_TEMP_C (45.0 °C)
+    screen = FakeWarmupScreen(spec)
+    driver = WarmupSessionDriver(spec, phone, screen, lambda _ev: None, sleep=lambda _s: None)
+    worker = TikTokWarmup(driver)
+    worker.poster._open = lambda: None
+    res = worker.run()
+    assert res.outcome == "partial"
+    assert "45" in (res.reason or "")
+
+
+def test_own_account_is_never_engaged() -> None:
+    spec = _spec(
+        "tiktok",
+        own_handles=[f"creator{i}" for i in range(90)],
+        targets={"watch_time_s": 8, "likes": 1},
+    )
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    events: list[dict] = []
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, sleep=lambda _s: None)
+    worker = TikTokWarmup(driver)
+    worker.poster._open = lambda: None
+    res = worker.run()
+    assert res.likes == 0
+    assert not any(ev.get("t") == "engagement" for ev in events)
+
+
+def test_captcha_raises_needs_human() -> None:
+    spec = _spec("instagram")
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    driver = WarmupSessionDriver(spec, phone, screen, lambda _ev: None, sleep=lambda _s: None)
+    with pytest.raises(NeedsHuman) as caught:
+        driver.check_environment([Element(text="Verify you are human", bounds=(100, 500, 900, 700))])
+    assert caught.value.kind == "captcha"
+
+
+def test_instagram_challenge_activity_raises_needs_human(monkeypatch) -> None:
+    spec = _spec("instagram")
+    phone = FakePhone(guard=fake_warmup_guard())
+    phone.focus = "Window{u11 com.instagram.android/com.instagram.challenge.activity.ChallengeActivity}"
+    screen = FakeWarmupScreen(spec)
+    driver = WarmupSessionDriver(spec, phone, screen, lambda _ev: None, sleep=lambda _s: None)
+    with pytest.raises(NeedsHuman) as caught:
+        driver.check_environment([])
+    assert getattr(caught.value, "kind", "") == "captcha"
+
+    monkeypatch.setattr("robotapp.post.instagram.time.sleep", lambda _s: None)
+    worker = InstagramWarmup(driver)
+    with pytest.raises(NeedsHuman) as open_caught:
+        worker.run()
+    assert getattr(open_caught.value, "kind", "") == "captcha"
+
+
+def test_cli_fake_warmup_end_to_end_and_cleanup(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.setenv("ROBOTAPP_BUILD_MODE", "1")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr("robotapp.config.Settings.load", classmethod(lambda cls: cls(data_dir=tmp_path / "data")))
+    spec_path = tmp_path / "w.json"
+    spec_path.write_text(
+        json.dumps(
+            {
+                "proto": 1,
+                "job_id": "cli-w1",
+                "brand": "vtubers Clips",
+                "brand_id": "a3fbbea9b9fb493bb1473577aa94ad95",
+                "user": 11,
+                "profile_id": "p1",
+                "platform": "tiktok",
+                "account_handle": "vtubersclips70",
+                "day_index": 1,
+                "targets": {"watch_time_s": 10, "likes": 1, "saves": 1, "follows": 0, "comments": 0},
+                "search_queries": ["vtuber clips"],
+                "test_mode": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    code = cli.main(["--fake", "warmup", "--file", str(spec_path), "--test-mode"])
+    assert code == 0
+    out_lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("{")]
+    done = next(ev for ev in out_lines if ev.get("t") == "warmup_done")
+    assert done["outcome"] == "done"
+    assert done["likes"] >= 1
+    assert cli.PhoneLock(fallback=tmp_path / "data" / "phone.lock").read() is None

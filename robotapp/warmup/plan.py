@@ -1,0 +1,288 @@
+"""Pure, seeded warmup planning and safety rules for native Android warmup.
+
+Ports the core pacing, niche gating, skip guard, and watch-distribution math from ClipMaker's
+``niche.py`` and ``warmup_worker_tiktok.py`` using only the Python standard library.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import re
+
+from ..human import Humanizer, _clamp
+
+G2G_BRAND_ID = "f3a1aa5ae667442fb1f2b799ccad30c7"
+OFF_LIMITS_BRANDS: frozenset[str] = frozenset({"a71775cde9e44208b00c71b2be00fdce"})
+
+GAMING_WORDS: frozenset[str] = frozenset(
+    {
+        "gaming",
+        "gamer",
+        "gamers",
+        "gameplay",
+        "twitch",
+        "streamer",
+        "streamers",
+        "stream",
+        "fps",
+        "r6",
+        "siege",
+        "rainbow six",
+        "valorant",
+        "fortnite",
+        "warzone",
+        "apex",
+        "csgo",
+        "cs2",
+        "minecraft",
+        "roblox",
+        "esports",
+        "clutch",
+        "ranked",
+        "jynxzi",
+        "kai cenat",
+        "kaicenat",
+        "ishowspeed",
+        "xqc",
+        "adin ross",
+        "pokimane",
+        "mrbeast",
+    }
+)
+GENERIC_QUERY_WORDS: frozenset[str] = frozenset(
+    {"best", "funny", "moments", "moment", "highlights", "clips", "clip", "top", "the", "and", "of", "streamer", "twitch"}
+)
+COMMON_WORDS: frozenset[str] = frozenset(
+    {
+        "only", "challenge", "with", "from", "this", "that", "these", "those", "your", "you", "what", "when",
+        "where", "which", "why", "how", "who", "will", "just", "like", "love", "more", "most", "much", "very",
+        "really", "into", "over", "about", "after", "before", "then", "than", "them", "they", "their", "there",
+        "here", "have", "has", "had", "been", "being", "were", "was", "are", "not", "but", "all", "any", "some",
+        "every", "each", "one", "two", "three", "first", "last", "next", "new", "old", "good", "great", "big",
+        "small", "full", "part", "time", "times", "day", "days", "week", "year", "today", "live", "video",
+        "videos", "reel", "reels", "shorts", "short", "post", "watch", "watching", "react", "reaction",
+        "reactions", "edit", "edits", "viral", "trending", "fyp", "foryou", "compilation", "epic", "insane",
+        "crazy", "wild", "fail", "fails", "win", "wins", "vs", "versus", "official", "channel", "account",
+        "fan", "fans", "life", "world", "people", "make", "made", "get", "got", "go", "going",
+    }
+)
+
+OFF_NICHE_QUERIES: tuple[str, ...] = (
+    "cooking recipes",
+    "cute dogs",
+    "football skills",
+    "travel vlog",
+    "satisfying videos",
+    "easy life hacks",
+    "street food",
+    "home workout",
+)
+OFF_NICHE_FROM_DAY = 2
+OFF_NICHE_VIDEOS = (2, 3)
+OFF_NICHE_SEARCH_AT = 0.7
+READ_COMMENTS_CHANCE = 1.0 / 8.0
+READ_COMMENTS_S = (5.0, 15.0)
+SAVE_AFTER_LIKE_S = (2.0, 14.0)
+AVG_FEED_ITEM_S = 35.0
+MAX_SKIP_RATIO = 0.15
+
+
+def norm_handle(value: str) -> str:
+    """Normalize ``@User``, ``/@User?x=1``, or ``handle:@user`` to lowercase ``user``."""
+    v = (value or "").strip().split("?")[0].split("#")[0].rstrip("/")
+    if v.lower().startswith("handle:"):
+        v = v[len("handle:") :]
+    if "/" in v:
+        v = v.rsplit("/", 1)[-1]
+    return v.lstrip("@").lower()
+
+
+def is_own_account(creator: str, own_handles: set[str] | frozenset[str]) -> bool:
+    """True when ``creator`` matches any of our own brand handles (never cross-engage)."""
+    c = norm_handle(creator)
+    if not c:
+        return False
+    normalized = {norm_handle(h) for h in own_handles if norm_handle(h)}
+    return c in normalized
+
+
+def _clean_words(items: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for item in items or []:
+        if not isinstance(item, str):
+            continue
+        for part in item.split(","):
+            p = " ".join(part.lower().split())
+            if p:
+                out.append(p)
+    return out
+
+
+def _usable_word(w: str, min_len: int = 4) -> bool:
+    return len(w) >= min_len and w not in GENERIC_QUERY_WORDS and w not in COMMON_WORDS
+
+
+def niche_keywords(queries: list[str], persona_keywords: list[str] | None = None) -> set[str]:
+    """Keywords for the niche gate, matching ClipMaker's ``niche_keywords``."""
+    kw = set(GAMING_WORDS)
+    own = _clean_words(persona_keywords)
+    for k in own:
+        if " " in k or _usable_word(k, 3) or (len(k) >= 2 and any(c.isdigit() for c in k)):
+            kw.add(k)
+    for q in _clean_words(queries):
+        words = q.split()
+        if len(words) <= 3:
+            kw.add(q)
+        if not own:
+            kw.update(w for w in words if _usable_word(w))
+    return {k for k in kw if k not in COMMON_WORDS}
+
+
+def niche_match(text: str, keywords: set[str]) -> str:
+    """Return the longest matching niche keyword/phrase in ``text``, else empty string."""
+    t = " ".join((text or "").lower().replace("#", " ").replace("_", " ").replace(".", " ").split())
+    for kw in sorted(keywords, key=len, reverse=True):
+        if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", t):
+            return kw
+    return ""
+
+
+def is_off_niche(text: str, keywords: set[str]) -> bool:
+    """True when readable ``text`` does not match any niche keyword."""
+    return bool(keywords) and bool((text or "").strip()) and not niche_match(text, keywords)
+
+
+def off_niche_quota(day_index: int, rng: random.Random, test_mode: bool = False) -> int:
+    """Off-niche items owed today: 0 on Day 1, 2-3 from Day 2, 1 in test mode."""
+    if day_index < OFF_NICHE_FROM_DAY:
+        return 0
+    return 1 if test_mode else rng.randint(*OFF_NICHE_VIDEOS)
+
+
+def off_niche_shortfall(quota: int, seen: int, accumulated_s: float, target_s: float) -> int:
+    """Shortfall to top up via broad search once 70 % of watch time has accumulated."""
+    if quota <= seen or target_s <= 0 or accumulated_s < OFF_NICHE_SEARCH_AT * target_s:
+        return 0
+    return quota - seen
+
+
+def pick_off_niche_query(rng: random.Random, keywords: set[str], extra_queries: list[str] | None = None) -> str:
+    """Pick a broad everyday query outside the persona's niche."""
+    source = [q for q in (extra_queries or []) if q.strip()] or list(OFF_NICHE_QUERIES)
+    pool = [q for q in source if not niche_match(q, keywords)] or source
+    return rng.choice(pool)
+
+
+def action_probability(remaining: int, est_items_left: float, test_mode: bool = False) -> float:
+    """Spread remaining likes/follows/comments smoothly across the remaining items."""
+    if remaining <= 0:
+        return 0.0
+    if test_mode:
+        return 1.0
+    return min(1.0, remaining / max(float(remaining), est_items_left))
+
+
+def likes_owed(target_likes: int, likes_done: int, target_saves: int, saves_done: int) -> int:
+    """Likes still needed, keeping likes >= saves when both targets exist."""
+    return max(0, target_likes - likes_done, target_saves - saves_done)
+
+
+def save_probability(saves_left: int, likes_left: int, test_mode: bool = False) -> float:
+    """Chance to bookmark/save an item that was just liked."""
+    return action_probability(saves_left, max(1, likes_left), test_mode)
+
+
+def save_delay_s(rng: random.Random, test_mode: bool = False) -> float:
+    """Human gap between tapping Like and tapping Save on the same video."""
+    if test_mode:
+        return rng.uniform(0.4, 1.0)
+    lo, hi = SAVE_AFTER_LIKE_S
+    return min(hi, lo + rng.expovariate(1.0 / 5.0))
+
+
+def should_read_comments(rng: random.Random, test_mode: bool = False) -> bool:
+    """Open and scroll the comment sheet without posting on ~1 in 8 niche items."""
+    return test_mode or rng.random() < READ_COMMENTS_CHANCE
+
+
+def plan_short_watch_s(
+    human: Humanizer,
+    *,
+    is_niche: bool,
+    off_niche_owed: int,
+    skipped_prev: bool,
+    skips_so_far: int,
+    seen_so_far: int,
+    test_mode: bool = False,
+) -> tuple[float, bool]:
+    """Return ``(watch_seconds, is_quick_skip)`` for Shorts/TikTok/Reels.
+
+    Niche items (and needed off-niche items) are watched through (18-44 s, with rare 5 % replays),
+    while boring non-niche items can be quick-skipped (2.2-5.2 s) without ever skipping two in a row
+    or exceeding 15 % of the session.
+    """
+    rng = human.rng
+    if test_mode:
+        return rng.uniform(4.0, 7.0), False
+    if is_niche or off_niche_owed > 0:
+        if rng.random() < 0.05:
+            return rng.uniform(40.0, 54.0), False
+        return rng.uniform(18.0, 44.0), False
+    can_skip = (not skipped_prev) and ((skips_so_far + 1) / max(1, seen_so_far + 1) <= MAX_SKIP_RATIO)
+    if can_skip and rng.random() < 0.20:
+        return rng.uniform(2.2, 5.2), True
+    base = human.dwell_time("complex", allow_quick_skip=False)
+    return _clamp(base * 1.45, 14.0, 36.0), False
+
+
+def plan_long_watch_s(
+    rng: random.Random,
+    parsed_duration_s: float | None = None,
+    *,
+    test_mode: bool = False,
+) -> float:
+    """Watch duration for a long-form YouTube video (60-165 s, or 7-11 s in test mode)."""
+    if test_mode:
+        upper = rng.uniform(7.0, 11.0)
+        if parsed_duration_s and parsed_duration_s > 6.0:
+            return min(upper, parsed_duration_s * 0.9)
+        return upper
+    want = rng.uniform(60.0, 165.0)
+    if parsed_duration_s and parsed_duration_s >= 20.0:
+        return max(15.0, min(want, parsed_duration_s * 0.95))
+    return want
+
+
+def parse_duration_s(text: str) -> float | None:
+    """Parse ``m:ss`` / ``h:mm:ss`` or accessibility durations (``2 minutes, 8 seconds``) from YouTube cards."""
+    raw = text or ""
+    m = re.search(r"\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b", raw)
+    if m:
+        hours = int(m.group(1) or 0)
+        mins = int(m.group(2))
+        secs = int(m.group(3))
+        return float(hours * 3600 + mins * 60 + secs)
+    low = raw.lower()
+    h_m = re.search(r"\b(\d+)\s*hours?\b", low)
+    m_m = re.search(r"\b(\d+)\s*minutes?\b", low)
+    s_m = re.search(r"\b(\d+)\s*seconds?\b", low)
+    if h_m or m_m or s_m:
+        return float(
+            int(h_m.group(1) if h_m else 0) * 3600
+            + int(m_m.group(1) if m_m else 0) * 60
+            + int(s_m.group(1) if s_m else 0)
+        )
+    return None
+
+
+def stable_target_id(platform: str, creator: str, caption: str, explicit_id: str = "") -> str:
+    """Deterministic ledger key for ``content_targets`` and ``engagement_ledger``."""
+    clean_id = (explicit_id or "").strip()
+    if clean_id:
+        return clean_id
+    prefix = (platform or "xx").lower()[:2]
+    author = norm_handle(creator) or "anon"
+    norm_cap = " ".join((caption or "").lower().split())[:160]
+    digest = hashlib.sha1(f"{prefix}|{author}|{norm_cap}".encode("utf-8")).hexdigest()[:12]
+    return f"{prefix}:{author}:{digest}"

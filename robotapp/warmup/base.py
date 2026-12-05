@@ -1,0 +1,486 @@
+"""Shared warmup contract, session timer/thermal/VPN guard, and human interaction helpers."""
+
+from __future__ import annotations
+
+import json
+import logging
+import random
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from ..adb import ABORT_TEMP_C, MAX_TEMP_C, Phone
+from ..errors import NonRecoverableStop, RobotError
+from ..human import Humanizer
+from ..recovery import detect_non_recoverable
+from ..ui import Element, Screen, is_system_nav
+from ..window import WIB, build_mode, warmup_active_allowed
+from .plan import G2G_BRAND_ID, OFF_LIMITS_BRANDS, READ_COMMENTS_S, niche_keywords, norm_handle
+
+log = logging.getLogger("robotapp")
+
+PROTO = 1
+PLATFORMS = ("youtube", "tiktok", "instagram")
+FORBIDDEN_PRESS_LABELS = (
+    "upload short",
+    "create a short",
+    "create video",
+    "new post",
+    "post now",
+    "share to",
+    "publish",
+)
+
+
+class SessionCutoff(RuntimeError):
+    """Graceful early exit (window cutoff, thermal pause >= 45 C, or VPN dropped)."""
+
+    def __init__(self, reason_code: str, detail: str = "") -> None:
+        self.reason_code = reason_code
+        super().__init__(detail or reason_code)
+
+
+@dataclass
+class WarmupSpec:
+    """Warmup job contract passed from ClipMaker to ``robot warmup``."""
+
+    job_id: str
+    brand: str
+    brand_id: str
+    user: int
+    proxy_id: str
+    profile_id: str
+    platform: str
+    day_index: int
+    targets: dict[str, int]
+    account_handle: str = ""
+    tiktok_package: str = ""
+    search_queries: list[str] = field(default_factory=list)
+    anchor_query: str = ""
+    off_niche_queries: list[str] = field(default_factory=list)
+    niche_keywords: set[str] = field(default_factory=set)
+    own_handles: set[str] = field(default_factory=set)
+    already_engaged: dict[str, set[str]] = field(default_factory=dict)
+    engage_after_s: float = 180.0
+    must_finish_by: datetime | None = None
+    comment_cmd: list[str] | None = None
+    canned_comments: list[str] = field(default_factory=list)
+    test_mode: bool = False
+
+    @classmethod
+    def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
+        if body.get("proto") != PROTO:
+            raise RobotError(f"unknown warmup protocol version: {body.get('proto')!r}")
+        job_id = str(body.get("job_id") or "").strip()
+        if not job_id:
+            raise RobotError("warmup spec missing job_id")
+        platform = str(body.get("platform") or "").strip().lower()
+        if platform not in PLATFORMS:
+            raise RobotError(f"unsupported warmup platform: {platform!r}")
+        profile_id = str(body.get("profile_id") or "").strip()
+        if not profile_id:
+            raise RobotError("warmup spec missing profile_id")
+        if body.get("user") is None:
+            raise RobotError("warmup spec missing user (Android space id): refusing to guess")
+        user = int(body["user"])
+        brand_id = str(body.get("brand_id") or "").strip()
+        if brand_id in OFF_LIMITS_BRANDS:
+            raise RobotError(f"refusing warmup for off-limits brand {brand_id}")
+        if user == 0 and brand_id != G2G_BRAND_ID:
+            raise RobotError(f"refusing User 0 warmup for non-G2G brand {brand_id!r}")
+
+        raw_targets = dict(body.get("targets") or {})
+        targets = {
+            "watch_time_s": max(0, int(raw_targets.get("watch_time_s") or 0)),
+            "likes": max(0, int(raw_targets.get("likes") or 0)),
+            "saves": max(0, int(raw_targets.get("saves") or 0)),
+            "follows": max(0, int(raw_targets.get("follows") or 0)),
+            "subscribes": max(0, int(raw_targets.get("subscribes") or 0)),
+            "comments": max(0, int(raw_targets.get("comments") or 0)),
+            "off_niche": max(0, int(raw_targets.get("off_niche") or 0)),
+        }
+        queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
+        persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
+        kw = niche_keywords(queries, persona_kw or None)
+        own = {norm_handle(str(h)) for h in (body.get("own_handles") or []) if norm_handle(str(h))}
+        engaged: dict[str, set[str]] = {}
+        for act, items in (body.get("already_engaged") or {}).items():
+            engaged[str(act)] = {str(x) for x in (items or []) if str(x)}
+        finish = body.get("must_finish_by")
+        deadline = datetime.fromisoformat(str(finish).replace("Z", "+00:00")) if finish else None
+        if deadline is not None and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=WIB)
+        test_mode = bool(body.get("test_mode")) or force_test_mode
+        engage_after = float(body["engage_after_s"]) if body.get("engage_after_s") is not None else (
+            0.0 if test_mode else 180.0
+        )
+        cmd_raw = body.get("comment_cmd")
+        cmd = [str(c) for c in cmd_raw] if isinstance(cmd_raw, list) and cmd_raw else None
+        canned = [str(c) for c in (body.get("canned_comments") or []) if str(c).strip()]
+        return cls(
+            job_id=job_id,
+            brand=str(body.get("brand") or ""),
+            brand_id=brand_id,
+            user=user,
+            proxy_id=str(body.get("proxy_id") or ""),
+            profile_id=profile_id,
+            platform=platform,
+            day_index=max(1, int(body.get("day_index") or 1)),
+            targets=targets,
+            account_handle=str(body.get("account_handle") or "").strip(),
+            tiktok_package=str(body.get("tiktok_package") or "").strip(),
+            search_queries=queries,
+            anchor_query=str(body.get("anchor_query") or "").strip(),
+            off_niche_queries=[str(q).strip() for q in (body.get("off_niche_queries") or []) if str(q).strip()],
+            niche_keywords=kw,
+            own_handles=own,
+            already_engaged=engaged,
+            engage_after_s=engage_after,
+            must_finish_by=deadline,
+            comment_cmd=cmd,
+            canned_comments=canned,
+            test_mode=test_mode,
+        )
+
+
+@dataclass
+class WarmupResult:
+    """Final outcome emitted by ``robot warmup``."""
+
+    profile_id: str
+    platform: str
+    outcome: str = "done"  # done | partial | failed | needs_human
+    watch_s: int = 0
+    videos_seen: int = 0
+    likes: int = 0
+    saves: int = 0
+    follows: int = 0
+    subscribes: int = 0
+    comments: int = 0
+    comments_read: int = 0
+    searches: int = 0
+    off_niche_videos: int = 0
+    handle: str | None = None
+    reason: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.outcome in ("done", "partial")
+
+    def as_event(self) -> dict[str, Any]:
+        return {"t": "warmup_done", **self.__dict__}
+
+
+def filter_app_elements(elements: list[Element]) -> list[Element]:
+    """Exclude SystemUI bars and status notifications from app element matching."""
+    out: list[Element] = []
+    for e in elements:
+        if is_system_nav(e) or (e.resource_id or "").startswith("com.android.systemui:"):
+            continue
+        low = f"{e.text} {e.desc}".lower()
+        if " notification:" in low:
+            continue
+        out.append(e)
+    return out
+
+
+def is_safe_warmup_target(element: Element) -> bool:
+    """True when tapping ``element`` cannot trigger publishing/upload actions."""
+    if is_system_nav(element):
+        return False
+    low = f"{element.text} {element.desc}".strip().lower()
+    return not any(bad in low for bad in FORBIDDEN_PRESS_LABELS)
+
+
+class WarmupSessionDriver:
+    """Manages time/thermal/VPN checks, watch slices, events, and comment generation."""
+
+    def __init__(
+        self,
+        spec: WarmupSpec,
+        phone: Phone,
+        screen: Screen,
+        emit: Callable[[dict], None],
+        *,
+        ensure_vpn: Callable[[], bool] | None = None,
+        shots_dir: Path | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        wall_clock: Callable[[], datetime] | None = None,
+        rng: random.Random | None = None,
+    ) -> None:
+        self.spec = spec
+        self.phone = phone
+        self.screen = screen
+        self.emit = emit
+        self.ensure_vpn = ensure_vpn
+        self.shots_dir = shots_dir
+        self.clock = clock
+        self.sleep = sleep
+        guard_clock = getattr(getattr(phone, "guard", None), "_clock", None)
+        self.wall_clock = wall_clock or guard_clock or (lambda: datetime.now(WIB))
+        self.rng = rng or getattr(getattr(screen, "human", None), "rng", None) or random.Random()
+        self.human: Humanizer = getattr(screen, "human", None) or Humanizer()
+        self.watch_s = 0.0
+        self.videos_seen = 0
+        self.likes = 0
+        self.saves = 0
+        self.follows = 0
+        self.subscribes = 0
+        self.comments = 0
+        self.comments_read = 0
+        self.searches = 0
+        self.off_niche_videos = 0
+        self.handle: str | None = None
+        self.engaged: dict[str, set[str]] = {k: set(v) for k, v in spec.already_engaged.items()}
+        self._canned_idx = 0
+        self._last_battery = self.clock()
+        self._last_vpn = self.clock()
+        self._last_beat = self.clock()
+
+    def remaining(self, key: str) -> int:
+        done_map = {
+            "likes": self.likes,
+            "saves": self.saves,
+            "follows": self.follows,
+            "subscribes": self.subscribes,
+            "comments": self.comments,
+        }
+        return max(0, int(self.spec.targets.get(key, 0)) - done_map.get(key, 0))
+
+    def has_engaged(self, action_type: str, target_id: str) -> bool:
+        return bool(target_id) and target_id in self.engaged.get(action_type, ())
+
+    def check_environment(self, elements: list[Element] | None = None) -> None:
+        """Check window cutoff, battery/heat limits, Guard 0 checkpoints, and secondary VPN."""
+        now_dt = self.wall_clock()
+        if not warmup_active_allowed(now_dt) and not build_mode():
+            raise SessionCutoff("window_cutoff", f"past 04:55 WIB cutoff ({now_dt:%H:%M})")
+        if self.spec.must_finish_by and now_dt >= self.spec.must_finish_by:
+            raise SessionCutoff("window_cutoff", "warmup deadline reached")
+
+        now_mono = self.clock()
+        if elements is not None or now_mono - self._last_battery >= 15.0:
+            self._last_battery = now_mono
+            try:
+                bat = self.phone.battery()
+            except Exception:  # noqa: BLE001
+                bat = None
+            if bat is not None:
+                if bat.temperature_c >= ABORT_TEMP_C:
+                    raise NonRecoverableStop(
+                        f"phone at {bat.temperature_c:.1f} C (abort >= {ABORT_TEMP_C:g} C)",
+                        scope="phone",
+                        kind="heat",
+                    )
+                if bat.temperature_c >= MAX_TEMP_C:
+                    raise SessionCutoff("thermal_pause", f"battery at {bat.temperature_c:.1f} C (>= {MAX_TEMP_C:g} C)")
+                if bat.level < 25:
+                    raise NonRecoverableStop(f"battery low ({bat.level} %)", scope="phone", kind="battery")
+            if elements is not None:
+                found = detect_non_recoverable(self.phone, elements, self.spec.platform, min_battery=25)
+                if found is not None:
+                    scope, kind, why = found
+                    raise NonRecoverableStop(why, scope=scope, kind=kind)
+
+        if self.spec.user != 0 and self.ensure_vpn is not None and now_mono - self._last_vpn >= 60.0:
+            self._last_vpn = now_mono
+            if not self.ensure_vpn():
+                raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
+
+        if now_mono - self._last_beat >= 30.0:
+            self._last_beat = now_mono
+            self.emit(
+                {
+                    "t": "step",
+                    "job": self.spec.job_id,
+                    "name": "watching",
+                    "watch_s": int(round(self.watch_s)),
+                    "videos_seen": self.videos_seen,
+                }
+            )
+
+    def watch_slice_loop(self, total_s: float) -> float:
+        """Sleep through a video watch in <=5 s slices while checking window, heat, and VPN."""
+        if total_s <= 0:
+            return 0.0
+        spent = 0.0
+        while spent < total_s:
+            self.check_environment()
+            chunk = min(5.0, total_s - spent)
+            self.sleep(chunk)
+            spent += chunk
+            self.watch_s += chunk
+        return spent
+
+    def safe_tap(self, element: Element) -> bool:
+        """Tap only when ``element`` is safe for warmup (never upload/share/system nav)."""
+        if not is_safe_warmup_target(element):
+            log.warning("warmup: refused tap on forbidden target %r/%r", element.text, element.desc)
+            return False
+        self.screen.tap(element)
+        return True
+
+    def swipe_next_feed_item(self) -> None:
+        """Execute a human Bezier feed swipe and natural post-swipe pause."""
+        width, height = self.screen.size()
+        plan = self.human.feed_swipe(width, height)
+        if hasattr(self.screen, "swipe_curve"):
+            self.screen.swipe_curve(plan)
+        else:
+            x0, y0 = plan.points[0]
+            x1, y1 = plan.points[-1]
+            self.phone.swipe(x0, y0, x1, y1, int(round(plan.duration_s * 1000)))
+        self.sleep(max(0.35, self.human.post_tap_pause_s() * self.rng.uniform(0.8, 1.8)))
+
+    def scroll_comment_sheet(self) -> float:
+        """Scroll inside an open comment sheet for 5-15 s (1.2-2.0 s in test mode)."""
+        dwell = self.rng.uniform(1.2, 2.0) if self.spec.test_mode else self.rng.uniform(*READ_COMMENTS_S)
+        width, height = self.screen.size()
+        scrolls = 1 if self.spec.test_mode else self.rng.randint(1, 3)
+        started = self.clock()
+        for _ in range(scrolls):
+            self.sleep(dwell / (scrolls + 1))
+            self.check_environment()
+            x0 = self.rng.uniform(0.35 * width, 0.65 * width)
+            plan = self.human.curve_swipe(
+                (x0, 0.76 * height),
+                (x0 + self.rng.uniform(-25, 25), 0.48 * height),
+                width=width,
+                height=height,
+                duration_s=self.rng.uniform(0.22, 0.36),
+            )
+            if hasattr(self.screen, "swipe_curve"):
+                self.screen.swipe_curve(plan)
+        rem = max(0.0, dwell - (self.clock() - started))
+        if rem > 0:
+            self.sleep(rem)
+        return self.clock() - started
+
+    def request_comment(self, title: str, creator: str = "", description: str = "") -> str | None:
+        """Fetch one validated comment from ``canned_comments`` or ``spec.comment_cmd``."""
+        if self.spec.canned_comments:
+            if self._canned_idx < len(self.spec.canned_comments):
+                val = self.spec.canned_comments[self._canned_idx].strip()
+                self._canned_idx += 1
+                return val or None
+            return None
+        if not self.spec.comment_cmd:
+            return None
+        payload = json.dumps(
+            {
+                "title": title[:200],
+                "creator": creator[:80],
+                "description": description[:400],
+                "platform": self.spec.platform,
+            },
+            ensure_ascii=False,
+        )
+        try:
+            done = subprocess.run(
+                self.spec.comment_cmd,
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+            )
+            if done.returncode != 0 or not (done.stdout or "").strip():
+                return None
+            data = json.loads(done.stdout.strip().splitlines()[-1])
+            text = str(data.get("comment") or "").strip()
+            return text or None
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            log.warning("warmup: comment callback failed: %s", exc)
+            return None
+
+    def emit_engagement(
+        self,
+        action_type: str,
+        target_id: str,
+        *,
+        target_kind: str = "video",
+        author_handle: str = "",
+        url: str = "",
+        niche: str = "",
+        text: str = "",
+        backfill: bool = False,
+    ) -> None:
+        """Record an engagement locally and emit it immediately so ClipMaker updates warmup.db live."""
+        self.engaged.setdefault(action_type, set()).add(target_id)
+        if not backfill:
+            if action_type == "like":
+                self.likes += 1
+            elif action_type == "save":
+                self.saves += 1
+            elif action_type == "follow":
+                self.follows += 1
+            elif action_type == "subscribe":
+                self.subscribes += 1
+            elif action_type == "comment":
+                self.comments += 1
+        self.emit(
+            {
+                "t": "engagement",
+                "job": self.spec.job_id,
+                "profile_id": self.spec.profile_id,
+                "platform": self.spec.platform,
+                "day_index": self.spec.day_index,
+                "action_type": action_type,
+                "target_id": target_id,
+                "target_kind": target_kind,
+                "author_handle": author_handle,
+                "url": url,
+                "niche": niche,
+                "text": text,
+                "backfill": backfill,
+            }
+        )
+
+    def emit_search(self, query: str, *, ok: bool = True, off_niche: bool = False) -> None:
+        """Emit a search event for ``warmup_actions`` logging."""
+        if not off_niche and ok:
+            self.searches += 1
+        self.emit(
+            {
+                "t": "search",
+                "job": self.spec.job_id,
+                "profile_id": self.spec.profile_id,
+                "platform": self.spec.platform,
+                "day_index": self.spec.day_index,
+                "query": query,
+                "ok": ok,
+                "off_niche": off_niche,
+            }
+        )
+
+    def build_result(self, outcome: str = "done", reason: str | None = None) -> WarmupResult:
+        return WarmupResult(
+            profile_id=self.spec.profile_id,
+            platform=self.spec.platform,
+            outcome=outcome,
+            watch_s=int(round(self.watch_s)),
+            videos_seen=self.videos_seen,
+            likes=self.likes,
+            saves=self.saves,
+            follows=self.follows,
+            subscribes=self.subscribes,
+            comments=self.comments,
+            comments_read=self.comments_read,
+            searches=self.searches,
+            off_niche_videos=self.off_niche_videos,
+            handle=self.handle,
+            reason=reason,
+        )
+
+    def shot(self, name: str) -> None:
+        if not self.shots_dir:
+            return
+        try:
+            self.screen.screenshot(self.shots_dir / f"warmup-{self.spec.platform}-{name}-{datetime.now(WIB):%H%M%S}.png")
+        except Exception:  # noqa: BLE001
+            pass
