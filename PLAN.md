@@ -5,11 +5,11 @@ Status: **building.** Plan finished 2026-11-18; P1 (the Chameleon route) is buil
 
 ## Progress
 
-Last updated: 2026-12-05, 19:16 WIB. **Native Android account warmup Phase 2 built (`profile_setup.py`, `comments_liked`, Chameleon sync) and live-verified `20/20` across all 4 active brands (`User 0/10/11/12`).**
+Last updated: 2026-12-06, 01:48 WIB. **Native Android account warmup review fixes landed (`6375f91` + ClipMaker `5df618b`), `90` unit tests passing, live bridge/UI reloaded, and `vtubers` User 11 YT/TT reset to Day 1 (`2026-12-07 00:00 WIB`).**
 - **Phone account warmup (`robot warmup`)**:
-  - Core & scheduling: `WindowGuard(mode="warmup")` (`00:00–04:45 WIB` launch cutoff, `04:55` hard stop, `check_post` blocked), native YouTube/TikTok/Instagram drivers reusing `Humanizer`, and Guard 0 `ChallengeActivity` instant stop via `NonRecoverableStop`.
-  - Profile setup & comment upgrades: `robotapp/warmup/profile_setup.py` (`dry_run` check + live avatar, YouTube banner, display name, bio), `push_image()` in `robotapp/media.py`, `comments_liked` + `:id/qtd`/`instance=1` TT comment & IG `:id/like_button` rail fixes, and YouTube `View channel` / `Edit channel` cold-load poll.
-  - Verification: `71` unit tests pass (`test_media_vpn.py`, `test_warmup_plan.py`, `test_warmup_flows.py`, `test_window.py`, `test_doctor.py`); `20/20` consecutive live runs passed (`2/2` per active account: `vtubers` User 11 YT/TT live setup + Day 1 done, `Speed` User 10 IG/TT/YT, `Timmy` User 12 IG/TT/YT, `G2G` User 0 TT/YT; `@vtubersclips90` left at `ChallengeActivity` for Queen Hora).
+  - Core & scheduling: `WindowGuard(mode="warmup")` (`00:00–04:45 WIB` launch cutoff, `04:55` hard stop, `check_post` blocked), `stop_file` soft-stop (`SessionCutoff("stopped")`), structured infra `reason_code` & `battery_temp_c`, and Guard 0 `ChallengeActivity` instant stop.
+  - Profile setup & search/comment upgrades: per-field `profile_setup` (+7d TT / +14d IG & YT cooldowns, `channel_name` vs `@handle`), TT `SystemUI` `_tap_nav` guard, YT card filters (`dur >= 65.0`, no child menus), IG `keyevent 84` search, verified comment posts + like-state backfill, IG `action_blocked` cutoff, and `off_streak >= 5` mid-session re-search.
+  - Verification & status: `90` tests pass (`test_media_vpn.py`, `test_warmup_plan.py`, `test_warmup_flows.py`, `test_window.py`, `test_doctor.py`, `test_tiktok_handle_check.py`, `test_youtube_you_tab.py`), plus `92 passed, 1 skipped` in ClipMaker & `--fake` Day 1 TT/YT smoke runs; `@vtubersclips90` IG stays `warming` (`checkpoint`, flag #11) awaiting Queen Hora.
 
 Last updated: 2026-11-29, 19:20 WIB. **All 6/6 brand logins (Speed Expedia Clips in User 10, Timmy Clips in User 12) are signed in and verified; Chrome 158 leakcheck OCR fallback is live-verified.**
 - **Brand logins & VPN/Leakcheck fixes (`6fe97d4`, `c77ec6a`, `be388e0`, plus today's fixes)**:

@@ -37,9 +37,9 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   - Cubic Bezier + sigmoid easing (`swipePoints`), Fitts's Law tap timing + Gaussian scatter + hold,
     log-normal watch dwell, and Gaussian per-char typing (`digraph speedup`, safe prose typos).
   - Verified with `152` passing tests across `14` files, live Space `12` `--dry-run`, and live Shorts swipe check.
-- Native phone warmup (`robot warmup`, `robotapp/warmup/{plan,base,profile_setup,tiktok,instagram,youtube}.py`, 71 targeted tests passing):
-  - Supports `profile_setup` (PFP/banner/name/bio + `dry_run`), niche search, comment reads/hearts (`comments_liked`), and Guard 0 `ChallengeActivity` instant stop.
-  - Verified `20/20` consecutive live runs (`2/2` each): `vtubers` User 11 YT & TT (live setup + Day 1 done), `Speed` User 10 IG/TT/YT, `Timmy` User 12 IG/TT/YT, `G2G` User 0 TT/YT (`@vtubersclips90` IG stopped safely at human-check prompt for Queen Hora).
+- Native phone warmup (`robot warmup`, `robotapp/warmup/{plan,base,profile_setup,tiktok,instagram,youtube}.py`, `90` targeted tests passing):
+  - Supports per-field `profile_setup` (cooldown tracking, PFP/banner/name/bio + `dry_run`), niche search (`SystemUI` nav guard, YT card filters, IG search), verified comment likes/posts, Guard 0 `ChallengeActivity` stop, `stop_file` soft-stop, and structured `reason_code` / `battery_temp_c`.
+  - Review fixes landed (`6375f91` + ClipMaker `5df618b`); `vtubers` User 11 YT/TT reset to Day 1 for `2026-12-07 00:00 WIB` (`TT missing=['avatar']`, `--fake` Day 1 smoke passed); `@vtubersclips90` IG `warming` paused on `checkpoint` flag #11 for Queen Hora.
 - Phone: Wi-Fi ADB (`192.168.1.8:5555` / mDNS), USB `0953925324001286`, User 0 (`Asleep`, `stay_on=0`), `Asia/Jakarta`, `lock=free`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
@@ -49,7 +49,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 
 ## Active tasks
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
-- Phone warmup review fixes (Step 0 active): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
+- Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 
 ## Where to look
 - `PLAN.md` — source of truth (Progress section first).
