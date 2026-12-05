@@ -49,6 +49,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 
 ## Active tasks
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
+- Phone warmup review fixes (Step 0 active): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 
 ## Where to look
 - `PLAN.md` — source of truth (Progress section first).
