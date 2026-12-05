@@ -13,13 +13,22 @@ import time
 from datetime import datetime
 
 from .adb import Phone
+from .human import Humanizer
 from .window import WIB, build_mode, in_window
 
 log = logging.getLogger("robotapp")
 
 
-def engage(phone: Phone, minutes: tuple[float, float] = (3.0, 5.0), stop_at: datetime | None = None) -> float:
+def engage(
+    phone: Phone,
+    minutes: tuple[float, float] = (3.0, 5.0),
+    stop_at: datetime | None = None,
+    *,
+    screen=None,
+    human: Humanizer | None = None,
+) -> float:
     """Scroll the current feed for a random time in `minutes`. Returns the seconds actually spent."""
+    h = human or Humanizer()
     target = random.uniform(*minutes) * 60.0
     started = time.monotonic()
     width, height = _size(phone)
@@ -28,14 +37,31 @@ def engage(phone: Phone, minutes: tuple[float, float] = (3.0, 5.0), stop_at: dat
         now = datetime.now(WIB)
         if (not in_window(now) and not build_mode()) or (stop_at and now >= stop_at):
             break  # the window is a hard stop, engagement included (§7.2)
-        # A video is watched for 60-100 % of its length, then an uneven swipe.
-        time.sleep(random.uniform(6.0, 18.0))
-        x = width // 2 + random.randint(-40, 40)
-        phone.swipe(x, int(height * 0.78), x + random.randint(-30, 30), int(height * 0.22), random.randint(180, 420))
+        remaining = target - (time.monotonic() - started)
+        if remaining <= 0:
+            break
+        # Log-normal watch dwell (ClipMaker HumanSimulator) with occasional quick-skips.
+        dwell = min(remaining, h.dwell_time("medium", allow_quick_skip=True))
+        time.sleep(dwell)
+        now = datetime.now(WIB)
+        if (not in_window(now) and not build_mode()) or (stop_at and now >= stop_at):
+            break
+        plan = h.feed_swipe(width, height)
+        swiped = False
+        if screen is not None and hasattr(screen, "swipe_curve"):
+            try:
+                screen.swipe_curve(plan)
+                swiped = True
+            except Exception as exc:  # noqa: BLE001 - dropped u2 socket falls back to adb swipe
+                log.debug("engage: swipe_curve fell back to adb (%s)", exc)
+        if not swiped:
+            x0, y0 = plan.points[0]
+            x1, y1 = plan.points[-1]
+            phone.swipe(x0, y0, x1, y1, int(round(plan.duration_s * 1000)))
         swipes += 1
         # One line per swipe: ClipMaker's stall watch reads the log's age (no step for 2 min = stuck).
         log.info("engage: swipe %d (%.0f s of %.0f s)", swipes, time.monotonic() - started, target)
-        time.sleep(random.uniform(0.8, 2.4))
+        time.sleep(max(0.25, h.post_tap_pause_s() * h.rng.uniform(1.1, 2.2)))
     return time.monotonic() - started
 
 

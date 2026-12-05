@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
+from .human import Humanizer, KeystrokeStep, SwipePlan
 from .log import Secret
 from .window import WindowGuard
 
@@ -94,7 +95,10 @@ class Screen(Protocol):
 
 
 def jitter(low_ms: int, high_ms: int) -> None:
-    time.sleep(random.uniform(low_ms, high_ms) / 1000.0)
+    mean = (low_ms + high_ms) / 2.0
+    sigma = max(1.0, (high_ms - low_ms) / 4.0)
+    ms = max(float(low_ms), min(float(high_ms), random.gauss(mean, sigma)))
+    time.sleep(ms / 1000.0)
 
 
 # Only labels no app uses for itself: Instagram's own tab is "Home" and app headers say "Back".
@@ -193,6 +197,7 @@ class U2Screen:
         self.device = device
         self.guard = guard or WindowGuard()
         self.last_xml = ""   # the last dump, so an incident bundle needs no second read
+        self.human = Humanizer()
 
     @classmethod
     def connect(cls, serial: str, guard: WindowGuard | None = None, attempts: int = 3) -> "U2Screen":
@@ -252,15 +257,24 @@ class U2Screen:
 
             logging.getLogger("robotapp").warning("refused a tap on the system nav bar: %s", element.desc)
             return
-        x, y = element.center
-        x += random.randint(-8, 8)
-        y += random.randint(-6, 6)
-        self.device.click(x, y)
-        jitter(350, 900)
+        x, y = self.human.tap_point(element.bounds)
+        target_w = float(max(1, element.bounds[2] - element.bounds[0]))
+        time.sleep(self.human.pre_tap_pause_s(x, y, target_w))
+        press_ms = self.human.tap_press_ms()
+        jsonrpc = getattr(self.device, "jsonrpc", None)
+        if jsonrpc is not None and hasattr(jsonrpc, "click"):
+            try:
+                rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
+                jsonrpc.click(rx, ry, press_ms)
+            except TypeError:
+                self.device.click(x, y)
+        else:
+            self.device.click(x, y)
+        time.sleep(self.human.post_tap_pause_s())
 
     def long_press(self, element: Element) -> None:
         self.guard.check("long-press the screen")
-        x, y = element.center
+        x, y = self.human.tap_point(element.bounds)
         self.device.long_click(x, y, 1.0)
         jitter(400, 900)
 
@@ -279,51 +293,96 @@ class U2Screen:
             pass
         return self.device(focused=True)
 
-    def type_text(self, text: str, min_ms: int = 40, max_ms: int = 110, index: int = 0) -> None:
-        """Put text in the field: the field's own setText first (works in any user, no IME needed)."""
-        self.guard.check("type")
-        field = self._editable(index)
-        try:
-            field.set_text(text)
-            jitter(min_ms, max_ms)
+    def _stream_keystrokes(self, field, steps: list[KeystrokeStep]) -> None:
+        if not steps:
             return
-        except Exception:  # noqa: BLE001 - fall back to the IME
+        jsonrpc = getattr(self.device, "jsonrpc", None)
+        if jsonrpc is not None and hasattr(jsonrpc, "setText") and hasattr(field, "selector"):
+            if hasattr(field, "must_wait"):
+                field.must_wait(timeout=3.0)
+            for step in steps:
+                t0 = time.monotonic()
+                if not step.buffer and hasattr(jsonrpc, "clearTextField"):
+                    jsonrpc.clearTextField(field.selector)
+                else:
+                    jsonrpc.setText(field.selector, step.buffer)
+                time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
+            return
+        for step in steps:
+            t0 = time.monotonic()
+            field.set_text(step.buffer)
+            time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
+
+    def type_text(self, text: str, min_ms: int = 40, max_ms: int = 110, index: int = 0) -> None:
+        """Gaussian per-character typing with digraph speedup into the EditText at `index`."""
+        self.guard.check("type")
+        if not text:
+            return
+        field = self._editable(index)
+        mean_s = ((min_ms + max_ms) / 2.0) / 1000.0
+        std_s = max(0.015, (max_ms - min_ms) / 4000.0)
+        steps = self.human.plan_keystrokes(
+            text, mean_s=mean_s, std_s=std_s, allow_typos=False, allow_thinking=False,
+        )
+        try:
+            self._stream_keystrokes(field, steps)
+            return
+        except Exception:  # noqa: BLE001 - fall back to the IME character by character
             pass
-        for char in text:
-            self.device.send_keys(char)
-            jitter(min_ms, max_ms)
+        try:
+            field.clear_text()
+        except Exception:  # noqa: BLE001
+            pass
+        for step in steps:
+            t0 = time.monotonic()
+            self.device.send_keys(step.char)
+            time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
 
     def type_secret(self, secret: Secret, index: int = 1) -> None:
-        """Human-speed, and the value is dropped by the caller right after (it is never logged).
-
-        One character at a time through the field's own setText (appending): still through the
-        uiautomator2 connection, never on a command line, and it does not need the IME (a fresh space
-        has none, which is how the first real login submitted an empty form). `index` is the password
-        field's position on screen.
-        """
+        """Human-speed Gaussian typing for passwords; the secret is dropped immediately after."""
         value = secret.reveal()
         self.guard.check("type")
         field = self._editable(index)
+        steps: list[KeystrokeStep] = []
         try:
-            field.clear_text()
-        except Exception:  # noqa: BLE001 - an empty field may refuse a clear
-            pass
-        typed = ""
-        for char in value:
-            typed += char
             try:
-                field.set_text(typed)
-            except Exception:  # noqa: BLE001 - fall back to the IME for this character
-                self.device.send_keys(char)
-            jitter(90, 260)
-        del value
+                field.clear_text()
+            except Exception:  # noqa: BLE001 - an empty field may refuse a clear
+                pass
+            steps = self.human.plan_keystrokes(
+                value, mean_s=0.175, std_s=0.050, allow_typos=False, allow_thinking=False,
+            )
+            try:
+                self._stream_keystrokes(field, steps)
+            except Exception:  # noqa: BLE001 - fall back to the IME character by character
+                for step in steps:
+                    t0 = time.monotonic()
+                    self.device.send_keys(step.char)
+                    time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
+        finally:
+            del steps
+            del value
 
     def set_text(self, text: str) -> None:
-        """Paste-like entry for a caption: one call, so newlines and emoji survive (a paste is what people do)."""
+        """Progressive humanized typing (Gaussian + digraphs + safe prose typos) into the field."""
         self.guard.check("type")
+        if not text:
+            return
+        field = self._editable(0)
+        steps = self.human.plan_keystrokes(text, allow_typos=True, allow_thinking=True)
+        try:
+            self._stream_keystrokes(field, steps)
+            jitter(220, 520)
+            return
+        except Exception:  # noqa: BLE001 - fall back so captions never fail to write
+            pass
         try:
             self.device(focused=True).set_text(text)
         except Exception:  # noqa: BLE001 - some fields refuse setText; the IME still works
+            try:
+                self.device(focused=True).clear_text()
+            except Exception:  # noqa: BLE001
+                pass
             self.device.send_keys(text)
         jitter(300, 700)
 
@@ -342,15 +401,46 @@ class U2Screen:
             pass
         jitter(250, 600)
 
+    def swipe_curve(self, plan: SwipePlan) -> None:
+        """Execute a cubic-Bezier touch trajectory via jsonrpc.swipePoints (or swipe fallback)."""
+        self.guard.check("swipe the screen")
+        if not plan.points:
+            return
+        jsonrpc = getattr(self.device, "jsonrpc", None)
+        if jsonrpc is not None and hasattr(jsonrpc, "swipePoints"):
+            ppoints: list[int] = []
+            rel2abs = getattr(self.device, "pos_rel2abs", None)
+            for px, py in plan.points:
+                ax, ay = rel2abs(px, py) if callable(rel2abs) else (px, py)
+                ppoints.extend((int(ax), int(ay)))
+            jsonrpc.swipePoints(ppoints, max(2, int(plan.segment_steps)))
+            return
+        x0, y0 = plan.points[0]
+        x1, y1 = plan.points[-1]
+        self.device.swipe(x0, y0, x1, y1, plan.duration_s)
+
     def swipe_up(self) -> None:
-        width, height = self.device.window_size()
-        self.device.swipe(width // 2, int(height * 0.72), width // 2, int(height * 0.3), 0.25)
+        width, height = self.size()
+        self.swipe_curve(self.human.feed_swipe(width, height))
         jitter(900, 2600)
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 20) -> None:
-        """A controlled drag between two points: a wheel or a slider, where a full swipe is too coarse."""
+        """A controlled curved drag between two points: a wheel or a slider, where a full swipe is too coarse."""
         self.guard.check("type")
-        self.device.swipe(x1, y1, x2, y2, steps / 10.0)
+        width, height = self.size()
+        dur = max(0.25, steps / 10.0) * self.human.rng.uniform(0.88, 1.15)
+        plan = self.human.curve_swipe(
+            (x1, y1),
+            (x2, y2),
+            width=width,
+            height=height,
+            sample_points=max(8, min(steps, 18)),
+            duration_s=dur,
+            arc_scale=0.025,
+            offset_px=5.0,
+            clamp_edges=False,
+        )
+        self.swipe_curve(plan)
         jitter(400, 900)
 
     def screenshot(self, path: Path) -> None:

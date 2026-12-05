@@ -11,6 +11,7 @@ whole UI dumps.
 from __future__ import annotations
 
 import logging
+import random
 import re
 import subprocess
 import time
@@ -367,7 +368,10 @@ class AdbPhone:
 
     def tap(self, x: int, y: int) -> None:
         self.guard.check("tap the screen")
-        self.shell(f"input tap {x} {y}")
+        jx = max(1, int(round(x + max(-4.0, min(4.0, random.gauss(0.0, 1.5))))))
+        jy = max(1, int(round(y + max(-4.0, min(4.0, random.gauss(0.0, 1.5))))))
+        press_ms = max(45, min(105, int(round(random.gauss(68.0, 14.0)))))
+        self.shell(f"input swipe {jx} {jy} {jx} {jy} {press_ms}")
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, ms: int = 300) -> None:
         self.guard.check("swipe the screen")

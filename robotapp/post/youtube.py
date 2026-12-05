@@ -280,7 +280,10 @@ class YouTubePoster:
         self._step(12, "engage")
         try:
             self._back_to_feed()
-            result.engaged_s = engage(self.phone)
+            try:
+                result.engaged_s = engage(self.phone, screen=self.screen)
+            except TypeError:
+                result.engaged_s = engage(self.phone)
         except NeedsHuman:
             raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
