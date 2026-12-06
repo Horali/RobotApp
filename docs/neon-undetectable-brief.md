@@ -13,7 +13,7 @@ Three numbers. Iterate until all three are true.
 |---|---|---|
 | 1 | A classifier on raw MotionEvent streams cannot separate our sessions from real human sessions — AUC ≤ 0.52 | your own harness |
 | 2 | Zero checkpoints across 100 sessions | `data/incidents/` |
-| 3 | Every signal Instagram reads that we cannot match is closed | your own table |
+| 3 | Every signal the three apps read that we cannot match is closed | your own table |
 
 **How you get there is yours.** The method is not specified because you will find a better one
 than anything written here. Do not ask permission to change the design.
@@ -59,9 +59,13 @@ Read what you need. This is inventory, not a plan.
 
 **The incident.** `data/incidents/` holds every checkpoint the robot has recorded.
 
-**The app.** `data/apk/` holds the Instagram APK, 485 MB, plus the extracted bundle and splits.
-Instagram ships its own detection logic inside it. That is ground truth. A forum post is a claim;
-the APK is the source.
+**The apps.** Three platforms are in scope: YouTube, Instagram, TikTok. Each one ships its own
+detection logic inside its APK. That is ground truth. A forum post is a claim; the APK is the
+source. Read everything you can about all three.
+
+`data/apk/musically-47.9.1.apk` is the **TikTok** APK, 485 MB, plus the extracted bundle and
+splits. Instagram and YouTube are not on disk. Pull them from the phone
+(`adb shell pm path <package>`, then `adb pull`) or download them.
 
 **The five systems the owner built.** All in scope.
 
