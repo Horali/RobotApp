@@ -674,8 +674,16 @@ class TikTokLogin:
             )
         self._dismiss_keyboard_terms(self.screen.elements())
 
-        self._type_into_field(email, label="Email", package=package)
-        self._require_field_contains(email)
+        try:
+            self._type_into_field(email, label="Email", package=package)
+            self._require_field_contains(email)
+        except Exception as exc:
+            if not isinstance(exc, (NeedsHuman, NeedsCode)):
+                try:
+                    exc.before_submit = True  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         self._tap_any(("Continue", "Next", "Log in"))
 
         deadline = time.monotonic() + 30.0

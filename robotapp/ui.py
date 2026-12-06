@@ -331,16 +331,19 @@ class U2Screen:
         try:
             self._stream_keystrokes(field, steps)
             return
-        except Exception:  # noqa: BLE001 - fall back to the IME character by character
+        except Exception:  # noqa: BLE001 - retry JSON-RPC setText before falling back to ADB send_keys
             pass
+        for target_field in (self._editable(index), self.device(focused=True)):
+            try:
+                target_field.set_text(text)
+                return
+            except Exception:  # noqa: BLE001
+                pass
         try:
-            field.clear_text()
+            self.device(focused=True).clear_text()
         except Exception:  # noqa: BLE001
             pass
-        for step in steps:
-            t0 = time.monotonic()
-            self.device.send_keys(step.char)
-            time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
+        self.device.send_keys(text)
 
     def type_secret(self, secret: Secret, index: int = 1) -> None:
         """Human-speed Gaussian typing for passwords; the secret is dropped immediately after."""
@@ -358,11 +361,17 @@ class U2Screen:
             )
             try:
                 self._stream_keystrokes(field, steps)
-            except Exception:  # noqa: BLE001 - fall back to the IME character by character
-                for step in steps:
-                    t0 = time.monotonic()
-                    self.device.send_keys(step.char)
-                    time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
+            except Exception:  # noqa: BLE001 - retry JSON-RPC setText before falling back to ADB send_keys
+                wrote = False
+                for target_field in (self._editable(index), self.device(focused=True)):
+                    try:
+                        target_field.set_text(value)
+                        wrote = True
+                        break
+                    except Exception:  # noqa: BLE001
+                        pass
+                if not wrote:
+                    self.device.send_keys(value)
         finally:
             del steps
             del value

@@ -1443,3 +1443,36 @@ def test_instagram_skips_post_signup_onboarding_and_scrubs_split_otp(monkeypatch
     out = ig.logout_account(INSTAGRAM_PKG, dry_run=False)
     assert out.ok is True and out.logged_in is False and out.stopped_on == "instagram_logged_out"
     assert "Skip" in screen.taps
+
+
+def test_u2screen_type_text_retries_set_text_before_send_keys(monkeypatch) -> None:
+    from robotapp.ui import U2Screen
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    class FakeField:
+        exists = True
+
+        def __init__(self, calls: list[str]) -> None:
+            self.calls = calls
+
+        def set_text(self, val: str) -> None:
+            self.calls.append(f"set_text:{val}")
+
+    class FakeDevice:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+            self.send_keys_calls: list[str] = []
+
+        def __call__(self, **_kw):
+            return FakeField(self.calls)
+
+        def send_keys(self, txt: str) -> None:
+            self.send_keys_calls.append(txt)
+
+    dev = FakeDevice()
+    scr = U2Screen(dev, fake_account_guard())
+    monkeypatch.setattr(scr, "_stream_keystrokes", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("blip")))
+    scr.type_text("horalixscripts8@gmail.com")
+    assert "set_text:horalixscripts8@gmail.com" in dev.calls
+    assert dev.send_keys_calls == []

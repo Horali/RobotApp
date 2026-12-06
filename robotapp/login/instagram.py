@@ -471,24 +471,32 @@ class InstagramLogin:
                 before_submit=True,
             )
 
-        self._type_username_clean(email)
-        self._require_typed(email)
-
-        pw_field = find(self.screen.elements(), "Password")
-        if pw_field is not None:
-            self.screen.tap(pw_field)
-            time.sleep(0.5)
-            self._handle_terms()
-
-        pw = secret if secret is not None else self.chameleon.platform_password(profile_id, "instagram")  # type: ignore[union-attr]
         try:
-            self.screen.type_secret(pw)
-        finally:
-            del pw
-        self._handle_terms()
-        if hasattr(self.screen, "hide_keyboard"):
-            self.screen.hide_keyboard()
-            time.sleep(0.4)
+            self._type_username_clean(email)
+            self._require_typed(email)
+
+            pw_field = find(self.screen.elements(), "Password")
+            if pw_field is not None:
+                self.screen.tap(pw_field)
+                time.sleep(0.5)
+                self._handle_terms()
+
+            pw = secret if secret is not None else self.chameleon.platform_password(profile_id, "instagram")  # type: ignore[union-attr]
+            try:
+                self.screen.type_secret(pw)
+            finally:
+                del pw
+            self._handle_terms()
+            if hasattr(self.screen, "hide_keyboard"):
+                self.screen.hide_keyboard()
+                time.sleep(0.4)
+        except Exception as exc:
+            if not isinstance(exc, (NeedsHuman, NeedsCode)):
+                try:
+                    exc.before_submit = True  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
 
         if dry_run:
             cur = self.screen.elements()
