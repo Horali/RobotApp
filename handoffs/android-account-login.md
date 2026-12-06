@@ -1,33 +1,37 @@
 Status: waiting
-Needs user: sign up horalixscripts8@gmail.com on TikTok in Chameleon; run Space 11 live checks in 10:00-23:30 WIB
-Updated: 2026-12-07 00:37
-Agent: T3 Code (Antigravity, gemini-pro-orchestrator)
+Needs user: Reconnect Infinix X6815D (dropped offline at 03:00:22 WIB before leave-space; run `robot connect` + `robot leave-space` before 06:00 WIB), sign up `horalixscripts8@gmail.com` on TikTok on laptop Chameleon, and check `@vtubersclips90` IG appeal (flag #11).
+Updated: 2026-12-07 03:05
+Agent: T3 Code (Antigravity, thread b4a11f5b)
 
 ## Goal and why
-Build `robot account` CLI commands (`login`, `signup`, `logout`, `switch`, `google-add`, plus `--dry-run`) for TikTok, Instagram, and YouTube in secondary spaces so Chameleon-created accounts can log in, switch cleanly, and read their own Gmail OTPs on the phone.
+Finish live and `--dry-run` Space 11 verification for `robot account` (`login`, `signup`, `logout`, `switch`, `google-add`), harden UI/transport edge cases found live, and leave shared files unblocked for overnight thread `2695ec93`.
 
 ## Current state
-- Code & offline tests complete on `main`:
-  - `window.py` `account` mode (`10:00-23:30 WIB`), `Journal.account_tries_today` (`3/day`, excluding `aborted_before_submit` / `already_logged_in`), and protected GTA 6 Clips guard (`BLOCKED_PROFILE_IDS` + `BLOCKED_EMAILS`).
-  - `robot account login|signup|logout|switch|google-add` (`tiktok`, `instagram`, `youtube`, `switch --app all`), `--dry-run`, `--switch`, `--expected-handle`, Chameleon `--email` / `--profile-id` auto-lookup, automatic `--ensure-gmail`, and Gmail UI Inbox sync/read/delete fallback.
-  - Saved fallback phone config in `.env` (`ROBOT_FALLBACK_PHONE_COUNTRY/PREFIX/NUMBER`) wired behind opt-in `--use-fallback-phone` on `tiktok` signup (default still stops with `NeedsHuman` on phone walls).
-  - Live Space 11 runs completed so far: `4a` (`google-add horalixscripts8@gmail.com`) PASSED (`68.8s`); `4b` (`tiktok` signup `horalixscripts8@gmail.com`) passed Email tab + Gmail UI OTP and hit mandatory `tiktok_signup_phone_wall` (`230.0s`). Stopped to protect trust and keep `+62` burner unused unless requested.
+- Shared-file edits (`robotapp/ui.py`, `robotapp/login/*`, `HANDOFF.md`) are committed and pushed to `main`; thread `b4a11f5b` is paused so overnight thread `2695ec93` is unblocked (`PhoneLock` is free).
+- Live Space 11 checks completed in `data/live_runs_summary.json`:
+  - `google-add horalixscripts8`: PASSED (`68.8s`).
+  - `tiktok signup horalixscripts8`: hit `tiktok_signup_phone_wall` after Gmail UI OTP (`230.0s`).
+  - `instagram signup/logout/login horalixscripts8`: created `@horalixscripts8`, passed logout (`48.8s`) and login (`151.2s`).
+  - `youtube login/logout/login horalixscripts8` & `switch h8 -> h7 -> h8`: ALL 5 PASSED (`34.8s`, `23.4s`, `26.2s`, `50.8s`, `43.6s`).
+  - `tiktok login horalixscripts7` (`@vtubersclips70`): PASSED (`135.8s`, auto Gmail notification OTP).
+  - Live `instagram switch horalixscripts7` skipped (`@vtubersclips90` appeal pending flag #11).
+- Remaining Space 11 checks (`tiktok switch h7`, `instagram switch h7 --dry-run`, `signup --dry-run` `h9`, `login --dry-run`) blocked after `03:00:22 WIB` when Infinix X6815D went offline (missing from ARP/mDNS/LAN port 5555).
 
-## Next steps (run during 10:00-23:30 WIB only)
-1. Have Queen Hora create `horalixscripts8@gmail.com` on TikTok in Chameleon on the laptop.
-2. Verify Chameleon auto-login / switch on Space 11 existing accounts (`horalixscripts7@gmail.com` / another Chameleon profile) using `robot account switch --app all --user 11 --email horalixscripts7@gmail.com`.
-3. Run live Space 11 verification sequence `4b`-`4f` (`horalixscripts8@gmail.com` IG/YT signup+login, TT login after laptop signup, and `horalixscripts9@gmail.com` `--dry-run` checks), keeping Space 11 left logged into `horalixscripts8@gmail.com` or active warmup profile as desired.
-4. Move final verified table into docs and retire this task file when `4b`-`4f` finish.
+## Next steps
+1. Plug Infinix USB cable (`0953925324001286`) or restore Wi-Fi ADB (`192.168.1.8:5555`), then run `robot connect` and `robot leave-space` before `06:00 WIB`.
+2. During `10:00-23:30 WIB` (or `ROBOTAPP_BUILD_MODE=1`), run remaining `--dry-run` checks in Space 11:
+   - `switch --app tiktok --user 11 --email horalixscripts7@gmail.com` & `switch --app instagram ... --dry-run`
+   - `logout` + `signup --dry-run` (`horalixscripts9@gmail.com`) on IG/YT/TT + verify `account_in_space == False`
+   - `login --dry-run` on IG (`h8`), YT (`h8`), TT (`h7`, `h8`).
+3. Finish `horalixscripts8@gmail.com` TikTok signup in Chameleon on laptop, then run live `login --app tiktok --user 11 --email horalixscripts8@gmail.com` and delete this file when done.
 
 ## Open problems
-- Native Android `tiktok signup` triggers `mssdk` phone-number wall after email OTP on this SIM-less + shared-VPN phone; laptop Chameleon signup + phone `login` avoids it.
-- Phone warmup window (`00:00-05:00 WIB`) blocked live ADB verification during the final edit pass; all new logic is verified offline in `tests/test_account_flows.py`.
+- Infinix X6815D disconnected from Wi-Fi at `03:00:22 WIB` mid-`leave-space` after Step 4.2 (`VTubers Clips`); `robot leave-space` must run once reconnected.
+- Native Android `tiktok signup` hits `mssdk` phone-number wall on SIM-less phone; laptop Chameleon signup avoids it.
 
 ## Decisions and lessons (keep)
-- Never touch User 0, User 10, User 12, or GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce` / `kokoronapi@gmail.com` / `horamarachii@gmail.com`).
-- Always wake screen after `enter_space` before `u2.connect()`, verify Space 11 VPN lockdown is up, and respect `10:00-23:30 WIB` + max 3/day live attempts.
-- Return to Gmail callers via `press_back()` (not `am start`) to preserve multi-step login activity stacks.
+- Bounded `_within(ACTION_TIMEOUT=30s)` on `U2Screen` actions + off-screen `ViewPager` `EditText` filtering + strict `_is_email_login_form` + `com.android.vending` overlay force-stop eliminated all TikTok/IG/YT live UI hangs.
+- Never live-login `@vtubersclips90` (`horalixscripts7` IG) while checkpoint appeal #11 is pending; never touch User 0, User 10, User 12, Samsung S25, or GTA 6 Clips.
 
 ## Where to look
-- `robotapp/cli.py`, `robotapp/secrets.py`, `robotapp/login/{common,google,tiktok,instagram,youtube}.py`
-- `docs/android-account-ui.md`, `tests/test_account_flows.py`, `tests/fixtures/accounts/`, `data/live_runs_summary.json`
+- `docs/android-account-ui.md`, `data/live_runs_summary.json`, `robotapp/ui.py`, `robotapp/login/{tiktok,instagram,youtube,google,common}.py`, `tests/test_account_flows.py`
