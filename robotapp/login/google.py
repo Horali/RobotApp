@@ -24,10 +24,12 @@ from ..errors import NeedsCode, NeedsHuman
 from ..log import Secret
 from ..secrets import Chameleon
 from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
+from .common import AccountResult, stop_with_dump
 
 log = logging.getLogger("robotapp")
 
 YOUTUBE = "com.google.android.youtube"
+GMAIL = "com.google.android.gm"
 GMS = "com.google.android.gms"
 
 SETTINGS_ACCOUNTS = Signature("accounts in settings", any_of=("Passwords & accounts", "Accounts", "Add account"))
@@ -49,6 +51,7 @@ CAPTCHA = Signature("captcha", any_of=("Confirm you're human", "Slide to verify"
 STOP_WORDS = (
     "couldn't sign you in",
     "couldn't find your google account",
+    "enter a password",
     "wrong password",
     "too many attempts",
     "try again later",
@@ -102,6 +105,138 @@ class GoogleLogin:
             self._after_password()
         channel = self._check_channel(user)
         return LoginResult(channel=channel, logged_in=channel is not None)
+
+    def add_account(
+        self,
+        email: str,
+        secret: Secret | None,
+        user: int,
+        *,
+        email_account_id: str = "",
+        dry_run: bool = False,
+        incidents_dir: Path | None = None,
+        job_id: str = "",
+    ) -> AccountResult:
+        """Add `email` to Android's AccountManager in `user`, and prime Gmail notifications."""
+        t0 = time.monotonic()
+        if self._account_present(user, email):
+            if not dry_run:
+                ensure_gmail_ready(self.phone, self.screen, user, email, emit=self.emit)
+            return AccountResult(
+                ok=True,
+                action="google-add",
+                app="google",
+                user=user,
+                email=email,
+                logged_in=True,
+                dry_run=dry_run,
+                stopped_on="already_present",
+                elapsed_s=time.monotonic() - t0,
+            )
+
+        for pkg in (GMS, "com.android.settings", "com.android.vending"):
+            try:
+                self.phone.force_stop(pkg, user)
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(1.0)
+
+        self._open_accounts(user)
+        self._add_google_account(email)
+        elements = self.screen.elements()
+        if CAPTCHA.matches(elements):
+            raise stop_with_dump(
+                "Google shows a CAPTCHA before the password",
+                incidents_dir=incidents_dir,
+                shots_dir=self.shots_dir,
+                app="google",
+                step="captcha",
+                screen=self.screen,
+                user=user,
+                job_id=job_id,
+                take_shot=False,
+            )
+
+        field = (
+            next((e for e in elements if e.resource_id == "password"), None)
+            or find(elements, "Enter your password")
+            or find(elements, "password")
+        )
+        if field is not None:
+            self.screen.tap(field)
+            time.sleep(0.6)
+            self._dismiss_keyboard_terms(self.screen.elements())
+
+        pw = secret if secret is not None else self.chameleon.email_password(email_account_id)
+        try:
+            self.screen.type_secret(pw, index=0)
+        finally:
+            del pw
+        time.sleep(0.8)
+        self._dismiss_keyboard_terms(self.screen.elements())
+
+        if dry_run:
+            cur = self.screen.elements()
+            nxt = find_exact(cur, "Next") or find(cur, "Next") or find_exact(cur, "Continue")
+            if nxt is None and hasattr(self.screen, "hide_keyboard"):
+                self.screen.hide_keyboard()
+                time.sleep(0.5)
+                cur = self.screen.elements()
+                nxt = find_exact(cur, "Next") or find(cur, "Next") or find_exact(cur, "Continue")
+            if nxt is None:
+                raise stop_with_dump(
+                    "Google password form loaded without Next button during dry-run",
+                    incidents_dir=incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="google",
+                    step="password_missing_next",
+                    screen=self.screen,
+                    user=user,
+                    job_id=job_id,
+                    take_shot=False,
+                )
+            for pkg in (GMS, "com.android.settings"):
+                try:
+                    self.phone.force_stop(pkg, user)
+                except Exception:  # noqa: BLE001
+                    pass
+            return AccountResult(
+                ok=True,
+                action="google-add",
+                app="google",
+                user=user,
+                email=email,
+                logged_in=False,
+                dry_run=True,
+                stopped_on="google_password_form:Next",
+                elapsed_s=time.monotonic() - t0,
+            )
+
+        self._advance("google password")
+        self._after_password()
+        if not self._account_present(user, email):
+            raise stop_with_dump(
+                f"Google sign-in finished UI steps but {email} is absent from AccountManager",
+                incidents_dir=incidents_dir,
+                shots_dir=self.shots_dir,
+                app="google",
+                step="account_missing_after_signin",
+                screen=self.screen,
+                user=user,
+                job_id=job_id,
+            )
+        ensure_gmail_ready(self.phone, self.screen, user, email, emit=self.emit)
+        return AccountResult(
+            ok=True,
+            action="google-add",
+            app="google",
+            user=user,
+            email=email,
+            logged_in=True,
+            dry_run=False,
+            stopped_on="google_account_added",
+            elapsed_s=time.monotonic() - t0,
+        )
 
     def _account_present(self, user: int, email: str) -> bool:
         """True when `email` is already signed into Android's AccountManager for `user`."""
@@ -387,6 +522,14 @@ class GoogleLogin:
                 button = find_exact(elements, label) or find(elements, label)
                 if button is not None:
                     break
+            if button is None and hasattr(self.screen, "hide_keyboard"):
+                self.screen.hide_keyboard()
+                time.sleep(0.5)
+                elements = self.screen.elements()
+                for label in ("Next", "Continue", "Sign in"):
+                    button = find_exact(elements, label) or find(elements, label)
+                    if button is not None:
+                        break
             if button is not None:
                 self.screen.tap(button)
                 time.sleep(2.5)
@@ -474,3 +617,43 @@ class GoogleLogin:
             return str(path)
         except Exception:  # noqa: BLE001
             return None
+
+
+def ensure_gmail_ready(phone: Phone, screen: Screen, user: int, email: str = "", emit=None) -> None:
+    """Ensure Gmail is enabled, allowed to notify in background, and past onboarding in `user`."""
+    cmds = (
+        f"pm enable --user {user} {GMAIL}",
+        f"pm grant --user {user} {GMAIL} android.permission.POST_NOTIFICATIONS",
+        f"cmd appops set --user {user} {GMAIL} RUN_ANY_IN_BACKGROUND allow",
+    )
+    for cmd in cmds:
+        try:
+            phone.shell(cmd, timeout=15)
+        except Exception:  # noqa: BLE001 - best-effort OS configuration
+            pass
+
+    try:
+        phone.start_app(GMAIL, user)
+    except Exception:  # noqa: BLE001
+        return
+
+    deadline = time.monotonic() + 18.0
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        elements = screen.elements()
+        tapped = False
+        for label in ("Got it", "Take me to Gmail", "Allow", "ALLOW", "Done", "Skip", "OK", "Next"):
+            btn = find_exact(elements, label) or find(elements, label)
+            if btn is not None and btn.enabled:
+                screen.tap(btn)
+                tapped = True
+                break
+        if tapped:
+            continue
+        txt = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
+        if any(k in txt for k in ("primary", "inbox", "search in mail", "compose")) or (
+            email and email.lower() in txt and "take me to gmail" not in txt
+        ):
+            break
+    if emit:
+        emit({"t": "info", "name": "gmail_ready", "user": user, "email": email})
