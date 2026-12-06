@@ -287,12 +287,19 @@ class U2Screen:
         jitter(400, 900)
 
     def _editable(self, index: int = 0):
-        """The text field to type into: the EditText at `index`, else whatever has focus.
+        """The text field to type into: the focused EditText (for index=0 in ViewPager), then index, then focused.
 
-        Aiming at the field element (rather than the focused window) is what works on Instagram:
-        tapping its hint does not focus the EditText, and the form has two fields (username, password),
-        so an un-indexed selector is ambiguous and uiautomator2 refuses it (real login, 2026-11-19).
+        In ViewPager tabs like TikTok's Phone | Email form, an off-screen page keeps EditText instance=0
+        alive and focusing it snaps the pager back to the wrong tab. Preferring an already-focused
+        EditText for index=0 avoids that while keeping index=1 password fields and unfocused forms intact.
         """
+        if index == 0:
+            try:
+                focused_edit = self.device(className="android.widget.EditText", focused=True)
+                if _within(ACTION_TIMEOUT, lambda: focused_edit.exists, "check focused text field"):
+                    return focused_edit
+            except Exception:  # noqa: BLE001 - some builds have no such proxy
+                pass
         try:
             field = self.device(className="android.widget.EditText", instance=index)
             if _within(ACTION_TIMEOUT, lambda: field.exists, "check text field"):

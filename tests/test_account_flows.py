@@ -1518,3 +1518,57 @@ def test_u2screen_tap_raises_timeout_instead_of_hanging(monkeypatch) -> None:
     with pytest.raises(TimeoutError, match="tap"):
         scr.tap(el("Continue", bounds=(100, 100, 300, 200)))
     gate.set()
+
+
+def test_u2screen_editable_prefers_focused_edittext_over_offscreen_instance0(monkeypatch) -> None:
+    import robotapp.ui as ui_mod
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    class TrackedField:
+        exists = True
+
+        def __init__(self) -> None:
+            self.writes: list[str] = []
+            self.cleared = 0
+
+        def set_text(self, val: str) -> None:
+            self.writes.append(val)
+
+        def clear_text(self) -> None:
+            self.cleared += 1
+
+    email_field = TrackedField()
+    phone_field = TrackedField()
+    pw_field = TrackedField()
+
+    class PagedDevice:
+        def __call__(self, **kw):
+            if kw.get("focused") and kw.get("className") == "android.widget.EditText":
+                return email_field
+            if kw.get("instance") == 0:
+                return phone_field
+            if kw.get("instance") == 1:
+                return pw_field
+            return email_field
+
+        def send_keys(self, txt: str) -> None:
+            raise AssertionError(f"unexpected send_keys fallback: {txt}")
+
+    scr = ui_mod.U2Screen(PagedDevice(), fake_account_guard())
+    scr.type_text("horalixscripts7@gmail.com")
+    assert email_field.writes and email_field.writes[-1] == "horalixscripts7@gmail.com"
+    assert phone_field.writes == []
+
+    scr.type_secret(Secret("pw123456"), index=1)
+    assert pw_field.cleared == 1
+    assert pw_field.writes and pw_field.writes[-1] == "pw123456"
+    assert phone_field.writes == []
+
+
+def test_tiktok_phone_tab_guard_matches_phone_and_allows_email_fixtures() -> None:
+    from robotapp.login.tiktok import _is_phone_tab_active
+
+    assert _is_phone_tab_active(load_xml_fixture(FIXTURES / "tiktok_login_phone_tab.xml")) is True
+    assert _is_phone_tab_active(load_xml_fixture(FIXTURES / "tiktok_login_email.xml")) is False
+    assert _is_phone_tab_active(load_xml_fixture(FIXTURES / "tiktok_signup_email_tab.xml")) is False

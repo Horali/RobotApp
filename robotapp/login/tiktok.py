@@ -46,6 +46,15 @@ LANDING = Signature(
 )
 LOGIN_CHOICE = Signature("login choice", any_of=("Use phone / email / username", "Continue with Google", "Log in"))
 EMAIL_FORM = Signature("email form", any_of=("Email / Username", "Email or username", "Log in with email"))
+
+
+def _is_phone_tab_active(elements: list[Element]) -> bool:
+    """True when TikTok's Phone tab (not Email / Username) is active on screen."""
+    if any(e.selected and e.says("Phone") for e in elements):
+        return True
+    if find(elements, "Enter a valid phone number") is not None:
+        return True
+    return find_exact(elements, "US") is not None and find_exact(elements, "+1") is not None
 PASSWORD_FORM = Signature("password form", any_of=("Password", "Forgot password"))
 CODE_FORM = Signature(
     "code form",
@@ -677,6 +686,7 @@ class TikTokLogin:
 
             self._type_into_field(email, label="Email", package=package)
             self._require_field_contains(email)
+            self._guard_not_phone_tab(secrets=sec_strings, job_id=job_id)
         except Exception as exc:
             if not isinstance(exc, (NeedsHuman, NeedsCode)):
                 try:
@@ -1029,6 +1039,7 @@ class TikTokLogin:
         self._dismiss_keyboard_terms(self.screen.elements())
         self._type_into_field(email, label="Email address", package=package)
         self._require_field_contains(email)
+        self._guard_not_phone_tab(secrets=sec_strings, job_id=job_id)
         self._tap_any(("Continue", "Next"))
 
         # Walk downstream signup steps (code -> optional phone wall -> password -> birthday -> nickname/username)
@@ -1782,6 +1793,21 @@ class TikTokLogin:
         page = " ".join(e.text or "" for e in self.screen.elements()).lower()
         if value.lower() not in (focused + " " + page):
             raise RuntimeError(f"TikTok field stayed empty after typing {value[:3]}***; aborting submit")
+
+    def _guard_not_phone_tab(self, *, secrets: tuple[str, ...], job_id: str) -> None:
+        if _is_phone_tab_active(self.screen.elements()):
+            raise stop_with_dump(
+                "TikTok reverted to the Phone tab while typing email; aborting before submit",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step="email_tab_reverted_to_phone",
+                screen=self.screen,
+                user=self.user,
+                secrets=secrets,
+                job_id=job_id,
+                before_submit=True,
+            )
 
     def _stop_if_blocked(
         self,
