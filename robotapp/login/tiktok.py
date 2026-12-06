@@ -601,7 +601,7 @@ class TikTokLogin:
                     last_wb_tap = time.monotonic()
                     retried_wb = False
                     elements = self._wait_until(
-                        lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                        lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in with email") is not None,
                         timeout_s=20.0,
                         step="login_choice",
                         package=package,
@@ -630,7 +630,7 @@ class TikTokLogin:
                                 last_su_tap["at"] = time.monotonic()
 
                         self._wait_until(
-                            lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                            lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in with email") is not None,
                             timeout_s=20.0,
                             step="signup_to_login_choice",
                             package=package,
@@ -700,7 +700,7 @@ class TikTokLogin:
                         last_li_tap = time.monotonic()
 
                 self._wait_until(
-                    lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                    lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in with email") is not None,
                     timeout_s=20.0,
                     step="login_choice",
                     package=package,
@@ -1741,7 +1741,7 @@ class TikTokLogin:
         return clickable if clickable is not None else (matches[0] if matches else None)
 
     def _tap_any(self, labels: tuple[str, ...], package: str = "") -> None:
-        for attempt in range(4):
+        for attempt in range(10):
             elements = self.screen.elements()
             if self._dismiss_play_sheet(package, elements=elements):
                 continue
@@ -1777,7 +1777,7 @@ class TikTokLogin:
                             button = refreshed
                     self.screen.tap(button)
                     return
-            if attempt < 3:
+            if attempt < 9:
                 time.sleep(1.0)
         raise RuntimeError(f"none of {labels} is on screen")
 

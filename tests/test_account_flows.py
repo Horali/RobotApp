@@ -1761,3 +1761,39 @@ def test_tiktok_type_into_field_dismisses_play_sheet_and_retries(monkeypatch, tm
     assert calls["n"] == 2
     assert "Dismiss update dialog" in screen.taps
     assert screen._focused_text == "horalixscripts9@gmail.com"
+
+
+def test_tiktok_tap_any_waits_through_transient_overlays_and_header_only_frames(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    idx = {"i": 0}
+    play_frame = [
+        el("Download additional files from Google Play?"),
+        el("Dismiss update dialog", desc="Dismiss update dialog", clickable=True),
+    ]
+    onetap_frame = [
+        el("Sign in with Google", rid="com.google.android.gms:id/title"),
+        el("Cancel", rid="com.google.android.gms:id/cancel", clickable=True),
+    ]
+    header_only = [el("Log in to TikTok")]
+    choice_els = load_xml_fixture(FIXTURES / "tiktok_login_choice.xml")
+
+    def seq(_scr: ReplayScreen):
+        step = idx["i"]
+        idx["i"] += 1
+        if step < 2:
+            phone._fore = "com.android.vending"
+            return play_frame
+        if step < 4:
+            phone._fore = "com.google.android.gms"
+            return onetap_frame
+        phone._fore = TIKTOK_PKG
+        if step < 6:
+            return header_only
+        return choice_els
+
+    screen = ReplayScreen("seq", {"seq": seq}, phone)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    tt._tap_any(("Use phone / email / username", "Log in with email"), package=TIKTOK_PKG)
+    assert "Dismiss update dialog" in screen.taps
+    assert "Use phone / email / username" in screen.taps
