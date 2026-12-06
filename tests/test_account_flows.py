@@ -1724,3 +1724,40 @@ def test_tiktok_login_switches_from_signup_choice_landing_to_login_choice(monkey
     assert out.dry_run is True
     assert screen.typed == ["horalixscripts7@gmail.com"]
     assert "Log in" in screen.taps
+
+
+def test_tiktok_type_into_field_dismisses_play_sheet_and_retries(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    states: dict[str, object] = {
+        "email_tab": "tiktok_signup_email_tab.xml",
+        "play": [
+            el("Download additional files from Google Play?"),
+            el("Dismiss update dialog", desc="Dismiss update dialog", clickable=True, bounds=(918, 1224, 1080, 1386)),
+        ],
+    }
+    screen = ReplayScreen("email_tab", states, phone)
+    orig_type_text = screen.type_text
+    calls = {"n": 0}
+
+    def wrapped_type_text(text: str, min_ms: int = 40, max_ms: int = 110, index: int = 0) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            phone._fore = "com.android.vending"
+            screen.state = "play"
+            screen._focused_text = ""
+            return
+        orig_type_text(text, min_ms=min_ms, max_ms=max_ms, index=index)
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "play" and label == "Dismiss update dialog":
+            phone._fore = TIKTOK_PKG
+            scr.state = "email_tab"
+
+    monkeypatch.setattr(screen, "type_text", wrapped_type_text)
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    tt._type_into_field("horalixscripts9@gmail.com", label="Email address", package=TIKTOK_PKG)
+    assert calls["n"] == 2
+    assert "Dismiss update dialog" in screen.taps
+    assert screen._focused_text == "horalixscripts9@gmail.com"

@@ -1112,11 +1112,19 @@ class TikTokLogin:
                 before_submit=True,
                 on_poll=_retry_signup_email_tab,
             )
-        self._dismiss_keyboard_terms(self.screen.elements())
-        self._type_into_field(email, label="Email address", package=package)
-        self._require_field_contains(email)
-        self._guard_not_phone_tab(secrets=sec_strings, job_id=job_id)
-        self._tap_any(("Continue", "Next"))
+        try:
+            self._dismiss_keyboard_terms(self.screen.elements())
+            self._type_into_field(email, label="Email address", package=package)
+            self._require_field_contains(email)
+            self._guard_not_phone_tab(secrets=sec_strings, job_id=job_id)
+        except Exception as exc:
+            if not isinstance(exc, (NeedsHuman, NeedsCode)):
+                try:
+                    exc.before_submit = True  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        self._tap_any(("Continue", "Next"), package=package)
 
         # Walk downstream signup steps (code -> optional phone wall -> password -> birthday -> nickname/username)
         code_entered = False
@@ -1655,41 +1663,50 @@ class TikTokLogin:
         return True
 
     def _type_into_field(self, value: str, label: str, package: str = "") -> None:
-        self._dismiss_google_onetap(self.screen.elements(), package)
-        self._dismiss_keyboard_terms(self.screen.elements())
-        elements = self.screen.elements()
-        # Avoid re-tapping the top "Email / Username" tab (y < 420); tap the lower EditText field if needed.
-        field = next(
-            (
-                e for e in elements
-                if e.bounds[1] >= 420
-                and "use phone" not in ((e.text or "") + " " + (e.desc or "")).lower()
-                and "learn more" not in ((e.text or "") + " " + (e.desc or "")).lower()
-                and (e.matches(label) or e.matches("email"))
-            ),
-            None,
-        )
-        log.debug(
-            "tiktok _type_into_field pre-type: label=%s field_bounds=%s phone_tab=%s",
-            label,
-            field.bounds if field else None,
-            _is_phone_tab_active(elements),
-        )
-        if field is not None:
-            self.screen.tap(field)
-            time.sleep(0.6)
+        for attempt in range(2):
+            self._dismiss_play_sheet(package)
             self._dismiss_google_onetap(self.screen.elements(), package)
             self._dismiss_keyboard_terms(self.screen.elements())
-        post_tap = self.screen.elements()
-        log.debug(
-            "tiktok _type_into_field after-tap: label=%s phone_tab=%s",
-            label,
-            _is_phone_tab_active(post_tap),
-        )
-        self.screen.type_text(value, min_ms=60, max_ms=160)
-        self._dismiss_keyboard_terms(self.screen.elements())
-        if hasattr(self.screen, "hide_keyboard"):
-            self.screen.hide_keyboard()
+            elements = self.screen.elements()
+            if self._dismiss_play_sheet(package, elements=elements):
+                elements = self.screen.elements()
+            # Avoid re-tapping the top "Email / Username" tab (y < 420); tap the lower EditText field if needed.
+            field = next(
+                (
+                    e for e in elements
+                    if e.bounds[1] >= 420
+                    and "use phone" not in ((e.text or "") + " " + (e.desc or "")).lower()
+                    and "learn more" not in ((e.text or "") + " " + (e.desc or "")).lower()
+                    and (e.matches(label) or e.matches("email"))
+                ),
+                None,
+            )
+            log.debug(
+                "tiktok _type_into_field pre-type: label=%s field_bounds=%s phone_tab=%s",
+                label,
+                field.bounds if field else None,
+                _is_phone_tab_active(elements),
+            )
+            if field is not None:
+                self.screen.tap(field)
+                time.sleep(0.6)
+                self._dismiss_play_sheet(package)
+                self._dismiss_google_onetap(self.screen.elements(), package)
+                self._dismiss_keyboard_terms(self.screen.elements())
+            post_tap = self.screen.elements()
+            log.debug(
+                "tiktok _type_into_field after-tap: label=%s phone_tab=%s",
+                label,
+                _is_phone_tab_active(post_tap),
+            )
+            self.screen.type_text(value, min_ms=60, max_ms=160)
+            post_type = self.screen.elements()
+            if self._dismiss_play_sheet(package, elements=post_type) and attempt == 0:
+                continue
+            self._dismiss_keyboard_terms(post_type)
+            if hasattr(self.screen, "hide_keyboard"):
+                self.screen.hide_keyboard()
+            return
 
     def _find_top_tab(self, els: list[Element], labels: tuple[str, ...]) -> Element | None:
         """Pick the clickable top tab control above y=450 matching one of `labels`."""
