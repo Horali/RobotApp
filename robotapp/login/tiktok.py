@@ -269,6 +269,37 @@ class TikTokLogin:
             return True
         return False
 
+    def _tap_login_entry(self, elements: list[Element]) -> bool:
+        """Tap 'Log in' (standalone or right span of 'Already have an account? Log in')."""
+        li = next(
+            (
+                e for e in non_system_elements(elements)
+                if e.enabled and e.says("Log in") and (e.bounds == (0, 0, 0, 0) or e.bounds[1] >= 300)
+            ),
+            None,
+        )
+        if li is not None:
+            self.screen.tap(li)
+            return True
+        combo = next(
+            (e for e in non_system_elements(elements) if e.enabled and "already have an account" in (e.text or "").lower()),
+            None,
+        )
+        if combo is not None:
+            x1, y1, x2, y2 = combo.bounds
+            self.screen.tap(
+                Element(
+                    text="Log in",
+                    desc=combo.desc,
+                    resource_id=combo.resource_id,
+                    bounds=(x1 + int(0.80 * (x2 - x1)), y1, x2, y2),
+                    enabled=True,
+                    clickable=True,
+                )
+            )
+            return True
+        return False
+
     def logout_account(
         self,
         package: str = TIKTOK,
@@ -585,6 +616,29 @@ class TikTokLogin:
                     )
 
                 if LANDING.matches(elements) and not HOME.matches(elements):
+                    if find(elements, "Use phone / email / username") is None and (
+                        find(elements, "Sign up for TikTok") is not None
+                        or find(elements, "Already have an account") is not None
+                    ):
+                        self._tap_login_entry(elements)
+                        last_su_tap = {"at": time.monotonic()}
+
+                        def _retry_signup_to_login(els: list[Element]) -> None:
+                            if time.monotonic() - last_su_tap["at"] < 3.0:
+                                return
+                            if self._tap_login_entry(els):
+                                last_su_tap["at"] = time.monotonic()
+
+                        self._wait_until(
+                            lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                            timeout_s=20.0,
+                            step="signup_to_login_choice",
+                            package=package,
+                            secrets=sec_strings,
+                            job_id=job_id,
+                            before_submit=True,
+                            on_poll=_retry_signup_to_login,
+                        )
                     self._tap_any(("Use phone / email / username", "Log in with email"), package=package)
                     break
 

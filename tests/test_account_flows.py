@@ -1690,3 +1690,37 @@ def test_tiktok_email_login_form_rejects_login_choice_and_retries_until_phone_ta
     assert out.dry_run is True
     assert screen.typed == ["horalixscripts7@gmail.com"]
     assert choice_taps["n"] == 2
+
+
+def test_tiktok_login_switches_from_signup_choice_landing_to_login_choice(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    states: dict[str, object] = {
+        "signup_choice": "tiktok_signup_choice.xml",
+        "login_choice": "tiktok_login_choice.xml",
+        "phone_tab": "tiktok_login_phone_tab.xml",
+        "email_tab": "tiktok_login_email.xml",
+        "pw": [
+            el("Password", bounds=(138, 498, 942, 562)),
+            el("Log in", clickable=True, bounds=(96, 1399, 984, 1555)),
+        ],
+    }
+    screen = ReplayScreen("signup_choice", states, phone)
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "signup_choice" and label == "Log in":
+            scr.state = "login_choice"
+        elif scr.state == "login_choice" and label == "Use phone / email / username":
+            scr.state = "phone_tab"
+        elif scr.state == "phone_tab" and label == "Email / Username":
+            scr.state = "email_tab"
+        elif scr.state == "email_tab" and label == "Continue":
+            scr.state = "pw"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    out = tt.login_account("horalixscripts7@gmail.com", Secret("pw123456"), dry_run=True)
+    assert out.ok is True
+    assert out.dry_run is True
+    assert screen.typed == ["horalixscripts7@gmail.com"]
+    assert "Log in" in screen.taps
