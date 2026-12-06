@@ -485,70 +485,147 @@ class TikTokLogin:
         sec_strings = (secret.reveal(),) if secret is not None else ()
         existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="tiktok")
 
-        for _attempt in range(2 if switch else 1):
-            self._clean_launch(package)
-            self._birthday()
+        try:
+            for _attempt in range(2 if switch else 1):
+                self._clean_launch(package)
+                self._birthday()
 
-            launch_start = time.monotonic()
-            deadline = launch_start + 60.0
-            nudged = False
-            elements: list[Element] = []
-            while time.monotonic() < deadline:
-                self._dismiss_play_sheet()
-                elements = self.screen.elements()
-                if self._dismiss_google_onetap(elements, package):
-                    continue
-                if self._dismiss_keyboard_terms(elements):
-                    continue
-                nudged = self._nudge_blank_launch(
-                    elements,
-                    package=package,
-                    elapsed_s=time.monotonic() - launch_start,
-                    nudged=nudged,
-                )
-                agree = find_exact(elements, "Agree and continue") or find_exact(elements, "Skip") or find_exact(elements, "Don't allow")
-                if agree is not None and not LANDING.matches(elements):
-                    self.screen.tap(agree)
-                    time.sleep(1.5)
-                    continue
-                if WELCOME_BACK.matches(elements) or LANDING.matches(elements) or HOME.matches(elements) or PROFILE.matches(elements):
-                    break
-                time.sleep(1.2)
-            else:
-                raise stop_with_dump(
-                    "TikTok did not reach login landing or feed within 60s",
-                    incidents_dir=self.incidents_dir,
-                    shots_dir=self.shots_dir,
-                    app="tiktok",
-                    step="login_launch_timeout",
-                    screen=self.screen,
-                    user=self.user,
-                    secrets=sec_strings,
-                    job_id=job_id,
-                    before_submit=True,
-                )
-
-            self._stop_if_blocked(elements, step="login_start", secrets=sec_strings, job_id=job_id)
-
-            if WELCOME_BACK.matches(elements):
-                add_acct = find_exact(elements, "Add another account") or find(elements, "Add another account")
-                if add_acct is None:
+                launch_start = time.monotonic()
+                deadline = launch_start + 60.0
+                nudged = False
+                elements: list[Element] = []
+                while time.monotonic() < deadline:
+                    self._dismiss_play_sheet()
+                    elements = self.screen.elements()
+                    if self._dismiss_google_onetap(elements, package):
+                        continue
+                    if self._dismiss_keyboard_terms(elements):
+                        continue
+                    nudged = self._nudge_blank_launch(
+                        elements,
+                        package=package,
+                        elapsed_s=time.monotonic() - launch_start,
+                        nudged=nudged,
+                    )
+                    agree = find_exact(elements, "Agree and continue") or find_exact(elements, "Skip") or find_exact(elements, "Don't allow")
+                    if agree is not None and not LANDING.matches(elements):
+                        self.screen.tap(agree)
+                        time.sleep(1.5)
+                        continue
+                    if WELCOME_BACK.matches(elements) or LANDING.matches(elements) or HOME.matches(elements) or PROFILE.matches(elements):
+                        break
+                    time.sleep(1.2)
+                else:
                     raise stop_with_dump(
-                        "TikTok Welcome back screen missing 'Add another account'",
+                        "TikTok did not reach login landing or feed within 60s",
                         incidents_dir=self.incidents_dir,
                         shots_dir=self.shots_dir,
                         app="tiktok",
-                        step="welcome_back_missing_add",
+                        step="login_launch_timeout",
                         screen=self.screen,
                         user=self.user,
                         secrets=sec_strings,
                         job_id=job_id,
                         before_submit=True,
                     )
-                self.screen.tap(add_acct)
-                last_wb_tap = time.monotonic()
-                retried_wb = False
-                elements = self._wait_until(
+
+                self._stop_if_blocked(elements, step="login_start", secrets=sec_strings, job_id=job_id)
+
+                if WELCOME_BACK.matches(elements):
+                    add_acct = find_exact(elements, "Add another account") or find(elements, "Add another account")
+                    if add_acct is None:
+                        raise stop_with_dump(
+                            "TikTok Welcome back screen missing 'Add another account'",
+                            incidents_dir=self.incidents_dir,
+                            shots_dir=self.shots_dir,
+                            app="tiktok",
+                            step="welcome_back_missing_add",
+                            screen=self.screen,
+                            user=self.user,
+                            secrets=sec_strings,
+                            job_id=job_id,
+                            before_submit=True,
+                        )
+                    self.screen.tap(add_acct)
+                    last_wb_tap = time.monotonic()
+                    retried_wb = False
+                    elements = self._wait_until(
+                        lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                        timeout_s=20.0,
+                        step="login_choice",
+                        package=package,
+                        secrets=sec_strings,
+                        job_id=job_id,
+                        before_submit=True,
+                        on_poll=lambda els: (
+                            (self.screen.tap(find(els, "Add another account")), True)[-1]
+                            if (not retried_wb and WELCOME_BACK.matches(els) and find(els, "Add another account") is not None and time.monotonic() - last_wb_tap >= 3.0)
+                            else False
+                        ),
+                    )
+
+                if LANDING.matches(elements) and not HOME.matches(elements):
+                    self._tap_any(("Use phone / email / username", "Log in with email"))
+                    break
+
+                if find_exact(elements, "Profile menu") is None:
+                    self._tap_profile_tab()
+                    time.sleep(1.5)
+                    elements = self.screen.elements()
+                if find_exact(elements, "Profile menu") is not None:
+                    cur_handle = (
+                        next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
+                        or self._read_handle()
+                    )
+                    if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
+                        return AccountResult(
+                            ok=True,
+                            action=act_name,
+                            app="tiktok",
+                            user=self.user,
+                            email=email,
+                            logged_in=True,
+                            dry_run=dry_run,
+                            handle=cur_handle,
+                            stopped_on="already_logged_in",
+                            elapsed_s=time.monotonic() - t0,
+                        )
+                    if not switch:
+                        raise RobotError("TikTok already has a logged-in account in this space; run logout first (or pass --switch)")
+                    if dry_run:
+                        lo = self.logout_account(package, email=email, dry_run=True, job_id=job_id)
+                        return AccountResult(
+                            ok=lo.ok,
+                            action="switch",
+                            app="tiktok",
+                            user=self.user,
+                            email=email,
+                            logged_in=True,
+                            dry_run=True,
+                            handle=cur_handle,
+                            stopped_on=f"switch_logout->{lo.stopped_on}",
+                            elapsed_s=time.monotonic() - t0,
+                        )
+                    self.logout_account(package, email=email, dry_run=False, job_id=job_id)
+                    continue
+
+                li_btn = find_exact(elements, "Log in") or find(elements, "Log in")
+                if li_btn is not None:
+                    self.screen.tap(li_btn)
+                last_li_tap = time.monotonic()
+
+                def _retry_profile_login(els: list[Element]) -> None:
+                    nonlocal last_li_tap
+                    if time.monotonic() - last_li_tap < 3.0:
+                        return
+                    if find_exact(els, "Profile menu") is not None:
+                        return
+                    btn = find_exact(els, "Log in") or find(els, "Log in")
+                    if btn is not None:
+                        self.screen.tap(btn)
+                        last_li_tap = time.monotonic()
+
+                self._wait_until(
                     lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
                     timeout_s=20.0,
                     step="login_choice",
@@ -556,125 +633,48 @@ class TikTokLogin:
                     secrets=sec_strings,
                     job_id=job_id,
                     before_submit=True,
-                    on_poll=lambda els: (
-                        (self.screen.tap(find(els, "Add another account")), True)[-1]
-                        if (not retried_wb and WELCOME_BACK.matches(els) and find(els, "Add another account") is not None and time.monotonic() - last_wb_tap >= 3.0)
-                        else False
-                    ),
+                    on_poll=_retry_profile_login,
                 )
-
-            if LANDING.matches(elements) and not HOME.matches(elements):
                 self._tap_any(("Use phone / email / username", "Log in with email"))
                 break
 
-            if find_exact(elements, "Profile menu") is None:
-                self._tap_profile_tab()
-                time.sleep(1.5)
-                elements = self.screen.elements()
-            if find_exact(elements, "Profile menu") is not None:
-                cur_handle = (
-                    next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
-                    or self._read_handle()
+            self._wait_signature(
+                EMAIL_FORM,
+                25.0,
+                step="email_form",
+                package=package,
+                secrets=sec_strings,
+                job_id=job_id,
+                before_submit=True,
+                retry_tap=("Use phone / email / username", "Log in with email"),
+            )
+            em_init = self.screen.elements()
+            em_tab = self._find_top_tab(em_init, ("Email / Username", "Email or username"))
+            if em_tab is not None and find(em_init, "Email or username") is None:
+                time.sleep(0.4)
+                self.screen.tap(em_tab)
+                login_tab_tap = {"at": time.monotonic()}
+
+                def _retry_login_email_tab(els: list[Element]) -> None:
+                    if time.monotonic() - login_tab_tap["at"] < 2.5:
+                        return
+                    tab = self._find_top_tab(els, ("Email / Username", "Email or username"))
+                    if tab is not None:
+                        self.screen.tap(tab)
+                        login_tab_tap["at"] = time.monotonic()
+
+                self._wait_until(
+                    lambda els: find(els, "Email or username") is not None,
+                    timeout_s=15.0,
+                    step="login_email_tab",
+                    package=package,
+                    secrets=sec_strings,
+                    job_id=job_id,
+                    before_submit=True,
+                    on_poll=_retry_login_email_tab,
                 )
-                if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
-                    return AccountResult(
-                        ok=True,
-                        action=act_name,
-                        app="tiktok",
-                        user=self.user,
-                        email=email,
-                        logged_in=True,
-                        dry_run=dry_run,
-                        handle=cur_handle,
-                        stopped_on="already_logged_in",
-                        elapsed_s=time.monotonic() - t0,
-                    )
-                if not switch:
-                    raise RobotError("TikTok already has a logged-in account in this space; run logout first (or pass --switch)")
-                if dry_run:
-                    lo = self.logout_account(package, email=email, dry_run=True, job_id=job_id)
-                    return AccountResult(
-                        ok=lo.ok,
-                        action="switch",
-                        app="tiktok",
-                        user=self.user,
-                        email=email,
-                        logged_in=True,
-                        dry_run=True,
-                        handle=cur_handle,
-                        stopped_on=f"switch_logout->{lo.stopped_on}",
-                        elapsed_s=time.monotonic() - t0,
-                    )
-                self.logout_account(package, email=email, dry_run=False, job_id=job_id)
-                continue
+            self._dismiss_keyboard_terms(self.screen.elements())
 
-            li_btn = find_exact(elements, "Log in") or find(elements, "Log in")
-            if li_btn is not None:
-                self.screen.tap(li_btn)
-            last_li_tap = time.monotonic()
-
-            def _retry_profile_login(els: list[Element]) -> None:
-                nonlocal last_li_tap
-                if time.monotonic() - last_li_tap < 3.0:
-                    return
-                if find_exact(els, "Profile menu") is not None:
-                    return
-                btn = find_exact(els, "Log in") or find(els, "Log in")
-                if btn is not None:
-                    self.screen.tap(btn)
-                    last_li_tap = time.monotonic()
-
-            self._wait_until(
-                lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
-                timeout_s=20.0,
-                step="login_choice",
-                package=package,
-                secrets=sec_strings,
-                job_id=job_id,
-                before_submit=True,
-                on_poll=_retry_profile_login,
-            )
-            self._tap_any(("Use phone / email / username", "Log in with email"))
-            break
-
-        self._wait_signature(
-            EMAIL_FORM,
-            25.0,
-            step="email_form",
-            package=package,
-            secrets=sec_strings,
-            job_id=job_id,
-            before_submit=True,
-            retry_tap=("Use phone / email / username", "Log in with email"),
-        )
-        em_init = self.screen.elements()
-        em_tab = self._find_top_tab(em_init, ("Email / Username", "Email or username"))
-        if em_tab is not None and find(em_init, "Email or username") is None:
-            time.sleep(0.4)
-            self.screen.tap(em_tab)
-            login_tab_tap = {"at": time.monotonic()}
-
-            def _retry_login_email_tab(els: list[Element]) -> None:
-                if time.monotonic() - login_tab_tap["at"] < 2.5:
-                    return
-                tab = self._find_top_tab(els, ("Email / Username", "Email or username"))
-                if tab is not None:
-                    self.screen.tap(tab)
-                    login_tab_tap["at"] = time.monotonic()
-
-            self._wait_until(
-                lambda els: find(els, "Email or username") is not None,
-                timeout_s=15.0,
-                step="login_email_tab",
-                package=package,
-                secrets=sec_strings,
-                job_id=job_id,
-                before_submit=True,
-                on_poll=_retry_login_email_tab,
-            )
-        self._dismiss_keyboard_terms(self.screen.elements())
-
-        try:
             self._type_into_field(email, label="Email", package=package)
             self._require_field_contains(email)
         except Exception as exc:
@@ -1678,7 +1678,7 @@ class TikTokLogin:
             return None
 
     def _clean_launch(self, package: str) -> None:
-        for stale in ("com.android.settings", "com.android.vending", package):
+        for stale in ("com.android.settings", "com.android.vending", "com.google.android.gm", package):
             try:
                 self.phone.force_stop(stale, self.user)
             except Exception:  # noqa: BLE001

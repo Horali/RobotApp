@@ -1499,3 +1499,22 @@ def test_youtube_dismisses_premium_promo_before_you_tab(monkeypatch, tmp_path) -
     els = yt._open_you_tab(11)
     assert any(e.says("Accounts") for e in els)
     assert "Close" in screen.taps
+
+
+def test_u2screen_tap_raises_timeout_instead_of_hanging(monkeypatch) -> None:
+    import threading
+
+    import robotapp.ui as ui_mod
+
+    gate = threading.Event()
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr(ui_mod, "ACTION_TIMEOUT", 0.05)
+
+    class HangingDevice:
+        def click(self, x: int, y: int) -> None:
+            gate.wait(timeout=1.0)
+
+    scr = ui_mod.U2Screen(HangingDevice(), fake_account_guard())
+    with pytest.raises(TimeoutError, match="tap"):
+        scr.tap(el("Continue", bounds=(100, 100, 300, 200)))
+    gate.set()

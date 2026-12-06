@@ -116,6 +116,7 @@ def is_system_nav(e: Element) -> bool:
 
 ATTACH_TIMEOUT = 60.0   # one uiautomator2 attach; a healthy one takes 2-10 s
 DUMP_TIMEOUT = 45.0     # one screen read; a healthy one takes under 3 s
+ACTION_TIMEOUT = 30.0   # one UI RPC (tap, type, swipe, screenshot); prevents indefinite hangs
 
 
 def _within(seconds: float, fn, what: str):
@@ -267,19 +268,22 @@ class U2Screen:
         press_ms = self.human.tap_press_ms()
         jsonrpc = getattr(self.device, "jsonrpc", None)
         if jsonrpc is not None and hasattr(jsonrpc, "click"):
-            try:
-                rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
-                jsonrpc.click(rx, ry, press_ms)
-            except TypeError:
-                self.device.click(x, y)
+            def _rpc_click() -> None:
+                try:
+                    rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
+                    jsonrpc.click(rx, ry, press_ms)
+                except TypeError:
+                    self.device.click(x, y)
+
+            _within(ACTION_TIMEOUT, _rpc_click, "tap")
         else:
-            self.device.click(x, y)
+            _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
         time.sleep(self.human.post_tap_pause_s())
 
     def long_press(self, element: Element) -> None:
         self.guard.check("long-press the screen")
         x, y = self.human.tap_point(element.bounds)
-        self.device.long_click(x, y, 1.0)
+        _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press")
         jitter(400, 900)
 
     def _editable(self, index: int = 0):
@@ -291,7 +295,7 @@ class U2Screen:
         """
         try:
             field = self.device(className="android.widget.EditText", instance=index)
-            if field.exists:
+            if _within(ACTION_TIMEOUT, lambda: field.exists, "check text field"):
                 return field
         except Exception:  # noqa: BLE001 - some builds have no such proxy
             pass
@@ -303,18 +307,18 @@ class U2Screen:
         jsonrpc = getattr(self.device, "jsonrpc", None)
         if jsonrpc is not None and hasattr(jsonrpc, "setText") and hasattr(field, "selector"):
             if hasattr(field, "must_wait"):
-                field.must_wait(timeout=3.0)
+                _within(ACTION_TIMEOUT, lambda: field.must_wait(timeout=3.0), "wait for text field")
             for step in steps:
                 t0 = time.monotonic()
                 if not step.buffer and hasattr(jsonrpc, "clearTextField"):
-                    jsonrpc.clearTextField(field.selector)
+                    _within(ACTION_TIMEOUT, lambda s=field.selector: jsonrpc.clearTextField(s), "clear text field")
                 else:
-                    jsonrpc.setText(field.selector, step.buffer)
+                    _within(ACTION_TIMEOUT, lambda s=field.selector, b=step.buffer: jsonrpc.setText(s, b), "type text")
                 time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
             return
         for step in steps:
             t0 = time.monotonic()
-            field.set_text(step.buffer)
+            _within(ACTION_TIMEOUT, lambda b=step.buffer: field.set_text(b), "type text")
             time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
 
     def type_text(self, text: str, min_ms: int = 40, max_ms: int = 110, index: int = 0) -> None:
@@ -335,15 +339,15 @@ class U2Screen:
             pass
         for target_field in (self._editable(index), self.device(focused=True)):
             try:
-                target_field.set_text(text)
+                _within(ACTION_TIMEOUT, lambda tf=target_field: tf.set_text(text), "set text")
                 return
             except Exception:  # noqa: BLE001
                 pass
         try:
-            self.device(focused=True).clear_text()
+            _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear text field")
         except Exception:  # noqa: BLE001
             pass
-        self.device.send_keys(text)
+        _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
 
     def type_secret(self, secret: Secret, index: int = 1) -> None:
         """Human-speed Gaussian typing for passwords; the secret is dropped immediately after."""
@@ -353,7 +357,7 @@ class U2Screen:
         steps: list[KeystrokeStep] = []
         try:
             try:
-                field.clear_text()
+                _within(ACTION_TIMEOUT, field.clear_text, "clear password field")
             except Exception:  # noqa: BLE001 - an empty field may refuse a clear
                 pass
             steps = self.human.plan_keystrokes(
@@ -365,13 +369,13 @@ class U2Screen:
                 wrote = False
                 for target_field in (self._editable(index), self.device(focused=True)):
                     try:
-                        target_field.set_text(value)
+                        _within(ACTION_TIMEOUT, lambda tf=target_field: tf.set_text(value), "set password text")
                         wrote = True
                         break
                     except Exception:  # noqa: BLE001
                         pass
                 if not wrote:
-                    self.device.send_keys(value)
+                    _within(ACTION_TIMEOUT, lambda: self.device.send_keys(value), "send password keys")
         finally:
             del steps
             del value
@@ -390,26 +394,26 @@ class U2Screen:
         except Exception:  # noqa: BLE001 - fall back so captions never fail to write
             pass
         try:
-            self.device(focused=True).set_text(text)
+            _within(ACTION_TIMEOUT, lambda: self.device(focused=True).set_text(text), "set text")
         except Exception:  # noqa: BLE001 - some fields refuse setText; the IME still works
             try:
-                self.device(focused=True).clear_text()
+                _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear text field")
             except Exception:  # noqa: BLE001
                 pass
-            self.device.send_keys(text)
+            _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
         jitter(300, 700)
 
     def clear_field(self) -> None:
-        self.device(focused=True).clear_text()
+        _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear field")
 
     def press_back(self) -> None:
-        self.device.press("back")
+        _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back")
         jitter(250, 600)
 
     def hide_keyboard(self) -> None:
         """Close the IME so the screen's own buttons (a bottom "Next") can be tapped."""
         try:
-            self.device.hide_keyboard()
+            _within(ACTION_TIMEOUT, self.device.hide_keyboard, "hide keyboard")
         except Exception:  # noqa: BLE001 - Android refuses when no IME is up; not an error
             pass
         jitter(250, 600)
@@ -426,11 +430,12 @@ class U2Screen:
             for px, py in plan.points:
                 ax, ay = rel2abs(px, py) if callable(rel2abs) else (px, py)
                 ppoints.extend((int(ax), int(ay)))
-            jsonrpc.swipePoints(ppoints, max(2, int(plan.segment_steps)))
+            steps = max(2, int(plan.segment_steps))
+            _within(ACTION_TIMEOUT, lambda: jsonrpc.swipePoints(ppoints, steps), "swipe")
             return
         x0, y0 = plan.points[0]
         x1, y1 = plan.points[-1]
-        self.device.swipe(x0, y0, x1, y1, plan.duration_s)
+        _within(ACTION_TIMEOUT, lambda: self.device.swipe(x0, y0, x1, y1, plan.duration_s), "swipe")
 
     def swipe_up(self) -> None:
         width, height = self.size()
@@ -459,15 +464,15 @@ class U2Screen:
     def screenshot(self, path: Path) -> None:
         self.guard.check("take a screenshot")
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.device.screenshot(str(path))
+        _within(ACTION_TIMEOUT, lambda: self.device.screenshot(str(path)), "screenshot")
 
     def size(self) -> tuple[int, int]:
-        width, height = self.device.window_size()
+        width, height = _within(ACTION_TIMEOUT, self.device.window_size, "window size")
         return int(width), int(height)
 
     def clipboard(self) -> str | None:
         try:
-            value = self.device.clipboard
+            value = _within(ACTION_TIMEOUT, lambda: self.device.clipboard, "read clipboard")
             return str(value) if value else None
         except Exception:  # noqa: BLE001 - the IME may not expose the clipboard
             return None
@@ -479,7 +484,7 @@ class U2Screen:
         the field is full; the EditText's own text is the reliable answer.
         """
         try:
-            info = self.device(focused=True).info
+            info = _within(ACTION_TIMEOUT, lambda: self.device(focused=True).info, "read focused text")
             text = str(info.get("text") or "").strip()
             if text:
                 return text
@@ -487,7 +492,7 @@ class U2Screen:
             pass
         try:
             field = self._editable(0)
-            text = str(field.get_text() or "").strip()
+            text = str(_within(ACTION_TIMEOUT, field.get_text, "read text field") or "").strip()
             return text or None
         except Exception:  # noqa: BLE001
             return None
