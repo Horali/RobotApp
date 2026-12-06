@@ -1572,3 +1572,58 @@ def test_tiktok_phone_tab_guard_matches_phone_and_allows_email_fixtures() -> Non
     assert _is_phone_tab_active(load_xml_fixture(FIXTURES / "tiktok_login_phone_tab.xml")) is True
     assert _is_phone_tab_active(load_xml_fixture(FIXTURES / "tiktok_login_email.xml")) is False
     assert _is_phone_tab_active(load_xml_fixture(FIXTURES / "tiktok_signup_email_tab.xml")) is False
+
+
+def test_u2screen_editable_skips_offscreen_viewpager_edittext(monkeypatch) -> None:
+    import robotapp.ui as ui_mod
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    class FieldProxy:
+        exists = True
+
+        def __init__(self, info: dict | None = None, count: int = 0) -> None:
+            self.info = info or {}
+            self.count = count
+            self.writes: list[str] = []
+
+        def set_text(self, val: str) -> None:
+            self.writes.append(val)
+
+    phone_field = FieldProxy(
+        info={
+            "focused": True,
+            "bounds": {"left": -699, "top": 498, "right": -138, "bottom": 562},
+            "visibleBounds": {"left": 0, "top": 0, "right": 0, "bottom": 0},
+        }
+    )
+    email_field = FieldProxy(
+        info={
+            "focused": False,
+            "bounds": {"left": 138, "top": 498, "right": 942, "bottom": 562},
+            "visibleBounds": {"left": 138, "top": 498, "right": 942, "bottom": 562},
+        }
+    )
+    all_edits = FieldProxy(count=2)
+
+    class ViewPagerDevice:
+        def window_size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def __call__(self, **kw):
+            if kw.get("className") == "android.widget.EditText":
+                if "instance" not in kw and not kw.get("focused"):
+                    return all_edits
+                if kw.get("instance") == 0:
+                    return phone_field
+                if kw.get("instance") == 1:
+                    return email_field
+            return phone_field
+
+        def send_keys(self, txt: str) -> None:
+            raise AssertionError(f"unexpected send_keys fallback: {txt}")
+
+    scr = ui_mod.U2Screen(ViewPagerDevice(), fake_account_guard())
+    scr.type_text("horalixscripts7@gmail.com")
+    assert email_field.writes and email_field.writes[-1] == "horalixscripts7@gmail.com"
+    assert phone_field.writes == []

@@ -286,13 +286,65 @@ class U2Screen:
         _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press")
         jitter(400, 900)
 
+    def _pick_visible_editable(self, index: int):
+        """Return the on-screen `EditText` at `index` when a ViewPager keeps off-screen copies alive."""
+        try:
+            edits = self.device(className="android.widget.EditText")
+            raw_count = _within(ACTION_TIMEOUT, lambda: getattr(edits, "count", 0), "count text fields")
+            if not (isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count > 1):
+                return None
+            sw, sh = self.size()
+            visible: list[tuple[int, object, bool]] = []
+            diag: list[str] = []
+            for i in range(min(raw_count, 8)):
+                cand = self.device(className="android.widget.EditText", instance=i)
+                info = _within(ACTION_TIMEOUT, lambda c=cand: c.info, "read text field info") or {}
+                vb = info.get("visibleBounds") or info.get("bounds") or {}
+                b = info.get("bounds") or vb
+                on_screen = (
+                    (int(vb.get("right", 0)) - int(vb.get("left", 0))) > 10
+                    and (int(vb.get("bottom", 0)) - int(vb.get("top", 0))) > 10
+                    and int(vb.get("right", 0)) > 0
+                    and int(vb.get("left", 0)) < sw
+                    and int(vb.get("bottom", 0)) > 0
+                    and int(vb.get("top", 0)) < sh
+                    and int(b.get("right", 0)) > 0
+                    and int(b.get("left", 0)) < sw
+                )
+                foc = bool(info.get("focused", False))
+                diag.append(
+                    f"#{i}(foc={foc},on={on_screen},"
+                    f"vb=({vb.get('left')},{vb.get('top')},{vb.get('right')},{vb.get('bottom')}),"
+                    f"b=({b.get('left')},{b.get('top')},{b.get('right')},{b.get('bottom')}))"
+                )
+                if on_screen:
+                    visible.append((i, cand, foc))
+            picked = next((v for v in visible if v[2]), None) if index == 0 else None
+            if picked is None and 0 <= index < len(visible):
+                picked = visible[index]
+            import logging
+
+            logging.getLogger("robotapp").warning(
+                "editable(%d): count=%d picked=%s edits=[%s]",
+                index,
+                raw_count,
+                picked[0] if picked else None,
+                ", ".join(diag),
+            )
+            return picked[1] if picked is not None else None
+        except Exception:  # noqa: BLE001 - fakes without .count/.info fall through to selector lookup
+            return None
+
     def _editable(self, index: int = 0):
-        """The text field to type into: the focused EditText (for index=0 in ViewPager), then index, then focused.
+        """The text field to type into: on-screen visible EditText, focused EditText (index=0), then index.
 
         In ViewPager tabs like TikTok's Phone | Email form, an off-screen page keeps EditText instance=0
-        alive and focusing it snaps the pager back to the wrong tab. Preferring an already-focused
-        EditText for index=0 avoids that while keeping index=1 password fields and unfocused forms intact.
+        alive with focused=True and focusing it snaps the pager back to the wrong tab. Filtering out
+        off-screen bounds avoids that while keeping index=1 password fields and unfocused forms intact.
         """
+        visible_field = self._pick_visible_editable(index)
+        if visible_field is not None:
+            return visible_field
         if index == 0:
             try:
                 focused_edit = self.device(className="android.widget.EditText", focused=True)

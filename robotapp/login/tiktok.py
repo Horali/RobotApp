@@ -1587,11 +1587,23 @@ class TikTokLogin:
             (e for e in elements if e.bounds[1] >= 420 and (e.matches(label) or e.matches("email"))),
             None,
         )
+        log.warning(
+            "tiktok _type_into_field pre-type: label=%s field_bounds=%s phone_tab=%s",
+            label,
+            field.bounds if field else None,
+            _is_phone_tab_active(elements),
+        )
         if field is not None:
             self.screen.tap(field)
             time.sleep(0.6)
             self._dismiss_google_onetap(self.screen.elements(), package)
             self._dismiss_keyboard_terms(self.screen.elements())
+        post_tap = self.screen.elements()
+        log.warning(
+            "tiktok _type_into_field after-tap: label=%s phone_tab=%s",
+            label,
+            _is_phone_tab_active(post_tap),
+        )
         self.screen.type_text(value, min_ms=60, max_ms=160)
         self._dismiss_keyboard_terms(self.screen.elements())
         if hasattr(self.screen, "hide_keyboard"):
