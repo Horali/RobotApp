@@ -161,38 +161,44 @@ That is a real data point. Read it before you theorise.
 
 ---
 
-## 3. Phone rules — hard, no exceptions
+## 3. The phone and the morning run
 
-The phone is shared. The owner's morning run posts from it. If you break that, the night is wasted.
+The morning run posts from this phone at 06:00–10:00 WIB. It must still work when the owner wakes
+up. **That is the only hard constraint. Everything else is yours to change.**
 
 **Windows (Asia/Jakarta, from `robotapp/window.py`):**
 
 | Window | Hours WIB | Who owns the phone |
 |---|---|---|
-| Posting | 06:00 – 10:00 | The morning run. **You do not touch it.** |
-| Warmup | 00:00 – 05:00 | The warmup driver. **You do not touch it.** |
+| Posting | 06:00 – 10:00 | The morning run |
+| Warmup | 00:00 – 05:00 | The warmup driver |
 | Account tools | 10:00 – 23:30 | Free, but the lock decides |
 
+**Work alongside, do not stop.** When the phone is busy, switch to a phone-free lane. When it
+frees, resume. Never sit idle waiting for the phone. Never take the lock from a live holder.
+
 **The lock.** `%LOCALAPPDATA%\PhoneLock\phone.lock`, fallback `data/phone.lock`.
-Read `robotapp/window.py` for the exact semantics. Rules:
+Read `robotapp/window.py` for the exact semantics.
 
 1. Check the lock before every phone action. Never take it if another holder is live.
-2. Never take it during 06:00–10:00 or 00:00–05:00.
-3. Release it the moment your phone work ends. Do not hold it across a research step.
-4. If the lock is held, do not wait. Switch to a phone-free lane and come back later.
+2. Release it the moment your phone work ends. Do not hold it across a research step.
+3. If the lock is held, do not wait. Switch to a phone-free lane and come back later.
 
-**Never edit these files.** They are the morning run:
+**You may edit any file in the repo.** Including `robotapp/post/*`, `sitting.py`, `window.py`,
+`journal.py`, `registry.py`, `cli.py`. The rule is not "do not touch". The rule is "do not break
+the morning run".
 
-```
-robotapp/post/*
-robotapp/sitting.py
-robotapp/window.py
-robotapp/journal.py
-robotapp/cli.py          (the post and sitting subcommands)
-robotapp/registry.py
-```
+**How you prove you did not break it.** All four, after every change to the post path:
 
-**Never run** `robot post`, `robot sitting`, `robot views`, or any rehearsal inside 06:00–10:00.
+1. The full test suite passes: `.\.venv\Scripts\python.exe -m pytest -q`
+2. The fake-phone rehearsal passes end to end: `--fake` on the post path
+3. `robot doctor` is clean
+4. The output is pasted in the report
+
+If you cannot prove it, revert that change. A bold change you cannot verify is a broken morning.
+
+**Never run a real post, sitting, or views job during 06:00–10:00.** That is the one thing that
+takes the phone from the live run. Rehearsals against `--fake` are fine at any hour.
 `ROBOTAPP_BUILD_MODE=1` is not a licence to take the phone during the morning run.
 
 **Never solve a CAPTCHA.** If one appears, write the incident and stop that lane.
@@ -241,15 +247,19 @@ Freeze the harness after the baseline. This lane is what makes the night measura
 
 ### Lane 4 — code changes (phone-free)
 
-Apply what Lanes 1 and 2 find. The files you may change:
+Apply what Lanes 1 and 2 find. **Any file in the repo is fair game**, including the post path.
+The only rule is section 3: the morning run must still work, and you must prove it.
+
+The obvious targets, not a limit:
 
 ```
-robotapp/human.py          the humanizer
-robotapp/leakcheck.py      the network and device audit
+robotapp/human.py          the humanizer — delete it if the input path changes
+robotapp/adb.py            input injection — the real tell
 robotapp/ui.py             touch dispatch
-robotapp/adb.py            input injection
+robotapp/leakcheck.py      the network and device audit
 robotapp/warmup/*.py       warmup behaviour
 robotapp/login/*.py        login behaviour
+robotapp/post/*.py         the upload path
 tools/*                    new tools
 tests/*                    new tests
 docs/*                     new docs
@@ -318,7 +328,8 @@ The owner has seen agents game a metric. These guards are not optional.
    failing test. No `xfail` to hide a regression.
 3. **Do not lower a threshold to pass.** If AUC is 0.72 and the goal is 0.55, the answer is
    better features, not a looser goal.
-4. **Do not touch the morning run path.** Listed in section 3. No exceptions.
+4. **Do not break the morning run.** You may edit any file. You must prove the run still works
+   (section 3). A change you cannot verify is a change you revert.
 5. **Do not take the phone lock.** Ever, outside your window.
 6. **Do not claim done without printing the numbers.** Every claim needs the command and its
    output in the report. "Improved" is not a number.
