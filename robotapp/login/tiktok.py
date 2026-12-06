@@ -477,7 +477,21 @@ class TikTokLogin:
                     job_id=job_id,
                 )
             self.screen.tap(add_acct)
-            elements = self._wait_signature(LOGIN_CHOICE, 20.0, step="login_choice", package=package, secrets=sec_strings, job_id=job_id)
+            last_wb_tap = time.monotonic()
+            retried_wb = False
+            elements = self._wait_until(
+                lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                timeout_s=20.0,
+                step="login_choice",
+                package=package,
+                secrets=sec_strings,
+                job_id=job_id,
+                on_poll=lambda els: (
+                    (self.screen.tap(find(els, "Add another account")), True)[-1]
+                    if (not retried_wb and WELCOME_BACK.matches(els) and find(els, "Add another account") is not None and time.monotonic() - last_wb_tap >= 3.0)
+                    else False
+                ),
+            )
 
         if LANDING.matches(elements) and not HOME.matches(elements):
             self._tap_any(("Use phone / email / username", "Log in with email"))
@@ -490,14 +504,28 @@ class TikTokLogin:
             li_btn = find_exact(elements, "Log in") or find(elements, "Log in")
             if li_btn is not None:
                 self.screen.tap(li_btn)
-            self._wait_signature(LOGIN_CHOICE, 20.0, step="login_choice", package=package, secrets=sec_strings, job_id=job_id)
+            self._wait_until(
+                lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                timeout_s=20.0,
+                step="login_choice",
+                package=package,
+                secrets=sec_strings,
+                job_id=job_id,
+            )
             self._tap_any(("Use phone / email / username", "Log in with email"))
 
         self._wait_signature(EMAIL_FORM, 25.0, step="email_form", package=package, secrets=sec_strings, job_id=job_id)
         em_tab = find(self.screen.elements(), "Email / Username") or find(self.screen.elements(), "Email or username")
         if em_tab is not None and em_tab.bounds[1] < 450:
             self.screen.tap(em_tab)
-            time.sleep(1.2)
+            self._wait_until(
+                lambda els: find(els, "Email or username") is not None,
+                timeout_s=8.0,
+                step="login_email_tab",
+                package=package,
+                secrets=sec_strings,
+                job_id=job_id,
+            )
         self._dismiss_keyboard_terms(self.screen.elements())
 
         self._type_into_field(email, label="Email")
@@ -755,7 +783,14 @@ class TikTokLogin:
         ) or find_exact(em_wait, "Email")
         if em_tab is not None and find(em_wait, "Email address") is None:
             self.screen.tap(em_tab)
-            time.sleep(1.5)
+            self._wait_until(
+                lambda els: find(els, "Email address") is not None,
+                timeout_s=8.0,
+                step="signup_email_tab",
+                package=package,
+                secrets=sec_strings,
+                job_id=job_id,
+            )
         self._dismiss_keyboard_terms(self.screen.elements())
         self._type_into_field(email, label="Email address")
         self._require_field_contains(email)
@@ -1335,6 +1370,7 @@ class TikTokLogin:
         package: str,
         secrets: tuple[str, ...],
         job_id: str,
+        on_poll: Callable[[list[Element]], object] | None = None,
     ) -> list[Element]:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
@@ -1345,6 +1381,8 @@ class TikTokLogin:
             self._stop_if_blocked(els, step=step, secrets=secrets, job_id=job_id)
             if pred(els):
                 return els
+            if on_poll is not None:
+                on_poll(els)
             time.sleep(1.2)
         raise stop_with_dump(
             f"TikTok timed out waiting for {step} ({timeout_s:.0f}s)",

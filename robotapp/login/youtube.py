@@ -114,7 +114,11 @@ class YouTubeAccount:
                     elapsed_s=time.monotonic() - t0,
                 )
             self.screen.tap(turn_off)
-            time.sleep(2.5)
+            clear_deadline = time.monotonic() + 12.0
+            while time.monotonic() < clear_deadline:
+                time.sleep(1.2)
+                if not self._is_incognito(self.screen.elements()):
+                    break
             self._wait_home_or_incognito(user, job_id=job_id)
 
         sheet = self._open_accounts_sheet(user, job_id=job_id)

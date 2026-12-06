@@ -217,8 +217,18 @@ def test_fixtures_contain_no_secrets_or_real_otps() -> None:
 def test_google_add_account_dry_run_and_live_from_fixtures(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr("time.sleep", lambda s: None)
     phone = ScriptedPhone(fore="com.android.settings", accounts_user11=["horalixscripts7@gmail.com"])
+    pending_picker = {"polls": 0}
+
+    def settings_or_lagged_add(_scr: ReplayScreen) -> list[Element]:
+        if pending_picker["polls"] > 0:
+            pending_picker["polls"] -= 1
+            if pending_picker["polls"] == 0:
+                _scr.state = "picker"
+                return load_xml_fixture(FIXTURES / "google_account_type_picker.xml")
+        return load_xml_fixture(FIXTURES / "google_settings_accounts.xml")
+
     states = {
-        "settings": "google_settings_accounts.xml",
+        "settings": settings_or_lagged_add,
         "picker": "google_account_type_picker.xml",
         "email": lambda _scr: load_xml_fixture(FIXTURES / "google_email_form.xml") + [el("Next", clickable=True, bounds=(756, 2160, 1020, 2304))],
         "password": "google_password_form.xml",
@@ -231,7 +241,10 @@ def test_google_add_account_dry_run_and_live_from_fixtures(monkeypatch, tmp_path
 
     def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
         if scr.state == "settings" and label == "Add account":
-            scr.state = "picker"
+            # Simulate Android Settings showing stale Users & Accounts (which already has "Google") for 1 poll before opening picker
+            pending_picker["polls"] = 2
+        elif scr.state == "settings" and label == "Google":
+            raise AssertionError("GoogleLogin tapped 'Google' on Users & Accounts instead of waiting for Add An Account")
         elif scr.state == "picker" and label == "Google":
             scr._focused_text = ""
             scr.state = "email"

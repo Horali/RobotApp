@@ -141,8 +141,8 @@ class GoogleLogin:
                 pass
         time.sleep(1.0)
 
-        self._open_accounts(user)
-        self._add_google_account(email)
+        self._open_google_account_picker(user, incidents_dir=incidents_dir, job_id=job_id)
+        self._enter_google_email(email, incidents_dir=incidents_dir, job_id=job_id)
         elements = self.screen.elements()
         if CAPTCHA.matches(elements):
             raise stop_with_dump(
@@ -237,6 +237,140 @@ class GoogleLogin:
             stopped_on="google_account_added",
             elapsed_s=time.monotonic() - t0,
         )
+
+    def _open_google_account_picker(
+        self,
+        user: int,
+        *,
+        incidents_dir: Path | None = None,
+        job_id: str = "",
+    ) -> None:
+        """Open Users & Accounts -> Add account and wait for 'Add An Account' picker."""
+        self.phone.shell(f"am start --user {user} -a android.settings.SYNC_SETTINGS", timeout=30)
+        try:
+            elements = wait_for(self.screen, SETTINGS_ACCOUNTS, 30)
+        except ScreenTimeout:
+            self.phone.shell(f"am start --user {user} -a android.settings.SETTINGS", timeout=30)
+            elements = wait_for(self.screen, SETTINGS_ACCOUNTS, 30)
+        add = find_exact(elements, "Add account") or find(elements, "Add account")
+        if add is None:
+            self.screen.swipe_up()
+            time.sleep(1.0)
+            add = find_exact(self.screen.elements(), "Add account") or find(self.screen.elements(), "Add account")
+        if add is None:
+            raise stop_with_dump(
+                "'Add account' is not in Settings",
+                incidents_dir=incidents_dir,
+                shots_dir=self.shots_dir,
+                app="google",
+                step="settings_missing_add",
+                screen=self.screen,
+                user=user,
+                job_id=job_id,
+            )
+        self.screen.tap(add)
+        last_tap = time.monotonic()
+        retried = False
+        deadline = time.monotonic() + 18.0
+        while time.monotonic() < deadline:
+            time.sleep(1.2)
+            els = self.screen.elements()
+            if find(els, "Add An Account") is not None or (
+                find(els, "Add account") is None and find_exact(els, "Google") is not None
+            ):
+                return
+            if not retried and time.monotonic() - last_tap >= 4.0:
+                add_again = find_exact(els, "Add account") or find(els, "Add account")
+                if add_again is not None:
+                    self.screen.tap(add_again)
+                    retried = True
+                    last_tap = time.monotonic()
+        raise stop_with_dump(
+            "Android Settings stayed on Users & Accounts instead of opening 'Add An Account' picker",
+            incidents_dir=incidents_dir,
+            shots_dir=self.shots_dir,
+            app="google",
+            step="account_picker_timeout",
+            screen=self.screen,
+            user=user,
+            job_id=job_id,
+        )
+
+    def _enter_google_email(
+        self,
+        email: str,
+        *,
+        incidents_dir: Path | None = None,
+        job_id: str = "",
+    ) -> None:
+        """Select 'Google' on 'Add An Account' and submit the email form."""
+        els = self.screen.elements()
+        google = find_exact(els, "Google") or find(els, "Google")
+        if google is None:
+            raise stop_with_dump(
+                "'Google' is not listed on the 'Add An Account' picker",
+                incidents_dir=incidents_dir,
+                shots_dir=self.shots_dir,
+                app="google",
+                step="picker_missing_google",
+                screen=self.screen,
+                job_id=job_id,
+            )
+        self.screen.tap(google)
+        last_tap = time.monotonic()
+        retried = False
+        deadline = time.monotonic() + 60.0
+        while time.monotonic() < deadline:
+            els = self.screen.elements()
+            if EMAIL_FORM.matches(els) and (
+                next((e for e in els if e.resource_id == "identifierId"), None) is not None
+                or find_exact(els, "Email or phone") is not None
+                or find(els, "Email or phone") is not None
+            ):
+                break
+            text = " ".join((e.text or "") + " " + (e.desc or "") for e in els).lower()
+            if "something went wrong" in text or "please go back and try again" in text:
+                raise stop_with_dump(
+                    "Google says: something went wrong",
+                    incidents_dir=incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="google",
+                    step="google_error",
+                    screen=self.screen,
+                    job_id=job_id,
+                )
+            if not retried and time.monotonic() - last_tap >= 5.0 and find(els, "Add An Account") is not None:
+                g_again = find_exact(els, "Google") or find(els, "Google")
+                if g_again is not None:
+                    self.screen.tap(g_again)
+                    retried = True
+                    last_tap = time.monotonic()
+            time.sleep(1.5)
+        else:
+            raise stop_with_dump(
+                "Timed out waiting for Google email entry form",
+                incidents_dir=incidents_dir,
+                shots_dir=self.shots_dir,
+                app="google",
+                step="email_form_timeout",
+                screen=self.screen,
+                job_id=job_id,
+            )
+
+        field = (
+            next((e for e in els if e.resource_id == "identifierId"), None)
+            or find_exact(els, "Email or phone")
+            or find(els, "Email or phone")
+        )
+        if field is not None:
+            self.screen.tap(field)
+            time.sleep(0.6)
+            self._dismiss_keyboard_terms(self.screen.elements())
+        self.screen.type_text(email, min_ms=60, max_ms=160)
+        self._dismiss_keyboard_terms(self.screen.elements())
+        self._require_typed(email)
+        self._advance("google email")
+        wait_for(self.screen, PASSWORD_FORM, 45)
 
     def _account_present(self, user: int, email: str) -> bool:
         """True when `email` is already signed into Android's AccountManager for `user`."""
