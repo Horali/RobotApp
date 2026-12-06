@@ -55,6 +55,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 
 ## Where to look
+- `../ClipMaker/docs/account-trust-lessons.md` — why accounts got 0 views; MUST rules for the next serious batch (read before new brands).
 - `PLAN.md` — source of truth (Progress section first).
 - `README.md` — commands, layout, tests.
 - Old handoffs (kept for history, read newest first):
