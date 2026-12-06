@@ -55,7 +55,8 @@ YouTube reads its signed-in identity from Android's `AccountManager` in Space 11
 | Signup | 2 | Birthday Gate (when shown) | *SeekBar wheels (`Month picker`, `Year picker`)* | `your birthdate` or `desc="Month picker"` | Dial `year <= 2004`, tap `Continue`. Note: Space 11 skipped straight to step 3 once already initialized. | — |
 | Signup | 3 | Phone Tab (default) | [tiktok_signup_phone_tab.xml](../tests/fixtures/accounts/tiktok_signup_phone_tab.xml) | Header `Sign up` (`id=py0`), tabs `Phone` & `Email`, `Phone number` | Tap `Email` tab (`y < 450`) | — |
 | Signup | 4 | Email Tab | [tiktok_signup_email_tab.xml](../tests/fixtures/accounts/tiktok_signup_email_tab.xml) | Header `Sign up`, field `Email address`, `Continue` (`id=fvg`), `@gmail.com` chips | Dismiss Emoji Keyboard modal, `type_text(email)`, hide keyboard, tap `Continue` | — |
-| Signup | 5+ | Code / Password / Nickname | *captured in live 4b* | 6-digit email code (`Resend code`), password creation, nickname/username | Live: poll Gmail code, type password, finish nickname/username. Never type SMS/phone. | **Stop at code screen** (`tiktok_signup_code_form`) or **before final `Sign up` / `Confirm`** |
+| Signup | 5+ | Code / Password / Nickname | [tiktok_signup_code_form.xml](../tests/fixtures/accounts/tiktok_signup_code_form.xml) | `Check your email`, `Resend code`, 6-digit OTP box (`[96,700][984,840]`), password creation, nickname/username | Live: poll Gmail notifications -> Gmail UI Inbox sync/read/delete, type 6-digit OTP, then password & nickname | **Stop at code screen** (`tiktok_signup_code_form`) or **before final `Sign up` / `Confirm`** |
+| Signup | 6 (if flagged) | Phone-Number Wall | [tiktok_signup_phone_wall.xml](../tests/fixtures/accounts/tiktok_signup_phone_wall.xml) | `For security purposes, link your phone number to your account.`, `Enter your phone number`, country picker `id=r_l` (`US +1`), `Continue` (`id=fvg`) | Default: stop immediately with `NeedsHuman`. With `--use-fallback-phone`: pick country/prefix from `.env`, type number, tap `Continue`, ask SMS `--code` | **Stop before `Continue`** (`tiktok_signup_phone_wall:Continue`) |
 
 ---
 
@@ -89,3 +90,13 @@ YouTube reads its signed-in identity from Android's `AccountManager` in Space 11
    - TikTok `"Don’t have an account? Sign up"` (`id=oaa`) is one clickable `TextView`; tapping its center opens `Log in` or fails to open `Sign up`. Tap the right side (~78–86% of its bounds) to hit the `Sign up` span.
 4. **Auto-Submit Verification Codes**:
    - TikTok's 6-digit email verification screen (`Resend code`) auto-submits immediately upon entering digit 6, whereas Instagram requires pressing `Next` after typing the 6-digit confirmation code. In `--dry-run`, stop at the code screen without typing the 6-digit code.
+5. **Android `mssdk` Phone Wall vs Laptop Chameleon Sign-Up**:
+   - TikTok Android's security SDK (`mssdk`) scores `SIM_STATE_ABSENT`, shared datacenter/VPN IPs, pre-existing device accounts (`Welcome back`), repeated email OTPs, and `com.github.uiautomator` IME activity aggressively during native **sign-up**. Prefer creating new TikTok accounts on the laptop in Chameleon, then running `robot account login` / `robot account switch` on the phone. Keep `ROBOT_FALLBACK_PHONE_*` in `.env` with `--use-fallback-phone` only when manually completing SMS verification.
+
+---
+
+## 6. Gmail UI OTP Fallback, Chameleon Auto-Lookup & Account Switching
+
+- **Gmail UI OTP Fallback (`GmailCodeReader.poll_fresh_code`)**: Polls `dumpsys notification` first (using `android.textLines` + `android.subText`, `3+3` split OTP regex, and `_CONSUMED_CODES`). If background push stays silent for a secondary Space account, opens `com.google.android.gm`, switches via `selected_account_disc_gmail`, pulls down to sync Primary Inbox, opens matching unread OTP mail, deletes it (`com.google.android.gm:id/delete`), and returns via `press_back()` to preserve the caller's deep activity stack.
+- **Chameleon Auto-Lookup & `--ensure-gmail`**: Passing `--email` or `--profile-id` looks up linked Gmail/platform secrets in Chameleon automatically (blocking protected GTA 6 Clips profiles and emails). Before `login` or `switch` (unless `--no-ensure-gmail` is passed), `cmd_account` automatically adds any missing `@gmail.com` to the Space and primes Gmail Inbox so OTP codes are always readable.
+- **Account Switching (`robot account switch` / `--switch`)**: Logs out any different active session (or returns `already_logged_in` without consuming a daily login try if `--expected-handle` matches), then signs into the target account (`--app tiktok|instagram|youtube|all`).

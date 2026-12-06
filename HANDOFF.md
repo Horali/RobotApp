@@ -45,6 +45,8 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   Telegram ask. YouTube is still manual. NOT proven on the phone yet: check the IG Reels tab read and pinned tiles.
 - 24 h views rule (user, 2026-12-06, ClipMaker `28d4258`): 0-5 views rests the account 4 days, any other number
   lets posting go on; no 1,000/200 bar, no "new account". The robot reads each account's latest TT/IG post.
+- Phone account tools (`robot account login|signup|logout|switch|google-add`, `10:00-23:30 WIB`): Chameleon
+  `--email`/`--profile-id` auto-lookup, `--ensure-gmail` + Gmail UI OTP reader, `--use-fallback-phone` (`.env`), `--dry-run`.
 - Phone: Wi-Fi ADB (`192.168.1.8:5555` / mDNS), USB `0953925324001286`, User 0 (`Asleep`, `stay_on=0`), `Asia/Jakarta`, `lock=free`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
