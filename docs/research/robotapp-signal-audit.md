@@ -1,4 +1,4 @@
-# RobotApp Detection Signal Audit & `@vtubersclips90` Checkpoint Reconstruction
+# RobotApp Signal Audit & `@vtubersclips90` Incident Reconstruction
 
 - **Audit date:** 2026-12-07
 - **Repository audited:** `C:\Users\child\PROJECTS\RobotApp` (read-only static + log audit)
@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Exact Reconstruction of `@vtubersclips90` Checkpoint Incident (Flag #11)
+## 1. Exact Reconstruction of the `@vtubersclips90` Incident (Flag #11)
 
 ### 1.1 Account, Space, Device & Network State
 - **Device:** Infinix X6815D, Android 13 (SDK 33, XOS 13.0.0, locked bootloader, unrooted, patch `2023-06-05`, Wi-Fi ADB `192.168.1.8:5555` + USB `0953925324001286`, `gsm.sim.state=ABSENT,ABSENT`, `gsm.operator.iso-country=id,`).
@@ -21,7 +21,7 @@
 - `15:50:24 WIB`: Crashed 24s in with `NeedsHuman.__init__() got an unexpected keyword argument 'kind'` (`L973`); `finally` force-stopped IG, reset timezone to `Asia/Jakarta`, and left User 11.
 - `15:51:24 WIB` (`08:51:24 UTC`, job `warmup-20261205-085124-499b269e`): Instagram warmup run #2 re-entered User 11 60s later, re-disabled `com.facebook.services`/`com.facebook.appmanager`, forced `screen_brightness=1`, cold-restarted IG -> **Meta presented `ChallengeActivity` (Flag #11)**.
 
-### 1.3 Root-Cause Synthesis (7 Stacked Signals)
+### 1.3 Root-Cause Synthesis (7 Stacked Factors)
 1. **12-Hour Geo/Timezone Contradiction (`CRITICAL BUG`):** `cmd_warmup` (`robotapp/cli.py:1558-1650`) **never calls `timezone.to_us(phone)`**, and `WarmupSpec` has no `time_zone`, yet `cmd_warmup`'s `finally` (`cli.py:1646-1647`) explicitly resets the phone to `Asia/Jakarta`. IG launched over Virginia IP (UTC-5) while Android reported `Asia/Jakarta` (UTC+7).
 2. **Meta Companion Services Actively Disabled:** `spaces.py:39-40, 51` disabled `com.facebook.services` and `com.facebook.appmanager` on every `enter_space` (confirmed actively referenced across 16 DEX files in Instagram `base.apk`).
 3. **Permanent `UiAutomation` / `ADBKeyboard` Footprint:** `U2Screen` has no `detach()`/`close()` method; `accessibility_enabled=1` stayed active on User 11, and `default_input_method` was `com.github.uiautomator/.AdbKeyboard`.
@@ -32,7 +32,7 @@
 
 ---
 
-## 2. Systemic Leaks Across All 5 Systems
+## 2. Systemic Gaps Across All 5 Systems
 
 1. **Input & Accessibility (`ui.py`, `adb.py`, `engage.py`, `warmup/*.py`, `post/*.py`, `login/*.py`):**
    - `U2Screen` never detaches `uiautomator2`; stays bound for entire sessions including post-post `engage()` and 30–40 min warmups.

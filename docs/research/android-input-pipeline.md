@@ -1,4 +1,4 @@
-# Android 13 Input Pipeline Internals, Platform Integrity Telemetry, and Human Touchscreen Kinematics
+# Android 13 Input Pipeline Internals and Human Touchscreen Kinematics
 
 **Scope & Verification Basis:** Stock, locked, unrooted Android 13 (API 33, Linux kernel 4.19.191+, SELinux enforcing, ADB `shell` UID 2000). Verified against AOSP Android 13 source (`InputDispatcher.cpp`, `EventHub.cpp`, `TouchInputMapper.cpp`, `InputTransport.cpp`, `shell.te`), Linux HID/UHID drivers, `scrcpy 3.3.3`, and behavioral biometrics literature (2013–2026).
 
@@ -19,7 +19,7 @@
 - While attached: flips `AccessibilityManager.isEnabled() == true` (`STATE_FLAG_ACCESSIBILITY_ENABLED`) while `getEnabledAccessibilityServiceList()` is `[]` (detectable discrepancy), and can surface `UNKNOWN_CONTROLLING` in Play Integrity `App Access Risk`.
 - When detached: reverts `AccessibilityManager.isEnabled()` to `false`.
 
-## 2. Platform Telemetry & Public Datasets
+## 2. App Input Handling & Public Datasets
 - **Instagram (`ig4a`):** `ChallengeActivity`/Bloks UFAC, `MobileConfig`, `com.facebook.services`/`appmanager` (`family_device_id`), Play Integrity + Hardware `KeyAttestation`, `OnDeviceSignalsTouchListener`, `FOAAccelerometerStats`, `FOAAudioLevelSample`, `0Sxm` (`adb`/`usb`/`usb_adb`), `AccessibilityManager`.
 - **TikTok (`musically`):** `libmetasec_ov.so` (`X-Argus` `envCode`/`actionRecord`/`secDeviceToken`, `msmodel_captcha.motion/touch`), `ms.bd.o.i3` (`[pressure, size, toolType, flags, deviceId]`), `SmartOHRServiceImpl` (`getHistorySize()` ML model), `SmartHARService` (IMU), `cs.bd.o.y0` (installed accessibility services), `VPNInterceptor` (`Use-Vpn`, `Is-Mockip`), `X.06Nt` / `X.0jk6`.
 - **YouTube:** `DroidGuard` (`com.google.ccc.abuse.droidguard`) + `poToken`, Play Integrity `App Access Risk`, `MediaDrm`, `KeyAttestation`, `isRunningInUserTestHarness`, `UserManager.isSystemUser`, `AccessibilityManager`.

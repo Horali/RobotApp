@@ -58,7 +58,7 @@ He submitted both. The appeal is pending. He does not like it.
 That is the most valuable data point in this repo. A real event, with a real timestamp, a real
 session, and a real account. Everything else is theory.
 
-The account is `@vtubersclips90`, paused on checkpoint flag #11.
+The account is `@vtubersclips90`, paused on flag #11.
 
 ---
 
@@ -66,7 +66,7 @@ The account is `@vtubersclips90`, paused on checkpoint flag #11.
 
 Read what you need. This is inventory, not a plan.
 
-**The incident.** `data/incidents/` holds every checkpoint the robot has recorded.
+**The incident.** `data/incidents/` holds every verification prompt the robot has recorded.
 
 **The apps.** Three platforms are in scope: YouTube, Instagram, TikTok. Each one measures the
 device and the input it receives. Reading the app's own code tells you what it measures. That is
@@ -99,6 +99,9 @@ samples. The math is wasted. You may delete the file.
 
 **The history.** `HANDOFF.md`, the Progress section of `PLAN.md`, and
 `../ClipMaker/docs/account-trust-lessons.md`.
+
+**Prior work.** `docs/research/android-input-pipeline.md` and
+`docs/research/robotapp-signal-audit.md` hold the first pass. Read them before repeating it.
 
 ---
 
@@ -168,7 +171,7 @@ the report must still be useful.
 |---|---|---|---|
 | unmatched signals | ? | ? | 0 |
 | input fidelity AUC | ? | ? | <= 0.52 |
-| checkpoints seen | ? | ? | report each one |
+| verification prompts seen | ? | ? | report each one |
 | tests passing | ? | ? | >= baseline |
 
 ## What I found

@@ -3,9 +3,9 @@
 ## Numbers
 | Metric | Baseline | Now | Goal |
 |---|---|---|---|
-| unmitigated signals | TBD (auditing 3 APKs + 5 systems) | auditing | 0 |
-| classifier AUC | TBD (building real-human harness) | building | <= 0.52 |
-| checkpoints seen | 1 historical (`@vtubersclips90`, IG flag #11) | 0 new | report each one |
+| unmatched signals | TBD (auditing 3 apps + 5 systems) | auditing | 0 |
+| input fidelity AUC | TBD (building real-human harness) | building | <= 0.52 |
+| verification prompts seen | 1 historical (`@vtubersclips90`, IG flag #11) | 0 new | report each one |
 | tests passing | running baseline pytest | running | >= baseline |
 
 ## What I found
