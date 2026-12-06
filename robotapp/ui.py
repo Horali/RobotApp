@@ -187,6 +187,16 @@ def parse_hierarchy_xml(xml: str) -> list[Element]:
     return out
 
 
+def _maybe_create_input_driver(serial: str, guard: WindowGuard | None):
+    """Best-effort creation of the /dev/uhid InputDriver; returns None if unavailable on this host/phone."""
+    try:
+        from .input_driver import InputDriver
+
+        return InputDriver.for_serial(serial, guard=guard)
+    except Exception:  # noqa: BLE001 - graceful fallback to u2 if binary/uhid unavailable
+        return None
+
+
 def load_xml_fixture(path: str | Path) -> list[Element]:
     """A saved hierarchy dump (an incident's `hierarchy.xml`) as elements, for replay tests.
 
@@ -196,22 +206,29 @@ def load_xml_fixture(path: str | Path) -> list[Element]:
 
 
 class U2Screen:
-    """The real screen, through uiautomator2."""
+    """The real screen, through uiautomator2 for reads and an optional /dev/uhid InputDriver for touches."""
 
-    def __init__(self, device, guard: WindowGuard | None = None) -> None:
+    def __init__(self, device, guard: WindowGuard | None = None, *, serial: str = "", input_driver=None) -> None:
         self.device = device
         self.guard = guard or WindowGuard()
+        self.serial = serial
+        self.input_driver = input_driver
         self.last_xml = ""   # the last dump, so an incident bundle needs no second read
         self.human = Humanizer()
+        self._attached = True
+        self._cached_size: tuple[int, int] | None = None
 
     @classmethod
-    def connect(cls, serial: str, guard: WindowGuard | None = None, attempts: int = 3) -> "U2Screen":
-        """Attach uiautomator2, retrying the first start.
-
-        Measured 2026-11-21: the first attach right after a previous robot process ended can fail with
-        "server quit unexpectedly / Timeout while connecting UiAutomation" while the old server is still
-        shutting down; the very next attempt works. A post must not stop for that.
-        """
+    def connect(
+        cls,
+        serial: str,
+        guard: WindowGuard | None = None,
+        attempts: int = 3,
+        *,
+        input_driver=None,
+        use_uhid: bool = True,
+    ) -> "U2Screen":
+        """Attach uiautomator2, retrying the first start, and optionally bind a /dev/uhid InputDriver."""
         import uiautomator2 as u2  # imported here so tests and the FakePhone never need it
 
         last: Exception | None = None
@@ -220,7 +237,15 @@ class U2Screen:
                 # 2026-11-30: with a USB chooser / launcher ANR box in front, this attach hung 10+ min
                 # with no error. A hard limit turns the hang into a retry (after closing pop-ups).
                 device = _within(ATTACH_TIMEOUT, lambda: _attach(u2, serial), "uiautomator2 attach")
-                return cls(device, guard)
+                drv = input_driver
+                if drv is None and use_uhid:
+                    drv = _maybe_create_input_driver(serial, guard)
+                screen = cls(device, guard, serial=serial, input_driver=drv)
+                try:
+                    screen._cached_size = screen.size()
+                except Exception:  # noqa: BLE001
+                    pass
+                return screen
             except Exception as exc:  # noqa: BLE001 - retried, then raised
                 last = exc
                 if attempt + 1 < attempts:
@@ -228,8 +253,53 @@ class U2Screen:
                     time.sleep(3.0)
         raise RuntimeError(f"uiautomator2 did not attach to {serial}: {last}")
 
+    def _ensure_attached(self) -> None:
+        """Lazily restart uiautomator2 after a detach() when a screen read or text action needs UI access."""
+        if self._attached:
+            return
+        starter = getattr(self.device, "start_uiautomator", None)
+        if callable(starter):
+            _within(ATTACH_TIMEOUT, starter, "uiautomator2 reattach")
+        self._attached = True
+
+    def detach(self) -> None:
+        """Stop uiautomator2's UiAutomation process so AccessibilityManager.isEnabled() returns false."""
+        if not self._attached:
+            return
+        stopper = getattr(self.device, "stop_uiautomator", None)
+        if callable(stopper):
+            try:
+                _within(15.0, lambda: stopper(wait=True), "uiautomator2 detach")
+            except Exception:  # noqa: BLE001 - best effort; never crash a sitting on detach
+                try:
+                    stopper(wait=False)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._attached = False
+
+    def close(self) -> None:
+        """Detach uiautomator2 and destroy any active virtual UHID touch device."""
+        self.detach()
+        if self.input_driver is not None:
+            closer = getattr(self.input_driver, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _restore_ime_after_send_keys(self) -> None:
+        """Ensure uiautomator2's send_keys() never leaves AdbKeyboard set as the default IME."""
+        setter = getattr(self.device, "set_input_ime", None)
+        if callable(setter):
+            try:
+                _within(ACTION_TIMEOUT, lambda: setter(False), "restore stock IME")
+            except Exception:  # noqa: BLE001
+                pass
+
     def elements(self) -> list[Element]:
         self.guard.check("read the screen")
+        self._ensure_attached()
         import xml.etree.ElementTree as ET
 
         xml = ""
@@ -253,18 +323,19 @@ class U2Screen:
         """The last hierarchy dump, exactly as the phone printed it."""
         return self.last_xml
 
-    def tap(self, element: Element) -> None:
+    def tap_xy(self, x: int, y: int, *, target_w: float = 120.0) -> None:
+        """Tap raw screen coordinates via /dev/uhid InputDriver when available, else u2 click."""
         self.guard.check("tap the screen")
-        if is_system_nav(element):
-            # 2026-11-30: a "bottom-left tile" search picked the nav bar's Overview button and the
-            # phone went to Recents mid-post. The robot uses press_back(), never the nav bar.
-            import logging
-
-            logging.getLogger("robotapp").warning("refused a tap on the system nav bar: %s", element.desc)
-            return
-        x, y = self.human.tap_point(element.bounds)
-        target_w = float(max(1, element.bounds[2] - element.bounds[0]))
         time.sleep(self.human.pre_tap_pause_s(x, y, target_w))
+        if self.input_driver is not None:
+            w, h = self.size()
+            try:
+                self.input_driver.tap(x, y, width=w, height=h)
+                time.sleep(self.human.post_tap_pause_s())
+                return
+            except Exception:  # noqa: BLE001 - fall back to u2 click so morning runs never stall
+                pass
+        self._ensure_attached()
         press_ms = self.human.tap_press_ms()
         jsonrpc = getattr(self.device, "jsonrpc", None)
         if jsonrpc is not None and hasattr(jsonrpc, "click"):
@@ -280,9 +351,31 @@ class U2Screen:
             _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
         time.sleep(self.human.post_tap_pause_s())
 
+    def tap(self, element: Element) -> None:
+        self.guard.check("tap the screen")
+        if is_system_nav(element):
+            # 2026-11-30: a "bottom-left tile" search picked the nav bar's Overview button and the
+            # phone went to Recents mid-post. The robot uses press_back(), never the nav bar.
+            import logging
+
+            logging.getLogger("robotapp").warning("refused a tap on the system nav bar: %s", element.desc)
+            return
+        x, y = self.human.tap_point(element.bounds)
+        target_w = float(max(1, element.bounds[2] - element.bounds[0]))
+        self.tap_xy(x, y, target_w=target_w)
+
     def long_press(self, element: Element) -> None:
         self.guard.check("long-press the screen")
         x, y = self.human.tap_point(element.bounds)
+        if self.input_driver is not None:
+            w, h = self.size()
+            try:
+                self.input_driver.long_press(x, y, width=w, height=h)
+                jitter(400, 900)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        self._ensure_attached()
         _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press")
         jitter(400, 900)
 
@@ -385,6 +478,7 @@ class U2Screen:
         self.guard.check("type")
         if not text:
             return
+        self._ensure_attached()
         field = self._editable(index)
         mean_s = ((min_ms + max_ms) / 2.0) / 1000.0
         std_s = max(0.015, (max_ms - min_ms) / 4000.0)
@@ -406,12 +500,16 @@ class U2Screen:
             _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear text field")
         except Exception:  # noqa: BLE001
             pass
-        _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
+        try:
+            _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
+        finally:
+            self._restore_ime_after_send_keys()
 
     def type_secret(self, secret: Secret, index: int = 1) -> None:
         """Human-speed Gaussian typing for passwords; the secret is dropped immediately after."""
         value = secret.reveal()
         self.guard.check("type")
+        self._ensure_attached()
         field = self._editable(index)
         steps: list[KeystrokeStep] = []
         try:
@@ -434,7 +532,10 @@ class U2Screen:
                     except Exception:  # noqa: BLE001
                         pass
                 if not wrote:
-                    _within(ACTION_TIMEOUT, lambda: self.device.send_keys(value), "send password keys")
+                    try:
+                        _within(ACTION_TIMEOUT, lambda: self.device.send_keys(value), "send password keys")
+                    finally:
+                        self._restore_ime_after_send_keys()
         finally:
             del steps
             del value
@@ -444,6 +545,7 @@ class U2Screen:
         self.guard.check("type")
         if not text:
             return
+        self._ensure_attached()
         field = self._editable(0)
         steps = self.human.plan_keystrokes(text, allow_typos=True, allow_thinking=True)
         try:
@@ -459,18 +561,24 @@ class U2Screen:
                 _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear text field")
             except Exception:  # noqa: BLE001
                 pass
-            _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
+            try:
+                _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
+            finally:
+                self._restore_ime_after_send_keys()
         jitter(300, 700)
 
     def clear_field(self) -> None:
+        self._ensure_attached()
         _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear field")
 
     def press_back(self) -> None:
+        self._ensure_attached()
         _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back")
         jitter(250, 600)
 
     def hide_keyboard(self) -> None:
         """Close the IME so the screen's own buttons (a bottom "Next") can be tapped."""
+        self._ensure_attached()
         try:
             _within(ACTION_TIMEOUT, self.device.hide_keyboard, "hide keyboard")
         except Exception:  # noqa: BLE001 - Android refuses when no IME is up; not an error
@@ -478,10 +586,20 @@ class U2Screen:
         jitter(250, 600)
 
     def swipe_curve(self, plan: SwipePlan) -> None:
-        """Execute a cubic-Bezier touch trajectory via jsonrpc.swipePoints (or swipe fallback)."""
+        """Execute a touch swipe via /dev/uhid InputDriver when available, else jsonrpc.swipePoints."""
         self.guard.check("swipe the screen")
         if not plan.points:
             return
+        if self.input_driver is not None:
+            w, h = self.size()
+            try:
+                x0, y0 = plan.points[0]
+                x1, y1 = plan.points[-1]
+                self.input_driver.swipe((x0, y0), (x1, y1), width=w, height=h, duration_s=plan.duration_s)
+                return
+            except Exception:  # noqa: BLE001 - fall back to u2 swipePoints
+                pass
+        self._ensure_attached()
         jsonrpc = getattr(self.device, "jsonrpc", None)
         if jsonrpc is not None and hasattr(jsonrpc, "swipePoints"):
             ppoints: list[int] = []
@@ -498,6 +616,13 @@ class U2Screen:
 
     def swipe_up(self) -> None:
         width, height = self.size()
+        if self.input_driver is not None:
+            try:
+                self.input_driver.feed_swipe(width=width, height=height)
+                jitter(900, 2600)
+                return
+            except Exception:  # noqa: BLE001
+                pass
         self.swipe_curve(self.human.feed_swipe(width, height))
         jitter(900, 2600)
 
@@ -506,6 +631,13 @@ class U2Screen:
         self.guard.check("type")
         width, height = self.size()
         dur = max(0.25, steps / 10.0) * self.human.rng.uniform(0.88, 1.15)
+        if self.input_driver is not None:
+            try:
+                self.input_driver.swipe((x1, y1), (x2, y2), width=width, height=height, duration_s=dur)
+                jitter(400, 900)
+                return
+            except Exception:  # noqa: BLE001
+                pass
         plan = self.human.curve_swipe(
             (x1, y1),
             (x2, y2),
@@ -522,14 +654,20 @@ class U2Screen:
 
     def screenshot(self, path: Path) -> None:
         self.guard.check("take a screenshot")
+        self._ensure_attached()
         path.parent.mkdir(parents=True, exist_ok=True)
         _within(ACTION_TIMEOUT, lambda: self.device.screenshot(str(path)), "screenshot")
 
     def size(self) -> tuple[int, int]:
+        if self._cached_size is not None and not self._attached:
+            return self._cached_size
+        self._ensure_attached()
         width, height = _within(ACTION_TIMEOUT, self.device.window_size, "window size")
-        return int(width), int(height)
+        self._cached_size = (int(width), int(height))
+        return self._cached_size
 
     def clipboard(self) -> str | None:
+        self._ensure_attached()
         try:
             value = _within(ACTION_TIMEOUT, lambda: self.device.clipboard, "read clipboard")
             return str(value) if value else None
@@ -542,6 +680,7 @@ class U2Screen:
         On Instagram the keyboard window takes the focus, so `focused=True` reports nothing even when
         the field is full; the EditText's own text is the reliable answer.
         """
+        self._ensure_attached()
         try:
             info = _within(ACTION_TIMEOUT, lambda: self.device(focused=True).info, "read focused text")
             text = str(info.get("text") or "").strip()

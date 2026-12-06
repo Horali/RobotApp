@@ -234,3 +234,85 @@ def test_engage_detaches_screen_and_uses_input_driver(monkeypatch) -> None:
     assert drv.swipes >= 1
     assert scr.curve_calls == 0
     assert not any(c.startswith("input swipe") for c in phone.commands)
+
+
+def test_u2screen_detach_reattach_input_driver_and_ime_restore(monkeypatch) -> None:
+    from robotapp import ui
+    from robotapp.ui import Element, U2Screen
+
+    monkeypatch.setattr(ui, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda s: None))
+
+    events: list[str] = []
+
+    class FakeDevice:
+        def stop_uiautomator(self, wait=True) -> None:
+            events.append(f"stop:{wait}")
+
+        def start_uiautomator(self) -> None:
+            events.append("start")
+
+        def window_size(self):
+            events.append("window_size")
+            return 1080, 2460
+
+        def dump_hierarchy(self) -> str:
+            events.append("dump")
+            return "<hierarchy><node text='Home' bounds='[0,0][100,100]' clickable='true' enabled='true'/></hierarchy>"
+
+        def set_input_ime(self, enable: bool) -> None:
+            events.append(f"ime:{enable}")
+
+        def send_keys(self, text: str) -> None:
+            events.append(f"send_keys:{text}")
+
+        def __call__(self, **kwargs):
+            class BrokenField:
+                exists = False
+
+                def set_text(self, _t):
+                    raise RuntimeError("refused")
+
+                def clear_text(self):
+                    raise RuntimeError("refused")
+
+            return BrokenField()
+
+    class FakeInputDriver:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        def tap(self, x: int, y: int, *, width: int, height: int) -> None:
+            self.calls.append(("tap", x, y, width, height))
+
+        def feed_swipe(self, *, width: int, height: int) -> None:
+            self.calls.append(("feed_swipe", width, height))
+
+        def close(self) -> None:
+            self.calls.append(("close",))
+
+    drv = FakeInputDriver()
+    scr = U2Screen(FakeDevice(), guard=fake_guard(), serial="fake:5555", input_driver=drv)
+    assert scr.size() == (1080, 2460)
+
+    # Detach stops UiAutomation; tap and swipe_up use InputDriver without reattaching u2!
+    scr.detach()
+    assert "stop:True" in events
+    scr.tap(Element(text="Like", bounds=(800, 1200, 950, 1350), clickable=True))
+    scr.swipe_up()
+    assert "start" not in events
+    assert [c[0] for c in drv.calls] == ["tap", "feed_swipe"]
+
+    # Reading elements lazily reattaches u2
+    els = scr.elements()
+    assert "start" in events and "dump" in events
+    assert any(e.text == "Home" for e in els)
+
+    # Fallback send_keys immediately restores stock IME (set_input_ime(False))
+    scr.type_text("hello")
+    assert "send_keys:hello" in events
+    assert "ime:False" in events
+
+    # Close detaches u2 and destroys UHID InputDriver
+    scr.close()
+    assert drv.calls[-1] == ("close",)
+

@@ -1569,10 +1569,10 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             emit(stop.as_event())
         return EXIT_NEEDS
     finally:
-        detach = getattr(screen, "detach", None)
-        if callable(detach):
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
             try:
-                detach()
+                closer()
             except Exception:  # noqa: BLE001
                 pass
         if sitting.user != 0:
@@ -1680,10 +1680,10 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
     finally:
-        detach_post = getattr(screen, "detach", None)
-        if callable(detach_post):
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
             try:
-                detach_post()
+                closer()
             except Exception:  # noqa: BLE001
                 pass
         if package and spec.user != 0:
