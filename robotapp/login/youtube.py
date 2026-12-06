@@ -56,9 +56,11 @@ class YouTubeAccount:
         *,
         email_account_id: str = "",
         dry_run: bool = False,
+        switch: bool = False,
         job_id: str = "",
     ) -> AccountResult:
         t0 = time.monotonic()
+        act_name = "switch" if switch else "login"
         if not account_in_space(self.phone, user, email):
             google_res = self._google().add_account(
                 email,
@@ -72,7 +74,7 @@ class YouTubeAccount:
             if dry_run:
                 return AccountResult(
                     ok=google_res.ok,
-                    action="login",
+                    action=act_name,
                     app="youtube",
                     user=user,
                     email=email,
@@ -104,7 +106,7 @@ class YouTubeAccount:
             if dry_run:
                 return AccountResult(
                     ok=True,
-                    action="login",
+                    action=act_name,
                     app="youtube",
                     user=user,
                     email=email,
@@ -124,19 +126,20 @@ class YouTubeAccount:
         sheet = self._open_accounts_sheet(user, job_id=job_id)
         active_email = self._active_sheet_email(sheet)
         if active_email == email.lower():
-            handle = self._sheet_handle(sheet) or self._read_you_handle(user, close_sheet=True)
-            if handle is None:
-                self._close_sheet()
+            handle = self._sheet_handle(sheet)
+            self._close_sheet()
+            if not handle:
+                handle = self._read_you_handle(user, close_sheet=False)
             return AccountResult(
                 ok=True,
-                action="login",
+                action=act_name,
                 app="youtube",
                 user=user,
                 email=email,
                 logged_in=True,
                 dry_run=dry_run,
                 handle=handle,
-                stopped_on="already_logged_in" if dry_run else "youtube_you_tab",
+                stopped_on="already_logged_in",
                 elapsed_s=time.monotonic() - t0,
             )
 
@@ -162,7 +165,7 @@ class YouTubeAccount:
             self._close_sheet()
             return AccountResult(
                 ok=True,
-                action="login",
+                action=act_name,
                 app="youtube",
                 user=user,
                 email=email,
@@ -194,7 +197,7 @@ class YouTubeAccount:
             handle = self._read_you_handle(user, close_sheet=False)
         return AccountResult(
             ok=True,
-            action="login",
+            action=act_name,
             app="youtube",
             user=user,
             email=email,
@@ -572,6 +575,7 @@ class YouTubeAccount:
                 before_submit=True,
             )
         self.screen.tap(acct_btn)
+        last_tap = time.monotonic()
         time.sleep(2.0)
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
@@ -582,6 +586,15 @@ class YouTubeAccount:
                 or find(els, "Add account") is not None
             ):
                 return els
+            if time.monotonic() - last_tap >= 3.5:
+                re_btn = (
+                    next((e for e in non_system_elements(els) if e.enabled and (e.desc or "").strip() == "Accounts"), None)
+                    or find_exact(els, "Accounts")
+                    or find_exact(els, "Switch account")
+                )
+                if re_btn is not None:
+                    self.screen.tap(re_btn)
+                    last_tap = time.monotonic()
             time.sleep(1.2)
         raise stop_with_dump(
             "YouTube Accounts sheet did not open",

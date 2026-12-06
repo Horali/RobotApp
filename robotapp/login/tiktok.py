@@ -29,6 +29,7 @@ from .common import (
     GmailCodeReader,
     derive_signup_identity,
     non_system_elements,
+    resolve_fallback_phone,
     sanitize_hierarchy_xml,
     stop_with_dump,
 )
@@ -474,98 +475,139 @@ class TikTokLogin:
         *,
         profile_id: str = "",
         dry_run: bool = False,
+        switch: bool = False,
+        expected_handle: str = "",
         job_id: str = "",
     ) -> AccountResult:
-        """Log in to TikTok with `email` and `secret` (or Gmail OTP). Supports `--dry-run`."""
+        """Log in to TikTok with `email` and `secret` (or Gmail OTP). Supports `--dry-run` and `--switch`."""
         t0 = time.monotonic()
+        act_name = "switch" if switch else "login"
         sec_strings = (secret.reveal(),) if secret is not None else ()
         existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="tiktok")
 
-        self._clean_launch(package)
-        self._birthday()
+        for _attempt in range(2 if switch else 1):
+            self._clean_launch(package)
+            self._birthday()
 
-        launch_start = time.monotonic()
-        deadline = launch_start + 60.0
-        nudged = False
-        elements: list[Element] = []
-        while time.monotonic() < deadline:
-            self._dismiss_play_sheet()
-            elements = self.screen.elements()
-            if self._dismiss_google_onetap(elements, package):
-                continue
-            if self._dismiss_keyboard_terms(elements):
-                continue
-            nudged = self._nudge_blank_launch(
-                elements,
-                package=package,
-                elapsed_s=time.monotonic() - launch_start,
-                nudged=nudged,
-            )
-            agree = find_exact(elements, "Agree and continue") or find_exact(elements, "Skip") or find_exact(elements, "Don't allow")
-            if agree is not None and not LANDING.matches(elements):
-                self.screen.tap(agree)
-                time.sleep(1.5)
-                continue
-            if WELCOME_BACK.matches(elements) or LANDING.matches(elements) or HOME.matches(elements) or PROFILE.matches(elements):
-                break
-            time.sleep(1.2)
-        else:
-            raise stop_with_dump(
-                "TikTok did not reach login landing or feed within 60s",
-                incidents_dir=self.incidents_dir,
-                shots_dir=self.shots_dir,
-                app="tiktok",
-                step="login_launch_timeout",
-                screen=self.screen,
-                user=self.user,
-                secrets=sec_strings,
-                job_id=job_id,
-                before_submit=True,
-            )
-
-        self._stop_if_blocked(elements, step="login_start", secrets=sec_strings, job_id=job_id)
-
-        if WELCOME_BACK.matches(elements):
-            add_acct = find_exact(elements, "Add another account") or find(elements, "Add another account")
-            if add_acct is None:
+            launch_start = time.monotonic()
+            deadline = launch_start + 60.0
+            nudged = False
+            elements: list[Element] = []
+            while time.monotonic() < deadline:
+                self._dismiss_play_sheet()
+                elements = self.screen.elements()
+                if self._dismiss_google_onetap(elements, package):
+                    continue
+                if self._dismiss_keyboard_terms(elements):
+                    continue
+                nudged = self._nudge_blank_launch(
+                    elements,
+                    package=package,
+                    elapsed_s=time.monotonic() - launch_start,
+                    nudged=nudged,
+                )
+                agree = find_exact(elements, "Agree and continue") or find_exact(elements, "Skip") or find_exact(elements, "Don't allow")
+                if agree is not None and not LANDING.matches(elements):
+                    self.screen.tap(agree)
+                    time.sleep(1.5)
+                    continue
+                if WELCOME_BACK.matches(elements) or LANDING.matches(elements) or HOME.matches(elements) or PROFILE.matches(elements):
+                    break
+                time.sleep(1.2)
+            else:
                 raise stop_with_dump(
-                    "TikTok Welcome back screen missing 'Add another account'",
+                    "TikTok did not reach login landing or feed within 60s",
                     incidents_dir=self.incidents_dir,
                     shots_dir=self.shots_dir,
                     app="tiktok",
-                    step="welcome_back_missing_add",
+                    step="login_launch_timeout",
                     screen=self.screen,
                     user=self.user,
                     secrets=sec_strings,
                     job_id=job_id,
                     before_submit=True,
                 )
-            self.screen.tap(add_acct)
-            last_wb_tap = time.monotonic()
-            retried_wb = False
-            elements = self._wait_until(
-                lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
-                timeout_s=20.0,
-                step="login_choice",
-                package=package,
-                secrets=sec_strings,
-                job_id=job_id,
-                before_submit=True,
-                on_poll=lambda els: (
-                    (self.screen.tap(find(els, "Add another account")), True)[-1]
-                    if (not retried_wb and WELCOME_BACK.matches(els) and find(els, "Add another account") is not None and time.monotonic() - last_wb_tap >= 3.0)
-                    else False
-                ),
-            )
 
-        if LANDING.matches(elements) and not HOME.matches(elements):
-            self._tap_any(("Use phone / email / username", "Log in with email"))
-        else:
-            self._tap_profile_tab()
-            time.sleep(1.5)
-            elements = self.screen.elements()
+            self._stop_if_blocked(elements, step="login_start", secrets=sec_strings, job_id=job_id)
+
+            if WELCOME_BACK.matches(elements):
+                add_acct = find_exact(elements, "Add another account") or find(elements, "Add another account")
+                if add_acct is None:
+                    raise stop_with_dump(
+                        "TikTok Welcome back screen missing 'Add another account'",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="welcome_back_missing_add",
+                        screen=self.screen,
+                        user=self.user,
+                        secrets=sec_strings,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+                self.screen.tap(add_acct)
+                last_wb_tap = time.monotonic()
+                retried_wb = False
+                elements = self._wait_until(
+                    lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
+                    timeout_s=20.0,
+                    step="login_choice",
+                    package=package,
+                    secrets=sec_strings,
+                    job_id=job_id,
+                    before_submit=True,
+                    on_poll=lambda els: (
+                        (self.screen.tap(find(els, "Add another account")), True)[-1]
+                        if (not retried_wb and WELCOME_BACK.matches(els) and find(els, "Add another account") is not None and time.monotonic() - last_wb_tap >= 3.0)
+                        else False
+                    ),
+                )
+
+            if LANDING.matches(elements) and not HOME.matches(elements):
+                self._tap_any(("Use phone / email / username", "Log in with email"))
+                break
+
+            if find_exact(elements, "Profile menu") is None:
+                self._tap_profile_tab()
+                time.sleep(1.5)
+                elements = self.screen.elements()
             if find_exact(elements, "Profile menu") is not None:
-                raise RobotError("TikTok already has a logged-in account in this space; run logout first")
+                cur_handle = (
+                    next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
+                    or self._read_handle()
+                )
+                if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
+                    return AccountResult(
+                        ok=True,
+                        action=act_name,
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=True,
+                        dry_run=dry_run,
+                        handle=cur_handle,
+                        stopped_on="already_logged_in",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                if not switch:
+                    raise RobotError("TikTok already has a logged-in account in this space; run logout first (or pass --switch)")
+                if dry_run:
+                    lo = self.logout_account(package, email=email, dry_run=True, job_id=job_id)
+                    return AccountResult(
+                        ok=lo.ok,
+                        action="switch",
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=True,
+                        dry_run=True,
+                        handle=cur_handle,
+                        stopped_on=f"switch_logout->{lo.stopped_on}",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                self.logout_account(package, email=email, dry_run=False, job_id=job_id)
+                continue
+
             li_btn = find_exact(elements, "Log in") or find(elements, "Log in")
             if li_btn is not None:
                 self.screen.tap(li_btn)
@@ -593,6 +635,7 @@ class TikTokLogin:
                 on_poll=_retry_profile_login,
             )
             self._tap_any(("Use phone / email / username", "Log in with email"))
+            break
 
         self._wait_signature(
             EMAIL_FORM,
@@ -670,7 +713,7 @@ class TikTokLogin:
                 self.phone.force_stop(package, self.user)
                 return AccountResult(
                     ok=True,
-                    action="login",
+                    action=act_name,
                     app="tiktok",
                     user=self.user,
                     email=email,
@@ -684,7 +727,7 @@ class TikTokLogin:
                 self.phone.force_stop(package, self.user)
                 return AccountResult(
                     ok=True,
-                    action="login",
+                    action=act_name,
                     app="tiktok",
                     user=self.user,
                     email=email,
@@ -731,7 +774,7 @@ class TikTokLogin:
                 self.phone.force_stop(package, self.user)
                 return AccountResult(
                     ok=True,
-                    action="login",
+                    action=act_name,
                     app="tiktok",
                     user=self.user,
                     email=email,
@@ -746,7 +789,7 @@ class TikTokLogin:
         handle = self._read_handle()
         return AccountResult(
             ok=handle is not None,
-            action="login",
+            action=act_name,
             app="tiktok",
             user=self.user,
             email=email,
@@ -770,6 +813,7 @@ class TikTokLogin:
         birth_year: int = 2001,
         birth_month: int = 5,
         birth_day: int = 14,
+        use_fallback_phone: bool = False,
         capture_dir: Path | None = None,
         job_id: str = "",
     ) -> AccountResult:
@@ -783,7 +827,13 @@ class TikTokLogin:
             birth_month=birth_month,
             birth_day=birth_day,
         )
-        sec_strings = (secret.reveal(),) if secret is not None else ()
+        fb_country = ""
+        fb_prefix = ""
+        fb_secret: Secret | None = None
+        if use_fallback_phone:
+            fb_country, fb_prefix, fb_secret = resolve_fallback_phone()
+        sec_items = [s for s in (secret.reveal() if secret is not None else "", fb_secret.reveal() if fb_secret is not None else "") if s]
+        sec_strings = tuple(sec_items)
         existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="tiktok")
 
         self._clean_launch(package)
@@ -973,8 +1023,9 @@ class TikTokLogin:
         self._require_field_contains(email)
         self._tap_any(("Continue", "Next"))
 
-        # Walk downstream signup steps (code -> password -> birthday -> nickname/username)
+        # Walk downstream signup steps (code -> optional phone wall -> password -> birthday -> nickname/username)
         code_entered = False
+        phone_entered = False
         pw_entered = False
         cand_idx = 0
         last_progress = time.monotonic()
@@ -987,7 +1038,13 @@ class TikTokLogin:
             els = self.screen.elements()
             self._dismiss_google_onetap(els, package)
             self._dismiss_keyboard_terms(els)
-            self._stop_if_blocked(els, step="signup_step", secrets=sec_strings, job_id=job_id)
+            self._stop_if_blocked(
+                els,
+                step="signup_step",
+                secrets=sec_strings,
+                job_id=job_id,
+                allow_phone_wall=(use_fallback_phone and not phone_entered),
+            )
             txt = " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(els)).lower()
 
             if PROFILE.matches(els) or find(els, "For You") is not None:
@@ -1004,6 +1061,39 @@ class TikTokLogin:
                     stopped_on="tiktok_profile" if handle else "tiktok_feed",
                     elapsed_s=time.monotonic() - t0,
                 )
+
+            if not phone_entered and any(p in txt for p in ("link your phone number", "add your phone number", "enter your phone number")):
+                if capture_dir is not None:
+                    self._save_clean_fixture(capture_dir / "tiktok_signup_phone_wall.xml", sec_strings)
+                if not use_fallback_phone or fb_secret is None:
+                    raise stop_with_dump(
+                        "TikTok says: link your phone number",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="signup_phone_wall",
+                        screen=self.screen,
+                        user=self.user,
+                        secrets=sec_strings,
+                        job_id=job_id,
+                    )
+                dry_res = self._handle_signup_phone_wall(
+                    els,
+                    country=fb_country,
+                    prefix=fb_prefix,
+                    phone_secret=fb_secret,
+                    email=email,
+                    package=package,
+                    dry_run=dry_run,
+                    secrets=sec_strings,
+                    job_id=job_id,
+                    t0=t0,
+                )
+                if dry_res is not None:
+                    return dry_res
+                phone_entered = True
+                last_progress = time.monotonic()
+                continue
 
             if CODE_FORM.matches(els) and not PASSWORD_FORM.matches(els):
                 if capture_dir is not None:
@@ -1692,6 +1782,7 @@ class TikTokLogin:
         step: str,
         secrets: tuple[str, ...],
         job_id: str,
+        allow_phone_wall: bool = False,
     ) -> None:
         if CAPTCHA.matches(elements):
             raise stop_with_dump(
@@ -1709,9 +1800,31 @@ class TikTokLogin:
         on_phone_email_tabs = find_exact(elements, "Email") is not None and (
             find(elements, "Phone number") is not None or find_exact(elements, "Phone") is not None
         )
-        extra = ("already registered", "already in use", "phone number verification", "verify your phone number", "selfie", "video selfie")
+        phone_wall_words = (
+            "your phone number",
+            "link your phone number",
+            "add your phone number",
+            "enter your phone number",
+            "phone number verification",
+            "verify your phone number",
+        )
+        extra = (
+            "already registered",
+            "already in use",
+            "phone number verification",
+            "verify your phone number",
+            "link your phone number",
+            "add your phone number",
+            "enter your phone number",
+            "selfie",
+            "video selfie",
+        )
         for word in STOP_WORDS + extra:
             if word in text:
+                if word == "enter your phone number" and on_phone_email_tabs:
+                    continue
+                if allow_phone_wall and word in phone_wall_words:
+                    continue
                 if word == "sms":
                     if on_phone_email_tabs or "use email" in text:
                         continue
@@ -1728,6 +1841,202 @@ class TikTokLogin:
                     secrets=secrets,
                     job_id=job_id,
                 )
+
+    def _handle_signup_phone_wall(
+        self,
+        elements: list[Element],
+        *,
+        country: str,
+        prefix: str,
+        phone_secret: Secret,
+        email: str,
+        package: str,
+        dry_run: bool,
+        secrets: tuple[str, ...],
+        job_id: str,
+        t0: float,
+    ) -> AccountResult | None:
+        """Fill fallback country code and phone number on TikTok's phone-number wall."""
+        has_prefix = any((e.text or "").strip() == prefix for e in non_system_elements(elements))
+        if not has_prefix:
+            picker_btn = (
+                next((e for e in non_system_elements(elements) if e.enabled and e.clickable and e.resource_id.endswith(":id/r_l")), None)
+                or find(elements, "+1")
+                or find(elements, "US")
+                or find(elements, "Down")
+            )
+            if picker_btn is None:
+                raise stop_with_dump(
+                    "TikTok phone wall missing country code selector",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="signup_phone_country_btn_missing",
+                    screen=self.screen,
+                    user=self.user,
+                    secrets=secrets,
+                    job_id=job_id,
+                )
+            self.screen.tap(picker_btn)
+            picker_deadline = time.monotonic() + 10.0
+            picker_els: list[Element] = []
+            while time.monotonic() < picker_deadline:
+                picker_els = self.screen.elements()
+                if (
+                    find(picker_els, country) is not None
+                    or find(picker_els, prefix) is not None
+                    or find(picker_els, "Search") is not None
+                ):
+                    break
+                time.sleep(1.0)
+            else:
+                raise stop_with_dump(
+                    "TikTok country picker did not open within 10s",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="signup_phone_picker_timeout",
+                    screen=self.screen,
+                    user=self.user,
+                    secrets=secrets,
+                    job_id=job_id,
+                )
+            if find(picker_els, country) is None and find(picker_els, prefix) is None:
+                search_el = find(picker_els, "Search")
+                if search_el is not None:
+                    self.screen.tap(search_el)
+                    time.sleep(0.4)
+                    self.screen.type_text(country, min_ms=50, max_ms=130, index=0)
+                    time.sleep(1.0)
+            c_els = self.screen.elements()
+            country_item = find(c_els, country) or find(c_els, prefix)
+            if country_item is None:
+                raise stop_with_dump(
+                    f"TikTok country picker could not find {country} ({prefix})",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="signup_phone_country_missing",
+                    screen=self.screen,
+                    user=self.user,
+                    secrets=secrets,
+                    job_id=job_id,
+                )
+            self.screen.tap(country_item)
+            back_deadline = time.monotonic() + 8.0
+            while time.monotonic() < back_deadline:
+                r_els = self.screen.elements()
+                if find(r_els, "Enter phone number") is not None or find(r_els, "Phone number") is not None:
+                    break
+                time.sleep(0.8)
+            else:
+                raise stop_with_dump(
+                    f"TikTok did not return to phone wall after picking {country}",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="signup_phone_return_timeout",
+                    screen=self.screen,
+                    user=self.user,
+                    secrets=secrets,
+                    job_id=job_id,
+                )
+
+        els = self.screen.elements()
+        num_field = find(els, "Enter phone number") or find(els, "Phone number")
+        if num_field is not None:
+            self.screen.tap(num_field)
+            time.sleep(0.5)
+            self._dismiss_keyboard_terms(self.screen.elements())
+        try:
+            self.screen.type_secret(phone_secret, index=0)
+        except TypeError:
+            self.screen.type_secret(phone_secret)
+        self._dismiss_keyboard_terms(self.screen.elements())
+        if hasattr(self.screen, "hide_keyboard"):
+            self.screen.hide_keyboard()
+
+        if dry_run:
+            cur = self.screen.elements()
+            btn = self._find_action_btn(cur, ("Continue", "Send code", "Next"), include_disabled=True)
+            if btn is None:
+                raise stop_with_dump(
+                    "TikTok phone wall missing Continue button during dry-run",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="signup_phone_missing_continue",
+                    screen=self.screen,
+                    user=self.user,
+                    secrets=secrets,
+                    job_id=job_id,
+                    take_shot=False,
+                )
+            self.phone.force_stop(package, self.user)
+            return AccountResult(
+                ok=True,
+                action="signup",
+                app="tiktok",
+                user=self.user,
+                email=email,
+                logged_in=False,
+                dry_run=True,
+                stopped_on=f"tiktok_signup_phone_wall:{btn.text or btn.desc or 'Continue'}",
+                elapsed_s=time.monotonic() - t0,
+            )
+
+        self._tap_any(("Continue", "Send code", "Next"))
+        code_deadline = time.monotonic() + 15.0
+        while time.monotonic() < code_deadline:
+            time.sleep(1.2)
+            c_els = self.screen.elements()
+            if CAPTCHA.matches(c_els):
+                raise stop_with_dump(
+                    "TikTok shows a CAPTCHA after phone submission",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="signup_phone_captcha",
+                    screen=self.screen,
+                    user=self.user,
+                    secrets=secrets,
+                    job_id=job_id,
+                )
+            if CODE_FORM.matches(c_els):
+                break
+        else:
+            raise stop_with_dump(
+                "TikTok did not advance to SMS code screen after phone submission",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step="signup_phone_code_timeout",
+                screen=self.screen,
+                user=self.user,
+                secrets=secrets,
+                job_id=job_id,
+            )
+
+        raw = (self.code_provider() or "").strip() if self.code_provider else ""
+        digits = re.sub(r"\D", "", raw)
+        if len(digits) != 6:
+            raise NeedsCode("tiktok")
+        code_els = self.screen.elements()
+        code_box = next(
+            (
+                e
+                for e in non_system_elements(code_els)
+                if e.enabled and e.clickable and 650 <= e.bounds[1] <= 900 and (e.bounds[2] - e.bounds[0]) >= 500
+            ),
+            None,
+        )
+        if code_box is not None:
+            self.screen.tap(code_box)
+            time.sleep(0.5)
+            self._dismiss_keyboard_terms(self.screen.elements())
+        self.screen.type_text(digits, min_ms=120, max_ms=300)
+        time.sleep(2.5)
+        return None
 
     def _handle_verify_password_choice(
         self,

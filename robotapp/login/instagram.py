@@ -373,10 +373,13 @@ class InstagramLogin:
         *,
         profile_id: str = "",
         dry_run: bool = False,
+        switch: bool = False,
+        expected_handle: str = "",
         job_id: str = "",
     ) -> AccountResult:
-        """Log in to Instagram with `email` and `secret`. Supports `--dry-run`."""
+        """Log in to Instagram with `email` and `secret`. Supports `--dry-run` and `--switch`."""
         t0 = time.monotonic()
+        act_name = "switch" if switch else "login"
         sec_strings = (secret.reveal(),) if secret is not None else ()
         existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="instagram")
 
@@ -384,7 +387,41 @@ class InstagramLogin:
         elements = self._wait_launch(package, timeout_s=60.0, step="login_launch", secrets=sec_strings, job_id=job_id)
 
         if HOME.matches(elements) and not self._is_logged_out(elements):
-            raise RobotError("Instagram already has a logged-in session in this space; run logout first")
+            cur_handle = (
+                next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
+                or self._read_handle()
+            )
+            if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
+                return AccountResult(
+                    ok=True,
+                    action=act_name,
+                    app="instagram",
+                    user=self.user,
+                    email=email,
+                    logged_in=True,
+                    dry_run=dry_run,
+                    handle=cur_handle,
+                    stopped_on="already_logged_in",
+                    elapsed_s=time.monotonic() - t0,
+                )
+            if not switch:
+                raise RobotError("Instagram already has a logged-in session in this space; run logout first (or pass --switch)")
+            if dry_run:
+                lo = self.logout_account(package, email=email, dry_run=True, job_id=job_id)
+                return AccountResult(
+                    ok=lo.ok,
+                    action="switch",
+                    app="instagram",
+                    user=self.user,
+                    email=email,
+                    logged_in=True,
+                    dry_run=True,
+                    handle=cur_handle,
+                    stopped_on=f"switch_logout->{lo.stopped_on}",
+                    elapsed_s=time.monotonic() - t0,
+                )
+            self.logout_account(package, email=email, dry_run=False, job_id=job_id)
+            elements = self._wait_launch(package, timeout_s=45.0, step="switch_relaunch", secrets=sec_strings, job_id=job_id)
 
         use_other = next(
             (e for e in elements if e.enabled and e.clickable and e.says("Use another profile")),
@@ -470,7 +507,7 @@ class InstagramLogin:
             self.phone.force_stop(package, self.user)
             return AccountResult(
                 ok=True,
-                action="login",
+                action=act_name,
                 app="instagram",
                 user=self.user,
                 email=email,
@@ -485,7 +522,7 @@ class InstagramLogin:
         handle = self._read_handle()
         return AccountResult(
             ok=handle is not None,
-            action="login",
+            action=act_name,
             app="instagram",
             user=self.user,
             email=email,
@@ -1021,11 +1058,17 @@ class InstagramLogin:
     def _dismiss_gms_and_terms(self, package: str, *, timeout_s: float = 10.0) -> None:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            if not self._in_front(package):
-                els = self.screen.elements()
-                none_btn = find(els, "None of the above") or find_exact(els, "Cancel") or find_exact(els, "Not now")
-                if none_btn is not None:
-                    self.screen.tap(none_btn)
+            els = self.screen.elements()
+            has_gms = any(e.resource_id.startswith("com.google.android.gms:id/") for e in els)
+            if not self._in_front(package) or has_gms:
+                cancel_btn = (
+                    next((e for e in els if e.enabled and e.resource_id == "com.google.android.gms:id/cancel"), None)
+                    or find(els, "None of the above")
+                    or find_exact(els, "Cancel")
+                    or find_exact(els, "Not now")
+                )
+                if cancel_btn is not None:
+                    self.screen.tap(cancel_btn)
                 else:
                     self.screen.press_back()
                 time.sleep(1.5)
@@ -1145,7 +1188,7 @@ class InstagramLogin:
                 secrets=secrets,
                 job_id=job_id,
             )
-        txt = " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(elements)).lower()
+        txt = " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(elements)).lower().replace("\u2019", "'")
         if "what's your mobile number" in txt and "sign up with email" not in txt:
             raise stop_with_dump(
                 "Instagram insists on a mobile number without 'Sign up with email'",
@@ -1158,7 +1201,15 @@ class InstagramLogin:
                 secrets=secrets,
                 job_id=job_id,
             )
-        extra = ("something went wrong", "check your email", "enter your phone number", "confirmation code via sms", "sms")
+        extra = (
+            "something went wrong",
+            "check your email",
+            "enter your phone number",
+            "link your phone number",
+            "add your phone number",
+            "confirmation code via sms",
+            "sms",
+        )
         for word in STOP_WORDS + extra:
             if word in txt:
                 if word == "check your email":

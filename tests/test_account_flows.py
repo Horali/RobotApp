@@ -1073,3 +1073,322 @@ def test_tiktok_create_password_ignores_header_signup_and_detects_disabled_next(
     with pytest.raises(NeedsHuman, match="password rejected by complexity rules"):
         tt.signup_account("horalixscripts8@gmail.com", Secret("weakpw"), TIKTOK_PKG, dry_run=False)
     assert screen.taps.count("Sign up") == 1
+
+
+def test_tiktok_signup_stops_immediately_on_phone_wall(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    states = {
+        "welcome_back": "tiktok_welcome_back.xml",
+        "signup_choice": "tiktok_signup_choice.xml",
+        "signup_phone": "tiktok_signup_phone_tab.xml",
+        "signup_email": "tiktok_signup_email_tab.xml",
+        "code_form": lambda scr: (
+            load_xml_fixture(FIXTURES / "tiktok_signup_phone_wall.xml")
+            if "774422" in scr.typed
+            else load_xml_fixture(FIXTURES / "tiktok_signup_code_form.xml")
+        ),
+    }
+    screen = ReplayScreen("welcome_back", states, phone)
+
+    def on_tap(label: str, _elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "welcome_back" and label == "Sign up":
+            scr.state = "signup_choice"
+        elif scr.state == "signup_choice" and "Use phone or email" in label:
+            scr.state = "signup_phone"
+        elif scr.state == "signup_phone" and label == "Email":
+            scr._focused_text = ""
+            scr.state = "signup_email"
+        elif scr.state == "signup_email" and label == "Continue":
+            scr.state = "code_form"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(
+        phone,
+        screen,
+        None,
+        user=11,
+        incidents_dir=tmp_path,
+        code_provider=lambda: "774422" if screen.state == "code_form" else "",
+    )
+    with pytest.raises(NeedsHuman, match="link your phone number"):
+        tt.signup_account("horalixscripts8@gmail.com", Secret("testpw123"), TIKTOK_PKG, dry_run=False)
+
+
+def test_tiktok_signup_fallback_phone_dry_run_and_live(monkeypatch, tmp_path) -> None:
+    from robotapp.login.common import sanitize_hierarchy_xml
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setenv("ROBOT_FALLBACK_PHONE_COUNTRY", "Indonesia")
+    monkeypatch.setenv("ROBOT_FALLBACK_PHONE_PREFIX", "+62")
+    monkeypatch.setenv("ROBOT_FALLBACK_PHONE_NUMBER", "000111222")
+
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    flow_state = {"prefix": "+1", "phone_typed": False, "direct_wall": True}
+
+    def phone_wall_els(_scr: ReplayScreen) -> list[Element]:
+        out: list[Element] = []
+        for e in load_xml_fixture(FIXTURES / "tiktok_signup_phone_wall.xml"):
+            if e.text == "+1":
+                out.append(el(flow_state["prefix"], rid=e.resource_id, bounds=e.bounds))
+            elif e.text == "Continue":
+                out.append(
+                    Element(
+                        text="Continue",
+                        resource_id=e.resource_id,
+                        bounds=e.bounds,
+                        enabled=flow_state["phone_typed"],
+                        clickable=True,
+                    )
+                )
+            else:
+                out.append(e)
+        return out
+
+    states = {
+        "welcome_back": "tiktok_welcome_back.xml",
+        "signup_choice": "tiktok_signup_choice.xml",
+        "signup_phone": "tiktok_signup_phone_tab.xml",
+        "signup_email": "tiktok_signup_email_tab.xml",
+        "code_form": lambda scr: phone_wall_els(scr) if "774422" in scr.typed else load_xml_fixture(FIXTURES / "tiktok_signup_code_form.xml"),
+        "picker": [
+            el("Search", bounds=(96, 200, 984, 300), clickable=True),
+            el("Indonesia", desc="+62", bounds=(96, 420, 984, 520), clickable=True),
+        ],
+        "phone_wall": phone_wall_els,
+        "sms_code": lambda scr: (
+            [
+                el("Create password"),
+                el("8 to 20 characters"),
+                el("Password", bounds=(96, 620, 984, 740), clickable=True),
+                el("Next", bounds=(96, 1279, 984, 1435), enabled=True, clickable=True),
+            ]
+            if "889900" in scr.typed
+            else load_xml_fixture(FIXTURES / "tiktok_signup_code_form.xml")
+        ),
+        "su_pw": [
+            el("Create password"),
+            el("8 to 20 characters"),
+            el("Password", bounds=(96, 620, 984, 740), clickable=True),
+            el("Next", bounds=(96, 1279, 984, 1435), enabled=True, clickable=True),
+        ],
+        "su_name": [
+            el("Create nickname"),
+            el("Nickname", bounds=(96, 620, 984, 740), clickable=True),
+            el("Sign up", bounds=(96, 1279, 984, 1435), enabled=True, clickable=True),
+        ],
+        "profile_out": "tiktok_profile_tab.xml",
+    }
+    screen = ReplayScreen("welcome_back", states, phone)
+    orig_type_secret = screen.type_secret
+
+    def custom_type_secret(sec, index: int = 1) -> None:
+        orig_type_secret(sec, index=index)
+        if sec.reveal() == "000111222":
+            flow_state["phone_typed"] = True
+
+    screen.type_secret = custom_type_secret  # type: ignore[method-assign]
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "welcome_back" and label == "Sign up":
+            scr.state = "signup_choice"
+        elif scr.state == "signup_choice" and "Use phone or email" in label:
+            scr.state = "signup_phone"
+        elif scr.state == "signup_phone" and label == "Email":
+            scr._focused_text = ""
+            scr.state = "signup_email"
+        elif scr.state == "signup_email" and label == "Continue":
+            scr.state = "phone_wall" if flow_state["direct_wall"] else "code_form"
+        elif elem.resource_id == "com.zhiliaoapp.musically:id/r_l":
+            scr.state = "picker"
+        elif scr.state == "picker" and "Indonesia" in label:
+            flow_state["prefix"] = "+62"
+            scr.state = "phone_wall"
+        elif scr.state == "phone_wall" and label == "Continue":
+            scr.state = "sms_code"
+        elif scr.state == "sms_code" and label == "Next":
+            scr.state = "su_name"
+        elif scr.state == "su_name" and label == "Sign up":
+            scr.state = "profile_out"
+
+    screen.set_transitions(on_tap=on_tap)
+
+    def provide_code() -> str:
+        if screen.state == "code_form":
+            return "774422"
+        if screen.state == "sms_code":
+            return "889900"
+        return ""
+
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path, code_provider=provide_code)
+    dry_res = tt.signup_account(
+        "horalixscripts8@gmail.com",
+        Secret("testpw123"),
+        TIKTOK_PKG,
+        dry_run=True,
+        use_fallback_phone=True,
+    )
+    assert dry_res.ok is True and dry_res.dry_run is True
+    assert dry_res.stopped_on == "tiktok_signup_phone_wall:Continue"
+    assert flow_state["prefix"] == "+62"
+    assert (0, 9) in screen.secrets_typed
+    assert "000111222" not in sanitize_hierarchy_xml("<node text='000111222'/>", ["000111222"])
+
+    flow_state["prefix"] = "+1"
+    flow_state["phone_typed"] = False
+    flow_state["direct_wall"] = False
+    screen.state = "welcome_back"
+    screen.typed.clear()
+    screen._focused_text = ""
+    live_res = tt.signup_account(
+        "horalixscripts8@gmail.com",
+        Secret("testpw123"),
+        TIKTOK_PKG,
+        dry_run=False,
+        use_fallback_phone=True,
+    )
+    assert live_res.ok is True and live_res.logged_in is True and live_res.handle == "@vtubersclips70"
+
+
+def test_chameleon_email_lookup_and_blocked_brand_guard() -> None:
+    from robotapp.errors import RobotError
+    from robotapp.login.common import check_account_allowed
+    from robotapp.secrets import Chameleon
+
+    class FakeCham(Chameleon):
+        def _get(self, path: str) -> dict:
+            if path == "/v1/email-accounts":
+                return {
+                    "items": [
+                        {
+                            "id": "email-h7",
+                            "address": "horalixscripts7@gmail.com",
+                            "assignments": [
+                                {"brand_profile_id": "prof-tt-7", "platform": "tiktok", "ended_at": None},
+                                {"brand_profile_id": "prof-ig-7", "platform": "instagram", "ended_at": None},
+                                {"brand_profile_id": "prof-yt-7", "platform": "youtube", "ended_at": None},
+                            ],
+                        }
+                    ]
+                }
+            raise AssertionError(f"unexpected path {path}")
+
+    c = FakeCham("http://127.0.0.1:38100", "tok")
+    assert c.resolve_account_from_chameleon(email="HoralixScripts7@gmail.com", platform="tiktok") == (
+        "HoralixScripts7@gmail.com",
+        "email-h7",
+        "prof-tt-7",
+    )
+    assert c.resolve_account_from_chameleon(email="horalixscripts7@gmail.com", platform="instagram") == (
+        "horalixscripts7@gmail.com",
+        "email-h7",
+        "prof-ig-7",
+    )
+    assert c.resolve_account_from_chameleon(email="horalixscripts7@gmail.com", platform="youtube") == (
+        "horalixscripts7@gmail.com",
+        "email-h7",
+        "prof-yt-7",
+    )
+    for bad_pid in (
+        "a71775cde9e44208b00c71b2be00fdce",
+        "c106b70d-b162-45bb-a1e7-66a4bf2ebf95",
+        "dca591f5-0173-4d6e-80b5-8c616fc380f5",
+        "a6ceb338-d517-46f6-8879-ac48f8dfccf9",
+    ):
+        with pytest.raises(RobotError):
+            check_account_allowed(profile_id=bad_pid)
+    for bad_em in ("kokoronapi@gmail.com", "HORAMARACHII@GMAIL.COM"):
+        with pytest.raises(RobotError):
+            check_account_allowed(email=bad_em)
+
+
+def test_cmd_account_switch_ensures_gmail_and_preserves_tries_when_already_logged_in(tmp_path, monkeypatch) -> None:
+    from robotapp.login.common import AccountResult
+
+    monkeypatch.setenv("ROBOT_TEST_PASSWORD", "fallback_pw")
+
+    class FakeCham:
+        def __init__(self, _url: str, _token: str) -> None:
+            pass
+
+        def resolve_account_from_chameleon(self, *, email: str = "", profile_id: str = "", platform: str = ""):
+            pids = {"tiktok": "pid-tt-7", "instagram": "pid-ig-7", "youtube": "pid-yt-7"}
+            return (email, "acct-h7", pids.get(platform, ""))
+
+        def email_password(self, _aid: str) -> Secret:
+            return Secret("gmail_pw_7")
+
+        def platform_password(self, _pid: str, _plat: str) -> Secret:
+            return Secret("plat_pw_7")
+
+    phone = ScriptedPhone(accounts_user11=[])
+    monkeypatch.setattr(cli_mod, "Chameleon", FakeCham)
+    monkeypatch.setattr(cli_mod, "build", lambda args, settings, mode="account": (phone, "fake"))
+    monkeypatch.setattr(cli_mod, "enter_space", lambda ph, u: None)
+    monkeypatch.setattr(cli_mod, "_wake_screen", lambda ph: None)
+    monkeypatch.setattr(cli_mod, "screen_for", lambda ph, settings: ReplayScreen("ok", {"ok": []}, ph))
+    monkeypatch.setattr(cli_mod, "_ensure_vpn_up", lambda ph, sc, u, emit: None)
+    monkeypatch.setattr(cli_mod.timezone, "to_us", lambda ph: None)
+    monkeypatch.setattr(cli_mod.timezone, "to_jakarta", lambda ph: None)
+
+    gmail_calls: list[str] = []
+
+    def fake_add(self, email, secret, user, **kw):
+        gmail_calls.append(email)
+        phone.accounts_user11.append(email)
+        return AccountResult(True, "google-add", "google", user, email, True, False, "google_account_added")
+
+    mode = {"already": False}
+
+    def fake_yt(self, email, secret, user, **kw):
+        stopped = "already_logged_in" if mode["already"] else "youtube_you_tab"
+        return AccountResult(True, "switch", "youtube", user, email, True, False, stopped, handle="@vtubersclips90")
+
+    def fake_tt(self, email, secret, pkg, **kw):
+        stopped = "already_logged_in" if mode["already"] else "tiktok_profile"
+        return AccountResult(True, "switch", "tiktok", 11, email, True, False, stopped, handle="@vtubersclips70")
+
+    def fake_ig(self, email, secret, pkg, **kw):
+        stopped = "already_logged_in" if mode["already"] else "instagram_profile"
+        return AccountResult(True, "switch", "instagram", 11, email, True, False, stopped, handle="@vtubersclips90")
+
+    monkeypatch.setattr("robotapp.login.google.GoogleLogin.add_account", fake_add)
+    monkeypatch.setattr("robotapp.login.youtube.YouTubeAccount.login_account", fake_yt)
+    monkeypatch.setattr("robotapp.login.tiktok.TikTokLogin.login_account", fake_tt)
+    monkeypatch.setattr("robotapp.login.instagram.InstagramLogin.login_account", fake_ig)
+
+    settings = Settings(data_dir=tmp_path, chameleon_token="tok")
+
+    def make_args(job: str) -> argparse.Namespace:
+        return argparse.Namespace(
+            account_action="switch",
+            app="all",
+            user=11,
+            email="horalixscripts7@gmail.com",
+            profile_id="",
+            expected_handle="",
+            dry_run=False,
+            ensure_gmail=True,
+            password_env="ROBOT_TEST_PASSWORD",
+            package="",
+            code="",
+            code_file="",
+            job=job,
+        )
+
+    assert cli_mod.cmd_account(make_args("sw-live"), settings) == cli_mod.EXIT_OK
+    assert gmail_calls == ["horalixscripts7@gmail.com"]
+
+    j = Journal(settings.db_path)
+    assert j.account_tries_today("youtube", 11) == 1
+    assert j.account_tries_today("tiktok", 11) == 1
+    assert j.account_tries_today("instagram", 11) == 1
+
+    # Already logged in on all 3 apps: idempotent verify does NOT consume extra daily tries
+    mode["already"] = True
+    assert cli_mod.cmd_account(make_args("sw-noop"), settings) == cli_mod.EXIT_OK
+    assert gmail_calls == ["horalixscripts7@gmail.com"]
+    assert j.account_tries_today("youtube", 11) == 1
+    assert j.account_tries_today("tiktok", 11) == 1
+    assert j.account_tries_today("instagram", 11) == 1
+    j.close()

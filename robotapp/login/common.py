@@ -24,6 +24,27 @@ _OTP_SPLIT_RE = re.compile(r"(?<!\d)(\d{3})\s(\d{3})(?!\d)")
 _YEAR_MIN = 1920
 _GMAIL_PKG = "com.google.android.gm"
 
+BLOCKED_PROFILE_IDS = frozenset({
+    "a71775cde9e44208b00c71b2be00fdce",
+    "c106b70d-b162-45bb-a1e7-66a4bf2ebf95",
+    "dca591f5-0173-4d6e-80b5-8c616fc380f5",
+    "a6ceb338-d517-46f6-8879-ac48f8dfccf9",
+})
+BLOCKED_EMAILS = frozenset({
+    "kokoronapi@gmail.com",
+    "horamarachii@gmail.com",
+})
+
+
+def check_account_allowed(*, profile_id: str = "", email: str = "") -> None:
+    """Reject protected GTA 6 Clips profile IDs and email addresses."""
+    pid = profile_id.strip()
+    if pid and pid in BLOCKED_PROFILE_IDS:
+        raise RobotError(f"refusing protected GTA 6 Clips profile {pid}")
+    addr = email.strip().lower()
+    if addr and addr in BLOCKED_EMAILS:
+        raise RobotError(f"refusing protected GTA 6 Clips email {addr}")
+
 
 @dataclass
 class AccountResult:
@@ -66,7 +87,8 @@ def resolve_secret(
     password_env: str = "ROBOT_TEST_PASSWORD",
     env_file: Path | None = None,
 ) -> Secret:
-    """Fetch password from Chameleon when `--profile-id` is set, else from `password_env` / `.env`."""
+    """Fetch password from Chameleon when `--profile-id` or Gmail id is set, else `password_env` / `.env`."""
+    check_account_allowed(profile_id=profile_id)
     if profile_id:
         if chameleon is None:
             raise RobotError("Chameleon client is required when --profile-id is used")
@@ -76,11 +98,48 @@ def resolve_secret(
             return chameleon.email_password(account_id)
         return chameleon.platform_password(profile_id, platform)
 
+    if chameleon is not None and platform in ("google", "youtube") and account_id:
+        try:
+            return chameleon.email_password(account_id)
+        except Exception:  # noqa: BLE001 - fall back to env password if Gmail secret is missing
+            pass
+
     dotenv = load_dotenv(env_file or (REPO_ROOT / ".env"))
     value = os.environ.get(password_env) or dotenv.get(password_env) or ""
     if not value:
         raise RobotError(f"{password_env} is not set in environment or .env, and no --profile-id was given")
     return Secret(str(value))
+
+
+def resolve_gmail_secret(
+    chameleon: Chameleon | None,
+    *,
+    account_id: str = "",
+    password_env: str = "ROBOT_TEST_PASSWORD",
+    env_file: Path | None = None,
+) -> Secret | None:
+    """Fetch a Gmail password from Chameleon (by `account_id`) or `.env`, returning None if unavailable."""
+    if chameleon is not None and account_id:
+        try:
+            return chameleon.email_password(account_id)
+        except Exception:  # noqa: BLE001
+            pass
+    dotenv = load_dotenv(env_file or (REPO_ROOT / ".env"))
+    value = os.environ.get(password_env) or dotenv.get(password_env) or ""
+    return Secret(str(value)) if value else None
+
+
+def resolve_fallback_phone(*, env_file: Path | None = None) -> tuple[str, str, Secret]:
+    """Read `(country, prefix, Secret(digits))` for an optional phone-wall fallback from `.env` / env."""
+    dotenv = load_dotenv(env_file or (REPO_ROOT / ".env"))
+    country = (os.environ.get("ROBOT_FALLBACK_PHONE_COUNTRY") or dotenv.get("ROBOT_FALLBACK_PHONE_COUNTRY") or "Indonesia").strip()
+    raw_prefix = (os.environ.get("ROBOT_FALLBACK_PHONE_PREFIX") or dotenv.get("ROBOT_FALLBACK_PHONE_PREFIX") or "+62").strip()
+    prefix = raw_prefix if raw_prefix.startswith("+") else f"+{raw_prefix}"
+    raw_number = os.environ.get("ROBOT_FALLBACK_PHONE_NUMBER") or dotenv.get("ROBOT_FALLBACK_PHONE_NUMBER") or ""
+    number = re.sub(r"\D", "", raw_number)
+    if not number:
+        raise RobotError("ROBOT_FALLBACK_PHONE_NUMBER is not set in environment or .env")
+    return country, prefix, Secret(number)
 
 
 def derive_signup_identity(

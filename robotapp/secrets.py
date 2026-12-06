@@ -95,5 +95,53 @@ class Chameleon:
                 return account.get("address"), account.get("id")
         return None, None
 
+    def email_account_by_address(self, email: str) -> dict | None:
+        """Look up a Chameleon email account record by address (case-insensitive)."""
+        needle = email.strip().lower()
+        if not needle:
+            return None
+        items = self._get("/v1/email-accounts").get("items") or []
+        for account in items:
+            if str(account.get("address") or "").strip().lower() == needle:
+                return account
+        return None
+
+    def resolve_account_from_chameleon(
+        self,
+        *,
+        email: str = "",
+        profile_id: str = "",
+        platform: str = "",
+    ) -> tuple[str, str, str]:
+        """Resolve `(email, email_account_id, profile_id)` from Chameleon when `--email` or `--profile-id` is set."""
+        target_plat = "youtube" if platform == "google" else platform
+        if profile_id:
+            addr, acct_id = self.login_identity(profile_id, target_plat or None)
+            return (email or addr or "", acct_id or "", profile_id)
+        item = self.email_account_by_address(email)
+        if item is None:
+            return (email, "", "")
+        acct_id = str(item.get("id") or "")
+        assignments = [a for a in (item.get("assignments") or []) if isinstance(a, dict)]
+        matched_profile = ""
+        for active_only in (True, False):
+            for assignment in assignments:
+                if active_only and assignment.get("ended_at") is not None:
+                    continue
+                if target_plat and assignment.get("platform") != target_plat:
+                    continue
+                pid = str(assignment.get("brand_profile_id") or "")
+                if pid:
+                    matched_profile = pid
+                    break
+            if matched_profile:
+                break
+        if not matched_profile and platform == "google":
+            for assignment in assignments:
+                if assignment.get("ended_at") is None and assignment.get("brand_profile_id"):
+                    matched_profile = str(assignment["brand_profile_id"])
+                    break
+        return (email or str(item.get("address") or ""), acct_id, matched_profile)
+
     def health(self) -> dict:
         return self._get("/v1/health")

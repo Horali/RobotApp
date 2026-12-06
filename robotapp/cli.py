@@ -31,7 +31,12 @@ from .errors import NeedsCode, NeedsHuman, RobotError
 from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
-from .login.common import resolve_secret
+from .login.common import (
+    account_in_space,
+    check_account_allowed,
+    resolve_gmail_secret,
+    resolve_secret,
+)
 from .media import find_media_uri, push_video, video_length
 from .post.base import FAILED, PostResult, PostSpec, split_caption
 from .post.tiktok import TikTokPoster, tiktok_package
@@ -860,60 +865,78 @@ _BLOCKED_PROFILE_ID = "a71775cde9e44208b00c71b2be00fdce"
 def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     """Manage Google / YouTube / TikTok / Instagram accounts inside a secondary space."""
     action = args.account_action
-    app_name = "google" if action == "google-add" else args.app
+    app_arg = "google" if action == "google-add" else args.app
     profile_id = getattr(args, "profile_id", "") or ""
+    email = (getattr(args, "email", "") or "").strip()
     if args.user <= 0:
         emit({"t": "error", "reason": f"refusing account {action} on owner user {args.user}; use a secondary space (--user 11)"})
         return EXIT_ERROR
-    if profile_id == _BLOCKED_PROFILE_ID:
-        emit({"t": "error", "reason": f"refusing protected profile {profile_id}"})
+    try:
+        check_account_allowed(profile_id=profile_id, email=email)
+    except RobotError as exc:
+        emit({"t": "error", "reason": str(exc)})
         return EXIT_ERROR
 
     dry_run = bool(getattr(args, "dry_run", False))
-    email = (getattr(args, "email", "") or "").strip()
-    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token) if profile_id else None
-    account_id = ""
-    if profile_id and action in ("login", "signup", "google-add"):
-        looked_up_email, account_id = chameleon.login_identity(profile_id, app_name if app_name != "google" else "youtube")  # type: ignore[union-attr]
-        if not email:
-            email = looked_up_email
-    if action in ("login", "signup", "google-add") and not email:
-        emit({"t": "error", "reason": "--email is required (or pass --profile-id with an assigned email)"})
-        return EXIT_ERROR
-
+    use_switch = action == "switch" or bool(getattr(args, "switch", False))
+    expected_handle = (getattr(args, "expected_handle", "") or "").strip()
+    use_fallback_phone = bool(getattr(args, "use_fallback_phone", False))
+    ensure_gmail = bool(getattr(args, "ensure_gmail", True))
+    password_env = getattr(args, "password_env", "ROBOT_TEST_PASSWORD")
+    target_apps = ("youtube", "tiktok", "instagram") if (action == "switch" and app_arg == "all") else (app_arg,)
+    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token) if (profile_id or settings.chameleon_token) else None
     journal = Journal(settings.db_path)
-    if action in ("login", "signup") and not dry_run:
-        tries = journal.account_tries_today(app_name, args.user)
-        if tries >= 3:
-            emit(
-                {
-                    "t": "error",
-                    "reason_code": "daily_limit",
-                    "app": app_name,
-                    "user": args.user,
-                    "tries": tries,
-                    "reason": f"already reached {tries} live {app_name} attempts today in user {args.user}; stop for today",
-                }
-            )
-            return EXIT_ERROR
 
-    secret = None
-    if action in ("login", "signup", "google-add"):
-        secret = resolve_secret(
-            chameleon,
-            profile_id=profile_id,
-            platform=app_name,
-            account_id=account_id,
-            password_env=getattr(args, "password_env", "ROBOT_TEST_PASSWORD"),
-        )
+    resolved_plan = []
+    for t_app in target_apps:
+        t_email = email
+        t_acct_id = ""
+        t_pid = profile_id
+        if chameleon is not None and action in ("login", "signup", "google-add", "switch"):
+            try:
+                t_email, t_acct_id, t_pid = chameleon.resolve_account_from_chameleon(
+                    email=t_email,
+                    profile_id=t_pid,
+                    platform=t_app,
+                )
+            except ChameleonError:
+                if profile_id:
+                    raise
+        if action in ("login", "signup", "google-add", "switch") and not t_email:
+            emit({"t": "error", "reason": "--email is required (or pass --profile-id with an assigned email)"})
+            return EXIT_ERROR
+        try:
+            check_account_allowed(profile_id=t_pid, email=t_email)
+        except RobotError as exc:
+            emit({"t": "error", "reason": str(exc)})
+            return EXIT_ERROR
+        if action in ("login", "signup", "switch") and not dry_run:
+            tries = journal.account_tries_today(t_app, args.user)
+            if tries >= 3:
+                emit(
+                    {
+                        "t": "error",
+                        "reason_code": "daily_limit",
+                        "app": t_app,
+                        "user": args.user,
+                        "tries": tries,
+                        "reason": f"already reached {tries} live {t_app} attempts today in user {args.user}; stop for today",
+                    }
+                )
+                return EXIT_ERROR
+        t_secret = None
+        if action in ("login", "signup", "google-add", "switch"):
+            t_secret = resolve_secret(
+                chameleon,
+                profile_id=t_pid,
+                platform=t_app,
+                account_id=t_acct_id,
+                password_env=password_env,
+            )
+        resolved_plan.append((t_app, t_email, t_acct_id, t_pid, t_secret))
 
     phone, _ = build(args, settings, mode="account")
-    job_id = getattr(args, "job", "") or f"acct-{action}-{uuid.uuid4().hex[:8]}"
-    journal.start_job(
-        job_id,
-        f"account_{action.replace('-', '_')}",
-        payload={"platform": app_name, "user": args.user, "email": email, "dry_run": dry_run},
-    )
+    base_job_id = (getattr(args, "job", "") or "").strip()
 
     def code_provider() -> str:
         explicit = (getattr(args, "code", "") or "").strip()
@@ -941,6 +964,8 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     )
     incidents_dir = settings.data_dir / "incidents"
     before_flow = True
+    current_app = target_apps[0]
+    current_job_id = ""
     try:
         _wake_screen(phone)
         enter_space(phone, args.user)
@@ -954,140 +979,219 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                 raise RobotError(f"user {args.user} VPN must be up with lockdown enabled before opening apps (got {st})")
         before_flow = False
 
-        if action == "google-add":
+        # Ensure matching Gmail account is signed into Space & Gmail Inbox when logging in/switching
+        ensured_gmails: set[str] = set()
+        if action in ("login", "switch") and not dry_run and ensure_gmail:
             from .login.google import GoogleLogin
 
-            flow = GoogleLogin(
-                phone,
-                screen,
-                chameleon,  # type: ignore[arg-type]
-                emit=emit,
-                shots_dir=settings.shots_dir,
-                code_provider=code_provider,
-            )
-            res = flow.add_account(
-                email,
-                secret,
-                args.user,
-                email_account_id=account_id,
-                dry_run=dry_run,
-                incidents_dir=incidents_dir,
-                job_id=job_id,
-            )
-        elif app_name == "youtube":
-            from .login.youtube import YouTubeAccount
+            for _, t_email, t_acct_id, _, _ in resolved_plan:
+                lower_em = t_email.lower()
+                if not lower_em.endswith("@gmail.com") or lower_em in ensured_gmails:
+                    continue
+                ensured_gmails.add(lower_em)
+                if not account_in_space(phone, args.user, t_email):
+                    g_sec = resolve_gmail_secret(chameleon, account_id=t_acct_id, password_env=password_env)
+                    if g_sec is not None:
+                        emit({"t": "info", "name": "ensure_gmail", "user": args.user, "email": t_email})
+                        g_flow = GoogleLogin(
+                            phone,
+                            screen,
+                            chameleon,  # type: ignore[arg-type]
+                            emit=emit,
+                            shots_dir=settings.shots_dir,
+                            code_provider=code_provider,
+                        )
+                        g_flow.add_account(
+                            t_email,
+                            g_sec,
+                            args.user,
+                            email_account_id=t_acct_id,
+                            dry_run=False,
+                            incidents_dir=incidents_dir,
+                            job_id=base_job_id or f"acct-gmail-{uuid.uuid4().hex[:8]}",
+                        )
 
-            yt = YouTubeAccount(
-                phone,
-                screen,
-                chameleon,
-                emit=emit,
-                shots_dir=settings.shots_dir,
-                incidents_dir=incidents_dir,
-                code_provider=code_provider,
-            )
-            if action == "logout":
-                res = yt.logout_account(args.user, email=email, dry_run=dry_run, job_id=job_id)
-            elif action == "login":
-                res = yt.login_account(email, secret, args.user, email_account_id=account_id, dry_run=dry_run, job_id=job_id)
+        all_ok = True
+        for t_app, t_email, t_acct_id, t_pid, t_secret in resolved_plan:
+            current_app = t_app
+            if len(resolved_plan) == 1:
+                current_job_id = base_job_id or f"acct-{action}-{uuid.uuid4().hex[:8]}"
             else:
-                res = yt.signup_account(
-                    email,
-                    secret,
+                current_job_id = f"{base_job_id}-{t_app}" if base_job_id else f"acct-{action}-{t_app}-{uuid.uuid4().hex[:8]}"
+            job_kind = "account_login" if action in ("login", "switch") else f"account_{action.replace('-', '_')}"
+            journal.start_job(
+                current_job_id,
+                job_kind,
+                payload={"platform": t_app, "user": args.user, "email": t_email, "dry_run": dry_run},
+            )
+
+            if action == "google-add":
+                from .login.google import GoogleLogin
+
+                flow = GoogleLogin(
+                    phone,
+                    screen,
+                    chameleon,  # type: ignore[arg-type]
+                    emit=emit,
+                    shots_dir=settings.shots_dir,
+                    code_provider=code_provider,
+                )
+                res = flow.add_account(
+                    t_email,
+                    t_secret,
                     args.user,
-                    email_account_id=account_id,
+                    email_account_id=t_acct_id,
                     dry_run=dry_run,
-                    username=getattr(args, "username", ""),
-                    display_name=getattr(args, "display_name", ""),
-                    capture_dir=capture_dir,
-                    job_id=job_id,
+                    incidents_dir=incidents_dir,
+                    job_id=current_job_id,
                 )
-        elif app_name == "tiktok":
-            from .login.tiktok import TikTokLogin
+            elif t_app == "youtube":
+                from .login.youtube import YouTubeAccount
 
-            pkg = getattr(args, "package", "") or tiktok_package(args.user)
-            tt = TikTokLogin(
-                phone,
-                screen,
-                chameleon,
-                emit=emit,
-                shots_dir=settings.shots_dir,
-                code_provider=code_provider,
-                user=args.user,
-                incidents_dir=incidents_dir,
-            )
-            if action == "logout":
-                res = tt.logout_account(pkg, email=email, dry_run=dry_run, job_id=job_id)
-            elif action == "login":
-                res = tt.login_account(email, secret, pkg, profile_id=profile_id, dry_run=dry_run, job_id=job_id)
-            else:
-                res = tt.signup_account(
-                    email,
-                    secret,
-                    pkg,
-                    profile_id=profile_id,
-                    dry_run=dry_run,
-                    username=getattr(args, "username", ""),
-                    display_name=getattr(args, "display_name", ""),
-                    birth_year=getattr(args, "birth_year", 2001),
-                    birth_month=getattr(args, "birth_month", 5),
-                    birth_day=getattr(args, "birth_day", 14),
-                    capture_dir=capture_dir,
-                    job_id=job_id,
+                yt = YouTubeAccount(
+                    phone,
+                    screen,
+                    chameleon,
+                    emit=emit,
+                    shots_dir=settings.shots_dir,
+                    incidents_dir=incidents_dir,
+                    code_provider=code_provider,
                 )
-        else:
-            from .login.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramLogin
+                if action == "logout":
+                    res = yt.logout_account(args.user, email=t_email, dry_run=dry_run, job_id=current_job_id)
+                elif action in ("login", "switch"):
+                    res = yt.login_account(
+                        t_email,
+                        t_secret,
+                        args.user,
+                        email_account_id=t_acct_id,
+                        dry_run=dry_run,
+                        switch=use_switch,
+                        job_id=current_job_id,
+                    )
+                else:
+                    res = yt.signup_account(
+                        t_email,
+                        t_secret,
+                        args.user,
+                        email_account_id=t_acct_id,
+                        dry_run=dry_run,
+                        username=getattr(args, "username", ""),
+                        display_name=getattr(args, "display_name", ""),
+                        capture_dir=capture_dir,
+                        job_id=current_job_id,
+                    )
+            elif t_app == "tiktok":
+                from .login.tiktok import TikTokLogin
 
-            pkg = getattr(args, "package", "") or INSTAGRAM_PACKAGE
-            ig = InstagramLogin(
-                phone,
-                screen,
-                chameleon,
-                emit=emit,
-                shots_dir=settings.shots_dir,
-                code_provider=code_provider,
-                user=args.user,
-                incidents_dir=incidents_dir,
-            )
-            if action == "logout":
-                res = ig.logout_account(pkg, email=email, dry_run=dry_run, job_id=job_id)
-            elif action == "login":
-                res = ig.login_account(email, secret, pkg, profile_id=profile_id, dry_run=dry_run, job_id=job_id)
-            else:
-                res = ig.signup_account(
-                    email,
-                    secret,
-                    pkg,
-                    profile_id=profile_id,
-                    dry_run=dry_run,
-                    username=getattr(args, "username", ""),
-                    display_name=getattr(args, "display_name", ""),
-                    birth_year=getattr(args, "birth_year", 2001),
-                    birth_month=getattr(args, "birth_month", 5),
-                    birth_day=getattr(args, "birth_day", 14),
-                    capture_dir=capture_dir,
-                    job_id=job_id,
+                pkg = getattr(args, "package", "") or tiktok_package(args.user)
+                tt = TikTokLogin(
+                    phone,
+                    screen,
+                    chameleon,
+                    emit=emit,
+                    shots_dir=settings.shots_dir,
+                    code_provider=code_provider,
+                    user=args.user,
+                    incidents_dir=incidents_dir,
                 )
+                if action == "logout":
+                    res = tt.logout_account(pkg, email=t_email, dry_run=dry_run, job_id=current_job_id)
+                elif action in ("login", "switch"):
+                    res = tt.login_account(
+                        t_email,
+                        t_secret,
+                        pkg,
+                        profile_id=t_pid,
+                        dry_run=dry_run,
+                        switch=use_switch,
+                        expected_handle=expected_handle,
+                        job_id=current_job_id,
+                    )
+                else:
+                    res = tt.signup_account(
+                        t_email,
+                        t_secret,
+                        pkg,
+                        profile_id=t_pid,
+                        dry_run=dry_run,
+                        username=getattr(args, "username", ""),
+                        display_name=getattr(args, "display_name", ""),
+                        birth_year=getattr(args, "birth_year", 2001),
+                        birth_month=getattr(args, "birth_month", 5),
+                        birth_day=getattr(args, "birth_day", 14),
+                        use_fallback_phone=use_fallback_phone,
+                        capture_dir=capture_dir,
+                        job_id=current_job_id,
+                    )
+            else:
+                from .login.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramLogin
+
+                pkg = getattr(args, "package", "") or INSTAGRAM_PACKAGE
+                ig = InstagramLogin(
+                    phone,
+                    screen,
+                    chameleon,
+                    emit=emit,
+                    shots_dir=settings.shots_dir,
+                    code_provider=code_provider,
+                    user=args.user,
+                    incidents_dir=incidents_dir,
+                )
+                if action == "logout":
+                    res = ig.logout_account(pkg, email=t_email, dry_run=dry_run, job_id=current_job_id)
+                elif action in ("login", "switch"):
+                    res = ig.login_account(
+                        t_email,
+                        t_secret,
+                        pkg,
+                        profile_id=t_pid,
+                        dry_run=dry_run,
+                        switch=use_switch,
+                        expected_handle=expected_handle,
+                        job_id=current_job_id,
+                    )
+                else:
+                    res = ig.signup_account(
+                        t_email,
+                        t_secret,
+                        pkg,
+                        profile_id=t_pid,
+                        dry_run=dry_run,
+                        username=getattr(args, "username", ""),
+                        display_name=getattr(args, "display_name", ""),
+                        birth_year=getattr(args, "birth_year", 2001),
+                        birth_month=getattr(args, "birth_month", 5),
+                        birth_day=getattr(args, "birth_day", 14),
+                        capture_dir=capture_dir,
+                        job_id=current_job_id,
+                    )
+
+            if res.stopped_on == "already_logged_in":
+                journal.mark(current_job_id, ABORTED_BEFORE_SUBMIT, platform=t_app)
+            journal.set_state(current_job_id, "done" if res.ok else "failed")
+            emit(res.as_event(current_job_id))
+            all_ok = all_ok and res.ok
+        return EXIT_OK if all_ok else EXIT_ERROR
     except NeedsHuman as exc:
-        if before_flow or getattr(exc, "before_submit", False):
-            journal.mark(job_id, ABORTED_BEFORE_SUBMIT, platform=app_name)
+        if (before_flow or getattr(exc, "before_submit", False)) and current_job_id:
+            journal.mark(current_job_id, ABORTED_BEFORE_SUBMIT, platform=current_app)
         emit(exc.as_event())
-        journal.set_state(job_id, "needs_human")
+        if current_job_id:
+            journal.set_state(current_job_id, "needs_human")
         return EXIT_NEEDS
     except NeedsCode as exc:
         emit(exc.as_event())
-        journal.set_state(job_id, "needs_code")
+        if current_job_id:
+            journal.set_state(current_job_id, "needs_code")
         return EXIT_NEEDS
     except Exception as exc:
-        if before_flow or getattr(exc, "before_submit", False):
-            journal.mark(job_id, ABORTED_BEFORE_SUBMIT, platform=app_name)
-        journal.set_state(job_id, "failed")
-        emit({"t": "error", "job": job_id, "app": app_name, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
+        if (before_flow or getattr(exc, "before_submit", False)) and current_job_id:
+            journal.mark(current_job_id, ABORTED_BEFORE_SUBMIT, platform=current_app)
+        if current_job_id:
+            journal.set_state(current_job_id, "failed")
+        emit({"t": "error", "job": current_job_id, "app": current_app, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise
-    else:
-        journal.set_state(job_id, "done" if res.ok else "failed")
-        emit(res.as_event(job_id))
-        return EXIT_OK if res.ok else EXIT_ERROR
     finally:
         try:
             timezone.to_jakarta(phone)
@@ -1684,9 +1788,27 @@ def parser() -> argparse.ArgumentParser:
     ac_li.add_argument("--package", default="")
     ac_li.add_argument("--code", default="")
     ac_li.add_argument("--code-file", default="")
+    ac_li.add_argument("--switch", action="store_true", help="log out first if another account is active")
+    ac_li.add_argument("--expected-handle", default="", help="treat matching active @handle as already logged in")
+    ac_li.add_argument("--no-ensure-gmail", dest="ensure_gmail", action="store_false", help="skip auto-adding matching Gmail to space")
     ac_li.add_argument("--dry-run", action="store_true")
     ac_li.add_argument("--job", default="")
-    ac_li.set_defaults(func=cmd_account)
+    ac_li.set_defaults(func=cmd_account, ensure_gmail=True)
+
+    ac_sw = ac_sub.add_parser("switch", help="switch one or all social apps in a space to another account")
+    ac_sw.add_argument("--app", choices=("tiktok", "instagram", "youtube", "all"), required=True)
+    ac_sw.add_argument("--user", type=int, required=True)
+    ac_sw.add_argument("--email", default="")
+    ac_sw.add_argument("--profile-id", default="")
+    ac_sw.add_argument("--expected-handle", default="")
+    ac_sw.add_argument("--password-env", default="ROBOT_TEST_PASSWORD")
+    ac_sw.add_argument("--package", default="")
+    ac_sw.add_argument("--code", default="")
+    ac_sw.add_argument("--code-file", default="")
+    ac_sw.add_argument("--no-ensure-gmail", dest="ensure_gmail", action="store_false")
+    ac_sw.add_argument("--dry-run", action="store_true")
+    ac_sw.add_argument("--job", default="")
+    ac_sw.set_defaults(func=cmd_account, ensure_gmail=True)
 
     ac_su = ac_sub.add_parser("signup", help="sign up a new account (or create YouTube channel) in a space")
     ac_su.add_argument("--app", choices=("tiktok", "instagram", "youtube"), required=True)
@@ -1699,6 +1821,7 @@ def parser() -> argparse.ArgumentParser:
     ac_su.add_argument("--birth-year", type=int, default=2001)
     ac_su.add_argument("--birth-month", type=int, default=5)
     ac_su.add_argument("--birth-day", type=int, default=14)
+    ac_su.add_argument("--use-fallback-phone", action="store_true", help="fill saved fallback phone number if signup hits a phone wall")
     ac_su.add_argument("--package", default="")
     ac_su.add_argument("--code", default="")
     ac_su.add_argument("--code-file", default="")
