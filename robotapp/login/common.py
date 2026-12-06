@@ -217,6 +217,7 @@ def stop_with_dump(
     secrets: Iterable[str] = (),
     job_id: str = "",
     take_shot: bool = True,
+    before_submit: bool = False,
 ) -> NeedsHuman:
     """Save sanitized dump (and optional screenshot on non-password screens), then return NeedsHuman."""
     bundle = save_account_dump(
@@ -238,7 +239,9 @@ def stop_with_dump(
         except Exception:  # noqa: BLE001
             shot_path = None
     detail = f"{why} (dump: {bundle})" if bundle else why
-    return NeedsHuman(detail, screenshot=shot_path)
+    err = NeedsHuman(detail, screenshot=shot_path)
+    err.before_submit = before_submit  # type: ignore[attr-defined]
+    return err
 
 
 def account_in_space(phone: Any, user: int, email: str) -> bool:

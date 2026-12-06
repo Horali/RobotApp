@@ -193,7 +193,7 @@ class InstagramLogin:
         """Log out of Instagram via Profile -> Options -> Settings and activity -> Log out."""
         t0 = time.monotonic()
         self._clean_launch(package)
-        elements = self._wait_launch(package, timeout_s=40.0, step="logout_launch", job_id=job_id)
+        elements = self._wait_launch(package, timeout_s=60.0, step="logout_launch", job_id=job_id)
 
         if self._is_logged_out(elements):
             return AccountResult(
@@ -381,7 +381,7 @@ class InstagramLogin:
         existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="instagram")
 
         self._clean_launch(package)
-        elements = self._wait_launch(package, timeout_s=45.0, step="login_launch", secrets=sec_strings, job_id=job_id)
+        elements = self._wait_launch(package, timeout_s=60.0, step="login_launch", secrets=sec_strings, job_id=job_id)
 
         if HOME.matches(elements) and not self._is_logged_out(elements):
             raise RobotError("Instagram already has a logged-in session in this space; run logout first")
@@ -429,6 +429,7 @@ class InstagramLogin:
                 user=self.user,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
 
         self._type_username_clean(email)
@@ -525,7 +526,7 @@ class InstagramLogin:
         existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="instagram")
 
         self._clean_launch(package)
-        elements = self._wait_launch(package, timeout_s=45.0, step="signup_launch", secrets=sec_strings, job_id=job_id)
+        elements = self._wait_launch(package, timeout_s=60.0, step="signup_launch", secrets=sec_strings, job_id=job_id)
         if HOME.matches(elements) and not self._is_logged_out(elements):
             raise RobotError("Instagram already has a logged-in session in this space; run logout first")
 
@@ -552,6 +553,7 @@ class InstagramLogin:
                 user=self.user,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
 
         # Phone -> Sign up with email -> Enter email -> Next
@@ -579,6 +581,7 @@ class InstagramLogin:
                 user=self.user,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
 
         self._type_into(email, "Email")
@@ -1059,6 +1062,7 @@ class InstagramLogin:
             user=self.user,
             secrets=secrets,
             job_id=job_id,
+            before_submit=True,
         )
 
     def _type_username_clean(self, value: str, label: str = "Username, email or mobile number") -> None:

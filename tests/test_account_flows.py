@@ -12,7 +12,7 @@ import robotapp.cli as cli_mod
 from robotapp.config import Settings, load_dotenv
 from robotapp.errors import NeedsHuman
 from robotapp.fake import FakePhone, fake_account_guard
-from robotapp.journal import Journal
+from robotapp.journal import ABORTED_BEFORE_SUBMIT, Journal
 from robotapp.log import Secret
 from robotapp.login.common import GmailCodeReader, account_in_space
 from robotapp.login.google import GoogleLogin
@@ -756,3 +756,123 @@ def test_cmd_account_guards_owner_blocked_profile_and_daily_limit(tmp_path, monk
         job="",
     )
     assert cli_mod.cmd_account(live_capped, settings) == cli_mod.EXIT_ERROR
+
+
+def test_youtube_sheet_scrolls_account_list_and_picks_clickable_row_below_header(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(
+        fore=YOUTUBE_PKG,
+        accounts_user11=["horalixscripts7@gmail.com", "horalixscripts8@gmail.com"],
+    )
+    sheet_phase = {"scrolled": False, "active": "horalixscripts7@gmail.com"}
+
+    def sheet_elements(_scr: ReplayScreen) -> list[Element]:
+        if sheet_phase["active"] == "horalixscripts8@gmail.com":
+            return [
+                el("Accounts", rid="com.google.android.youtube:id/title"),
+                el("horalixscripts8@gmail.com", rid="com.google.android.youtube:id/email", bounds=(180, 769, 693, 868)),
+                el("@horalixscripts8", rid="com.google.android.youtube:id/channel_handle", bounds=(357, 959, 828, 1008)),
+                el("Turn on Incognito", bounds=(108, 1540, 972, 1684), clickable=True),
+                el("Manage accounts", rid="com.google.android.youtube:id/manage_account_footer", clickable=True),
+            ]
+        base = load_xml_fixture(FIXTURES / "youtube_accounts_sheet.xml")
+        if not sheet_phase["scrolled"]:
+            return base
+        return [
+            el("Accounts", rid="com.google.android.youtube:id/title"),
+            el("", rid="com.google.android.youtube:id/account_list", bounds=(108, 667, 972, 1252)),
+            el("Horali Eight", rid="com.google.android.youtube:id/name", bounds=(180, 740, 420, 810), clickable=False),
+            el("horalixscripts8@gmail.com", rid="com.google.android.youtube:id/email", bounds=(180, 810, 693, 900), clickable=False),
+            el("", desc="Horali Eight, No channel", bounds=(108, 920, 972, 1140), clickable=True),
+            el("Edit channel", rid="com.google.android.youtube:id/edit_channel", bounds=(354, 1150, 645, 1240), clickable=True),
+            el("Turn on Incognito", bounds=(108, 1540, 972, 1684), clickable=True),
+            el("Manage accounts", rid="com.google.android.youtube:id/manage_account_footer", clickable=True),
+        ]
+
+    states = {
+        "home": "youtube_home.xml",
+        "you": [
+            el("Accounts", desc="Accounts", clickable=True, bounds=(36, 120, 406, 240)),
+            el("Settings", desc="Settings", clickable=True, bounds=(936, 108, 1080, 252)),
+            el("@horalixscripts8") if sheet_phase["active"] == "horalixscripts8@gmail.com" else el("@vtubersclips90"),
+        ],
+        "sheet": sheet_elements,
+    }
+    screen = ReplayScreen("home", states, phone)
+
+    def on_drag(x1: int, y1: int, x2: int, y2: int, _steps: int, _scr: ReplayScreen) -> None:
+        if 108 <= x1 <= 972 and 667 <= y1 <= 1252:
+            sheet_phase["scrolled"] = True
+
+    screen.drag = lambda x1, y1, x2, y2, steps=20: (  # type: ignore[method-assign]
+        screen.taps.append(f"drag:{x1},{y1}->{x2},{y2}"),
+        on_drag(x1, y1, x2, y2, steps, screen),
+    )[0]
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if label == "You" and elem.bounds[1] >= 1800:
+            scr.state = "you"
+        elif label == "Accounts" and scr.state == "you":
+            scr.state = "sheet"
+        elif label == "Horali Eight, No channel":
+            sheet_phase["active"] = "horalixscripts8@gmail.com"
+            scr.state = "home"
+
+    def on_back(scr: ReplayScreen) -> None:
+        if scr.state == "sheet":
+            scr.state = "you"
+
+    screen.set_transitions(on_tap=on_tap, on_back=on_back)
+    yt = YouTubeAccount(phone, screen, incidents_dir=tmp_path)
+    res = yt.login_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=False)
+    assert res.ok is True and res.logged_in is True
+    assert "Horali Eight, No channel" in screen.taps
+    assert "horalixscripts8@gmail.com" not in screen.taps
+    assert any(t.startswith("drag:") for t in screen.taps)
+
+
+def test_cmd_account_wakes_inside_space_and_exempts_pre_submit_abort(tmp_path, monkeypatch) -> None:
+    from robotapp.login.common import stop_with_dump
+
+    monkeypatch.setenv("ROBOT_TEST_PASSWORD", "testpw123")
+    monkeypatch.setattr(cli_mod, "build", lambda args, settings, mode="account": (ScriptedPhone(), "fake"))
+    events_order: list[str] = []
+    monkeypatch.setattr(cli_mod, "enter_space", lambda ph, u: events_order.append(f"enter:{u}"))
+    monkeypatch.setattr(cli_mod, "_wake_screen", lambda ph: events_order.append("wake"))
+    monkeypatch.setattr(cli_mod, "screen_for", lambda ph, settings: (events_order.append("screen"), ReplayScreen("ok", {"ok": []}, ph))[1])
+    monkeypatch.setattr(cli_mod, "_ensure_vpn_up", lambda ph, sc, u, emit: events_order.append("vpn"))
+    monkeypatch.setattr(cli_mod.timezone, "to_us", lambda ph: events_order.append("tz_us"))
+    monkeypatch.setattr(cli_mod.timezone, "to_jakarta", lambda ph: events_order.append("tz_id"))
+
+    def fake_signup(self, *a, **kw):
+        raise stop_with_dump("blank splash", incidents_dir=tmp_path, shots_dir=None, app="tiktok", step="signup_choice_timeout", screen=self.screen, user=11, before_submit=True)
+
+    monkeypatch.setattr("robotapp.login.tiktok.TikTokLogin.signup_account", fake_signup)
+
+    settings = Settings(data_dir=tmp_path)
+    args = argparse.Namespace(
+        account_action="signup",
+        app="tiktok",
+        user=11,
+        email="horalixscripts8@gmail.com",
+        profile_id="",
+        dry_run=False,
+        password_env="ROBOT_TEST_PASSWORD",
+        package="",
+        code="",
+        code_file="",
+        username="",
+        display_name="",
+        birth_year=2001,
+        birth_month=5,
+        birth_day=14,
+        capture_fixtures=False,
+        job="pre-submit-test-1",
+    )
+    assert cli_mod.cmd_account(args, settings) == cli_mod.EXIT_NEEDS
+    assert events_order.index("enter:11") < events_order.index("screen")
+    assert events_order.index("wake") < events_order.index("screen")
+    j = Journal(settings.db_path)
+    assert j.account_tries_today("tiktok", 11, dry_run=False) == 0
+    assert j.has("pre-submit-test-1", ABORTED_BEFORE_SUBMIT)
+    j.close()

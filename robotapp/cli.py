@@ -29,7 +29,7 @@ from .apk import ApkRejected, install as install_apk, install_bundle, verify as 
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, RobotError
 from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
-from .journal import Journal, write_status
+from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import resolve_secret
 from .media import find_media_uri, push_video, video_length
@@ -908,7 +908,6 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         )
 
     phone, _ = build(args, settings, mode="account")
-    screen = screen_for(phone, settings)
     job_id = getattr(args, "job", "") or f"acct-{action}-{uuid.uuid4().hex[:8]}"
     journal.start_job(
         job_id,
@@ -941,14 +940,19 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         else None
     )
     incidents_dir = settings.data_dir / "incidents"
-    enter_space(phone, args.user)
+    before_flow = True
     try:
+        _wake_screen(phone)
+        enter_space(phone, args.user)
+        _wake_screen(phone)
+        screen = screen_for(phone, settings)
         timezone.to_us(phone)
         _ensure_vpn_up(phone, screen, args.user, emit)
         if not isinstance(phone, FakePhone):
             st = vpn_state(phone, args.user)
             if not (st.get("up") and st.get("lockdown")):
                 raise RobotError(f"user {args.user} VPN must be up with lockdown enabled before opening apps (got {st})")
+        before_flow = False
 
         if action == "google-add":
             from .login.google import GoogleLogin
@@ -1065,6 +1069,8 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                     job_id=job_id,
                 )
     except NeedsHuman as exc:
+        if before_flow or getattr(exc, "before_submit", False):
+            journal.mark(job_id, ABORTED_BEFORE_SUBMIT, platform=app_name)
         emit(exc.as_event())
         journal.set_state(job_id, "needs_human")
         return EXIT_NEEDS
@@ -1073,6 +1079,8 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         journal.set_state(job_id, "needs_code")
         return EXIT_NEEDS
     except Exception as exc:
+        if before_flow or getattr(exc, "before_submit", False):
+            journal.mark(job_id, ABORTED_BEFORE_SUBMIT, platform=app_name)
         journal.set_state(job_id, "failed")
         emit({"t": "error", "job": job_id, "app": app_name, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise

@@ -202,6 +202,52 @@ class TikTokLogin:
         handle = self._read_handle()
         return LoginResult(handle=handle, logged_in=handle is not None)
 
+    def _nudge_blank_launch(
+        self,
+        elements: list[Element],
+        *,
+        package: str,
+        elapsed_s: float,
+        nudged: bool,
+    ) -> bool:
+        """Nudge a cold-boot splash that renders no app text/desc after 20s."""
+        if nudged or elapsed_s < 20.0:
+            return nudged
+        has_readable = any(
+            (e.text or "").strip() or (e.desc or "").strip()
+            for e in non_system_elements(elements)
+        )
+        if not has_readable:
+            try:
+                self.phone.start_app(package, self.user)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(2.0)
+            return True
+        return nudged
+
+    def _tap_signup_entry(self, elements: list[Element]) -> bool:
+        """Tap 'Sign up' (standalone or right span of 'Don't have an account? Sign up')."""
+        su = find_exact(elements, "Sign up")
+        if su is not None:
+            self.screen.tap(su)
+            return True
+        combo = next((e for e in non_system_elements(elements) if e.enabled and "sign up" in (e.text or "").lower()), None)
+        if combo is not None:
+            x1, y1, x2, y2 = combo.bounds
+            self.screen.tap(
+                Element(
+                    text="Sign up",
+                    desc=combo.desc,
+                    resource_id=combo.resource_id,
+                    bounds=(x1 + int(0.78 * (x2 - x1)), y1, x2, y2),
+                    enabled=True,
+                    clickable=True,
+                )
+            )
+            return True
+        return False
+
     def logout_account(
         self,
         package: str = TIKTOK,
@@ -215,12 +261,20 @@ class TikTokLogin:
         self._clean_launch(package)
         height = self.screen.size()[1]
 
-        deadline = time.monotonic() + 30.0
+        launch_start = time.monotonic()
+        deadline = launch_start + 60.0
+        nudged = False
         while time.monotonic() < deadline:
             self._dismiss_play_sheet()
             els = self.screen.elements()
             if self._dismiss_google_onetap(els, package):
                 continue
+            nudged = self._nudge_blank_launch(
+                els,
+                package=package,
+                elapsed_s=time.monotonic() - launch_start,
+                nudged=nudged,
+            )
             if WELCOME_BACK.matches(els) or LANDING.matches(els) or find(els, "Use phone or email") is not None:
                 return AccountResult(
                     ok=True,
@@ -430,7 +484,9 @@ class TikTokLogin:
         self._clean_launch(package)
         self._birthday()
 
-        deadline = time.monotonic() + 45.0
+        launch_start = time.monotonic()
+        deadline = launch_start + 60.0
+        nudged = False
         elements: list[Element] = []
         while time.monotonic() < deadline:
             self._dismiss_play_sheet()
@@ -439,6 +495,12 @@ class TikTokLogin:
                 continue
             if self._dismiss_keyboard_terms(elements):
                 continue
+            nudged = self._nudge_blank_launch(
+                elements,
+                package=package,
+                elapsed_s=time.monotonic() - launch_start,
+                nudged=nudged,
+            )
             agree = find_exact(elements, "Agree and continue") or find_exact(elements, "Skip") or find_exact(elements, "Don't allow")
             if agree is not None and not LANDING.matches(elements):
                 self.screen.tap(agree)
@@ -449,7 +511,7 @@ class TikTokLogin:
             time.sleep(1.2)
         else:
             raise stop_with_dump(
-                "TikTok did not reach login landing or feed within 45s",
+                "TikTok did not reach login landing or feed within 60s",
                 incidents_dir=self.incidents_dir,
                 shots_dir=self.shots_dir,
                 app="tiktok",
@@ -458,6 +520,7 @@ class TikTokLogin:
                 user=self.user,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
 
         self._stop_if_blocked(elements, step="login_start", secrets=sec_strings, job_id=job_id)
@@ -475,6 +538,7 @@ class TikTokLogin:
                     user=self.user,
                     secrets=sec_strings,
                     job_id=job_id,
+                    before_submit=True,
                 )
             self.screen.tap(add_acct)
             last_wb_tap = time.monotonic()
@@ -486,6 +550,7 @@ class TikTokLogin:
                 package=package,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
                 on_poll=lambda els: (
                     (self.screen.tap(find(els, "Add another account")), True)[-1]
                     if (not retried_wb and WELCOME_BACK.matches(els) and find(els, "Add another account") is not None and time.monotonic() - last_wb_tap >= 3.0)
@@ -511,10 +576,11 @@ class TikTokLogin:
                 package=package,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
             self._tap_any(("Use phone / email / username", "Log in with email"))
 
-        self._wait_signature(EMAIL_FORM, 25.0, step="email_form", package=package, secrets=sec_strings, job_id=job_id)
+        self._wait_signature(EMAIL_FORM, 25.0, step="email_form", package=package, secrets=sec_strings, job_id=job_id, before_submit=True)
         em_tab = find(self.screen.elements(), "Email / Username") or find(self.screen.elements(), "Email or username")
         if em_tab is not None and em_tab.bounds[1] < 450:
             self.screen.tap(em_tab)
@@ -525,6 +591,7 @@ class TikTokLogin:
                 package=package,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
         self._dismiss_keyboard_terms(self.screen.elements())
 
@@ -686,8 +753,12 @@ class TikTokLogin:
         self._clean_launch(package)
         self._birthday()
 
-        # Navigate to "Sign up for TikTok" -> "Use phone or email"
-        deadline = time.monotonic() + 35.0
+        # Stage 1 (60s): wait for TikTok cold launch to settle on signup choice, landing, or feed.
+        launch_start = time.monotonic()
+        deadline = launch_start + 60.0
+        nudged = False
+        els: list[Element] = []
+        height = self.screen.size()[1]
         while time.monotonic() < deadline:
             self._dismiss_play_sheet()
             els = self.screen.elements()
@@ -696,6 +767,12 @@ class TikTokLogin:
             if self._dismiss_keyboard_terms(els):
                 continue
             self._stop_if_blocked(els, step="signup_landing", secrets=sec_strings, job_id=job_id)
+            nudged = self._nudge_blank_launch(
+                els,
+                package=package,
+                elapsed_s=time.monotonic() - launch_start,
+                nudged=nudged,
+            )
             if find(els, "Use phone or email") is not None:
                 break
             agree = find_exact(els, "Agree and continue") or find_exact(els, "Skip") or find_exact(els, "Don't allow")
@@ -703,38 +780,20 @@ class TikTokLogin:
                 self.screen.tap(agree)
                 time.sleep(1.5)
                 continue
-            su = find_exact(els, "Sign up")
-            if su is not None:
-                self.screen.tap(su)
-                time.sleep(2.0)
-                continue
-            combo = next((e for e in non_system_elements(els) if e.enabled and "sign up" in (e.text or "").lower()), None)
-            if combo is not None:
-                x1, y1, x2, y2 = combo.bounds
-                self.screen.tap(
-                    Element(
-                        text="Sign up",
-                        desc=combo.desc,
-                        resource_id=combo.resource_id,
-                        bounds=(x1 + int(0.78 * (x2 - x1)), y1, x2, y2),
-                        enabled=True,
-                        clickable=True,
-                    )
-                )
-                time.sleep(2.0)
-                continue
-            prof = next(
-                (e for e in non_system_elements(els) if e.enabled and e.says("Profile") and e.bounds[1] >= self.screen.size()[1] * 0.82),
-                None,
+            has_signup_btn = (
+                find_exact(els, "Sign up") is not None
+                or any(e.enabled and "sign up" in (e.text or "").lower() for e in non_system_elements(els))
             )
-            if prof is not None:
-                self.screen.tap(prof)
-                time.sleep(2.0)
-                continue
+            has_profile_tab = any(
+                e.enabled and e.says("Profile") and e.bounds[1] >= height * 0.82
+                for e in non_system_elements(els)
+            )
+            if has_signup_btn or has_profile_tab:
+                break
             time.sleep(1.2)
         else:
             raise stop_with_dump(
-                "TikTok did not reach 'Sign up for TikTok' screen within 35s",
+                "TikTok did not reach landing or feed within 60s",
                 incidents_dir=self.incidents_dir,
                 shots_dir=self.shots_dir,
                 app="tiktok",
@@ -743,6 +802,71 @@ class TikTokLogin:
                 user=self.user,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
+            )
+
+        # Stage 2 (25s): navigate to "Sign up for TikTok" -> "Use phone or email" without double-tapping.
+        if find(els, "Use phone or email") is None:
+            has_signup_btn = (
+                find_exact(els, "Sign up") is not None
+                or any(e.enabled and "sign up" in (e.text or "").lower() for e in non_system_elements(els))
+            )
+            if not has_signup_btn:
+                prof = next(
+                    (e for e in non_system_elements(els) if e.enabled and e.says("Profile") and e.bounds[1] >= height * 0.82),
+                    None,
+                )
+                if prof is not None:
+                    self.screen.tap(prof)
+                    els = self._wait_until(
+                        lambda cur: (
+                            find(cur, "Use phone or email") is not None
+                            or find_exact(cur, "Sign up") is not None
+                            or any(e.enabled and "sign up" in (e.text or "").lower() for e in non_system_elements(cur))
+                        ),
+                        timeout_s=8.0,
+                        step="signup_profile_open",
+                        package=package,
+                        secrets=sec_strings,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+
+        if find(els, "Use phone or email") is None:
+            if not self._tap_signup_entry(els):
+                raise stop_with_dump(
+                    "TikTok landing missing 'Sign up' control",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="signup_choice_timeout",
+                    screen=self.screen,
+                    user=self.user,
+                    secrets=sec_strings,
+                    job_id=job_id,
+                    before_submit=True,
+                )
+            tap_state = {"at": time.monotonic(), "retried": False}
+
+            def _retry_welcome_signup(cur: list[Element]) -> None:
+                if (
+                    not tap_state["retried"]
+                    and WELCOME_BACK.matches(cur)
+                    and time.monotonic() - tap_state["at"] >= 6.0
+                    and self._tap_signup_entry(cur)
+                ):
+                    tap_state["retried"] = True
+                    tap_state["at"] = time.monotonic()
+
+            self._wait_until(
+                lambda cur: find(cur, "Use phone or email") is not None or find(cur, "Use phone / email") is not None,
+                timeout_s=15.0,
+                step="signup_choice_timeout",
+                package=package,
+                secrets=sec_strings,
+                job_id=job_id,
+                before_submit=True,
+                on_poll=_retry_welcome_signup,
             )
 
         use_su = find(self.screen.elements(), "Use phone or email") or find(self.screen.elements(), "Use phone / email")
@@ -757,6 +881,7 @@ class TikTokLogin:
                 user=self.user,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
         self.screen.tap(use_su)
         time.sleep(2.0)
@@ -776,6 +901,7 @@ class TikTokLogin:
             package=package,
             secrets=sec_strings,
             job_id=job_id,
+            before_submit=True,
         )
         em_tab = next(
             (e for e in non_system_elements(em_wait) if e.enabled and e.says("Email") and e.bounds[1] < 450),
@@ -790,6 +916,7 @@ class TikTokLogin:
                 package=package,
                 secrets=sec_strings,
                 job_id=job_id,
+                before_submit=True,
             )
         self._dismiss_keyboard_terms(self.screen.elements())
         self._type_into_field(email, label="Email address")
@@ -1351,6 +1478,7 @@ class TikTokLogin:
         package: str,
         secrets: tuple[str, ...],
         job_id: str,
+        before_submit: bool = False,
     ) -> list[Element]:
         return self._wait_until(
             lambda els: els if sig.matches(els) else None,
@@ -1359,6 +1487,7 @@ class TikTokLogin:
             package=package,
             secrets=secrets,
             job_id=job_id,
+            before_submit=before_submit,
         )
 
     def _wait_until(
@@ -1370,6 +1499,7 @@ class TikTokLogin:
         package: str,
         secrets: tuple[str, ...],
         job_id: str,
+        before_submit: bool = False,
         on_poll: Callable[[list[Element]], object] | None = None,
     ) -> list[Element]:
         deadline = time.monotonic() + timeout_s
@@ -1394,6 +1524,7 @@ class TikTokLogin:
             user=self.user,
             secrets=secrets,
             job_id=job_id,
+            before_submit=before_submit,
         )
 
     def _require_field_contains(self, value: str) -> None:

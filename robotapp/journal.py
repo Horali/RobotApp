@@ -47,6 +47,7 @@ PRESSED = "post_pressed"
 POSTED = "posted"
 UNSURE = "unsure_after_post"
 FAILED = "failed_before_post"
+ABORTED_BEFORE_SUBMIT = "aborted_before_submit"
 
 
 @dataclass
@@ -118,8 +119,16 @@ class Journal:
         target_day = day or datetime.now(WIB).date()
         prefix = f"{target_day.isoformat()}%"
         rows = self.db.execute(
-            "SELECT kind, payload FROM jobs WHERE kind IN ('login', 'account_login', 'account_signup') AND created_at LIKE ?",
-            (prefix,),
+            """
+            SELECT kind, payload FROM jobs
+            WHERE kind IN ('login', 'account_login', 'account_signup')
+              AND created_at LIKE ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM journal
+                  WHERE journal.job_id = jobs.id AND journal.event = ?
+              )
+            """,
+            (prefix, ABORTED_BEFORE_SUBMIT),
         ).fetchall()
         count = 0
         wanted = platform.strip().lower()

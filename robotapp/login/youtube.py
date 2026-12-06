@@ -471,7 +471,7 @@ class YouTubeAccount:
         )
 
     def _wait_home_or_incognito(self, user: int, *, job_id: str = "") -> list[Element]:
-        deadline = time.monotonic() + 35.0
+        deadline = time.monotonic() + 45.0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
             if self._dismiss_popups(elements):
@@ -487,7 +487,7 @@ class YouTubeAccount:
                 return elements
             time.sleep(1.2)
         raise stop_with_dump(
-            "YouTube did not reach Home or Incognito within 35s",
+            "YouTube did not reach Home or Incognito within 45s",
             incidents_dir=self.incidents_dir,
             shots_dir=self.shots_dir,
             app="youtube",
@@ -495,6 +495,7 @@ class YouTubeAccount:
             screen=self.screen,
             user=user,
             job_id=job_id,
+            before_submit=True,
         )
 
     def _open_you_tab(self, user: int, *, job_id: str = "") -> list[Element]:
@@ -528,6 +529,7 @@ class YouTubeAccount:
             screen=self.screen,
             user=user,
             job_id=job_id,
+            before_submit=True,
         )
 
     def _wait_turn_off_incognito(self, user: int, *, job_id: str = "") -> list[Element]:
@@ -567,6 +569,7 @@ class YouTubeAccount:
                 screen=self.screen,
                 user=user,
                 job_id=job_id,
+                before_submit=True,
             )
         self.screen.tap(acct_btn)
         time.sleep(2.0)
@@ -589,6 +592,7 @@ class YouTubeAccount:
             screen=self.screen,
             user=user,
             job_id=job_id,
+            before_submit=True,
         )
 
     @staticmethod
@@ -619,25 +623,87 @@ class YouTubeAccount:
                     return e.text.strip()
         return None
 
+    def _scroll_accounts_list(self, elements: list[Element]) -> int:
+        """Scroll inside YouTube's `account_list` container; returns the list's bottom Y bound."""
+        acc_list = next(
+            (e for e in non_system_elements(elements) if e.resource_id == "com.google.android.youtube:id/account_list"),
+            None,
+        )
+        if acc_list is not None:
+            x1, y1, x2, y2 = acc_list.bounds
+            cx = (x1 + x2) // 2
+            y_start = min(y2 - 35, 1210)
+            y_end = max(y1 + 45, 710)
+            if y_start > y_end + 40:
+                self.screen.drag(cx, y_start, cx, y_end, steps=18)
+                return y2
+            return y2
+        self.screen.swipe_up()
+        return 1252
+
     def _find_email_in_sheet(self, email: str, user: int, *, job_id: str = "") -> Element | None:
         needle = email.lower()
+        excluded_rids = (
+            "com.google.android.youtube:id/edit_channel",
+            "com.google.android.youtube:id/footer_text",
+            "com.google.android.youtube:id/manage_account_footer",
+        )
         for scroll_try in range(4):
             els = self.screen.elements()
-            # Header email is NOT another row; look for rows below header or inside email list.
+            acc_list = next(
+                (e for e in non_system_elements(els) if e.resource_id == "com.google.android.youtube:id/account_list"),
+                None,
+            )
+            list_y2 = acc_list.bounds[3] if acc_list is not None else 1252
             matches = [
                 e for e in non_system_elements(els)
                 if e.enabled and (needle == (e.text or "").strip().lower() or needle in (e.desc or "").lower())
             ]
-            # If the email row is non-clickable inside its list container, prefer a clickable row or channel below it.
-            if matches:
-                first = matches[0]
-                if not (first.resource_id == "com.google.android.youtube:id/email" and first.bounds[1] < 875):
+            # Skip active header email on first view only when it belongs to the currently selected account
+            filtered = [
+                e for e in matches
+                if not (
+                    e.resource_id == "com.google.android.youtube:id/email"
+                    and e.bounds[1] < 790
+                    and scroll_try == 0
+                    and self._active_sheet_email(els) == needle
+                )
+            ]
+            if filtered:
+                first = filtered[0]
+                if first.clickable:
                     return first
-                if len(matches) > 1:
-                    return matches[1]
-            # Wait/scroll inside Accounts sheet if more accounts are below the fold.
+                if first.bounds[3] >= list_y2 - 110:
+                    self._scroll_accounts_list(els)
+                    time.sleep(1.0)
+                    els = self.screen.elements()
+                    acc_list = next(
+                        (e for e in non_system_elements(els) if e.resource_id == "com.google.android.youtube:id/account_list"),
+                        None,
+                    )
+                    list_y2 = acc_list.bounds[3] if acc_list is not None else 1252
+                    re_matches = [
+                        e for e in non_system_elements(els)
+                        if e.enabled and (needle == (e.text or "").strip().lower() or needle in (e.desc or "").lower())
+                    ]
+                    if re_matches:
+                        first = re_matches[-1]
+                        if first.clickable:
+                            return first
+                row = next(
+                    (
+                        e for e in non_system_elements(els)
+                        if e.enabled
+                        and e.clickable
+                        and (first.bounds[3] - 25) <= e.bounds[1] <= (first.bounds[3] + 180)
+                        and e.bounds[3] <= list_y2 + 20
+                        and e.resource_id not in excluded_rids
+                    ),
+                    None,
+                )
+                return row if row is not None else first
             if scroll_try < 3:
-                self.screen.swipe_up()
+                self._scroll_accounts_list(els)
                 time.sleep(1.0)
         return None
 

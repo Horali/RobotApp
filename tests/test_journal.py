@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from robotapp.journal import FAILED, POSTED, PRESSED, UNSURE, Journal, write_status
+from robotapp.journal import ABORTED_BEFORE_SUBMIT, FAILED, POSTED, PRESSED, UNSURE, Journal, write_status
 
 
 def journal(tmp_path: Path) -> Journal:
@@ -106,6 +106,8 @@ def test_account_tries_today_counts_live_only_per_app_user_day(tmp_path) -> None
     j.start_job("j4", "account_login", payload={"user": 11, "platform": "tiktok", "dry_run": True})
     j.start_job("j5", "account_login", payload={"user": 11, "platform": "instagram", "dry_run": False})
     j.start_job("j6", "account_login", payload={"user": 10, "platform": "tiktok", "dry_run": False})
+    j.start_job("j7", "account_signup", payload={"user": 11, "platform": "tiktok", "dry_run": False})
+    j.mark("j7", ABORTED_BEFORE_SUBMIT, platform="tiktok")
 
     today = date.fromisoformat(j.job("j1")["created_at"][:10])
     assert j.account_tries_today("tiktok", 11, day=today, dry_run=False) == 3
