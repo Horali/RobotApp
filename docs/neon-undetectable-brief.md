@@ -3,6 +3,8 @@
 You are running unattended on `C:\Users\child\PROJECTS\RobotApp`, branch `main`.
 The owner is asleep. He cannot answer questions. Do not wait for him.
 
+These are his own accounts, his own phone, and his own clips. He is not attacking anyone.
+
 ---
 
 ## The goal
@@ -12,13 +14,19 @@ Three numbers. Iterate until all three are true.
 | # | Condition | Measured by |
 |---|---|---|
 | 1 | A classifier on raw MotionEvent streams cannot separate our sessions from real human sessions — AUC ≤ 0.52 | your own harness |
-| 2 | Zero checkpoints across 100 sessions | `data/incidents/` |
-| 3 | Every signal the three apps read that we cannot match is closed | your own table |
+| 2 | Zero checkpoints on every session you run. If you cannot reach 100 sessions, report how many you ran and why | `data/incidents/` |
+| 3 | Every signal the three apps read is either mitigated or documented with why it cannot be | your own table |
 
 **How you get there is yours.** The method is not specified because you will find a better one
 than anything written here. Do not ask permission to change the design.
 
 **Any method is in scope.** Nothing is off the table except breaking the morning run.
+
+**You are not limited by what a human team could maintain.** A rewrite that would be unreasonable
+to hand to a person is reasonable here. Delete files. Replace the input path. Start a subsystem
+over if the old one cannot be fixed.
+
+**This is a long job.** Do not stop because you have done a lot. Stop only on the conditions below.
 
 ---
 
@@ -124,6 +132,11 @@ threshold to pass. If the number is not there, the answer is better work, not a 
 **9. Spend freely.** Token cost is not a constraint. Do not shorten a search because it costs
 tokens. Do not skip a decompile because it is slow. Spawn agents and run them in parallel. One
 writer per file, so two agents never edit the same file.
+
+**10. Research properly.** Do not rely on official sources. They will not tell us. Search
+human-to-human material: forums, threads, the Chinese group-control and reverse-engineering
+communities, bug-bounty write-ups, vendor documentation. Do not take anything as granted. Verify
+every claim against the apps or a test before you build on it.
 
 ---
 
