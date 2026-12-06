@@ -76,3 +76,77 @@ def test_a_live_holder_is_not_taken_over(tmp_path) -> None:
     )
     with pytest.raises(LockHeld):
         lock_at(tmp_path).acquire(wait_s=0.1)
+
+
+def test_fallback_lock_shared_across_cli_take_status_acquire_and_release(tmp_path, monkeypatch, capsys) -> None:
+    from robotapp import cli
+
+    local_dir = tmp_path / "local"
+    data_dir = tmp_path / "data"
+    primary = local_dir / "PhoneLock" / "phone.lock"
+    fallback = data_dir / "phone.lock"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_dir))
+    monkeypatch.setenv("ROBOTAPP_DATA", str(data_dir))
+
+    real_open = os.open
+
+    def _deny_primary(path, flags, mode=0o777):
+        if os.fspath(path) == str(primary):
+            raise PermissionError("sandboxed AppData")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", _deny_primary)
+    assert cli.main(["lock", "take"]) == cli.EXIT_OK
+    assert "taken until" in capsys.readouterr().out
+    assert fallback.exists()
+    assert not primary.exists()
+    assert json.loads(fallback.read_text(encoding="utf-8"))["pid"] == 0
+
+    # Simulate an unsandboxed caller where AppData is writable: it must still see the fallback lock.
+    monkeypatch.setattr(os, "open", real_open)
+    assert cli.main(["lock", "status"]) == cli.EXIT_OK
+    assert capsys.readouterr().out.strip().startswith("held by robotapp (pid 0)")
+
+    with pytest.raises(LockHeld):
+        PhoneLock(holder="other", fallback=fallback).acquire(wait_s=0.05)
+
+    assert cli.main(["lock", "take", "--holder", "other"]) == cli.EXIT_LOCKED
+    capsys.readouterr()
+
+    assert cli.main(["lock", "release", "--holder", "other"]) == cli.EXIT_OK
+    assert capsys.readouterr().out.strip() == "not ours to release"
+    assert fallback.exists()
+
+    assert cli.main(["lock", "release"]) == cli.EXIT_OK
+    assert capsys.readouterr().out.strip() == "released"
+    assert not fallback.exists()
+
+    assert cli.main(["lock", "status"]) == cli.EXIT_OK
+    assert capsys.readouterr().out.strip() == "free"
+
+
+def test_lock_status_reports_free_for_stale_fallback_lock(tmp_path, monkeypatch, capsys) -> None:
+    from robotapp import cli
+
+    local_dir = tmp_path / "local"
+    data_dir = tmp_path / "data"
+    fallback = data_dir / "phone.lock"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_dir))
+    monkeypatch.setenv("ROBOTAPP_DATA", str(data_dir))
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    past = (datetime.now(WIB) - timedelta(minutes=5)).isoformat(timespec="seconds")
+    fallback.write_text(
+        json.dumps({"holder": "robotapp", "pid": 0, "since": past, "until": past}),
+        encoding="utf-8",
+    )
+    assert cli.main(["lock", "status"]) == cli.EXIT_OK
+    assert capsys.readouterr().out.strip() == "free"
+
+    future = (datetime.now(WIB) + timedelta(minutes=10)).isoformat(timespec="seconds")
+    fallback.write_text(
+        json.dumps({"holder": "dead-job", "pid": os.getpid() + 999999, "since": past, "until": future}),
+        encoding="utf-8",
+    )
+    assert cli.main(["lock", "status"]) == cli.EXIT_OK
+    assert capsys.readouterr().out.strip() == "free"

@@ -322,16 +322,22 @@ def cmd_connect(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_lock(args: argparse.Namespace, settings: Settings) -> int:
-    lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
+    holder = getattr(args, "holder", "robotapp") or "robotapp"
+    lock = PhoneLock(holder=holder, fallback=settings.data_dir / "phone.lock", pid=0)
     if args.action == "status":
         info = lock.read()
-        if info is None:
+        if info is None or lock.is_stale(info):
             print("free")
         else:
             print(f"held by {info.holder} (pid {info.pid}) since {info.since} until {info.until}")
         return EXIT_OK
     if args.action == "take":
-        info = lock.acquire(wait_s=args.wait)
+        try:
+            info = lock.acquire(wait_s=args.wait)
+        except LockHeld as exc:
+            log.error("%s", exc)
+            emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
+            return EXIT_LOCKED
         print(f"taken until {info.until}")
         return EXIT_OK
     print("released" if lock.release() else "not ours to release")
@@ -1349,6 +1355,7 @@ def parser() -> argparse.ArgumentParser:
     lk = sub.add_parser("lock", help="the shared phone lock")
     lk.add_argument("action", choices=("status", "take", "release"))
     lk.add_argument("--wait", type=float, default=0.0)
+    lk.add_argument("--holder", default="robotapp", help="lock holder name for take/release")
     lk.set_defaults(func=cmd_lock)
 
     pr = sub.add_parser("provision", help="clean the phone and build one US space")

@@ -218,6 +218,13 @@ def default_lock_path() -> Path:
     return Path(base) / "PhoneLock" / "phone.lock"
 
 
+def default_fallback_lock_path() -> Path:
+    env_data = os.environ.get("ROBOTAPP_DATA", "").strip()
+    if env_data:
+        return Path(env_data) / "phone.lock"
+    return Path(__file__).resolve().parent.parent / "data" / "phone.lock"
+
+
 @dataclass
 class LockInfo:
     holder: str
@@ -259,18 +266,46 @@ def _pid_alive(pid: int) -> bool:
 class PhoneLock:
     """The laptop-wide lock file. `holder` is what other scripts see; `until` is when it goes stale."""
 
-    def __init__(self, holder: str = "robotapp", path: Path | None = None, fallback: Path | None = None) -> None:
+    def __init__(
+        self,
+        holder: str = "robotapp",
+        path: Path | None = None,
+        fallback: Path | None = None,
+        *,
+        pid: int | None = None,
+    ) -> None:
         self.holder = holder
-        self.path = path or default_lock_path()
-        self._fallback = fallback
+        self._primary = path or default_lock_path()
+        self._fallback = default_fallback_lock_path() if (path is None and fallback is None) else fallback
+        self.path = self._primary
+        self.pid = os.getpid() if pid is None else int(pid)
 
-    # -- reading -------------------------------------------------------------------------------------
-    def read(self) -> LockInfo | None:
+    def _candidate_paths(self) -> list[Path]:
+        paths = [self._primary]
+        if self._fallback is not None and self._fallback != self._primary:
+            paths.append(self._fallback)
+        return paths
+
+    @staticmethod
+    def _read_at(target: Path) -> LockInfo | None:
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8"))
             return LockInfo(str(raw["holder"]), int(raw["pid"]), str(raw["since"]), str(raw["until"]))
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+    # -- reading -------------------------------------------------------------------------------------
+    def read(self) -> LockInfo | None:
+        first_stale: LockInfo | None = None
+        for candidate in self._candidate_paths():
+            info = self._read_at(candidate)
+            if info is None:
+                continue
+            if not self.is_stale(info):
+                return info
+            if first_stale is None:
+                first_stale = info
+        return first_stale
 
     def is_stale(self, info: LockInfo | None) -> bool:
         if info is None:
@@ -281,8 +316,23 @@ class PhoneLock:
             return True
         if until.tzinfo is None:
             until = until.replace(tzinfo=WIB)
-        # A lock whose process is gone is stale whoever took it: a killed job must not block the next one.
-        return until <= now_wib() or not _pid_alive(info.pid)
+        if until <= now_wib():
+            return True
+        # pid == 0 marks a CLI lease timed by `until`; job locks check _pid_alive so killed jobs don't linger.
+        if info.pid == 0:
+            return False
+        return not _pid_alive(info.pid)
+
+    def _cleanup_stale_other_paths(self, keep: Path) -> None:
+        for other in self._candidate_paths():
+            if other == keep:
+                continue
+            cur = self._read_at(other)
+            if cur is not None and self.is_stale(cur):
+                try:
+                    other.unlink()
+                except OSError:
+                    pass
 
     # -- taking and giving back ----------------------------------------------------------------------
     def acquire(self, until: datetime | None = None, wait_s: float = 0.0) -> LockInfo:
@@ -301,53 +351,64 @@ class PhoneLock:
     def _try_acquire(self, until: datetime | None) -> LockInfo | None:
         # A lock taken after 10:00 must not be stale on the spot: allow at least half an hour from now.
         end = until or max(window_bounds()[1], now_wib() + timedelta(minutes=30))
-        info = LockInfo(self.holder, os.getpid(), now_wib().isoformat(timespec="seconds"), end.isoformat(timespec="seconds"))
-        for attempt in (0, 1):
+        info = LockInfo(self.holder, self.pid, now_wib().isoformat(timespec="seconds"), end.isoformat(timespec="seconds"))
+        candidates = self._candidate_paths()
+        for existing_path in candidates:
+            existing = self._read_at(existing_path)
+            if existing is not None and not self.is_stale(existing):
+                return None
+        for idx, target in enumerate(candidates):
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 except FileExistsError:
-                    current = self.read()
+                    current = self._read_at(target)
                     if not self.is_stale(current):
                         return None
                     # Stale: replace it in one step (write a temp file, then move it over the old one).
-                    tmp = self.path.parent / f"{self.path.name}.{os.getpid()}.tmp"
+                    tmp = target.parent / f"{target.name}.{os.getpid()}.tmp"
                     tmp.write_text(info.to_json(), encoding="utf-8")
-                    os.replace(tmp, self.path)
+                    os.replace(tmp, target)
+                    self.path = target
+                    self._cleanup_stale_other_paths(target)
                     return info
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(info.to_json())
+                self.path = target
+                self._cleanup_stale_other_paths(target)
                 return info
-            except PermissionError:
+            except OSError:
                 # A restricted process (a sandbox, a policy) may not write outside its own folder: use the
                 # fallback rather than refusing to work, and say so.
-                if attempt == 1 or self._fallback is None:
+                if idx + 1 >= len(candidates):
                     raise
                 import logging
 
                 logging.getLogger("robotapp").warning(
-                    "cannot write the phone lock at %s; using %s instead", self.path, self._fallback
+                    "cannot write the phone lock at %s; using %s instead", target, candidates[idx + 1]
                 )
-                self.path = self._fallback
         return None
 
     def release(self) -> bool:
         """Give the lock back. Only the holder may release it; returns False when it was not ours."""
-        current = self.read()
-        if current is None:
-            return False
-        if current.holder != self.holder or current.pid != os.getpid():
-            return False
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            return False
-        return True
+        released = False
+        for candidate in self._candidate_paths():
+            current = self._read_at(candidate)
+            if current is None or current.holder != self.holder or current.pid != self.pid:
+                continue
+            try:
+                candidate.unlink()
+                released = True
+            except FileNotFoundError:
+                pass
+        return released
 
     def held_by_me(self) -> bool:
         current = self.read()
-        return bool(current and current.holder == self.holder and current.pid == os.getpid())
+        return bool(
+            current and not self.is_stale(current) and current.holder == self.holder and current.pid == self.pid
+        )
 
     def __enter__(self) -> "PhoneLock":
         self.acquire()
