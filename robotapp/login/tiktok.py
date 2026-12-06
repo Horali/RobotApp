@@ -580,7 +580,16 @@ class TikTokLogin:
             )
             self._tap_any(("Use phone / email / username", "Log in with email"))
 
-        self._wait_signature(EMAIL_FORM, 25.0, step="email_form", package=package, secrets=sec_strings, job_id=job_id, before_submit=True)
+        self._wait_signature(
+            EMAIL_FORM,
+            25.0,
+            step="email_form",
+            package=package,
+            secrets=sec_strings,
+            job_id=job_id,
+            before_submit=True,
+            retry_tap=("Use phone / email / username", "Log in with email"),
+        )
         em_tab = find(self.screen.elements(), "Email / Username") or find(self.screen.elements(), "Email or username")
         if em_tab is not None and em_tab.bounds[1] < 450:
             self.screen.tap(em_tab)
@@ -595,7 +604,7 @@ class TikTokLogin:
             )
         self._dismiss_keyboard_terms(self.screen.elements())
 
-        self._type_into_field(email, label="Email")
+        self._type_into_field(email, label="Email", package=package)
         self._require_field_contains(email)
         self._tap_any(("Continue", "Next", "Log in"))
 
@@ -869,40 +878,45 @@ class TikTokLogin:
                 on_poll=_retry_welcome_signup,
             )
 
-        use_su = find(self.screen.elements(), "Use phone or email") or find(self.screen.elements(), "Use phone / email")
-        if use_su is None:
+        last_use_tap = 0.0
+        em_wait: list[Element] = []
+        tabs_deadline = time.monotonic() + 30.0
+        while time.monotonic() < tabs_deadline:
+            self._dismiss_play_sheet()
+            cur_els = self.screen.elements()
+            if self._dismiss_google_onetap(cur_els, package):
+                continue
+            if self._dismiss_keyboard_terms(cur_els):
+                continue
+            self._stop_if_blocked(cur_els, step="signup_phone_email_tabs", secrets=sec_strings, job_id=job_id)
+            if BIRTHDAY.matches(cur_els) or any(e.desc == "Month picker" for e in cur_els):
+                if capture_dir is not None:
+                    self._save_clean_fixture(capture_dir / "tiktok_signup_birthday.xml", sec_strings)
+                self._birthday()
+                continue
+            if find_exact(cur_els, "Email") is not None or find(cur_els, "Email address") is not None:
+                em_wait = cur_els
+                break
+            use_su = find(cur_els, "Use phone or email") or find(cur_els, "Use phone / email")
+            if use_su is not None and (last_use_tap == 0.0 or time.monotonic() - last_use_tap >= 4.0):
+                self.screen.tap(use_su)
+                last_use_tap = time.monotonic()
+                time.sleep(2.0)
+                continue
+            time.sleep(1.2)
+        else:
             raise stop_with_dump(
-                "TikTok Sign up screen missing 'Use phone or email'",
+                "TikTok timed out waiting for signup_phone_email_tabs (30s)",
                 incidents_dir=self.incidents_dir,
                 shots_dir=self.shots_dir,
                 app="tiktok",
-                step="signup_use_email_missing",
+                step="signup_phone_email_tabs",
                 screen=self.screen,
                 user=self.user,
                 secrets=sec_strings,
                 job_id=job_id,
                 before_submit=True,
             )
-        self.screen.tap(use_su)
-        time.sleep(2.0)
-
-        # Birthday wall if presented immediately
-        cur_els = self.screen.elements()
-        if BIRTHDAY.matches(cur_els) or any(e.desc == "Month picker" for e in cur_els):
-            if capture_dir is not None:
-                self._save_clean_fixture(capture_dir / "tiktok_signup_birthday.xml", sec_strings)
-            self._birthday()
-
-        # Email tab -> email entry -> Continue
-        em_wait = self._wait_until(
-            lambda els: find_exact(els, "Email") or find(els, "Email address"),
-            timeout_s=15.0,
-            step="signup_phone_email_tabs",
-            package=package,
-            secrets=sec_strings,
-            job_id=job_id,
-            before_submit=True,
-        )
         em_tab = next(
             (e for e in non_system_elements(em_wait) if e.enabled and e.says("Email") and e.bounds[1] < 450),
             None,
@@ -919,7 +933,7 @@ class TikTokLogin:
                 before_submit=True,
             )
         self._dismiss_keyboard_terms(self.screen.elements())
-        self._type_into_field(email, label="Email address")
+        self._type_into_field(email, label="Email address", package=package)
         self._require_field_contains(email)
         self._tap_any(("Continue", "Next"))
 
@@ -1362,23 +1376,47 @@ class TikTokLogin:
         return False
 
     def _dismiss_google_onetap(self, elements: list[Element], package: str = "") -> bool:
-        """Dismiss Google's automatic One Tap account chooser when TikTok opens."""
+        """Dismiss Google's One Tap chooser or 'Sign in with Google' sheet when TikTok opens."""
         text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
-        if "choose an account" not in text or "to continue to tiktok" not in text:
+        try:
+            fore, _ = self.phone.fore_app()
+        except Exception:  # noqa: BLE001
+            fore = ""
+        has_gms_id = any((e.resource_id or "").startswith("com.google.android.gms:") for e in elements)
+        is_legacy_onetap = "choose an account" in text and "to continue to tiktok" in text
+        is_gms_sheet = fore == "com.google.android.gms" or (
+            has_gms_id and ("sign in with google" in text or "google account" in text or "choose an account" in text)
+        )
+        if not (is_legacy_onetap or is_gms_sheet):
             return False
-        self.screen.press_back()
+        cancel_btn = next(
+            (e for e in elements if e.enabled and e.resource_id == "com.google.android.gms:id/cancel"),
+            None,
+        ) or (find_exact(elements, "Cancel") if fore == "com.google.android.gms" else None)
+        if cancel_btn is not None:
+            self.screen.tap(cancel_btn)
+        else:
+            self.screen.press_back()
         time.sleep(1.5)
         if package:
             try:
-                fore, _ = self.phone.fore_app()
+                fore2, _ = self.phone.fore_app()
             except Exception:  # noqa: BLE001
-                fore = package
-            if fore and fore != package:
+                fore2 = package
+            if fore2 == "com.google.android.gms":
+                self.screen.press_back()
+                time.sleep(1.2)
+                try:
+                    fore2, _ = self.phone.fore_app()
+                except Exception:  # noqa: BLE001
+                    fore2 = package
+            if fore2 and fore2 != package:
                 self.phone.start_app(package, self.user)
                 time.sleep(2.0)
         return True
 
-    def _type_into_field(self, value: str, label: str) -> None:
+    def _type_into_field(self, value: str, label: str, package: str = "") -> None:
+        self._dismiss_google_onetap(self.screen.elements(), package)
         self._dismiss_keyboard_terms(self.screen.elements())
         elements = self.screen.elements()
         # Avoid re-tapping the top "Email / Username" tab (y < 420); tap the lower EditText field if needed.
@@ -1389,6 +1427,7 @@ class TikTokLogin:
         if field is not None:
             self.screen.tap(field)
             time.sleep(0.6)
+            self._dismiss_google_onetap(self.screen.elements(), package)
             self._dismiss_keyboard_terms(self.screen.elements())
         self.screen.type_text(value, min_ms=60, max_ms=160)
         self._dismiss_keyboard_terms(self.screen.elements())
@@ -1479,7 +1518,20 @@ class TikTokLogin:
         secrets: tuple[str, ...],
         job_id: str,
         before_submit: bool = False,
+        retry_tap: tuple[str, ...] = (),
     ) -> list[Element]:
+        tap_state = {"at": time.monotonic()}
+
+        def _retry_choice(els: list[Element]) -> None:
+            if not retry_tap or time.monotonic() - tap_state["at"] < 4.0:
+                return
+            for lbl in retry_tap:
+                btn = find(els, lbl)
+                if btn is not None:
+                    self.screen.tap(btn)
+                    tap_state["at"] = time.monotonic()
+                    return
+
         return self._wait_until(
             lambda els: els if sig.matches(els) else None,
             timeout_s=timeout_s,
@@ -1488,6 +1540,7 @@ class TikTokLogin:
             secrets=secrets,
             job_id=job_id,
             before_submit=before_submit,
+            on_poll=_retry_choice if retry_tap else None,
         )
 
     def _wait_until(
@@ -1506,7 +1559,8 @@ class TikTokLogin:
         while time.monotonic() < deadline:
             self._dismiss_play_sheet()
             els = self.screen.elements()
-            self._dismiss_google_onetap(els, package)
+            if self._dismiss_google_onetap(els, package):
+                continue
             self._dismiss_keyboard_terms(els)
             self._stop_if_blocked(els, step=step, secrets=secrets, job_id=job_id)
             if pred(els):

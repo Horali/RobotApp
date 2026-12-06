@@ -446,6 +446,7 @@ def test_tiktok_logout_login_signup_from_fixtures(monkeypatch, tmp_path) -> None
         "pw_form": [el("Enter password", clickable=True), el("Password"), el("Log in", clickable=True)],
         "code_form": [el("Verify email"), el("Resend code"), el("Enter 6-digit code")],
         "signup_choice": "tiktok_signup_choice.xml",
+        "gms_signin": "tiktok_gms_signin_sheet.xml",
         "signup_phone": "tiktok_signup_phone_tab.xml",
         "signup_email": "tiktok_signup_email_tab.xml",
         "su_pw": [el("Create password"), el("8 to 20 characters"), el("Password"), el("Next", clickable=True)],
@@ -454,12 +455,16 @@ def test_tiktok_logout_login_signup_from_fixtures(monkeypatch, tmp_path) -> None
     }
     screen = ReplayScreen("profile_in", states, phone)
     login_mode = {"path": "pw"}
+    gms_seen = {"shown": False}
 
     def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
         if label == "Dismiss update dialog":
             phone._fore = TIKTOK_PKG
             # Must stay on menu without calling start_app
             assert len(phone.started) == 1
+        elif scr.state == "gms_signin" and label == "Cancel":
+            phone._fore = TIKTOK_PKG
+            scr.state = "signup_choice"
         elif scr.state == "profile_in" and label == "Profile menu":
             scr.state = "menu"
         elif scr.state == "menu" and label == "Settings and privacy":
@@ -483,7 +488,12 @@ def test_tiktok_logout_login_signup_from_fixtures(monkeypatch, tmp_path) -> None
         elif "Sign up" in label and scr.state in ("welcome_back", "login_choice"):
             scr.state = "signup_choice"
         elif scr.state == "signup_choice" and label == "Use phone or email":
-            scr.state = "signup_phone"
+            if not gms_seen["shown"]:
+                gms_seen["shown"] = True
+                phone._fore = "com.google.android.gms"
+                scr.state = "gms_signin"
+            else:
+                scr.state = "signup_phone"
         elif scr.state == "signup_phone" and label == "Email":
             scr._focused_text = ""
             scr.state = "signup_email"
@@ -528,11 +538,12 @@ def test_tiktok_logout_login_signup_from_fixtures(monkeypatch, tmp_path) -> None
     assert in_dry_otp.stopped_on == "tiktok_code_form:6digit_auto_submit"
     assert "774422" not in screen.typed
 
-    # Signup dry-run on horalixscripts9 stops cleanly at code screen
+    # Signup dry-run on horalixscripts9 stops cleanly at code screen after dismissing GMS sheet
     screen.state = "welcome_back"
     screen.typed.clear()
     su_dry = tt.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), TIKTOK_PKG, dry_run=True)
     assert su_dry.ok is True and su_dry.stopped_on == "tiktok_signup_code_form"
+    assert gms_seen["shown"] is True and "Cancel" in screen.taps
     assert "774422" not in screen.typed
 
 
