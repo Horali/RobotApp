@@ -9,13 +9,12 @@ These are his own accounts, his own phone, and his own clips. He is not attackin
 
 ## The goal
 
-Three numbers. Iterate until all three are true.
+Two numbers. Iterate until both are true.
 
 | # | Condition | Measured by |
 |---|---|---|
 | 1 | A classifier on raw MotionEvent streams cannot separate our sessions from real human sessions — AUC ≤ 0.52 | your own harness |
-| 2 | Zero checkpoints on every session you run. If you cannot reach 100 sessions, report how many you ran and why | `data/incidents/` |
-| 3 | Every signal the three apps read is either mitigated or documented with why it cannot be | your own table |
+| 2 | Every signal the three apps read is either mitigated or documented with why it cannot be | your own table |
 
 **How you get there is yours.** The method is not specified because you will find a better one
 than anything written here. Do not ask permission to change the design.
@@ -27,6 +26,9 @@ to hand to a person is reasonable here. Delete files. Replace the input path. St
 over if the old one cannot be fixed.
 
 **This is a long job.** Do not stop because you have done a lot. Stop only on the conditions below.
+
+**Do not spend the night running sessions.** The phone is for verification, not for sampling.
+Build, research, and change code. A night spent collecting data is a wasted night.
 
 ---
 
@@ -144,7 +146,7 @@ every claim against the apps or a test before you build on it.
 
 Stop when any of these is true:
 
-1. All three numbers are met.
+1. Both numbers are met.
 2. The owner says stop.
 3. You have made no measurable progress in 90 minutes. Write down what blocked you and stop.
 
@@ -166,7 +168,7 @@ the report must still be useful.
 |---|---|---|---|
 | unmitigated signals | ? | ? | 0 |
 | classifier AUC | ? | ? | <= 0.52 |
-| new checkpoints | ? | ? | 0 |
+| checkpoints seen | ? | ? | report each one |
 | tests passing | ? | ? | >= baseline |
 
 ## What I found
