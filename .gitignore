@@ -4,6 +4,8 @@
 !.env.example
 *.key
 *.pem
+*.keystore
+*.jks
 
 # runtime data: robot.db, logs, phone screenshots, journal, configs with ids
 data/
@@ -26,6 +28,7 @@ keeper/.gradle/
 keeper/local.properties
 *.apk
 *.aab
+tools/uhid_touch/build/
 
 # editors / os
 .idea/

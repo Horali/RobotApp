@@ -105,16 +105,16 @@ class InstagramWarmup:
     def _open_reels_tab(self) -> None:
         for _ in range(3):
             if self.poster._tap_nav("Reels"):
-                self.driver.sleep(2.0)
+                self.driver.pause(2.0)
                 return
             els = filter_app_elements(self.screen.elements())
             btn = find_exact(els, "Reels")
             if btn is not None and btn.bounds[1] > self.screen.size()[1] * 0.75:
                 self.driver.safe_tap(btn)
-                self.driver.sleep(2.0)
+                self.driver.pause(2.0)
                 return
             self.screen.press_back()
-            self.driver.sleep(1.0)
+            self.driver.pause(1.0)
 
     def _search_steer(self, query: str, *, off_niche: bool = False, max_reels: int | None = None) -> None:
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
@@ -125,7 +125,7 @@ class InstagramWarmup:
                 self.driver.emit_search(query, ok=False, off_niche=off_niche)
                 return
             self.driver.safe_tap(btn)
-        self.driver.sleep(1.5)
+        self.driver.pause(1.5)
         els = filter_app_elements(self.screen.elements())
         _, height = self.screen.size()
         box = next(
@@ -134,13 +134,11 @@ class InstagramWarmup:
         )
         if box is not None:
             self.driver.safe_tap(box)
-            self.driver.sleep(0.8)
+            self.driver.pause(0.8)
         self.screen.type_text(query, index=0)
-        self.driver.sleep(0.5)
-        self.phone.shell("input keyevent 84", timeout=15)
-        self.driver.sleep(0.4)
-        self.phone.shell("input keyevent 66", timeout=15)
-        self.driver.sleep(2.5)
+        self.driver.pause(0.55)
+        self.driver.submit_search()
+        self.driver.pause(2.4)
 
         width, height = self.screen.size()
 
@@ -317,93 +315,99 @@ class InstagramWarmup:
                     continue
 
             if self.driver.watch_s < target_watch_s:
-                self.driver.swipe_next_feed_item()
+                if not self.driver.maybe_scroll_back():
+                    self.driver.swipe_next_feed_item()
 
     def _maybe_engage(self, els: list[Element], tid: str, creator: str, caption: str, est_left: float) -> None:
         if not tid:
             return
         width, _ = self.screen.size()
-        liked_here = False
-        did_action = False
+        state = {"els": els, "liked_here": False, "did_action": False}
 
-        # 1. Like
-        l_owed = likes_owed(
-            int(self.spec.targets.get("likes") or 0),
-            self.driver.likes,
-            int(self.spec.targets.get("saves") or 0),
-            self.driver.saves,
-        )
-        if l_owed > 0 and not self.driver.has_engaged("like", tid):
-            if self.driver.rng.random() < action_probability(l_owed, est_left, self.spec.test_mode):
-                already = self._find_rail(els, width, ("liked", "unlike"))
-                if already is not None:
-                    self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
-                    liked_here = True
-                else:
-                    btn = self._find_rail(els, width, ("like",))
-                    if btn is not None and self.driver.safe_tap(btn):
-                        self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
-                        liked_here = True
-                        did_action = True
+        def _refresh_if_needed() -> list[Element]:
+            if state["did_action"]:
+                cur = filter_app_elements(self.screen.elements())
+                if self._action_blocked(cur):
+                    raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+                state["els"] = cur
+                state["did_action"] = False
+            return state["els"]
 
-        if did_action:
-            els = filter_app_elements(self.screen.elements())
-            if self._action_blocked(els):
-                raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
-            did_action = False
+        def _do_like_and_save() -> None:
+            cur = _refresh_if_needed()
+            l_owed = likes_owed(
+                int(self.spec.targets.get("likes") or 0),
+                self.driver.likes,
+                int(self.spec.targets.get("saves") or 0),
+                self.driver.saves,
+            )
+            if l_owed > 0 and not self.driver.has_engaged("like", tid):
+                if self.driver.rng.random() < action_probability(l_owed, est_left, self.spec.test_mode):
+                    already = self._find_rail(cur, width, ("liked", "unlike"))
+                    if already is not None:
+                        self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
+                        state["liked_here"] = True
+                    else:
+                        btn = self._find_rail(cur, width, ("like",))
+                        if btn is not None and self.driver.safe_tap(btn):
+                            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                            state["liked_here"] = True
+                            state["did_action"] = True
+            cur = _refresh_if_needed()
+            s_owed = self.driver.remaining("saves")
+            if state["liked_here"] and s_owed > 0 and not self.driver.has_engaged("save", tid):
+                if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
+                    self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
+                    cur = filter_app_elements(self.screen.elements())
+                    state["els"] = cur
+                    if self._save_reel(cur, width):
+                        self.driver.emit_engagement("save", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                        state["did_action"] = True
 
-        # 2. Save (only on liked reels; never Share)
-        s_owed = self.driver.remaining("saves")
-        if liked_here and s_owed > 0 and not self.driver.has_engaged("save", tid):
-            if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
-                self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
-                els = filter_app_elements(self.screen.elements())
-                if self._save_reel(els, width):
-                    self.driver.emit_engagement("save", tid, author_handle=norm_handle(creator), niche=caption[:80])
-                    did_action = True
-
-        # 3. Comment or Read Comments (skip if caption is empty)
-        if did_action:
-            els = filter_app_elements(self.screen.elements())
-            if self._action_blocked(els):
-                raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
-            did_action = False
-        c_owed = self.driver.remaining("comments")
-        commented = False
-        if c_owed > 0 and (caption or "").strip() and not self.driver.has_engaged("comment", tid):
-            if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
-                text = self.driver.request_comment(caption, creator)
-                if text and self._post_comment(els, width, text):
-                    self.driver.emit_engagement(
-                        "comment", tid, author_handle=norm_handle(creator), niche=caption[:80], text=text
-                    )
-                    commented = True
-                    did_action = True
-        if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
-            if self._read_comments(els, width):
-                self.driver.comments_read += 1
-                did_action = True
-
-        # 4. Follow (0 on Days 1-7 via safety_caps)
-        f_owed = self.driver.remaining("follows")
-        handle_key = norm_handle(creator)
-        if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
-            if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
-                if did_action:
-                    els = filter_app_elements(self.screen.elements())
-                btn = find_exact(els, "Follow")
-                if btn is not None and self.driver.safe_tap(btn):
-                    self.driver.sleep(1.2)
-                    after = filter_app_elements(self.screen.elements())
-                    if self._action_blocked(after):
-                        raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
-                    if find_exact(after, "Following") or find_exact(after, "Follow") is None:
+        def _do_comment() -> None:
+            cur = _refresh_if_needed()
+            c_owed = self.driver.remaining("comments")
+            commented = False
+            if c_owed > 0 and (caption or "").strip() and not self.driver.has_engaged("comment", tid):
+                if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
+                    text = self.driver.request_comment(caption, creator)
+                    if text and self._post_comment(cur, width, text):
                         self.driver.emit_engagement(
-                            "follow",
-                            f"handle:@{handle_key}",
-                            target_kind="channel",
-                            author_handle=handle_key,
+                            "comment", tid, author_handle=norm_handle(creator), niche=caption[:80], text=text
                         )
+                        commented = True
+                        state["did_action"] = True
+            if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
+                if self._read_comments(cur, width):
+                    self.driver.comments_read += 1
+                    state["did_action"] = True
+
+        def _do_follow() -> None:
+            f_owed = self.driver.remaining("follows")
+            handle_key = norm_handle(creator)
+            if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
+                if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
+                    cur = _refresh_if_needed()
+                    btn = find_exact(cur, "Follow")
+                    if btn is not None and self.driver.safe_tap(btn):
+                        self.driver.pause(1.2)
+                        after = filter_app_elements(self.screen.elements())
+                        if self._action_blocked(after):
+                            raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+                        if find_exact(after, "Following") or find_exact(after, "Follow") is None:
+                            self.driver.emit_engagement(
+                                "follow",
+                                f"handle:@{handle_key}",
+                                target_kind="channel",
+                                author_handle=handle_key,
+                            )
+                            state["els"] = after
+
+        actions = [_do_like_and_save, _do_comment, _do_follow]
+        if not self.spec.test_mode:
+            self.driver.rng.shuffle(actions)
+        for step_fn in actions:
+            step_fn()
 
     def _find_rail(self, els: list[Element], width: int, exact_or_prefix: tuple[str, ...]) -> Element | None:
         id_map = {

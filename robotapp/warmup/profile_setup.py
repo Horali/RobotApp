@@ -220,11 +220,19 @@ def _evaluate_setup_verified(
     return True, ""
 
 
+def _natural_image_name(driver: WarmupSessionDriver, path: Path) -> str:
+    ext = path.suffix.lower() if path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else ".png"
+    stamp = driver.wall_clock().strftime("%Y%m%d_%H%M%S")
+    suffix = f"{driver.rng.randint(100, 999)}"
+    return f"IMG_{stamp}_{suffix}{ext}"
+
+
 def _apply_avatar(driver: WarmupSessionDriver, avatar_path: str, *, suffix: str) -> str:
+    del suffix  # keep parameter for callers without leaking platform tags into gallery filenames
     path = Path(avatar_path)
     if not path.is_file():
         return "missing_file"
-    push_image(driver.phone, path, driver.spec.user, name=f"avatar-{driver.spec.profile_id[:8]}-{suffix}.png")
+    push_image(driver.phone, path, driver.spec.user, name=_natural_image_name(driver, path))
     return "pushed"
 
 
@@ -642,7 +650,8 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 _back_until(driver, _on_edit_channel, max_steps=3)
 
         if ("avatar" in fields or "banner" in fields) and banner_path and Path(banner_path).is_file():
-            push_image(driver.phone, Path(banner_path), driver.spec.user, name=f"banner-{driver.spec.profile_id[:8]}.png")
+            banner_p = Path(banner_path)
+            push_image(driver.phone, banner_p, driver.spec.user, name=_natural_image_name(driver, banner_p))
             banner_btn = find(filter_app_elements(driver.screen.elements()), "Update channel banner")
             if _safe_tap(driver, banner_btn):
                 driver.sleep(1.5)

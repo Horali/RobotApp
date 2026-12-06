@@ -182,10 +182,8 @@ class TikTokWarmup:
         if submit_btn is not None:
             self.driver.safe_tap(submit_btn)
         else:
-            self.phone.shell("input keyevent 84", timeout=15)
-            self.driver.sleep(0.5)
-            self.phone.shell("input keyevent 66", timeout=15)
-        self.driver.sleep(2.5)
+            self.driver.submit_search()
+        self.driver.pause(2.5)
         self._dismiss_play_sheet()
 
         width, height = self.screen.size()
@@ -379,79 +377,89 @@ class TikTokWarmup:
                     continue
 
             if self.driver.watch_s < target_watch_s:
-                self.driver.swipe_next_feed_item()
+                if not self.driver.maybe_scroll_back():
+                    self.driver.swipe_next_feed_item()
 
     def _maybe_engage(self, els: list[Element], tid: str, creator: str, caption: str, est_left: float) -> None:
         if not tid:
             return
         width, _ = self.screen.size()
-        liked_here = False
-        did_action = False
+        state = {"els": els, "liked_here": False, "did_action": False}
 
-        # 1. Like (backfill without re-tapping if already liked)
-        l_owed = likes_owed(
-            int(self.spec.targets.get("likes") or 0),
-            self.driver.likes,
-            int(self.spec.targets.get("saves") or 0),
-            self.driver.saves,
-        )
-        if l_owed > 0 and not self.driver.has_engaged("like", tid):
-            if self.driver.rng.random() < action_probability(l_owed, est_left, self.spec.test_mode):
-                like_btn = self._find_rail_button(els, width, ("liked", "unlike", "remove like", "like video", "like"))
-                if like_btn is not None:
-                    if is_already_liked(like_btn):
-                        self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
-                        liked_here = True
-                    elif self.driver.safe_tap(like_btn):
-                        self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
-                        liked_here = True
-                        did_action = True
+        def _refresh() -> list[Element]:
+            if state["did_action"]:
+                state["els"] = filter_app_elements(self.screen.elements())
+                state["did_action"] = False
+            return state["els"]
 
-        # 2. Save (Favorites) — only on liked items
-        s_owed = self.driver.remaining("saves")
-        if liked_here and s_owed > 0 and not self.driver.has_engaged("save", tid):
-            if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
-                self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
-                els = filter_app_elements(self.screen.elements())
-                save_btn = self._find_rail_button(els, width, ("favorites", "favorite", "bookmark"))
-                if save_btn is not None and self.driver.safe_tap(save_btn):
-                    self.driver.emit_engagement("save", tid, author_handle=norm_handle(creator), niche=caption[:80])
-                    did_action = True
+        def _do_like_and_save() -> None:
+            cur = _refresh()
+            l_owed = likes_owed(
+                int(self.spec.targets.get("likes") or 0),
+                self.driver.likes,
+                int(self.spec.targets.get("saves") or 0),
+                self.driver.saves,
+            )
+            if l_owed > 0 and not self.driver.has_engaged("like", tid):
+                if self.driver.rng.random() < action_probability(l_owed, est_left, self.spec.test_mode):
+                    like_btn = self._find_rail_button(cur, width, ("liked", "unlike", "remove like", "like video", "like"))
+                    if like_btn is not None:
+                        if is_already_liked(like_btn):
+                            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
+                            state["liked_here"] = True
+                        elif self.driver.safe_tap(like_btn):
+                            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                            state["liked_here"] = True
+                            state["did_action"] = True
+            s_owed = self.driver.remaining("saves")
+            if state["liked_here"] and s_owed > 0 and not self.driver.has_engaged("save", tid):
+                if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
+                    self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
+                    cur = filter_app_elements(self.screen.elements())
+                    state["els"] = cur
+                    save_btn = self._find_rail_button(cur, width, ("favorites", "favorite", "bookmark"))
+                    if save_btn is not None and self.driver.safe_tap(save_btn):
+                        self.driver.emit_engagement("save", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                        state["did_action"] = True
 
-        # 3. Comment or Read Comments (never generate blind comments without a caption)
-        if did_action:
-            els = filter_app_elements(self.screen.elements())
-            did_action = False
-        c_owed = self.driver.remaining("comments")
-        commented = False
-        if c_owed > 0 and (caption or "").strip() and not self.driver.has_engaged("comment", tid):
-            if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
-                text = self.driver.request_comment(caption, creator)
-                if text and self._post_comment(els, width, text):
-                    self.driver.emit_engagement(
-                        "comment", tid, author_handle=norm_handle(creator), niche=caption[:80], text=text
-                    )
-                    commented = True
-                    did_action = True
-        if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
-            if self._read_comments(els, width):
-                self.driver.comments_read += 1
-                did_action = True
+        def _do_comment() -> None:
+            cur = _refresh()
+            c_owed = self.driver.remaining("comments")
+            commented = False
+            if c_owed > 0 and (caption or "").strip() and not self.driver.has_engaged("comment", tid):
+                if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
+                    text = self.driver.request_comment(caption, creator)
+                    if text and self._post_comment(cur, width, text):
+                        self.driver.emit_engagement(
+                            "comment", tid, author_handle=norm_handle(creator), niche=caption[:80], text=text
+                        )
+                        commented = True
+                        state["did_action"] = True
+            if not commented and should_read_comments(self.driver.rng, self.spec.test_mode):
+                if self._read_comments(cur, width):
+                    self.driver.comments_read += 1
+                    state["did_action"] = True
 
-        # 4. Follow via creator profile
-        f_owed = self.driver.remaining("follows")
-        handle_key = norm_handle(creator)
-        if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
-            if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
-                if did_action:
-                    els = filter_app_elements(self.screen.elements())
-                if self._follow_creator(els, width):
-                    self.driver.emit_engagement(
-                        "follow",
-                        f"handle:@{handle_key}",
-                        target_kind="channel",
-                        author_handle=handle_key,
-                    )
+        def _do_follow() -> None:
+            f_owed = self.driver.remaining("follows")
+            handle_key = norm_handle(creator)
+            if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
+                if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
+                    cur = _refresh()
+                    if self._follow_creator(cur, width):
+                        self.driver.emit_engagement(
+                            "follow",
+                            f"handle:@{handle_key}",
+                            target_kind="channel",
+                            author_handle=handle_key,
+                        )
+                        state["did_action"] = True
+
+        actions = [_do_like_and_save, _do_comment, _do_follow]
+        if not self.spec.test_mode:
+            self.driver.rng.shuffle(actions)
+        for step_fn in actions:
+            step_fn()
 
     def _find_rail_button(self, els: list[Element], width: int, keywords: tuple[str, ...]) -> Element | None:
         cands = [

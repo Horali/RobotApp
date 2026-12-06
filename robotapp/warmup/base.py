@@ -71,6 +71,7 @@ class WarmupSpec:
     profile_setup: dict[str, Any] | None = None
     stop_file: Path | None = None
     test_mode: bool = False
+    time_zone: str = ""
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -126,6 +127,8 @@ class WarmupSpec:
         profile_setup = dict(raw_setup) if isinstance(raw_setup, dict) else None
         stop_raw = str(body.get("stop_file") or "").strip()
         stop_file = Path(stop_raw) if stop_raw else None
+        raw_tz = str(body.get("time_zone") or "").strip()
+        tz = raw_tz or ("Asia/Jakarta" if user == 0 else "America/New_York")
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
@@ -151,6 +154,7 @@ class WarmupSpec:
             profile_setup=profile_setup,
             stop_file=stop_file,
             test_mode=test_mode,
+            time_zone=tz,
         )
 
 
@@ -349,18 +353,77 @@ class WarmupSessionDriver:
                 }
             )
 
+    def pause(self, base_s: float, *, jitter: float = 0.28, min_s: float = 0.15) -> float:
+        """Sleep for a jittered human reaction pause instead of a machine-exact constant delay."""
+        if base_s <= 0:
+            return 0.0
+        scale = self.rng.uniform(max(0.4, 1.0 - jitter), 1.0 + jitter)
+        actual = max(min_s, base_s * scale)
+        self.sleep(actual)
+        return actual
+
+    def submit_search(self) -> None:
+        """Submit an active search field by tapping the soft-keyboard Search/Enter key when possible."""
+        width, height = self.screen.size()
+        tap_xy = getattr(self.screen, "tap_xy", None)
+        if callable(tap_xy) and not hasattr(self.screen, "state"):
+            # Bottom-right IME action key (Search / Enter / Go) on standard 1080x2460 portrait keyboards
+            ix = int(round(width * self.rng.uniform(0.885, 0.935)))
+            iy = int(round(height * self.rng.uniform(0.905, 0.945)))
+            try:
+                tap_xy(ix, iy)
+                return
+            except Exception:  # noqa: BLE001 - fall back to keyevent if tap_xy fails
+                pass
+        self.phone.shell("input keyevent 66", timeout=15)
+
     def watch_slice_loop(self, total_s: float) -> float:
-        """Sleep through a video watch in <=5 s slices while checking window, heat, and VPN."""
+        """Sleep through a video watch in <=5 s slices while detaching u2 during long passive watches."""
         if total_s <= 0:
             return 0.0
+        if total_s >= 4.0:
+            detach = getattr(self.screen, "detach", None)
+            if callable(detach):
+                try:
+                    detach()
+                except Exception:  # noqa: BLE001
+                    pass
         spent = 0.0
         while spent < total_s:
             self.check_environment()
-            chunk = min(5.0, total_s - spent)
+            chunk = min(self.rng.uniform(4.2, 5.5), total_s - spent)
             self.sleep(chunk)
             spent += chunk
             self.watch_s += chunk
         return spent
+
+    def swipe_prev_feed_item(self) -> None:
+        """Occasional natural human scroll-back to briefly re-view the previous clip."""
+        width, height = self.screen.size()
+        x0 = self.rng.uniform(0.38 * width, 0.68 * width)
+        plan = self.human.curve_swipe(
+            (x0, self.rng.uniform(0.28 * height, 0.38 * height)),
+            (x0 + self.rng.uniform(-35, 35), self.rng.uniform(0.72 * height, 0.82 * height)),
+            width=width,
+            height=height,
+            duration_s=self.rng.uniform(0.24, 0.42),
+        )
+        if hasattr(self.screen, "swipe_curve"):
+            self.screen.swipe_curve(plan)
+        else:
+            sx, sy = plan.points[0]
+            ex, ey = plan.points[-1]
+            self.phone.swipe(sx, sy, ex, ey, int(round(plan.duration_s * 1000)))
+        self.pause(0.55)
+
+    def maybe_scroll_back(self, *, prob: float = 0.07) -> bool:
+        """With small probability (off in test_mode), briefly scroll back to re-watch a clip then return."""
+        if self.spec.test_mode or self.videos_seen < 2 or self.rng.random() >= prob:
+            return False
+        self.swipe_prev_feed_item()
+        self.watch_slice_loop(self.rng.uniform(3.0, 7.5))
+        self.swipe_next_feed_item()
+        return True
 
     def safe_tap(self, element: Element) -> bool:
         """Tap only when ``element`` is safe for warmup (never upload/share/system nav)."""

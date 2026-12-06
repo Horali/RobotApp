@@ -14,8 +14,10 @@ Every command that touches the phone takes the shared lock first and refuses out
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import logging
+import random
 import re
 import sys
 import time
@@ -41,7 +43,7 @@ from .media import find_media_uri, push_video, video_length
 from .post.base import FAILED, PostResult, PostSpec, split_caption
 from .post.tiktok import TikTokPoster, tiktok_package
 from .secrets import Chameleon, ChameleonError
-from .spaces import SPACE_PACKAGES, Spaces, silence_bloatware
+from .spaces import SPACE_PACKAGES, Spaces, restore_stock_ime, silence_bloatware
 from .ui import U2Screen
 from .vpn import Proxy, always_on, build_config, import_profile, serve_once, vpn_state
 from .window import (
@@ -1109,6 +1111,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                         job_id=current_job_id,
                     )
                 else:
+                    by, bm, bd = _resolve_signup_dob(args)
                     res = tt.signup_account(
                         t_email,
                         t_secret,
@@ -1117,9 +1120,9 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                         dry_run=dry_run,
                         username=getattr(args, "username", ""),
                         display_name=getattr(args, "display_name", ""),
-                        birth_year=getattr(args, "birth_year", 2001),
-                        birth_month=getattr(args, "birth_month", 5),
-                        birth_day=getattr(args, "birth_day", 14),
+                        birth_year=by,
+                        birth_month=bm,
+                        birth_day=bd,
                         use_fallback_phone=use_fallback_phone,
                         capture_dir=capture_dir,
                         job_id=current_job_id,
@@ -1152,6 +1155,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                         job_id=current_job_id,
                     )
                 else:
+                    by, bm, bd = _resolve_signup_dob(args)
                     res = ig.signup_account(
                         t_email,
                         t_secret,
@@ -1160,9 +1164,9 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                         dry_run=dry_run,
                         username=getattr(args, "username", ""),
                         display_name=getattr(args, "display_name", ""),
-                        birth_year=getattr(args, "birth_year", 2001),
-                        birth_month=getattr(args, "birth_month", 5),
-                        birth_day=getattr(args, "birth_day", 14),
+                        birth_year=by,
+                        birth_month=bm,
+                        birth_day=bd,
                         capture_dir=capture_dir,
                         job_id=current_job_id,
                     )
@@ -1202,6 +1206,19 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         except Exception:  # noqa: BLE001
             pass
         leave_space(phone)
+
+
+def _resolve_signup_dob(args: argparse.Namespace, *, rng: random.Random | None = None) -> tuple[int, int, int]:
+    """Return explicit CLI DOB or a randomized realistic adult DOB (never hardcoded 2001-05-14)."""
+    r = rng or random.Random()
+    year = getattr(args, "birth_year", None)
+    month = getattr(args, "birth_month", None)
+    day = getattr(args, "birth_day", None)
+    y = int(year) if year is not None else r.randint(1995, 2004)
+    m = int(month) if month is not None else r.randint(1, 12)
+    max_d = calendar.monthrange(y, m)[1]
+    d = min(int(day), max_d) if day is not None else r.randint(1, min(28, max_d))
+    return y, m, d
 
 
 def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None:
@@ -1513,6 +1530,11 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 phone.force_stop(pkg, 0)
             except Exception:  # noqa: BLE001 - best effort per PLAN §7.2
                 pass
+        target_tz = sitting.time_zone if sitting.time_zone and sitting.time_zone != timezone.JAKARTA else timezone.NEW_YORK
+        try:
+            timezone.to_us(phone, target_tz)
+        except Exception as exc:  # noqa: BLE001 - keep existing sitting tests/resilience intact
+            log.warning("sitting: could not set timezone %s: %s", target_tz, exc)
     if sitting.user is not None:
         enter_space(phone, sitting.user)
         log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)
@@ -1547,6 +1569,18 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             emit(stop.as_event())
         return EXIT_NEEDS
     finally:
+        detach = getattr(screen, "detach", None)
+        if callable(detach):
+            try:
+                detach()
+            except Exception:  # noqa: BLE001
+                pass
+        if sitting.user != 0:
+            try:
+                if phone.timezone() != timezone.JAKARTA:
+                    timezone.to_jakarta(phone)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             phone.shell("svc power stayon false", timeout=10)
         except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
@@ -1580,8 +1614,13 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
                 phone.force_stop(pkg, 0)
             except Exception:  # noqa: BLE001
                 pass
+        # Critical geo-consistency fix (Flag #11 root cause): US spaces MUST match US timezone before launching apps.
+        target_tz = spec.time_zone if spec.time_zone and spec.time_zone != timezone.JAKARTA else timezone.NEW_YORK
+        timezone.to_us(phone, target_tz)
     _wake_screen(phone)
     enter_space(phone, spec.user)
+    if not is_fake:
+        restore_stock_ime(phone, spec.user)
     package = ""
     try:
         if spec.user == 0:
@@ -1598,6 +1637,15 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
                 emit({"t": "error", "reason_code": "vpn_down", "reason": f"space {spec.user} VPN is not up: refusing warmup"})
                 return EXIT_ERROR
             vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit)  # noqa: E731
+
+        # Detach UiAutomation before opening social apps so AccessibilityManager.isEnabled() starts false
+        # (prevents Instagram X.00iV from latching permanent is_accessibility_enabled=true on cold start).
+        detach_pre = getattr(screen, "detach", None)
+        if callable(detach_pre):
+            try:
+                detach_pre()
+            except Exception:  # noqa: BLE001
+                pass
 
         driver = WarmupSessionDriver(
             spec,
@@ -1632,7 +1680,14 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
     finally:
-        if package:
+        detach_post = getattr(screen, "detach", None)
+        if callable(detach_post):
+            try:
+                detach_post()
+            except Exception:  # noqa: BLE001
+                pass
+        if package and spec.user != 0:
+            # Stop the US app cleanly before restoring Asia/Jakarta so it never sees the 12-hour TZ jump.
             try:
                 phone.force_stop(package, spec.user)
             except Exception:  # noqa: BLE001
@@ -1818,9 +1873,9 @@ def parser() -> argparse.ArgumentParser:
     ac_su.add_argument("--password-env", default="ROBOT_TEST_PASSWORD")
     ac_su.add_argument("--username", default="")
     ac_su.add_argument("--display-name", default="")
-    ac_su.add_argument("--birth-year", type=int, default=2001)
-    ac_su.add_argument("--birth-month", type=int, default=5)
-    ac_su.add_argument("--birth-day", type=int, default=14)
+    ac_su.add_argument("--birth-year", type=int, default=None)
+    ac_su.add_argument("--birth-month", type=int, default=None)
+    ac_su.add_argument("--birth-day", type=int, default=None)
     ac_su.add_argument("--use-fallback-phone", action="store_true", help="fill saved fallback phone number if signup hits a phone wall")
     ac_su.add_argument("--package", default="")
     ac_su.add_argument("--code", default="")

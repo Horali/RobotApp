@@ -200,11 +200,11 @@ class YouTubeWarmup:
             self.driver.emit_search(query, ok=False)
             return []
         self.driver.safe_tap(search_btn)
-        self.driver.sleep(1.2)
+        self.driver.pause(1.2)
         self.screen.type_text(query, index=0)
-        self.driver.sleep(0.5)
-        self.phone.shell("input keyevent 66", timeout=15)
-        self.driver.sleep(2.5)
+        self.driver.pause(0.55)
+        self.driver.submit_search()
+        self.driver.pause(2.5)
 
         width, height = self.screen.size()
         res_els = filter_app_elements(self.screen.elements())
@@ -403,25 +403,30 @@ class YouTubeWarmup:
                 continue
 
             if self.driver.watch_s < total_target_s:
-                self.driver.swipe_next_feed_item()
+                if not self.driver.maybe_scroll_back():
+                    self.driver.swipe_next_feed_item()
+
+    def _run_randomized_engage(self, els: list[Element], tid: str, creator: str, title: str, est_left: float, *, is_shorts: bool) -> None:
+        if not tid:
+            return
+        actions = [
+            lambda cur: self._like_if_due(cur, tid, creator, title, est_left),
+            lambda cur: self._subscribe_if_due(cur, creator, est_left),
+            lambda cur: self._comment_or_read(cur, tid, creator, title, est_left, is_shorts=is_shorts),
+        ]
+        if not self.spec.test_mode:
+            self.driver.rng.shuffle(actions)
+        cur = els
+        for idx, step_fn in enumerate(actions):
+            if idx > 0:
+                cur = filter_app_elements(self.screen.elements())
+            step_fn(cur)
 
     def _maybe_engage_watch(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
-        if not tid:
-            return
-        self._like_if_due(els, tid, creator, title, est_left)
-        els = filter_app_elements(self.screen.elements())
-        self._subscribe_if_due(els, creator, est_left)
-        els = filter_app_elements(self.screen.elements())
-        self._comment_or_read(els, tid, creator, title, est_left, is_shorts=False)
+        self._run_randomized_engage(els, tid, creator, title, est_left, is_shorts=False)
 
     def _maybe_engage_shorts(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
-        if not tid:
-            return
-        self._like_if_due(els, tid, creator, title, est_left)
-        els = filter_app_elements(self.screen.elements())
-        self._subscribe_if_due(els, creator, est_left)
-        els = filter_app_elements(self.screen.elements())
-        self._comment_or_read(els, tid, creator, title, est_left, is_shorts=True)
+        self._run_randomized_engage(els, tid, creator, title, est_left, is_shorts=True)
 
     def _like_if_due(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
         l_owed = self.driver.remaining("likes")

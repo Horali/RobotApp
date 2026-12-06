@@ -24,7 +24,7 @@ from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
-from .base import PostResult, PostSpec, heal_vpn_interval
+from .base import PostResult, PostSpec, detach_screen, heal_vpn_interval
 
 # Words the details screen itself shows: recovery never taps a control carrying one (Stage 2a/2b).
 _DETAILS_KEEP = ("Caption your Short", "Upload Short", "Save draft", "Add a title", "Describe your Short",
@@ -361,6 +361,7 @@ class YouTubePoster:
     # -- steps -------------------------------------------------------------------------------------
     def _open(self) -> None:
         self.phone.force_stop(self.package, self.user)
+        detach_screen(self.screen)
         time.sleep(1.0)
         self.phone.start_app(self.package, self.user)
         time.sleep(8.0)

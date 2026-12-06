@@ -24,7 +24,7 @@ from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner, detect_non_recoverable
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..window import WIB
-from .base import PostResult, PostSpec, heal_vpn_interval
+from .base import PostResult, PostSpec, detach_screen, heal_vpn_interval
 
 log = logging.getLogger("robotapp")
 
@@ -371,6 +371,7 @@ class InstagramPoster:
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         self.phone.force_stop(self.package, self.user)
+        detach_screen(self.screen)
         time.sleep(1.0)
         self.phone.start_app(self.package, self.user)
         time.sleep(6.0)

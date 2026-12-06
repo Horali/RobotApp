@@ -17,6 +17,16 @@ UNSURE = "unsure_after_post"
 FAILED = "failed_before_post"
 
 
+def detach_screen(screen) -> None:
+    """Detach uiautomator2 before cold-starting a social app so AccessibilityManager.isEnabled() starts false."""
+    detach = getattr(screen, "detach", None)
+    if callable(detach):
+        try:
+            detach()
+        except Exception:  # noqa: BLE001 - best effort; never block app launch
+            pass
+
+
 def bring_app_to_front(phone, package: str | None, user: int) -> None:
     """Resume ``package`` in front only when another window (for example SFA) stole focus."""
     if phone is None or not package:

@@ -18,7 +18,8 @@ def test_the_owner_users_clip_is_pushed_and_indexed(tmp_path) -> None:
     clip.write_bytes(b"fake video")
     phone = FakePhone(guard=fake_guard())
     remote = push_video(phone, clip, 0)                     # G2G's owner user: a plain adb push
-    assert remote.startswith("/storage/emulated/0/DCIM/Robot/robot-")
+    assert remote.startswith("/storage/emulated/0/DCIM/Camera/VID_")
+    assert "robot" not in remote.lower()
     assert remote.endswith(".mp4")
     assert phone.pushes == [(str(clip), remote)]
     assert any("MEDIA_SCANNER_SCAN_FILE" in command or "am broadcast" in command for command in phone.commands)
@@ -696,7 +697,8 @@ def test_push_image_owner_and_secondary_space(tmp_path) -> None:
 
     phone0 = FakePhone(guard=fake_guard())
     remote0 = push_image(phone0, img, 0, name="avatar.png")
-    assert remote0 == "/storage/emulated/0/Pictures/Robot/avatar.png"
+    assert remote0 == "/storage/emulated/0/Pictures/avatar.png"
+    assert "robot" not in remote0.lower()
     assert phone0.pushes == [(str(img), remote0)]
     assert any("am broadcast" in c and remote0 in c for c in phone0.commands)
 

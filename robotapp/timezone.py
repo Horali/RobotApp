@@ -28,11 +28,16 @@ def disable_auto_detection(phone: Phone) -> None:
 
 
 def set_zone(phone: Phone, zone: str) -> str:
-    """Set and verify. Returns the zone the phone reports afterwards."""
+    """Set and verify. Also syncs OEM global timezone keys (family_timezone, roam_timezone)."""
     phone.set_timezone(zone)
     actual = phone.timezone()
     if actual != zone:
         raise RuntimeError(f"the time zone did not change: asked for {zone}, phone says {actual}")
+    for key in ("family_timezone", "roam_timezone"):
+        try:
+            phone.shell(f"settings put global {key} {zone}", timeout=10)
+        except Exception:  # noqa: BLE001 - OEM-specific settings keys are best-effort
+            pass
     return actual
 
 
@@ -44,9 +49,9 @@ def freeze_g2g(phone: Phone) -> None:
             pass
 
 
-def to_us(phone: Phone) -> str:
+def to_us(phone: Phone, zone: str = NEW_YORK) -> str:
     freeze_g2g(phone)
-    return set_zone(phone, NEW_YORK)
+    return set_zone(phone, zone or NEW_YORK)
 
 
 def to_jakarta(phone: Phone) -> str:

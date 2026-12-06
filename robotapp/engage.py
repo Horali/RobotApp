@@ -26,9 +26,22 @@ def engage(
     *,
     screen=None,
     human: Humanizer | None = None,
+    input_driver=None,
 ) -> float:
-    """Scroll the current feed for a random time in `minutes`. Returns the seconds actually spent."""
+    """Scroll the current feed for a random time in `minutes`. Returns the seconds actually spent.
+
+    Detaches uiautomator2 before scrolling whenever an `input_driver` (e.g. `/dev/uhid`) is available
+    so AccessibilityManager stays disabled throughout post-post engagement.
+    """
     h = human or Humanizer()
+    driver = input_driver or getattr(screen, "input_driver", None)
+    if driver is not None and screen is not None:
+        detach = getattr(screen, "detach", None)
+        if callable(detach):
+            try:
+                detach()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("engage: screen.detach() skipped (%s)", exc)
     target = random.uniform(*minutes) * 60.0
     started = time.monotonic()
     width, height = _size(phone)
@@ -48,7 +61,13 @@ def engage(
             break
         plan = h.feed_swipe(width, height)
         swiped = False
-        if screen is not None and hasattr(screen, "swipe_curve"):
+        if driver is not None and hasattr(driver, "feed_swipe"):
+            try:
+                driver.feed_swipe(width, height)
+                swiped = True
+            except Exception as exc:  # noqa: BLE001 - fall back to screen / adb
+                log.debug("engage: input_driver.feed_swipe fell back (%s)", exc)
+        if not swiped and screen is not None and hasattr(screen, "swipe_curve"):
             try:
                 screen.swipe_curve(plan)
                 swiped = True

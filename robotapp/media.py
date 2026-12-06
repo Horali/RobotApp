@@ -18,7 +18,47 @@ from pathlib import Path
 from .adb import Phone
 from .window import WIB
 
-ROBOT_FOLDER = "DCIM/Robot"
+ROBOT_FOLDER = "DCIM/Camera"
+LEGACY_ROBOT_FOLDER = "DCIM/Robot"
+STAGED_MANIFEST = Path(__file__).resolve().parent.parent / "data" / "staged_media.json"
+
+
+def _load_staged(manifest: Path = STAGED_MANIFEST) -> dict[str, list[str]]:
+    try:
+        if manifest.exists():
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): [str(v) for v in vals] for k, vals in data.items() if isinstance(vals, list)}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _record_staged(user_id: int, filename: str, manifest: Path = STAGED_MANIFEST) -> None:
+    if not filename or not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
+        return
+    try:
+        data = _load_staged(manifest)
+        key = str(user_id)
+        names = [n for n in data.get(key, []) if n != filename]
+        names.append(filename)
+        data[key] = names[-40:]
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - manifest tracking must never block uploads
+        pass
+
+
+def _clear_staged(user_id: int, manifest: Path = STAGED_MANIFEST) -> list[str]:
+    data = _load_staged(manifest)
+    key = str(user_id)
+    names = list(data.pop(key, []))
+    try:
+        if manifest.exists():
+            manifest.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    return names
 
 
 def media_store(user_id: int) -> str:
@@ -67,19 +107,23 @@ def push_video(phone: Phone, local: Path, user_id: int, name: str | None = None)
     """
     if not local.exists():
         raise FileNotFoundError(f"clip not found: {local}")
-    stamp = datetime.now(WIB).strftime("%Y%m%d-%H%M%S")
-    remote_name = name or f"robot-{stamp}.mp4"
+    stamp = datetime.now(WIB).strftime("%Y%m%d_%H%M%S")
+    remote_name = name or f"VID_{stamp}.mp4"
 
     if user_id != 0:
         staged = _push_via_mediastore(phone, local, user_id, remote_name)
         if staged:
+            _record_staged(user_id, remote_name)
             return staged
-        return _push_via_browser(phone, local, user_id, remote_name)
+        remote = _push_via_browser(phone, local, user_id, remote_name)
+        _record_staged(user_id, remote_name)
+        return remote
 
     remote_dir = f"{media_store(user_id)}/{ROBOT_FOLDER}"
     phone.shell(f"mkdir -p {remote_dir}")
     remote = f"{remote_dir}/{remote_name}"
     phone.push(local, remote)
+    _record_staged(user_id, remote_name)
     # `adb push` keeps the laptop file's date; the gallery sorts by date, so make it "just now".
     try:
         phone.shell(f"touch {remote}", timeout=15)
@@ -202,8 +246,8 @@ def push_image(phone: Phone, local: Path, user_id: int, name: str | None = None)
     if not local.exists():
         raise FileNotFoundError(f"image not found: {local}")
     ext = local.suffix.lower() if local.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else ".png"
-    stamp = datetime.now(WIB).strftime("%Y%m%d-%H%M%S")
-    remote_name = name or f"robot-avatar-{stamp}{ext}"
+    stamp = datetime.now(WIB).strftime("%Y%m%d_%H%M%S")
+    remote_name = name or f"IMG_{stamp}{ext}"
     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
 
     if user_id != 0:
@@ -221,7 +265,7 @@ def push_image(phone: Phone, local: Path, user_id: int, name: str | None = None)
             return staged
         raise RuntimeError(f"could not stage image {local.name} into space {user_id} Pictures")
 
-    remote_dir = f"{media_store(user_id)}/Pictures/Robot"
+    remote_dir = f"{media_store(user_id)}/Pictures"
     phone.shell(f"mkdir -p {remote_dir}", timeout=15)
     remote = f"{remote_dir}/{remote_name}"
     phone.push(local, remote)
@@ -392,16 +436,28 @@ def gallery_has(phone: Phone, user_id: int, remote: str) -> bool:
 
 
 def prune_robot_videos(phone: Phone, user_id: int) -> None:
-    """Remove leftover `robot-*.mp4` clips from earlier runs so stale durations never sit atop Recents."""
+    """Remove only clips RobotApp previously staged (plus legacy `robot-*.mp4`) so stale durations never sit atop Recents."""
+    tracked = _clear_staged(user_id)
     if user_id == 0:
         try:
-            phone.shell(f"rm -f {media_store(0)}/{ROBOT_FOLDER}/robot-*.mp4", timeout=15)
+            phone.shell(f"rm -f {media_store(0)}/{LEGACY_ROBOT_FOLDER}/robot-*.mp4", timeout=15)
         except Exception:  # noqa: BLE001 - best effort; MediaStore delete follows
             pass
+        for fname in tracked:
+            if re.fullmatch(r"[A-Za-z0-9._-]+", fname):
+                try:
+                    phone.shell(f"rm -f {media_store(0)}/{ROBOT_FOLDER}/{fname}", timeout=15)
+                except Exception:  # noqa: BLE001
+                    pass
+    clauses = ["_display_name LIKE 'robot-%.mp4'"]
+    for fname in tracked:
+        if re.fullmatch(r"[A-Za-z0-9._-]+", fname):
+            clauses.append(f"_display_name='{fname}'")
+    where = " OR ".join(clauses)
     try:
         phone.shell(
             f"content delete --user {user_id} --uri content://media/external/video/media "
-            f"--where \"_display_name LIKE 'robot-%.mp4'\"",
+            f"--where \"{where}\"",
             timeout=20,
         )
     except Exception:  # noqa: BLE001 - gallery duration matching also guards against older clips

@@ -8,11 +8,19 @@ always left on the home screen with no space open (§9).
 from __future__ import annotations
 
 import logging
+import random
 from dataclasses import dataclass
 
 from .adb import AndroidUser, Phone
 
 log = logging.getLogger("robotapp")
+
+# Stock OEM/Google IMEs preferred over uiautomator's AdbKeyboard.
+PREFERRED_STOCK_IMES = (
+    "com.facemoji.lite.transsion/com.baidu.simeji.SimejiIME",
+    "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME",
+)
+ADB_KEYBOARD_IME = "com.github.uiautomator/.AdbKeyboard"
 
 # Apps a US space gets (§4.2 step 5). G2G's owner user already has its own.
 SPACE_PACKAGES = (
@@ -29,36 +37,78 @@ SPACE_PERMISSIONS = (
     "android.permission.CAMERA",
     "android.permission.RECORD_AUDIO",
 )
-# OEM / Meta background services that spin CPU in secondary spaces; never touched in User 0.
+# OEM background bloatware that spins CPU in secondary spaces; never touched in User 0.
+# Meta companion packages (com.facebook.services, com.facebook.appmanager) are intentionally NOT here:
+# Instagram actively references both across 16 DEX files and disabling them is an anomaly signal.
 SPACE_BLOATWARE = (
     "com.transsion.phonemaster",
     "com.transsion.kolun.assistant",
     "com.transsion.kolun.aiservice",
     "com.transsion.aivoiceassistant",
     "com.transsion.notebook",
+)
+META_COMPANION_PACKAGES = (
     "com.facebook.services",
     "com.facebook.appmanager",
 )
 
 
+def restore_stock_ime(phone: Phone, user_id: int) -> str | None:
+    """Ensure AdbKeyboard is disabled and a stock human soft keyboard is the active IME."""
+    chosen: str | None = None
+    try:
+        raw = phone.shell(f"ime list -a -s --user {user_id}", timeout=15)
+        available = [line.strip() for line in raw.splitlines() if line.strip() and "uiautomator" not in line.lower()]
+        for pref in PREFERRED_STOCK_IMES:
+            if pref in available:
+                chosen = pref
+                break
+        if chosen is None:
+            for ime in available:
+                if "voice" not in ime.lower() and "autofill" not in ime.lower():
+                    chosen = ime
+                    break
+    except Exception:  # noqa: BLE001 - fall back to known Infinix stock IME
+        chosen = None
+    if chosen is None:
+        chosen = PREFERRED_STOCK_IMES[0]
+    cmds = [
+        f"ime enable --user {user_id} {chosen} >/dev/null 2>&1",
+        f"ime set --user {user_id} {chosen} >/dev/null 2>&1",
+        f"ime disable --user {user_id} {ADB_KEYBOARD_IME} >/dev/null 2>&1",
+    ]
+    try:
+        phone.shell(" ; ".join(cmds), timeout=15)
+    except Exception:  # noqa: BLE001
+        pass
+    return chosen
+
+
 def silence_bloatware(phone: Phone, user_id: int) -> None:
-    """Disable OEM/Meta background bloatware and dim the display strictly inside secondary spaces."""
+    """Keep secondary spaces quiet and human-shaped: trim OEM bloat, keep Meta services, realistic display/IME/locale."""
     if user_id == 0:
         return
+    brightness = random.randint(68, 148)
+    timeout_ms = random.choice((120000, 180000, 300000))
     cmd = " ; ".join(
         [
             *(
                 f"pm disable-user --user {user_id} {p} >/dev/null 2>&1; am force-stop --user {user_id} {p} >/dev/null 2>&1"
                 for p in SPACE_BLOATWARE
             ),
-            f"settings --user {user_id} put system screen_brightness_mode 0 >/dev/null 2>&1",
-            f"settings --user {user_id} put system screen_brightness 1 >/dev/null 2>&1",
+            *(f"pm enable --user {user_id} {p} >/dev/null 2>&1" for p in META_COMPANION_PACKAGES),
+            f"settings --user {user_id} put system screen_brightness_mode 1 >/dev/null 2>&1",
+            f"settings --user {user_id} put system screen_brightness {brightness} >/dev/null 2>&1",
+            f"settings --user {user_id} put system screen_off_timeout {timeout_ms} >/dev/null 2>&1",
+            f"settings --user {user_id} put system system_locales en-US >/dev/null 2>&1",
+            f"settings --user {user_id} put secure accessibility_enabled 0 >/dev/null 2>&1",
         ]
     )
     try:
         phone.shell(cmd, timeout=15)
     except Exception:  # noqa: BLE001 - best effort; absent OEM packages on other devices are fine
         pass
+    restore_stock_ime(phone, user_id)
 
 
 @dataclass
@@ -103,11 +153,12 @@ class Spaces:
         return Space(user_id, name, True)
 
     def configure(self, user_id: int) -> None:
-        """US-shaped settings: location off, English, a long screen timeout, no auto-rotate surprises."""
+        """US-shaped settings: location off, English-only locale, realistic timeout, no auto-rotate surprises."""
         self.phone.settings_put("secure", "location_mode", "0", user_id)
-        self.phone.settings_put("system", "screen_off_timeout", "1800000", user_id)  # 30 min
+        self.phone.settings_put("system", "screen_off_timeout", "180000", user_id)  # 3 min
         self.phone.settings_put("system", "accelerometer_rotation", "0", user_id)
         if user_id != 0:
+            self.phone.settings_put("system", "system_locales", "en-US", user_id)
             silence_bloatware(self.phone, user_id)
 
     def grant_media(self, user_id: int, packages: tuple[str, ...] = SPACE_PACKAGES) -> None:
@@ -117,11 +168,8 @@ class Spaces:
                     self.phone.grant(package, permission, user_id)
                 except Exception:  # noqa: BLE001 - an app that does not declare it is not an error
                     pass
-            # Notifications off, and the battery manager must not kill the proxy (§4.2 step 10).
-            try:
-                self.phone.appops(package, "POST_NOTIFICATION", "ignore", user_id)
-            except Exception:  # noqa: BLE001
-                pass
+            # Allow background execution so the proxy/uploads are not killed (§4.2 step 10).
+            # Keep POST_NOTIFICATION consistent with runtime POST_NOTIFICATIONS grants (no appops ignore contradiction).
             try:
                 self.phone.appops(package, "RUN_ANY_IN_BACKGROUND", "allow", user_id)
             except Exception:  # noqa: BLE001
