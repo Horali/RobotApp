@@ -9,7 +9,9 @@ from robotapp.window import (
     OutsideWindow,
     WindowGuard,
     describe,
+    describe_account,
     describe_warmup,
+    in_account_window,
     in_warmup_window,
     in_window,
     next_window_start,
@@ -121,3 +123,38 @@ def test_warmup_cutoffs_and_hard_post_block(monkeypatch) -> None:
             WindowGuard(clock=lambda: bad_hour, mode="warmup").check("touch the phone")
         assert "00:00-05:00" in str(caught.value)
     assert "warmup window" in describe_warmup(at(2, 0))
+
+
+@pytest.mark.parametrize(
+    "moment, inside",
+    [
+        (at(9, 59), False),
+        (at(10, 0), True),
+        (at(16, 45), True),
+        (at(23, 29), True),
+        (at(23, 30), False),
+        (at(2, 0), False),
+    ],
+)
+def test_in_account_window(moment: datetime, inside: bool) -> None:
+    assert in_account_window(moment) is inside
+
+
+def test_account_guard_allows_window_and_blocks_post(monkeypatch) -> None:
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    a_guard = WindowGuard(clock=lambda: at(14, 0), mode="account")
+    a_guard.check("read the screen")
+    with pytest.raises(OutsideWindow):
+        a_guard.check_post("press Post")
+
+    monkeypatch.setenv("ROBOTAPP_BUILD_MODE", "1")
+    with pytest.raises(OutsideWindow):
+        WindowGuard(clock=lambda: at(14, 0), allow_outside=True, mode="account").check_post("press Share")
+
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    for bad_hour in (at(8, 30), at(23, 35)):
+        with pytest.raises(OutsideWindow) as caught:
+            WindowGuard(clock=lambda: bad_hour, mode="account").check("touch the phone")
+        assert "10:00-23:30" in str(caught.value)
+    assert "inside the account window" in describe_account(at(14, 0))
+    assert "outside the 10:00-23:30 account window" in describe_account(at(9, 0))

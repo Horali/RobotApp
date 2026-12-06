@@ -28,7 +28,7 @@ from .adb import AdbPhone
 from .apk import ApkRejected, install as install_apk, install_bundle, verify as verify_apk
 from .config import Settings
 from .errors import NeedsCode, NeedsHuman, RobotError
-from .fake import FakePhone, fake_guard, fake_warmup_guard
+from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
 from .journal import Journal, write_status
 from .log import setup
 from .media import find_media_uri, push_video, video_length
@@ -46,7 +46,9 @@ from .window import (
     WindowGuard,
     build_mode,
     describe,
+    describe_account,
     describe_warmup,
+    in_account_window,
     in_warmup_window,
     in_window,
     seconds_left,
@@ -101,7 +103,12 @@ def resolve_serial(settings: Settings, emit_event: bool = True) -> str:
 def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post"):
     """The phone and the screen for this run: the real ones, or the fakes with `--fake`."""
     if args.fake:
-        guard = fake_warmup_guard() if mode == "warmup" else fake_guard()
+        if mode == "warmup":
+            guard = fake_warmup_guard()
+        elif mode == "account":
+            guard = fake_account_guard()
+        else:
+            guard = fake_guard()
         phone = FakePhone(guard=guard)
         return phone, None
     serial = resolve_serial(settings, emit_event=not getattr(args, "json", False))
@@ -142,6 +149,20 @@ def require_window(mode: str = "post") -> None:
             return
         raise OutsideWindow(
             f"it is {datetime.now().strftime('%H:%M')} WIB and warmup only works 00:00-05:00 ({describe_warmup()})"
+        )
+    if mode == "account":
+        if in_account_window():
+            return
+        if build_mode():
+            log.warning(
+                "BUILD MODE is on (%s=1): using the phone at %s, outside 10:00-23:30 WIB. "
+                "Unset it before any other script shares this phone.",
+                BUILD_MODE_ENV,
+                datetime.now().strftime("%H:%M"),
+            )
+            return
+        raise OutsideWindow(
+            f"it is {datetime.now().strftime('%H:%M')} WIB and account tasks only work 10:00-23:30 ({describe_account()})"
         )
     if in_window():
         return

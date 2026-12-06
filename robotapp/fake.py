@@ -266,6 +266,12 @@ def fake_warmup_guard(moment: datetime | None = None) -> WindowGuard:
     return WindowGuard(clock=lambda: fixed, mode="warmup")
 
 
+def fake_account_guard(moment: datetime | None = None) -> WindowGuard:
+    """A guard frozen at a time inside the account window (14:00 WIB by default)."""
+    fixed = moment or datetime(2026, 11, 18, 14, 0, tzinfo=WIB)
+    return WindowGuard(clock=lambda: fixed, mode="account")
+
+
 class FakeScreen:
     """A screen whose contents a test sets by hand. Records taps, typing and screenshots."""
 
