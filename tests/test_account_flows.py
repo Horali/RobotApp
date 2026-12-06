@@ -1,0 +1,745 @@
+"""Offline fixture-replay tests for Google, YouTube, TikTok, and Instagram account flows."""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+import pytest
+
+import robotapp.cli as cli_mod
+from robotapp.config import Settings, load_dotenv
+from robotapp.errors import NeedsHuman
+from robotapp.fake import FakePhone, fake_account_guard
+from robotapp.journal import Journal
+from robotapp.log import Secret
+from robotapp.login.common import GmailCodeReader, account_in_space
+from robotapp.login.google import GoogleLogin
+from robotapp.login.instagram import INSTAGRAM as INSTAGRAM_PKG
+from robotapp.login.instagram import InstagramLogin
+from robotapp.login.tiktok import TIKTOK as TIKTOK_PKG
+from robotapp.login.tiktok import TikTokLogin
+from robotapp.login.youtube import YOUTUBE as YOUTUBE_PKG
+from robotapp.login.youtube import YouTubeAccount
+from robotapp.ui import Element, load_xml_fixture
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "accounts"
+
+
+def el(
+    text: str = "",
+    *,
+    desc: str = "",
+    rid: str = "",
+    bounds: tuple[int, int, int, int] = (48, 400, 980, 520),
+    enabled: bool = True,
+    clickable: bool = False,
+) -> Element:
+    return Element(
+        text=text,
+        desc=desc,
+        resource_id=rid,
+        bounds=bounds,
+        enabled=enabled,
+        clickable=clickable,
+    )
+
+
+class ScriptedPhone(FakePhone):
+    """FakePhone with configurable foreground package, AccountManager output, and notifications."""
+
+    def __init__(self, *, fore: str = "", accounts_user11: list[str] | None = None) -> None:
+        super().__init__(guard=fake_account_guard())
+        self.current = 11
+        self._fore = fore
+        self.accounts_user11 = list(accounts_user11 or [])
+        self.notification_dump = ""
+        self.stopped: list[tuple[str, int]] = []
+        self.started: list[tuple[str, int]] = []
+        self.on_start = None
+
+    def fore_app(self) -> tuple[str, str]:
+        return (self._fore, "MainActivity")
+
+    def start_app(self, package: str, user: int = 0) -> None:
+        super().start_app(package, user)
+        self.started.append((package, user))
+        self._fore = package
+        if self.on_start is not None:
+            self.on_start(package, user)
+
+    def force_stop(self, package: str, user: int = 0) -> None:
+        super().force_stop(package, user)
+        self.stopped.append((package, user))
+
+    def shell(self, command: str, timeout: float = 30.0) -> str:
+        if command.startswith("dumpsys account"):
+            lines = ["User UserInfo{0:Owner:13} serialNo=0:", "User UserInfo{11:US 1:410} serialNo=11:"]
+            for acct in self.accounts_user11:
+                lines.append(f"  Account {{name={acct}, type=com.google}}")
+            return "\n".join(lines)
+        if command.startswith("dumpsys notification"):
+            return self.notification_dump
+        return super().shell(command, timeout=timeout)
+
+
+class ReplayScreen:
+    """Fixture-driven Screen simulator supporting real XML dumps and dynamic callbacks."""
+
+    def __init__(self, initial_state: str, states: dict[str, object], phone: ScriptedPhone) -> None:
+        self.state = initial_state
+        self.states = states
+        self.phone = phone
+        self.taps: list[str] = []
+        self.typed: list[str] = []
+        self.secrets_typed: list[tuple[int, int]] = []
+        self._focused_text = ""
+        self.last_xml = ""
+        self.cleared = 0
+        self.hid = 0
+        self.enable_buttons_after_typing = True
+        self._on_tap = None
+
+    def set_transitions(self, *, on_tap=None, on_swipe=None, on_back=None) -> None:
+        self._on_tap = on_tap
+        self._on_swipe = on_swipe
+        self._on_back = on_back
+
+    def elements(self) -> list[Element]:
+        spec = self.states[self.state]
+        if callable(spec):
+            els = list(spec(self))
+            self.last_xml = "<hierarchy>" + "".join(
+                f'<node text="{e.text}" content-desc="{e.desc}" resource-id="{e.resource_id}" bounds="[0,0][100,100]" />'
+                for e in els
+            ) + "</hierarchy>"
+            return els
+        if isinstance(spec, str):
+            path = FIXTURES / spec
+            self.last_xml = path.read_text(encoding="utf-8-sig")
+            els = load_xml_fixture(path)
+            if self._focused_text and self.enable_buttons_after_typing:
+                updated: list[Element] = []
+                for e in els:
+                    if not e.enabled and e.text in ("Continue", "Next", "Log in"):
+                        updated.append(
+                            Element(
+                                text=e.text,
+                                desc=e.desc,
+                                resource_id=e.resource_id,
+                                bounds=e.bounds,
+                                enabled=True,
+                                clickable=e.clickable,
+                            )
+                        )
+                    else:
+                        updated.append(e)
+                return updated
+            return els
+        els = list(spec)
+        self.last_xml = "<hierarchy>" + "".join(
+            f'<node text="{e.text}" content-desc="{e.desc}" resource-id="{e.resource_id}" bounds="[0,0][100,100]" />'
+            for e in els
+        ) + "</hierarchy>"
+        return els
+
+    def tap(self, element: Element) -> None:
+        label = (element.text or element.desc or element.resource_id or "unnamed").strip()
+        self.taps.append(label)
+        if self._on_tap is not None:
+            self._on_tap(label, element, self)
+
+    def long_press(self, element: Element) -> None:
+        self.taps.append(f"long:{element.text or element.desc}")
+
+    def type_text(self, text: str, min_ms: int = 40, max_ms: int = 110, index: int = 0) -> None:
+        self.typed.append(text)
+        self._focused_text = text
+
+    def type_secret(self, secret: Secret, index: int = 1) -> None:
+        val = secret.reveal()
+        self.secrets_typed.append((index, len(val)))
+        del val
+
+    def set_text(self, text: str) -> None:
+        self.type_text(text)
+
+    def clear_field(self) -> None:
+        self._focused_text = ""
+        self.cleared += 1
+
+    def press_back(self) -> None:
+        self.taps.append("back")
+        if getattr(self, "_on_back", None) is not None:
+            self._on_back(self)
+
+    def hide_keyboard(self) -> None:
+        self.hid += 1
+
+    def swipe_up(self) -> None:
+        self.taps.append("swipe_up")
+        if getattr(self, "_on_swipe", None) is not None:
+            self._on_swipe(self)
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 20) -> None:
+        self.taps.append(f"drag:{x1},{y1}->{x2},{y2}")
+
+    def screenshot(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"PNG")
+
+    def size(self) -> tuple[int, int]:
+        return (1080, 2400)
+
+    def clipboard(self) -> str | None:
+        return None
+
+    def focused_text(self) -> str | None:
+        return self._focused_text or None
+
+    def dump_xml(self) -> str:
+        return self.last_xml
+
+
+def test_fixtures_contain_no_secrets_or_real_otps() -> None:
+    env = load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    secret = os.environ.get("ROBOT_TEST_PASSWORD") or env.get("ROBOT_TEST_PASSWORD") or ""
+    xmls = sorted(FIXTURES.glob("*.xml"))
+    assert len(xmls) >= 20
+    for xml_path in xmls:
+        raw = xml_path.read_text(encoding="utf-8")
+        if secret:
+            assert secret not in raw, f"Password leaked in {xml_path.name}"
+        assert len(load_xml_fixture(xml_path)) > 0
+
+
+def test_google_add_account_dry_run_and_live_from_fixtures(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore="com.android.settings", accounts_user11=["horalixscripts7@gmail.com"])
+    states = {
+        "settings": "google_settings_accounts.xml",
+        "picker": "google_account_type_picker.xml",
+        "email": lambda _scr: load_xml_fixture(FIXTURES / "google_email_form.xml") + [el("Next", clickable=True, bounds=(756, 2160, 1020, 2304))],
+        "password": "google_password_form.xml",
+        "terms": [el("Google Terms of Service"), el("I agree", clickable=True)],
+        "services": [el("Google services"), el("Backup to Google Drive"), el("ON"), el("Accept", clickable=True)],
+        "done": [el("Account sync"), el("Remove account", clickable=True)],
+        "gmail_inbox": [el("Search in mail"), el("Primary"), el("Compose")],
+    }
+    screen = ReplayScreen("settings", states, phone)
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "settings" and label == "Add account":
+            scr.state = "picker"
+        elif scr.state == "picker" and label == "Google":
+            scr._focused_text = ""
+            scr.state = "email"
+        elif scr.state == "email" and label in ("Next", "Continue"):
+            scr._focused_text = ""
+            scr.state = "password"
+        elif scr.state == "password" and label == "Next":
+            scr.state = "terms"
+        elif scr.state == "terms" and label == "I agree":
+            scr.state = "services"
+        elif scr.state == "services" and label == "Accept":
+            phone.accounts_user11.append("horalixscripts8@gmail.com")
+            scr.state = "done"
+
+    screen.set_transitions(on_tap=on_tap)
+    phone.on_start = lambda pkg, _u: setattr(screen, "state", "gmail_inbox") if pkg == "com.google.android.gm" else None
+    g = GoogleLogin(phone, screen, None)  # type: ignore[arg-type]
+
+    # Dry run stops before Next on google_password_form
+    res_dry = g.add_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=True, incidents_dir=tmp_path)
+    assert res_dry.ok is True
+    assert res_dry.dry_run is True
+    assert res_dry.logged_in is False
+    assert res_dry.stopped_on == "google_password_form:Next"
+    assert screen.state == "password"
+    assert not account_in_space(phone, 11, "horalixscripts8@gmail.com")
+    assert (0, 9) in screen.secrets_typed
+
+    # Live run completes Google add + opens Gmail once
+    screen.state = "settings"
+    res_live = g.add_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=False, incidents_dir=tmp_path)
+    assert res_live.ok is True
+    assert res_live.logged_in is True
+    assert res_live.stopped_on == "google_account_added"
+    assert account_in_space(phone, 11, "horalixscripts8@gmail.com")
+    assert any(pkg == "com.google.android.gm" for pkg, _ in phone.started)
+
+    # Repeating when already present short-circuits
+    res_again = g.add_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=False, incidents_dir=tmp_path)
+    assert res_again.stopped_on == "already_present"
+
+
+def test_youtube_logout_login_signup_and_dry_run_from_fixtures(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(
+        fore=YOUTUBE_PKG,
+        accounts_user11=["horalixscripts7@gmail.com", "horalixscripts8@gmail.com"],
+    )
+    active = {"email": "horalixscripts7@gmail.com", "handle": "@vtubersclips90", "incognito": False}
+
+    def sheet_for(_scr: ReplayScreen) -> list[Element]:
+        base = load_xml_fixture(FIXTURES / "youtube_accounts_sheet.xml")
+        if active["email"] == "horalixscripts7@gmail.com":
+            return base + [el("horalixscripts8@gmail.com", bounds=(180, 1210, 720, 1260), clickable=True)]
+        return [
+            el("Accounts", rid="com.google.android.youtube:id/title"),
+            el("Horali Eight", rid="com.google.android.youtube:id/name", bounds=(180, 667, 500, 769)),
+            el("horalixscripts8@gmail.com", rid="com.google.android.youtube:id/email", bounds=(180, 769, 693, 868)),
+            el(active["handle"], rid="com.google.android.youtube:id/channel_handle", bounds=(357, 959, 828, 1008))
+            if active["handle"]
+            else el("Create a channel", clickable=True, bounds=(180, 960, 720, 1030)),
+            el("Turn on Incognito", rid="com.google.android.youtube:id/footer_text", bounds=(108, 1540, 972, 1684)),
+            el("Manage accounts", rid="com.google.android.youtube:id/manage_account_footer", clickable=True),
+        ]
+
+    def you_for(_scr: ReplayScreen) -> list[Element]:
+        if active["email"] == "horalixscripts7@gmail.com":
+            return load_xml_fixture(FIXTURES / "youtube_you_tab.xml")
+        items = [
+            el("Accounts", desc="Accounts", clickable=True, bounds=(36, 120, 406, 240)),
+            el("Settings", desc="Settings", clickable=True, bounds=(936, 108, 1080, 252)),
+            el("Horali Eight"),
+            el("View channel", clickable=True),
+        ]
+        if active["handle"]:
+            items.append(el(active["handle"]))
+        else:
+            items.append(el("Create a channel", clickable=True, bounds=(180, 960, 720, 1030)))
+        return items
+
+    states = {
+        "home": "youtube_home.xml",
+        "you": you_for,
+        "sheet": sheet_for,
+        "incog_home": "youtube_incognito_home.xml",
+        "incog_you": "youtube_incognito_you.xml",
+        "create_modal": [
+            el("How you'll appear"),
+            el("Name"),
+            el("Handle"),
+            el("Create channel", clickable=True, bounds=(120, 1700, 960, 1820)),
+        ],
+        "g_settings": "google_settings_accounts.xml",
+        "g_picker": "google_account_type_picker.xml",
+        "g_email": lambda _scr: load_xml_fixture(FIXTURES / "google_email_form.xml") + [el("Next", clickable=True, bounds=(756, 2160, 1020, 2304))],
+        "g_pw": "google_password_form.xml",
+    }
+    screen = ReplayScreen("home", states, phone)
+
+    def on_back(scr: ReplayScreen) -> None:
+        if scr.state == "sheet":
+            scr.state = "you"
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if label == "You" and elem.bounds[1] >= 1800:
+            scr.state = "incog_you" if active["incognito"] else "you"
+        elif label == "Accounts" and scr.state == "you":
+            scr.state = "sheet"
+        elif label == "Turn on Incognito":
+            active["incognito"] = True
+            scr.state = "incog_home"
+        elif label == "Turn off Incognito":
+            active["incognito"] = False
+            scr.state = "home"
+        elif label == "horalixscripts8@gmail.com":
+            active["email"] = "horalixscripts8@gmail.com"
+            active["handle"] = ""
+            scr.state = "home"
+        elif label == "Create a channel":
+            scr.state = "create_modal"
+        elif label == "Create channel":
+            active["handle"] = "@horalixscripts8"
+            scr.state = "you"
+        elif scr.state == "g_settings" and label == "Add account":
+            scr.state = "g_picker"
+        elif scr.state == "g_picker" and label == "Google":
+            scr.state = "g_email"
+        elif scr.state == "g_email" and label in ("Next", "Continue"):
+            scr.state = "g_pw"
+
+    screen.set_transitions(on_tap=on_tap, on_back=on_back)
+    yt = YouTubeAccount(phone, screen, incidents_dir=tmp_path)
+
+    # Logout dry-run stops before Turn on Incognito
+    out_dry = yt.logout_account(11, dry_run=True)
+    assert out_dry.stopped_on == "youtube_accounts_sheet:Turn on Incognito"
+    assert active["incognito"] is False
+
+    # Live logout -> incognito home
+    screen.state = "home"
+    out_live = yt.logout_account(11, dry_run=False)
+    assert out_live.ok is True and out_live.logged_in is False and out_live.stopped_on == "youtube_incognito_home"
+
+    # Login dry-run while incognito -> stops before Turn off Incognito
+    in_dry = yt.login_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=True)
+    assert in_dry.stopped_on == "youtube_incognito_you:Turn off Incognito"
+
+    # Live login switches off incognito and picks horalixscripts8
+    in_live = yt.login_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=False)
+    assert in_live.ok is True and in_live.logged_in is True
+    assert active["email"] == "horalixscripts8@gmail.com"
+
+    # Signup dry-run on horalixscripts9 (absent from space 11) stops at google_password_form:Next
+    screen.state = "g_settings"
+    su_dry_9 = yt.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), 11, dry_run=True)
+    assert su_dry_9.ok is True and su_dry_9.dry_run is True
+    assert su_dry_9.stopped_on == "google_password_form:Next"
+    assert not account_in_space(phone, 11, "horalixscripts9@gmail.com")
+
+    # Signup dry-run & live channel creation for horalixscripts8
+    screen.state = "home"
+    su_dry_8 = yt.signup_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=True)
+    assert su_dry_8.stopped_on == "youtube_create_channel:Create channel"
+
+    screen.state = "home"
+    su_live_8 = yt.signup_account("horalixscripts8@gmail.com", Secret("testpw123"), 11, dry_run=False, capture_dir=tmp_path)
+    assert su_live_8.ok is True and su_live_8.handle == "@horalixscripts8"
+    assert (tmp_path / "youtube_create_channel.xml").is_file()
+
+
+def test_tiktok_logout_login_signup_from_fixtures(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    signed_in_profile = [el("For You"), el("Edit profile"), el("@horalixscripts8")]
+    play_popup = [el("TikTok needs to download additional files"), el("", desc="Dismiss update dialog", clickable=True)]
+    play_seen = {"shown": False}
+
+    def profile_or_play(_scr: ReplayScreen) -> list[Element]:
+        return load_xml_fixture(FIXTURES / "tiktok_profile_tab.xml")
+
+    def menu_or_play(_scr: ReplayScreen) -> list[Element]:
+        if not play_seen["shown"]:
+            play_seen["shown"] = True
+            phone._fore = "com.android.vending"
+            return play_popup
+        phone._fore = TIKTOK_PKG
+        return load_xml_fixture(FIXTURES / "tiktok_profile_menu.xml")
+
+    states = {
+        "profile_in": profile_or_play,
+        "menu": menu_or_play,
+        "settings_top": "tiktok_settings_privacy.xml",
+        "settings_bottom": "tiktok_settings_bottom.xml",
+        "logout_dialog": "tiktok_logout_dialog.xml",
+        "welcome_back": "tiktok_welcome_back.xml",
+        "login_choice": "tiktok_login_choice.xml",
+        "login_phone": "tiktok_login_phone_tab.xml",
+        "login_email": "tiktok_login_email.xml",
+        "pw_form": [el("Enter password", clickable=True), el("Password"), el("Log in", clickable=True)],
+        "code_form": [el("Verify email"), el("Resend code"), el("Enter 6-digit code")],
+        "signup_choice": "tiktok_signup_choice.xml",
+        "signup_phone": "tiktok_signup_phone_tab.xml",
+        "signup_email": "tiktok_signup_email_tab.xml",
+        "su_pw": [el("Create password"), el("8 to 20 characters"), el("Password"), el("Next", clickable=True)],
+        "su_name": [el("Create nickname"), el("Nickname"), el("Sign up", clickable=True)],
+        "profile_out": signed_in_profile,
+    }
+    screen = ReplayScreen("profile_in", states, phone)
+    login_mode = {"path": "pw"}
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if label == "Dismiss update dialog":
+            phone._fore = TIKTOK_PKG
+            # Must stay on menu without calling start_app
+            assert len(phone.started) == 1
+        elif scr.state == "profile_in" and label == "Profile menu":
+            scr.state = "menu"
+        elif scr.state == "menu" and label == "Settings and privacy":
+            scr.state = "settings_top"
+        elif scr.state == "settings_bottom" and label == "Log out":
+            scr.state = "logout_dialog"
+        elif scr.state == "logout_dialog" and label == "Log out":
+            scr.state = "welcome_back"
+        elif scr.state == "welcome_back" and label == "Add another account":
+            scr.state = "login_choice"
+        elif label == "Use phone / email / username":
+            scr._focused_text = ""
+            scr.state = "login_phone"
+        elif scr.state == "login_phone" and label == "Email / Username":
+            scr._focused_text = ""
+            scr.state = "login_email"
+        elif scr.state == "login_email" and label == "Continue":
+            scr.state = "code_form" if login_mode["path"] == "otp" else "pw_form"
+        elif scr.state == "pw_form" and label == "Log in":
+            scr.state = "profile_out"
+        elif "Sign up" in label and scr.state in ("welcome_back", "login_choice"):
+            scr.state = "signup_choice"
+        elif scr.state == "signup_choice" and label == "Use phone or email":
+            scr.state = "signup_phone"
+        elif scr.state == "signup_phone" and label == "Email":
+            scr._focused_text = ""
+            scr.state = "signup_email"
+        elif scr.state == "signup_email" and label == "Continue":
+            scr.state = "code_form"
+        elif scr.state == "su_pw" and label == "Next":
+            scr.state = "su_name"
+        elif scr.state == "su_name" and label == "Sign up":
+            scr.state = "profile_out"
+
+    def on_swipe(scr: ReplayScreen) -> None:
+        if scr.state == "settings_top":
+            scr.state = "settings_bottom"
+
+    screen.set_transitions(on_tap=on_tap, on_swipe=on_swipe)
+    tt = TikTokLogin(
+        phone,
+        screen,
+        None,
+        user=11,
+        incidents_dir=tmp_path,
+        code_provider=lambda: "774422" if screen.state == "code_form" else "",
+    )
+
+    # Logout live (dismisses Play popup without calling start_app again)
+    out = tt.logout_account(TIKTOK_PKG, dry_run=False)
+    assert out.ok is True and out.logged_in is False and out.stopped_on == "tiktok_welcome_back"
+    assert play_seen["shown"] is True
+
+    # Login dry-run on password screen stops before Log in
+    phone.started.clear()
+    login_mode["path"] = "pw"
+    in_dry_pw = tt.login_account("horalixscripts8@gmail.com", Secret("testpw123"), TIKTOK_PKG, dry_run=True)
+    assert in_dry_pw.dry_run is True and in_dry_pw.logged_in is False
+    assert in_dry_pw.stopped_on == "tiktok_password_form:Log in"
+
+    # Login dry-run on OTP screen never types 6th digit
+    screen.state = "welcome_back"
+    screen.typed.clear()
+    login_mode["path"] = "otp"
+    in_dry_otp = tt.login_account("horalixscripts8@gmail.com", Secret("testpw123"), TIKTOK_PKG, dry_run=True)
+    assert in_dry_otp.stopped_on == "tiktok_code_form:6digit_auto_submit"
+    assert "774422" not in screen.typed
+
+    # Signup dry-run on horalixscripts9 stops cleanly at code screen
+    screen.state = "welcome_back"
+    screen.typed.clear()
+    su_dry = tt.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), TIKTOK_PKG, dry_run=True)
+    assert su_dry.ok is True and su_dry.stopped_on == "tiktok_signup_code_form"
+    assert "774422" not in screen.typed
+
+
+def test_instagram_logout_login_signup_from_fixtures(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=INSTAGRAM_PKG)
+    spinner_polls = {"count": 0}
+    save_login_seen = {"done": False}
+
+    def logout_spin_or_done(_scr: ReplayScreen) -> list[Element]:
+        spinner_polls["count"] += 1
+        if spinner_polls["count"] < 3:
+            return load_xml_fixture(FIXTURES / "instagram_after_logout.xml")
+        return load_xml_fixture(FIXTURES / "instagram_logged_out.xml")
+
+    states = {
+        "feed": "instagram_initial.xml",
+        "profile_in": "instagram_profile_logged_in.xml",
+        "settings_top": "instagram_settings_menu.xml",
+        "settings_bottom": "instagram_settings_bottom.xml",
+        "logout_dialog": "instagram_logout_dialog.xml",
+        "logging_out": logout_spin_or_done,
+        "logged_out": "instagram_logged_out.xml",
+        "gms_overlay": [el("Choose an account")],
+        "login_form": "instagram_login_form.xml",
+        "save_login": [el("Save your login info?"), el("Save", clickable=True), el("Not now", clickable=True)],
+        "signup_phone": "instagram_signup_phone.xml",
+        "signup_email": "instagram_signup_email.xml",
+        "su_code": [el("Enter the confirmation code"), el("Confirmation code", clickable=True), el("Next", clickable=True)],
+        "su_pw": [el("Create a password"), el("Password", clickable=True), el("Next", clickable=True)],
+        "su_bday": [el("What's your birthday?"), el("1999 years old"), el("25 years old"), el("2001"), el("Next", clickable=True)],
+        "su_name": [el("What's your name?"), el("Full name", clickable=True), el("Next", clickable=True)],
+        "su_user": [el("Create a username"), el("Next", clickable=True)],
+        "su_terms": [el("Agree to Instagram's terms and policies"), el("I agree", clickable=True)],
+    }
+    screen = ReplayScreen("feed", states, phone)
+    inbox_code = {"val": ""}
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if label == "Profile" and scr.state == "feed":
+            scr.state = "profile_in"
+        elif label == "Options" and scr.state == "profile_in":
+            scr.state = "settings_top"
+        elif label == "Log out" and scr.state == "settings_bottom":
+            scr.state = "logout_dialog"
+        elif label == "Log out" and scr.state == "logout_dialog":
+            scr.state = "logging_out"
+        elif label == "Use another profile":
+            phone._fore = "com.google.android.gms"
+            scr.state = "gms_overlay"
+        elif scr.state == "login_form" and label == "Log in":
+            if not save_login_seen["done"]:
+                save_login_seen["done"] = True
+                scr.state = "save_login"
+            else:
+                scr.state = "profile_in"
+        elif scr.state == "save_login" and label == "Not now":
+            scr.state = "profile_in"
+        elif label == "Create new account":
+            scr.state = "signup_phone"
+        elif scr.state == "signup_phone" and label == "Sign up with email":
+            scr._focused_text = ""
+            scr.state = "signup_email"
+        elif scr.state == "signup_email" and label in ("Next", "Continue"):
+            scr.state = "su_code"
+        elif scr.state == "su_code" and label == "Next":
+            scr.state = "su_pw"
+        elif scr.state == "su_pw" and label == "Next":
+            scr.state = "su_bday"
+        elif scr.state == "su_bday" and label == "Next":
+            scr.state = "su_name"
+        elif scr.state == "su_name" and label == "Next":
+            scr.state = "su_user"
+        elif scr.state == "su_user" and label == "Next":
+            scr.state = "su_terms"
+        elif scr.state == "su_terms" and label == "I agree":
+            scr.state = "profile_in"
+
+    def on_swipe(scr: ReplayScreen) -> None:
+        if scr.state == "settings_top":
+            scr.state = "settings_bottom"
+
+    def on_back(scr: ReplayScreen) -> None:
+        if scr.state == "gms_overlay":
+            phone._fore = INSTAGRAM_PKG
+            scr.state = "login_form"
+
+    screen.set_transitions(on_tap=on_tap, on_swipe=on_swipe, on_back=on_back)
+    ig = InstagramLogin(
+        phone,
+        screen,
+        None,
+        user=11,
+        incidents_dir=tmp_path,
+        code_provider=lambda: inbox_code["val"],
+    )
+
+    # Logout waits past spinner without premature abort
+    out = ig.logout_account(INSTAGRAM_PKG, dry_run=False)
+    assert out.ok is True and out.logged_in is False and out.stopped_on == "instagram_logged_out"
+    assert spinner_polls["count"] >= 3
+
+    # Login dry-run dismisses GMS, clears cached username, stops before Log in
+    screen.state = "logged_out"
+    in_dry = ig.login_account("horalixscripts8@gmail.com", Secret("testpw123"), INSTAGRAM_PKG, dry_run=True)
+    assert in_dry.dry_run is True and in_dry.stopped_on == "instagram_login_form:Log in"
+    assert "back" in screen.taps
+    assert screen.cleared >= 1
+
+    # Login live taps Not now on Save login info and reads handle from action_bar_title
+    screen.state = "logged_out"
+    in_live = ig.login_account("horalixscripts8@gmail.com", Secret("testpw123"), INSTAGRAM_PKG, dry_run=False)
+    assert in_live.ok is True and in_live.logged_in is True and in_live.handle == "@vtubersclips90"
+    assert "Not now" in screen.taps
+
+    # Signup dry-run stops at code screen when inbox empty (horalixscripts9)
+    screen.state = "logged_out"
+    inbox_code["val"] = ""
+    su_dry_code = ig.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), INSTAGRAM_PKG, dry_run=True)
+    assert su_dry_code.ok is True and su_dry_code.stopped_on == "instagram_signup_code_form"
+
+    # Signup dry-run stops BEFORE final 'I agree' when code provided
+    screen.state = "logged_out"
+    inbox_code["val"] = "552211"
+    su_dry_terms = ig.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), INSTAGRAM_PKG, dry_run=True)
+    assert su_dry_terms.ok is True and su_dry_terms.stopped_on == "instagram_signup_terms:I agree"
+    assert "I agree" not in screen.taps
+
+
+def test_captcha_and_phone_wall_raise_needs_human_with_sanitized_dump(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=INSTAGRAM_PKG)
+    secret_val = "SuperSecret!42"
+    states = {
+        "signup_phone_only": [el("What's your mobile number?"), el("Next", clickable=True)],
+        "captcha": [el("Slide to verify"), el(secret_val)],
+    }
+    screen = ReplayScreen("signup_phone_only", states, phone)
+    ig = InstagramLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+
+    with pytest.raises(NeedsHuman):
+        ig._stop_if_blocked(screen.elements(), step="phone_gate", secrets=(secret_val,))
+
+    dumps = list(tmp_path.rglob("hierarchy.xml"))
+    assert len(dumps) == 1
+
+    screen.state = "captcha"
+    with pytest.raises(NeedsHuman):
+        ig._stop_if_blocked(screen.elements(), step="captcha", secrets=(secret_val,))
+    for p in tmp_path.rglob("hierarchy.xml"):
+        assert secret_val not in p.read_text(encoding="utf-8")
+
+
+def test_gmail_code_reader_ignores_preexisting_codes() -> None:
+    phone = ScriptedPhone()
+    phone.notification_dump = (
+        "  NotificationRecord(0x1: pkg=com.google.android.gm user=11)\n"
+        "    android.title=Instagram\n"
+        "    android.text=111111 is your Instagram code\n"
+    )
+    existing = GmailCodeReader.snapshot_existing(phone, app="instagram")
+    assert existing == {"111111"}
+
+    phone.notification_dump += (
+        "  NotificationRecord(0x2: pkg=com.google.android.gm user=11)\n"
+        "    android.title=Instagram\n"
+        "    android.text=482910 is your Instagram code\n"
+    )
+    fresh = GmailCodeReader.poll_fresh_code(
+        phone,
+        user=11,
+        email="horalixscripts8@gmail.com",
+        app="instagram",
+        existing=existing,
+        wait_s=1.0,
+        sleep=lambda s: None,
+    )
+    assert fresh == "482910"
+
+
+def test_cmd_account_guards_owner_blocked_profile_and_daily_limit(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ROBOT_TEST_PASSWORD", "testpw123")
+    monkeypatch.setattr(cli_mod, "build", lambda args, settings, mode="account": (ScriptedPhone(), "fake"))
+    monkeypatch.setattr(cli_mod, "screen_for", lambda ph, settings: ReplayScreen("ok", {"ok": []}, ph))
+
+    settings = Settings(data_dir=tmp_path)
+
+    # Refuses owner user 0
+    owner_args = argparse.Namespace(account_action="login", app="tiktok", user=0, email="a@b.com", profile_id="", dry_run=False, password_env="ROBOT_TEST_PASSWORD")
+    assert cli_mod.cmd_account(owner_args, settings) == cli_mod.EXIT_ERROR
+
+    # Refuses GTA 6 Clips protected profile
+    blocked_args = argparse.Namespace(
+        account_action="login",
+        app="tiktok",
+        user=11,
+        email="a@b.com",
+        profile_id="a71775cde9e44208b00c71b2be00fdce",
+        dry_run=False,
+        password_env="ROBOT_TEST_PASSWORD",
+    )
+    assert cli_mod.cmd_account(blocked_args, settings) == cli_mod.EXIT_ERROR
+
+    # Daily limit (3 live tries max)
+    j = Journal(settings.db_path)
+    for i in range(3):
+        j.start_job(f"prev-{i}", "account_login", payload={"platform": "tiktok", "user": 11, "dry_run": False})
+
+    live_capped = argparse.Namespace(
+        account_action="login",
+        app="tiktok",
+        user=11,
+        email="horalixscripts8@gmail.com",
+        profile_id="",
+        dry_run=False,
+        password_env="ROBOT_TEST_PASSWORD",
+        package="",
+        code="",
+        code_file="",
+        capture_fixtures=False,
+        job="",
+    )
+    assert cli_mod.cmd_account(live_capped, settings) == cli_mod.EXIT_ERROR
