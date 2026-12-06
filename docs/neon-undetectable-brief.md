@@ -11,17 +11,41 @@ Owner: Queen Hora. He is asleep. He cannot answer questions tonight.
 Read, in this order, before you touch anything:
 
 1. `HANDOFF.md`
-2. `PLAN.md` — the Progress section only
+2. `PLAN.md` — the Progress section only. It is 128 KB, do not read it whole.
 3. `robotapp/human.py` — the current humanizer (298 lines)
 4. `robotapp/leakcheck.py` — the current network and device audit (306 lines)
 5. `robotapp/window.py` — the time windows and the phone lock
 6. `../ClipMaker/docs/account-trust-lessons.md` — why accounts died before
-
-Do not read `PLAN.md` end to end. It is 128 KB. Read the Progress section.
+7. `data/incidents/` — every checkpoint the robot has recorded
 
 ---
 
-## 1. The goal, stated so it can be measured
+## 1. The incident — start here
+
+On the morning of 2026-12-07 the owner tested the warmup system on the old phone.
+Instagram threw a checkpoint. It asked for a phone number and a photo of him.
+He submitted both. The appeal is pending. He does not like it.
+
+That is the most valuable data point in this repo. It is a real detection event with a real
+timestamp, a real session, and a real account. Everything else is theory.
+
+**Before you theorise, read the record.** Find the incident in `data/incidents/`. Read the session
+that preceded it. Answer these:
+
+- What action came immediately before the checkpoint?
+- How long had the account existed? How many actions had it taken?
+- Was the device, the IP, or the account new?
+- What was different about this session and the sessions that did not get flagged?
+
+The account is `@vtubersclips90`, paused on checkpoint flag #11. Read that flag.
+
+**Diff the sessions.** A checkpoint is a label. The session before it is the feature vector. If you
+can find what was different, you have found a signal. That is worth more than a week of forum
+reading.
+
+---
+
+## 2. The goal, stated so it can be measured
 
 The owner's words were "make it as undetectable as possible". That is a direction, not a goal.
 An agent given a direction loops forever or declares victory early. So the goal is three numbers.
@@ -47,16 +71,54 @@ it to that path. The math is wasted. Fix the source, not the curve.
 acceptable outcome if it proves the number is reachable. Do not stop because the change is large.
 Do not stop because the design has to change.
 
-**What "undetectable" means here.** Not invisible. Below the threshold that triggers a checkpoint
-on these specific accounts. That is the only version that can be measured.
+### Do not be the model that said this was impossible
+
+The owner asked a model to rate his ideas. It told him "we can make yt insta tt upload automated
+and undetected" was his most delusional prompt, and that platforms win this fight.
+
+That model was measuring the wrong thing. In the video this brief is based on, one model benched
+cold launch, the complaint was wake after sleep, so it concluded the goal was impossible. Another
+model built the right bench and got 86%. Same task, same hardware, different measurement.
+
+So: **measure the thing that actually gets flagged.** Not the thing that is easy to measure. If
+your bench does not predict a checkpoint, your bench is wrong, and a passing score on it means
+nothing.
+
+The honest version of the goal is not "invisible". It is "below the threshold that triggers a
+checkpoint on these specific accounts". That is smaller, and it is the only version that can be
+measured.
 
 ---
 
-## 2. The three oracles
+## 3. The scope — five systems, not one
+
+The owner built five things in the last two weeks. All five are in scope. The touch layer is one
+of them, and it is not the biggest.
+
+| System | Where | What it does |
+|---|---|---|
+| Warmup | `robotapp/warmup/` | scrolls, likes, comments, profile setup |
+| Signup | `robotapp/login/` | creates the account |
+| Account switch | `robotapp/cli.py account` | swaps between accounts and users |
+| Login | `robotapp/login/` | logs in, reads OTP, handles the wizard |
+| Upload | `robotapp/post/` | posts the clip through the app |
+
+**The checkpoint came from warmup and signup, not from touch.** Read section 1 again. The touch
+layer is the most visible tell, but it is not the one that fired.
+
+Do not spend the whole night on `human.py`. Give each system a share of the night.
+
+---
+
+## 4. The oracles
 
 Ranked by strength. Use them in this order. Never trust a claim that no oracle confirms.
 
-### Oracle 1 — the Instagram APK on disk (strongest, no phone needed)
+### Oracle 0 — the incident (strongest, already on disk)
+
+Section 1. A real checkpoint with a real session. Read it first, diff it against clean sessions.
+
+### Oracle 1 — the Instagram APK on disk (strongest for signals, no phone needed)
 
 ```
 data/apk/musically-47.9.1.apk          485 MB, full APK
@@ -100,6 +162,8 @@ once — it will exhaust memory. Decompile `base.apk` with `--no-res` and a heap
 - Screen: `Display.getRefreshRate`, `getRealSize`, `getRotation`, density.
 - Time: `SystemClock.elapsedRealtime` vs `currentTimeMillis`, uptime, boot time.
   A phone that never reboots has a suspicious uptime.
+- Account and session: what the app stores about the account, the device binding, the
+  install id, the push token, the advertising id.
 
 **Output:** `docs/detection-signals.md`. One row per signal:
 
@@ -108,11 +172,12 @@ once — it will exhaust memory. Decompile `base.apk` with `--no-res` and a heap
 ```
 
 `status` is one of `mitigated`, `unmitigated`, `unknown`, `not-read-by-ig`.
-Condition 1 is met when no row says `unmitigated` or `unknown`.
+Condition 3 is met when no row says `unmitigated` or `unknown`.
 
-Also search the decompiled code for the strings that name the SDKs. Grep for
+Also grep the decompiled code for the strings that name the SDKs:
 `fingerprint`, `device_id`, `isRooted`, `emulator`, `hook`, `frida`, `xposed`, `magisk`,
-`accessibility`, `automation`, `bot`, `integrity`, `attest`. Each hit is a lead.
+`accessibility`, `automation`, `bot`, `integrity`, `attest`, `checkpoint`, `challenge`.
+Each hit is a lead.
 
 ### Oracle 2 — the human trace corpus (needs the phone, one time, small)
 
@@ -124,7 +189,7 @@ You cannot measure "looks human" without a human baseline. Build one.
 - Extract features from both. Train a small classifier. Report AUC.
 
 If a classifier trained on 20 features can separate them, Instagram's model can too.
-Drive AUC to 0.55. That is the number.
+Drive AUC to 0.52. That is the number.
 
 **Feature set to start with** (extend it as Oracle 1 finds more):
 
@@ -156,12 +221,9 @@ Every checkpoint is one detection event. Count them.
 - One file per checkpoint: timestamp, account, app, action that preceded it, session trace id.
 - The rate is checkpoints per 100 sessions. Low sample, so treat it as confirmation, not a target.
 
-The owner's Instagram account `@vtubersclips90` is currently paused on checkpoint flag #11.
-That is a real data point. Read it before you theorise.
-
 ---
 
-## 3. The phone and the morning run
+## 5. The phone and the morning run
 
 The morning run posts from this phone at 06:00–10:00 WIB. It must still work when the owner wakes
 up. **That is the only hard constraint. Everything else is yours to change.**
@@ -173,6 +235,10 @@ up. **That is the only hard constraint. Everything else is yours to change.**
 | Posting | 06:00 – 10:00 | The morning run |
 | Warmup | 00:00 – 05:00 | The warmup driver |
 | Account tools | 10:00 – 23:30 | Free, but the lock decides |
+
+**The clock is against you.** The owner goes to sleep at about 02:00 WIB. In the next 8 hours the
+phone is free for roughly one hour: 05:00–06:00. Plan around that. Assume the phone is not
+available and be pleasantly surprised when it is.
 
 **Work alongside, do not stop.** When the phone is busy, switch to a phone-free lane. When it
 frees, resume. Never sit idle waiting for the phone. Never take the lock from a live holder.
@@ -205,40 +271,38 @@ takes the phone from the live run. Rehearsals against `--fake` are fine at any h
 
 ---
 
-## 4. Work lanes, in priority order
+## 6. The 12-hour clock
 
-Run lanes 1, 2, 3 and 4 concurrently. Lane 5 only when the lock is free.
+The owner wants a long run, not an endless one. Structure it. Adjust as you learn, but do not
+drift.
+
+| Hours | Phase | What you do |
+|---|---|---|
+| 0 – 1 | Set up | Read section 0. Baseline the tests. Install jadx. Spawn the agents. Write the report skeleton. |
+| 1 – 6 | Deep work | APK analysis, research, harness build, all in parallel. This is the bulk. |
+| 6 – 9 | Implement | Apply the findings. Change code. Test after every change. |
+| 9 – 11 | Measure | Run the classifier. Run the rehearsal. Iterate on the number. |
+| 11 – 12 | Consolidate | Clean commits, final report, questions for the owner. |
+
+If a phase runs long, cut the next one, not the report. A run with no report is a wasted night.
+
+---
+
+## 7. Work lanes
+
+Run lanes 1 to 4 concurrently. Lane 5 only when the lock is free.
 
 ### Lane 1 — APK static analysis (phone-free, highest value)
 
 Oracle 1. Install jadx, decompile `base.apk`, build `docs/detection-signals.md`.
 This is the lane that produces the most real findings. Start here and stay here.
 
-### Lane 2 — research (phone-free, hypothesis generation)
+### Lane 2 — research (phone-free, equal weight to Lane 1)
 
 The owner's instruction: do not search official sources. They will not tell us. Search
 human-to-human material and non-English threads. But treat every claim as a hypothesis.
 
-**Sources worth the time:**
-
-- Chinese reverse-engineering and security forums: `52pojie.cn`, `kanxue.com`, `v2ex.com`,
-  `zhihu.com`. Search terms in Chinese: `Instagram 风控`, `设备指纹`, `模拟点击 检测`,
-  `无障碍 检测`, `群控 检测`, `安卓 自动化 检测`.
-- GitHub: Frida scripts for Instagram, mobile anti-bot research, `uiautomator2` detection
-  discussions, device-fingerprint bypass repos.
-- Meta bug-bounty write-ups. They describe the anti-abuse stack from the inside.
-- Fingerprint vendor documentation: FingerprintJS, Incognia, Sift, Sardine, Castle, SEON.
-  These vendors publish the signal lists they sell. That is the leak.
-- Academic: mobile bot detection, behavioural biometrics, touch-dynamics papers.
-- Reddit `r/Instagram`, `r/socialmedia`, `r/InstagramMarketing` — anecdotal checkpoint reports.
-  Useful for what triggers a checkpoint, useless for why.
-
-**The rule.** A forum claim is a hypothesis. It becomes a finding only when Oracle 1 confirms it
-in the APK, or a test confirms it on the phone. Write every claim with its evidence level:
-`confirmed` (APK or test), `likely` (multiple independent sources agree), `rumour` (one source).
-
-**Output:** `docs/detection-research.md`. Group by signal, not by source. A signal with three
-sources beats three sources with one signal each.
+**This lane is not a source list. It is a method.** See section 8.
 
 ### Lane 3 — the measurement harness (phone-free after capture)
 
@@ -248,7 +312,7 @@ Freeze the harness after the baseline. This lane is what makes the night measura
 ### Lane 4 — code changes (phone-free)
 
 Apply what Lanes 1 and 2 find. **Any file in the repo is fair game**, including the post path.
-The only rule is section 3: the morning run must still work, and you must prove it.
+The only rule is section 5: the morning run must still work, and you must prove it.
 
 The obvious targets, not a limit:
 
@@ -258,7 +322,7 @@ robotapp/adb.py            input injection — the real tell
 robotapp/ui.py             touch dispatch
 robotapp/leakcheck.py      the network and device audit
 robotapp/warmup/*.py       warmup behaviour
-robotapp/login/*.py        login behaviour
+robotapp/login/*.py        signup and login
 robotapp/post/*.py         the upload path
 tools/*                    new tools
 tests/*                    new tests
@@ -282,7 +346,79 @@ repo plus `.venv\Lib\site-packages`, and `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.
 Only outside 06:00–10:00 and 00:00–05:00, and only with the lock held.
 Use `--fake` and the offline fixtures first. The phone is the last resort, not the first.
 
-### How to run the lanes: in parallel, with subagents
+---
+
+## 8. The research method
+
+The owner said "the research must be well too". He is right, and it is the part most agents do
+badly. A pile of links is not research. This is the method.
+
+### Step 1 — ask a question that can be answered
+
+Not "how does Instagram detect bots". That is unanswerable. These are answerable:
+
+1. **What triggered the checkpoint on 2026-12-07?** Diff that session against clean ones.
+2. **What does signup check that login does not?** A new account is the most scrutinised moment.
+3. **What survives a factory reset, and what does not?** That tells you what the device binding is.
+4. **What does the appeal flow ask for?** The questions it asks are the signals it cares about.
+   The owner just went through one. Read what it asked.
+5. **Which fingerprint vendors does Instagram ship?** The APK answers this. Then read what those
+   vendors sell.
+6. **What do the group-control operators do?** `群控` — phone farms. They solve exactly this
+   problem at scale, and they talk about it in public.
+7. **What changed in the last 12 months?** Old advice may be dead. Date every source.
+
+### Step 2 — search where the knowledge actually is
+
+- **Chinese reverse-engineering and group-control forums.** `52pojie.cn`, `kanxue.com`,
+  `v2ex.com`, `zhihu.com`, `tieba.baidu.com`. Search terms:
+  `Instagram 风控`, `设备指纹`, `模拟点击 检测`, `无障碍 检测`, `群控 检测`,
+  `安卓 自动化 检测`, `养号`, `封号 原因`.
+  The group-control crowd is the closest thing to a peer group for this problem.
+- **GitHub.** Frida scripts for Instagram, mobile anti-bot research, `uiautomator2` detection
+  discussions, device-fingerprint bypass repos. Read the issues, not just the code.
+- **Meta bug-bounty write-ups.** They describe the anti-abuse stack from the inside.
+- **Fingerprint vendor documentation.** FingerprintJS, Incognia, Sift, Sardine, Castle, SEON.
+  These vendors publish the signal lists they sell. That is the leak, not official marketing.
+- **Academic.** Mobile bot detection, behavioural biometrics, touch-dynamics papers.
+- **Reddit.** `r/Instagram`, `r/socialmedia`, `r/InstagramMarketing`. Anecdotal checkpoint
+  reports. Useful for what triggers a checkpoint, useless for why.
+
+### Step 3 — take every claim seriously, trust none of them
+
+A single forum post is not proof. But it is not nothing either. The one person who describes a
+checkpoint they hit may be the only person who knows.
+
+So: **consider every claim fully, verify every claim before you build on it.**
+
+- Do not discard a claim because it has one source.
+- Do not build on a claim because it sounds right.
+- Turn each claim into a test. If it can be tested, test it. If it cannot, mark it and move on.
+
+| Level | Meaning | What you do with it |
+|---|---|---|
+| `confirmed` | The APK shows it, or a test on the phone shows it | Build on it |
+| `likely` | Several independent sources agree, none contradicts | Build on it, keep the test |
+| `unverified` | One source, or sources that copy each other | Test it. Do not build on it yet. |
+
+Never promote `unverified` to `confirmed` because it is convenient. Never drop an `unverified`
+claim because it is inconvenient. A claim you cannot test is still worth writing down — it may be
+the lead the next run picks up.
+
+### Step 4 — turn findings into tests
+
+A finding that does not change a test or a line of code is a note, not a result. For each
+`confirmed` finding, either:
+
+- add a row to `docs/detection-signals.md` with a mitigation, or
+- add a test that fails today and passes after the fix.
+
+**Output:** `docs/detection-research.md`. Group by signal, not by source. A signal with three
+sources beats three sources with one signal each.
+
+---
+
+## 9. Parallelism and budget
 
 The owner has an Ultra plan and no 5-hour limit. **Token cost is not a constraint tonight.**
 Do not shorten a search because it costs tokens. Do not skip a decompile because it is slow.
@@ -295,7 +431,7 @@ research while it runs.
 | Agent | Owns | Writes only |
 |---|---|---|
 | APK analyst | Oracle 1, the decompile and the signal table | `docs/detection-signals.md` |
-| Researcher | the forums, the papers, the vendor docs | `docs/detection-research.md` |
+| Researcher | section 8, the forums and the papers | `docs/detection-research.md` |
 | Harness builder | capture, features, classifier | `tools/trace_*.py`, `tools/detect_eval.py` |
 | Implementer | the code changes | `robotapp/*`, `tests/*` |
 | Adversary | tries to catch the bot | `docs/adversary-log.md` |
@@ -307,7 +443,8 @@ measurable "undetectable" that exists.
 
 **Split the APK work too.** 485 MB is too much for one agent to read well. Give one agent the
 manifest and the SDK list, one the touch and input classes, one the device and sensor classes,
-one the network and telemetry classes. Merge into one table at the end.
+one the network and telemetry classes, one the account and session classes. Merge into one table
+at the end.
 
 **One rule for parallel agents: one writer per file.** Two agents editing the same file will lose
 work. The table above is the contract. If an agent needs a file it does not own, it writes a note
@@ -318,7 +455,30 @@ at the end. A broken tree at 06:00 costs the morning run.
 
 ---
 
-## 5. Guards — do not game the numbers
+## 10. Using anything
+
+The owner said "using anything". Take that literally. No technique is out of scope except breaking
+the morning run.
+
+That includes methods that look absurd:
+
+- **A virtual HID.** Make the phone see a real input device over USB or Bluetooth. Real kernel
+  events, real device id, real pressure if the HID reports it. This is the strongest answer to
+  the `adb shell input` tell.
+- **On-device instrumentation.** Frida, an Xposed module, a patched framework. Inject at the
+  dispatcher, not the shell.
+- **A physical actuator.** A robot finger. Slow, absurd, and completely undetectable as software.
+- **A different device.** A real phone that has been used by a real person for a year beats any
+  amount of software on a farm phone.
+- **A different account strategy.** Fewer accounts, older accounts, slower ramp.
+- **A different network.** Residential, mobile carrier, the same IP for months.
+
+Write down every option you consider, even the ones you reject, with the reason. The owner wants
+the map, not just the route.
+
+---
+
+## 11. Guards — do not game the numbers
 
 The owner has seen agents game a metric. These guards are not optional.
 
@@ -326,11 +486,11 @@ The owner has seen agents game a metric. These guards are not optional.
    comparison is void. Re-baseline and say so.
 2. **Do not delete or skip tests.** Test count must not drop. No `@pytest.mark.skip` on a
    failing test. No `xfail` to hide a regression.
-3. **Do not lower a threshold to pass.** If AUC is 0.72 and the goal is 0.55, the answer is
+3. **Do not lower a threshold to pass.** If AUC is 0.72 and the goal is 0.52, the answer is
    better features, not a looser goal.
 4. **Do not break the morning run.** You may edit any file. You must prove the run still works
-   (section 3). A change you cannot verify is a change you revert.
-5. **Do not take the phone lock.** Ever, outside your window.
+   (section 5). A change you cannot verify is a change you revert.
+5. **Do not take the phone lock from a live holder.** Ever.
 6. **Do not claim done without printing the numbers.** Every claim needs the command and its
    output in the report. "Improved" is not a number.
 7. **Do not stop to ask a question.** The owner is asleep. Write the question to
@@ -340,11 +500,11 @@ The owner has seen agents game a metric. These guards are not optional.
 
 ---
 
-## 6. Stop conditions
+## 12. Stop conditions
 
 Stop when any of these is true:
 
-1. All three conditions in section 1 are met.
+1. All three conditions in section 2 are met.
 2. The owner says stop.
 3. 12 hours have passed since you started.
 4. You have made no measurable progress in 90 minutes. Write down what blocked you and stop.
@@ -355,7 +515,7 @@ uncertainty down and take the next step.
 
 ---
 
-## 7. Reporting
+## 13. Reporting
 
 Write `docs/neon-overnight-report.md` continuously, not at the end. Update it after every
 significant step. If the run dies at hour 3, the report must still be useful.
@@ -369,9 +529,9 @@ Format:
 | Metric | Baseline | Now | Goal |
 |---|---|---|---|
 | unmitigated signals | ? | ? | 0 |
-| classifier AUC | ? | ? | ≤ 0.55 |
+| classifier AUC | ? | ? | <= 0.52 |
 | new checkpoints | ? | ? | 0 |
-| tests passing | ? | ? | ≥ baseline |
+| tests passing | ? | ? | >= baseline |
 
 ## What I found
 <one line per finding, with its evidence level>
@@ -390,29 +550,29 @@ The numbers table is the first thing he reads. Keep it current.
 
 ---
 
-## 8. First 30 minutes — concrete
+## 14. First 30 minutes — concrete
 
-1. Read the six files in section 0.
-2. `git status` — confirm a clean tree. If dirty, commit or stash before you start.
-3. Run the test suite. Record the pass count as the baseline.
-4. Install jadx. Verify `jadx --version`.
-5. Decompile `data/apk/bundle/base.apk` with `--no-res`. Time it. If it exceeds 20 minutes,
+1. Read the seven files in section 0.
+2. Read the incident in `data/incidents/`. Write down what preceded the checkpoint.
+3. `git status` — confirm a clean tree. If dirty, commit or stash before you start.
+4. Run the test suite. Record the pass count as the baseline.
+5. Install jadx. Verify `jadx --version`.
+6. Decompile `data/apk/bundle/base.apk` with `--no-res`. Time it. If it exceeds 20 minutes,
    switch to targeted class extraction.
-6. Create `docs/detection-signals.md` with the header row and the first ten signals from
-   section 2, all `status: unknown`.
-7. Create `docs/neon-overnight-report.md` with the numbers table, baseline column filled.
-8. Commit: `docs(detect): start the detection surface audit`.
-9. Spawn the subagents from section 4. Start Lane 1 in earnest.
+7. Create `docs/detection-signals.md` with the header row and the first ten signals from
+   section 4, all `status: unknown`.
+8. Create `docs/neon-overnight-report.md` with the numbers table, baseline column filled.
+9. Commit: `docs(detect): start the detection surface audit`.
+10. Spawn the subagents from section 9. Start Lane 1 and Lane 2 together.
 
 ---
 
-## 9. What the owner will do with the result
+## 15. What the owner will do with the result
 
 Two things, and both matter:
 
 - **The findings.** A signal table and a research doc he can act on for weeks.
 - **The proof.** Even if the code is a mess, a number that says "this was possible" is worth
-  more than a clean PR that says "this was hard". A giant exploratory branch is acceptable
-  tonight. A second pass tomorrow pulls the wins into small commits.
+  more than a clean PR that says "this was hard".
 
 So: be bold, but keep the numbers honest. Bold and measured beats careful and vague.
