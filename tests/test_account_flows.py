@@ -1392,3 +1392,54 @@ def test_cmd_account_switch_ensures_gmail_and_preserves_tries_when_already_logge
     assert j.account_tries_today("tiktok", 11) == 1
     assert j.account_tries_today("instagram", 11) == 1
     j.close()
+
+
+def test_instagram_skips_post_signup_onboarding_and_scrubs_split_otp(monkeypatch, tmp_path) -> None:
+    from robotapp.login.common import sanitize_hierarchy_xml
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    raw = (
+        "<hierarchy>"
+        '<node text="Enter the confirmation code" content-desc="Enter the confirmation code"/>'
+        '<node content-desc="Code input entry field"/>'
+        '<node text="7" content-desc="7"/>'
+        '<node text="4" content-desc="4"/>'
+        '<node text="9" content-desc="9"/>'
+        "</hierarchy>"
+    )
+    cleaned = sanitize_hierarchy_xml(raw)
+    for d in ("7", "4", "9"):
+        assert f'text="{d}"' not in cleaned
+        assert f'content-desc="{d}"' not in cleaned
+
+    phone = ScriptedPhone(fore=INSTAGRAM_PKG)
+    states = {
+        "add_pfp": [
+            el("Add a profile picture", bounds=(48, 264, 1032, 369)),
+            el("Skip", desc="Skip", bounds=(48, 2160, 1032, 2292), clickable=True),
+        ],
+        "home": "instagram_initial.xml",
+        "profile": "instagram_profile_logged_in.xml",
+        "settings": "instagram_settings_bottom.xml",
+        "confirm": "instagram_logout_dialog.xml",
+        "logged_out": "instagram_logged_out.xml",
+    }
+    screen = ReplayScreen("add_pfp", states, phone)
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "add_pfp" and label == "Skip":
+            scr.state = "home"
+        elif scr.state == "home" and elem.resource_id == "com.instagram.android:id/profile_tab":
+            scr.state = "profile"
+        elif scr.state == "profile" and label == "Options":
+            scr.state = "settings"
+        elif scr.state == "settings" and label == "Log out":
+            scr.state = "confirm"
+        elif scr.state == "confirm" and label == "Log out":
+            scr.state = "logged_out"
+
+    screen.set_transitions(on_tap=on_tap)
+    ig = InstagramLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    out = ig.logout_account(INSTAGRAM_PKG, dry_run=False)
+    assert out.ok is True and out.logged_in is False and out.stopped_on == "instagram_logged_out"
+    assert "Skip" in screen.taps

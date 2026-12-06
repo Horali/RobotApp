@@ -222,6 +222,8 @@ class InstagramLogin:
                 self.screen.tap(prof)
                 time.sleep(2.0)
                 continue
+            if self._dismiss_onboarding_once(els):
+                continue
             time.sleep(1.2)
         else:
             raise stop_with_dump(
@@ -633,7 +635,7 @@ class InstagramLogin:
         tried_usernames: set[str] = set()
         last_progress = time.monotonic()
 
-        wizard_deadline = time.monotonic() + 150.0
+        wizard_deadline = time.monotonic() + 240.0
         while time.monotonic() < wizard_deadline:
             time.sleep(1.5)
             self._dismiss_gms_and_terms(package, timeout_s=4.0)
@@ -676,6 +678,7 @@ class InstagramLogin:
                 if agree is not None:
                     self.screen.tap(agree)
                     last_progress = time.monotonic()
+                    wizard_deadline = min(t0 + 360.0, max(wizard_deadline, time.monotonic() + 120.0))
                     continue
 
             if "save your login info" in txt or "save login info" in txt:
@@ -727,6 +730,7 @@ class InstagramLogin:
                     code_entered = True
                 self._tap_next_clean(("Next", "Confirm", "Continue"))
                 last_progress = time.monotonic()
+                wizard_deadline = min(t0 + 360.0, max(wizard_deadline, time.monotonic() + 180.0))
                 continue
 
             if "create a password" in txt or ("password" in txt and "forgot password" not in txt and "username" not in txt):
@@ -1077,6 +1081,27 @@ class InstagramLogin:
                 continue
             return
 
+    def _dismiss_onboarding_once(self, els: list[Element]) -> bool:
+        """Skip post-signup onboarding screens (Add a profile picture, Discover people) when reaching feed/logout."""
+        if self._is_logged_out(els) or HOME.matches(els) or PROFILE.matches(els) or ONBOARD.matches(els):
+            return False
+        txt = " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(els)).lower().replace("\u2019", "'")
+        if any(k in txt for k in ("confirmation code", "create a password", "what's your birthday", "create a username", "what's your name", "agree to instagram's terms")):
+            return False
+        for label in ("Skip", "Not now", "Don't allow", "Later", "Done"):
+            btn = find_exact(els, label)
+            if btn is not None:
+                self.screen.tap(btn)
+                time.sleep(1.8)
+                return True
+        if any(k in txt for k in ("discover people", "suggested for you", "welcome to instagram", "add a profile picture")):
+            nxt = find_exact(els, "Next")
+            if nxt is not None:
+                self.screen.tap(nxt)
+                time.sleep(1.8)
+                return True
+        return False
+
     def _wait_launch(
         self,
         package: str,
@@ -1094,6 +1119,8 @@ class InstagramLogin:
             self._dismiss_terms_once()
             els = self.screen.elements()
             self._stop_if_blocked(els, step=step, secrets=secrets, job_id=job_id)
+            if self._dismiss_onboarding_once(els):
+                continue
             if ONBOARD.matches(els) or HOME.matches(els) or PROFILE.matches(els) or self._is_logged_out(els):
                 return els
             time.sleep(1.2)

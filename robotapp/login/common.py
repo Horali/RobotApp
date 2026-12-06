@@ -203,6 +203,10 @@ def sanitize_hierarchy_xml(xml: str, secrets: Iterable[str] = (), *, scrub_codes
             cleaned = cleaned.replace(s, "")
         return cleaned
 
+    low_xml = xml.lower()
+    is_code_screen = scrub_codes and any(
+        k in low_xml for k in ("code input entry field", "confirmation code", "verification code")
+    )
     for node in root.iter("node"):
         txt = node.get("text", "")
         if node.get("password") == "true" and txt:
@@ -219,6 +223,11 @@ def sanitize_hierarchy_xml(xml: str, secrets: Iterable[str] = (), *, scrub_codes
                 node.set("text", _PASSWORD_SCRUB_RE.sub("000000", node.get("text", "")))
             if _PASSWORD_SCRUB_RE.search(node.get("content-desc", "")):
                 node.set("content-desc", _PASSWORD_SCRUB_RE.sub("000000", node.get("content-desc", "")))
+            if is_code_screen:
+                if re.fullmatch(r"\d", (node.get("text", "") or "").strip()):
+                    node.set("text", "0")
+                if re.fullmatch(r"\d", (node.get("content-desc", "") or "").strip()):
+                    node.set("content-desc", "0")
 
     out = ET.tostring(root, encoding="unicode")
     for s in secret_list:
