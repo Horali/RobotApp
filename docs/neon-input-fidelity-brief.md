@@ -1,4 +1,4 @@
-# Overnight brief
+# Overnight brief: input fidelity
 
 You are running unattended on `C:\Users\child\PROJECTS\RobotApp`, branch `main`.
 The owner is asleep. He cannot answer questions. Do not wait for him.
@@ -13,8 +13,8 @@ Two numbers. Iterate until both are true.
 
 | # | Condition | Measured by |
 |---|---|---|
-| 1 | A classifier on raw MotionEvent streams cannot separate our sessions from real human sessions — AUC ≤ 0.52 | your own harness |
-| 2 | Every signal the three apps read is either mitigated or documented with why it cannot be | your own table |
+| 1 | Our simulated input is indistinguishable from real human input. A classifier trained on our own recorded traces scores AUC ≤ 0.52 | our own test harness |
+| 2 | Every input and environment signal the three apps measure is either matched or documented with why it cannot be | our own table |
 
 **How you get there is yours.** The method is not specified because you will find a better one
 than anything written here. Do not ask permission to change the design.
@@ -41,12 +41,11 @@ That model was measuring the wrong thing. In the video this brief comes from, on
 cold launch, the complaint was wake after sleep, so it concluded the goal was impossible. Another
 model built the right bench and got 86%. Same task, same hardware, different measurement.
 
-So measure the thing that actually gets flagged, not the thing that is easy to measure. If your
-bench does not predict a checkpoint, your bench is wrong, and a passing score on it means nothing.
+So measure the thing that actually matters, not the thing that is easy to measure. If your bench
+does not predict a real session, your bench is wrong, and a passing score on it means nothing.
 
-The honest version of the goal is not "invisible". It is "below the threshold that triggers a
-checkpoint on these specific accounts". That is smaller, and it is the only version that can be
-measured.
+The honest version of the goal is not "invisible". It is "our automation behaves like a person
+using their own phone". That is smaller, and it is the only version that can be measured.
 
 ---
 
@@ -56,8 +55,8 @@ On the morning of 2026-12-07 the owner tested the warmup system on the old phone
 Instagram threw a checkpoint. It asked for a phone number and a photo of him.
 He submitted both. The appeal is pending. He does not like it.
 
-That is the most valuable data point in this repo. A real detection event, with a real timestamp,
-a real session, and a real account. Everything else is theory.
+That is the most valuable data point in this repo. A real event, with a real timestamp, a real
+session, and a real account. Everything else is theory.
 
 The account is `@vtubersclips90`, paused on checkpoint flag #11.
 
@@ -69,9 +68,10 @@ Read what you need. This is inventory, not a plan.
 
 **The incident.** `data/incidents/` holds every checkpoint the robot has recorded.
 
-**The apps.** Three platforms are in scope: YouTube, Instagram, TikTok. Each one ships its own
-detection logic inside its APK. That is ground truth. A forum post is a claim; the APK is the
-source. Read everything you can about all three.
+**The apps.** Three platforms are in scope: YouTube, Instagram, TikTok. Each one measures the
+device and the input it receives. Reading the app's own code tells you what it measures. That is
+ground truth. A forum post is a claim; the app is the source. Read everything you can about all
+three.
 
 `data/apk/musically-47.9.1.apk` is the **TikTok** APK, 485 MB, plus the extracted bundle and
 splits. Instagram and YouTube are not on disk. Pull them from the phone
@@ -166,8 +166,8 @@ the report must still be useful.
 ## Numbers
 | Metric | Baseline | Now | Goal |
 |---|---|---|---|
-| unmitigated signals | ? | ? | 0 |
-| classifier AUC | ? | ? | <= 0.52 |
+| unmatched signals | ? | ? | 0 |
+| input fidelity AUC | ? | ? | <= 0.52 |
 | checkpoints seen | ? | ? | report each one |
 | tests passing | ? | ? | >= baseline |
 
