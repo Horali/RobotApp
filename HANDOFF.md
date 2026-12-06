@@ -40,6 +40,9 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Native phone warmup (`robot warmup`, `robotapp/warmup/{plan,base,profile_setup,tiktok,instagram,youtube}.py`, `90` targeted tests passing):
   - Supports per-field `profile_setup` (cooldown tracking, PFP/banner/name/bio + `dry_run`), niche search (`SystemUI` nav guard, YT card filters, IG search), verified comment likes/posts, Guard 0 `ChallengeActivity` stop, `stop_file` soft-stop, and structured `reason_code` / `battery_temp_c`.
   - Review fixes landed (`6375f91` + ClipMaker `5df618b`); `vtubers` User 11 YT/TT reset to Day 1 for `2026-12-07 00:00 WIB` (`TT missing=['avatar']`, `--fake` Day 1 smoke passed); `@vtubersclips90` IG `warming` paused on `checkpoint` flag #11 for Queen Hora.
+- Auto 24 h views (2026-12-06, RobotApp `a7aa942`, ClipMaker `2ed923a`): ClipMaker's tick runs `robot views`
+  before `pp.due` for robot brands' TT/IG posts due a reading, saves it, and sends it to Telegram. Two misses = one
+  Telegram ask. YouTube is still manual. NOT proven on the phone yet: check the IG Reels tab read and pinned tiles.
 - Phone: Wi-Fi ADB (`192.168.1.8:5555` / mDNS), USB `0953925324001286`, User 0 (`Asleep`, `stay_on=0`), `Asia/Jakarta`, `lock=free`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
