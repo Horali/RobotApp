@@ -1280,6 +1280,13 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
     screen = screen_for(phone, settings)
     enter_space(phone, args.user)
     try:
+        if args.user != 0:
+            # A space's apps go out only through its VPN (lockdown): wake it, or the profile never loads.
+            try:
+                _ensure_vpn_up(phone, screen, args.user, emit)
+            except RobotError as exc:
+                emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": str(exc)})
+                return EXIT_ERROR
         views = read_views(phone, screen, args.platform, args.user)
     finally:
         leave_space(phone)

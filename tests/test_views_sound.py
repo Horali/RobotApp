@@ -111,3 +111,43 @@ def test_the_sound_step_picks_the_first_trending_sound() -> None:
 def test_a_dry_run_never_presses_upload_but_may_add_a_sound() -> None:
     """The sound step sits before the press, so it is safe in a dry run (a post is not)."""
     assert sound.AUDIO_PANEL.name == "audio panel"     # the module imports and exposes its signature
+
+
+def test_instagram_views_come_from_the_reels_tab(monkeypatch) -> None:
+    """Instagram's main grid shows no play counts; the Reels tab does. Read after the tab is open."""
+    from robotapp import views as views_module
+
+    class Phone:
+        serial = "fake"
+
+        def start_app(self, package, user=0):
+            return ""
+
+        def shell(self, command, timeout=60):
+            return ""
+
+    reels = Element(text="", desc="Reels", bounds=(360, 900, 720, 980))
+    grid = [Element(text="Posts", bounds=(0, 300, 200, 360)), reels]
+    on_reels = [reels, Element(text="1.5K", bounds=(20, 1500, 200, 1560)), Element(text="300", bounds=(380, 1500, 560, 1560))]
+
+    class Screen:
+        def __init__(self):
+            self.shown = grid
+            self.taps = []
+
+        def size(self):
+            return (1080, 2400)
+
+        def elements(self):
+            return self.shown
+
+        def tap(self, element):
+            self.taps.append(element.desc or element.text)
+            if element is reels:
+                self.shown = on_reels
+
+    monkeypatch.setattr(views_module, "wait_for", lambda *a, **k: None)
+    monkeypatch.setattr(views_module.time, "sleep", lambda s: None)
+    screen = Screen()
+    assert read_views(Phone(), screen, "instagram", 12) == 1500
+    assert screen.taps == ["Reels"]

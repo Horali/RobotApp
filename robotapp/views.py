@@ -85,5 +85,12 @@ def read_views(phone: Phone, screen: Screen, platform: str, user: int) -> int | 
     except Exception:  # noqa: BLE001 - the profile did not open (logged out, an update): the caller asks
         return None
     time.sleep(1.5)
+    if platform == "instagram":
+        # Instagram's main grid shows no play counts; its Reels tab does (under the header).
+        for element in screen.elements():
+            if element.enabled and element.says("Reels") and height * 0.25 <= element.bounds[1] < height * 0.85:
+                screen.tap(element)
+                time.sleep(2.5)
+                break
     counts = _numbers_on_tiles(screen.elements(), height)
     return counts[0] if counts else None
