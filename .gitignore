@@ -9,6 +9,8 @@
 
 # runtime data: robot.db, logs, phone screenshots, journal, configs with ids
 data/
+!robotapp/data/
+!robotapp/data/touch_templates.json.gz
 *.log
 *.png
 *.jpg
