@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from .window import WIB
@@ -100,6 +100,43 @@ class Journal:
     def job(self, job_id: str) -> dict[str, object] | None:
         row = self.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row else None
+
+    def account_tries_today(
+        self,
+        platform: str,
+        user: int,
+        day: date | None = None,
+        *,
+        dry_run: bool = False,
+    ) -> int:
+        """Count login/signup attempts for `(platform, user)` on `day` (WIB).
+
+        Live runs (`dry_run=False`) share the strict daily cap of 3 across `login`, `account_login`,
+        and `account_signup` jobs. Dry-run checks are counted separately so dry runs never consume
+        the 3 live submission slots.
+        """
+        target_day = day or datetime.now(WIB).date()
+        prefix = f"{target_day.isoformat()}%"
+        rows = self.db.execute(
+            "SELECT kind, payload FROM jobs WHERE kind IN ('login', 'account_login', 'account_signup') AND created_at LIKE ?",
+            (prefix,),
+        ).fetchall()
+        count = 0
+        wanted = platform.strip().lower()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if payload.get("user") != user:
+                continue
+            row_platform = str(payload.get("platform") or payload.get("app") or "").strip().lower()
+            if row_platform != wanted:
+                continue
+            if bool(payload.get("dry_run", False)) != bool(dry_run):
+                continue
+            count += 1
+        return count
 
     # -- the journal -------------------------------------------------------------------------------
     def mark(

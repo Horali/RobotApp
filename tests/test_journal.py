@@ -94,3 +94,23 @@ def test_status_file_is_written_atomically(tmp_path) -> None:
     write_status(path, {"job": "post", "state": "idle"})
     assert '"state": "idle"' in path.read_text(encoding="utf-8")
     assert not path.with_suffix(".json.tmp").exists()
+
+
+def test_account_tries_today_counts_live_only_per_app_user_day(tmp_path) -> None:
+    from datetime import date
+
+    j = journal(tmp_path)
+    j.start_job("j1", "account_login", payload={"user": 11, "platform": "tiktok", "dry_run": False})
+    j.start_job("j2", "account_signup", payload={"user": 11, "platform": "tiktok", "dry_run": False})
+    j.start_job("j3", "login", payload={"user": 11, "platform": "tiktok", "dry_run": False})
+    j.start_job("j4", "account_login", payload={"user": 11, "platform": "tiktok", "dry_run": True})
+    j.start_job("j5", "account_login", payload={"user": 11, "platform": "instagram", "dry_run": False})
+    j.start_job("j6", "account_login", payload={"user": 10, "platform": "tiktok", "dry_run": False})
+
+    today = date.fromisoformat(j.job("j1")["created_at"][:10])
+    assert j.account_tries_today("tiktok", 11, day=today, dry_run=False) == 3
+    assert j.account_tries_today("tiktok", 11, day=today, dry_run=True) == 1
+    assert j.account_tries_today("instagram", 11, day=today, dry_run=False) == 1
+    assert j.account_tries_today("tiktok", 10, day=today, dry_run=False) == 1
+    assert j.account_tries_today("tiktok", 11, day=date(2020, 1, 1), dry_run=False) == 0
+    j.close()
