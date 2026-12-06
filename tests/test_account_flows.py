@@ -985,3 +985,91 @@ def test_gmail_code_reader_extracts_textlines_spaced_and_falls_back_to_ui(monkey
     assert phone.fore_app()[0] == TIKTOK_PKG
     assert GmailCodeReader._first_fresh(["739204"], set()) == ""
     GmailCodeReader._CONSUMED_CODES.clear()
+
+
+def test_tiktok_signup_email_tab_retries_swallowed_first_tap(monkeypatch, tmp_path) -> None:
+    fake_clock = {"t": 100.0}
+    monkeypatch.setattr("robotapp.login.tiktok.time.monotonic", lambda: fake_clock["t"])
+
+    def advance_sleep(secs: float) -> None:
+        fake_clock["t"] += secs
+
+    monkeypatch.setattr("robotapp.login.tiktok.time.sleep", advance_sleep)
+
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    email_taps: list[Element] = []
+    states = {
+        "welcome_back": "tiktok_welcome_back.xml",
+        "signup_choice": "tiktok_signup_choice.xml",
+        "signup_phone": "tiktok_signup_phone_tab.xml",
+        "signup_email": "tiktok_signup_email_tab.xml",
+        "code_form": "tiktok_signup_code_form.xml",
+    }
+    screen = ReplayScreen("welcome_back", states, phone)
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "welcome_back" and label == "Sign up":
+            scr.state = "signup_choice"
+        elif scr.state == "signup_choice" and "Use phone or email" in label:
+            scr.state = "signup_phone"
+        elif scr.state == "signup_phone" and label == "Email":
+            email_taps.append(elem)
+            if len(email_taps) >= 2:
+                scr._focused_text = ""
+                scr.state = "signup_email"
+        elif scr.state == "signup_email" and label == "Continue":
+            scr.state = "code_form"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    res = tt.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), TIKTOK_PKG, dry_run=True)
+
+    assert res.ok is True
+    assert res.dry_run is True
+    assert res.stopped_on == "tiktok_signup_code_form"
+    assert len(email_taps) >= 2
+    assert all(e.clickable for e in email_taps)
+
+
+def test_tiktok_create_password_ignores_header_signup_and_detects_disabled_next(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    su_pw_els = [
+        el("Sign up", desc="Sign up", bounds=(448, 153, 633, 219), enabled=True, clickable=False),
+        el("Create password", bounds=(96, 372, 984, 486)),
+        el("8 to 20 characters", bounds=(96, 510, 984, 580)),
+        el("Password", bounds=(96, 620, 984, 740), clickable=True),
+        el("Next", bounds=(96, 1279, 984, 1435), enabled=False, clickable=True),
+    ]
+    states = {
+        "welcome_back": "tiktok_welcome_back.xml",
+        "signup_choice": "tiktok_signup_choice.xml",
+        "signup_phone": "tiktok_signup_phone_tab.xml",
+        "signup_email": "tiktok_signup_email_tab.xml",
+        "code_form": lambda scr: su_pw_els if "774422" in scr.typed else load_xml_fixture(FIXTURES / "tiktok_signup_code_form.xml"),
+    }
+    screen = ReplayScreen("welcome_back", states, phone)
+
+    def on_tap(label: str, _elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "welcome_back" and label == "Sign up":
+            scr.state = "signup_choice"
+        elif scr.state == "signup_choice" and "Use phone or email" in label:
+            scr.state = "signup_phone"
+        elif scr.state == "signup_phone" and label == "Email":
+            scr._focused_text = ""
+            scr.state = "signup_email"
+        elif scr.state == "signup_email" and label == "Continue":
+            scr.state = "code_form"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(
+        phone,
+        screen,
+        None,
+        user=11,
+        incidents_dir=tmp_path,
+        code_provider=lambda: "774422" if screen.state == "code_form" else "",
+    )
+    with pytest.raises(NeedsHuman, match="password rejected by complexity rules"):
+        tt.signup_account("horalixscripts8@gmail.com", Secret("weakpw"), TIKTOK_PKG, dry_run=False)
+    assert screen.taps.count("Sign up") == 1

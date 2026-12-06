@@ -569,6 +569,19 @@ class TikTokLogin:
             li_btn = find_exact(elements, "Log in") or find(elements, "Log in")
             if li_btn is not None:
                 self.screen.tap(li_btn)
+            last_li_tap = time.monotonic()
+
+            def _retry_profile_login(els: list[Element]) -> None:
+                nonlocal last_li_tap
+                if time.monotonic() - last_li_tap < 3.0:
+                    return
+                if find_exact(els, "Profile menu") is not None:
+                    return
+                btn = find_exact(els, "Log in") or find(els, "Log in")
+                if btn is not None:
+                    self.screen.tap(btn)
+                    last_li_tap = time.monotonic()
+
             self._wait_until(
                 lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in to TikTok") is not None,
                 timeout_s=20.0,
@@ -577,6 +590,7 @@ class TikTokLogin:
                 secrets=sec_strings,
                 job_id=job_id,
                 before_submit=True,
+                on_poll=_retry_profile_login,
             )
             self._tap_any(("Use phone / email / username", "Log in with email"))
 
@@ -590,17 +604,30 @@ class TikTokLogin:
             before_submit=True,
             retry_tap=("Use phone / email / username", "Log in with email"),
         )
-        em_tab = find(self.screen.elements(), "Email / Username") or find(self.screen.elements(), "Email or username")
-        if em_tab is not None and em_tab.bounds[1] < 450:
+        em_init = self.screen.elements()
+        em_tab = self._find_top_tab(em_init, ("Email / Username", "Email or username"))
+        if em_tab is not None and find(em_init, "Email or username") is None:
+            time.sleep(0.4)
             self.screen.tap(em_tab)
+            login_tab_tap = {"at": time.monotonic()}
+
+            def _retry_login_email_tab(els: list[Element]) -> None:
+                if time.monotonic() - login_tab_tap["at"] < 2.5:
+                    return
+                tab = self._find_top_tab(els, ("Email / Username", "Email or username"))
+                if tab is not None:
+                    self.screen.tap(tab)
+                    login_tab_tap["at"] = time.monotonic()
+
             self._wait_until(
                 lambda els: find(els, "Email or username") is not None,
-                timeout_s=8.0,
+                timeout_s=15.0,
                 step="login_email_tab",
                 package=package,
                 secrets=sec_strings,
                 job_id=job_id,
                 before_submit=True,
+                on_poll=_retry_login_email_tab,
             )
         self._dismiss_keyboard_terms(self.screen.elements())
 
@@ -917,20 +944,29 @@ class TikTokLogin:
                 job_id=job_id,
                 before_submit=True,
             )
-        em_tab = next(
-            (e for e in non_system_elements(em_wait) if e.enabled and e.says("Email") and e.bounds[1] < 450),
-            None,
-        ) or find_exact(em_wait, "Email")
+        em_tab = self._find_top_tab(em_wait, ("Email",))
         if em_tab is not None and find(em_wait, "Email address") is None:
+            time.sleep(0.5)
             self.screen.tap(em_tab)
+            em_tap_state = {"at": time.monotonic()}
+
+            def _retry_signup_email_tab(els: list[Element]) -> None:
+                if time.monotonic() - em_tap_state["at"] < 2.5:
+                    return
+                tab = self._find_top_tab(els, ("Email",))
+                if tab is not None:
+                    self.screen.tap(tab)
+                    em_tap_state["at"] = time.monotonic()
+
             self._wait_until(
                 lambda els: find(els, "Email address") is not None,
-                timeout_s=8.0,
+                timeout_s=15.0,
                 step="signup_email_tab",
                 package=package,
                 secrets=sec_strings,
                 job_id=job_id,
                 before_submit=True,
+                on_poll=_retry_signup_email_tab,
             )
         self._dismiss_keyboard_terms(self.screen.elements())
         self._type_into_field(email, label="Email address", package=package)
@@ -1026,7 +1062,7 @@ class TikTokLogin:
                     pw_entered = True
                     last_progress = time.monotonic()
                 cur_pw = self.screen.elements()
-                su_final = find_exact(cur_pw, "Sign up")
+                su_final = self._find_action_btn(cur_pw, ("Sign up",))
                 if dry_run and su_final is not None:
                     self.phone.force_stop(package, self.user)
                     return AccountResult(
@@ -1040,12 +1076,12 @@ class TikTokLogin:
                         stopped_on="tiktok_signup_password:Sign up",
                         elapsed_s=time.monotonic() - t0,
                     )
-                nxt_btn = find_exact(cur_pw, "Next") or find_exact(cur_pw, "Continue") or find_exact(cur_pw, "Sign up")
-                if not dry_run and nxt_btn is not None and not nxt_btn.enabled:
+                enabled_nxt = self._find_action_btn(cur_pw, ("Next", "Continue", "Sign up"))
+                any_nxt = self._find_action_btn(cur_pw, ("Next", "Continue", "Sign up"), include_disabled=True)
+                if not dry_run and enabled_nxt is None and any_nxt is not None:
                     time.sleep(1.5)
                     cur_pw = self.screen.elements()
-                    nxt_btn = find_exact(cur_pw, "Next") or find_exact(cur_pw, "Continue") or find_exact(cur_pw, "Sign up")
-                    if nxt_btn is not None and not nxt_btn.enabled:
+                    if self._find_action_btn(cur_pw, ("Next", "Continue", "Sign up")) is None:
                         raise stop_with_dump(
                             "TikTok Create password left Next disabled (password rejected by complexity rules)",
                             incidents_dir=self.incidents_dir,
@@ -1072,7 +1108,7 @@ class TikTokLogin:
             if any(k in txt for k in ("create nickname", "create username", "add your name", "what's your nickname", "nickname")):
                 if capture_dir is not None:
                     self._save_clean_fixture(capture_dir / "tiktok_signup_username.xml", sec_strings)
-                final_btn = find_exact(els, "Sign up") or find_exact(els, "Confirm") or find_exact(els, "Next") or find_exact(els, "Skip")
+                final_btn = self._find_action_btn(els, ("Sign up", "Confirm", "Next", "Skip"))
                 if dry_run and final_btn is not None:
                     self.phone.force_stop(package, self.user)
                     return AccountResult(
@@ -1452,6 +1488,38 @@ class TikTokLogin:
         if hasattr(self.screen, "hide_keyboard"):
             self.screen.hide_keyboard()
 
+    def _find_top_tab(self, els: list[Element], labels: tuple[str, ...]) -> Element | None:
+        """Pick the clickable top tab control above y=450 matching one of `labels`."""
+        matches: list[Element] = []
+        for elem in non_system_elements(els):
+            if not elem.enabled or elem.bounds[1] >= 450:
+                continue
+            for lbl in labels:
+                if elem.says(lbl) if lbl.strip().lower() == "email" else elem.matches(lbl):
+                    matches.append(elem)
+                    break
+        clickable = next((e for e in matches if e.clickable), None)
+        return clickable if clickable is not None else (matches[0] if matches else None)
+
+    def _find_action_btn(
+        self,
+        els: list[Element],
+        labels: tuple[str, ...],
+        *,
+        include_disabled: bool = False,
+    ) -> Element | None:
+        """Find a body-area button for `labels`, ignoring top-bar titles (y < 300 on real screens)."""
+        matches: list[Element] = []
+        for elem in non_system_elements(els):
+            if not include_disabled and not elem.enabled:
+                continue
+            if elem.bounds != (0, 0, 0, 0) and elem.bounds[1] < 300:
+                continue
+            if any(elem.says(lbl) for lbl in labels):
+                matches.append(elem)
+        clickable = next((e for e in matches if e.clickable), None)
+        return clickable if clickable is not None else (matches[0] if matches else None)
+
     def _tap_any(self, labels: tuple[str, ...]) -> None:
         for attempt in range(4):
             elements = self.screen.elements()
@@ -1465,12 +1533,24 @@ class TikTokLogin:
                 time.sleep(1.5)
                 continue
             for label in labels:
-                button = find(elements, label)
+                button = self._find_action_btn(elements, (label,))
+                if button is None:
+                    button = next(
+                        (
+                            e for e in non_system_elements(elements)
+                            if e.enabled and (e.bounds == (0, 0, 0, 0) or e.bounds[1] >= 280) and e.matches(label)
+                        ),
+                        None,
+                    )
+                if button is None and label not in ("Sign up", "Log in"):
+                    button = find(elements, label)
                 if button is not None:
                     if label in ("Continue", "Next", "Log in") and hasattr(self.screen, "hide_keyboard") and button.bounds[1] > 1400:
                         self.screen.hide_keyboard()
                         time.sleep(0.5)
-                        refreshed = find(self.screen.elements(), label)
+                        refreshed = self._find_action_btn(self.screen.elements(), (label,)) or (
+                            find(self.screen.elements(), label) if label not in ("Sign up", "Log in") else None
+                        )
                         if refreshed is not None:
                             button = refreshed
                     self.screen.tap(button)
