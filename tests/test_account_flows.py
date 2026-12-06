@@ -1647,3 +1647,46 @@ def test_tiktok_tap_any_dismisses_play_store_overlay_and_recovers(monkeypatch, t
     tt._tap_any(("Use phone / email / username", "Log in with email"), package=TIKTOK_PKG)
     assert "back" in screen.taps
     assert "Use phone / email / username" in screen.taps
+
+
+def test_tiktok_email_login_form_rejects_login_choice_and_retries_until_phone_tab(monkeypatch, tmp_path) -> None:
+    from robotapp.login.tiktok import _is_email_login_form
+
+    assert _is_email_login_form(load_xml_fixture(FIXTURES / "tiktok_login_choice.xml")) is False
+    assert _is_email_login_form(load_xml_fixture(FIXTURES / "tiktok_login_phone_tab.xml")) is True
+    assert _is_email_login_form(load_xml_fixture(FIXTURES / "tiktok_login_email.xml")) is True
+
+    clock = {"t": 100.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    monkeypatch.setattr("time.sleep", lambda s: clock.__setitem__("t", clock["t"] + max(float(s), 2.0)))
+
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    states: dict[str, object] = {
+        "choice": "tiktok_login_choice.xml",
+        "phone_tab": "tiktok_login_phone_tab.xml",
+        "email_tab": "tiktok_login_email.xml",
+        "pw": [
+            el("Password", bounds=(138, 498, 942, 562)),
+            el("Log in", clickable=True, bounds=(96, 1399, 984, 1555)),
+        ],
+    }
+    screen = ReplayScreen("choice", states, phone)
+    choice_taps = {"n": 0}
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "choice" and label == "Use phone / email / username":
+            choice_taps["n"] += 1
+            if choice_taps["n"] >= 2:
+                scr.state = "phone_tab"
+        elif scr.state == "phone_tab" and label == "Email / Username":
+            scr.state = "email_tab"
+        elif scr.state == "email_tab" and label == "Continue":
+            scr.state = "pw"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    out = tt.login_account("horalixscripts7@gmail.com", Secret("pw123456"), dry_run=True)
+    assert out.ok is True
+    assert out.dry_run is True
+    assert screen.typed == ["horalixscripts7@gmail.com"]
+    assert choice_taps["n"] == 2

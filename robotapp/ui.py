@@ -324,7 +324,7 @@ class U2Screen:
                 picked = visible[index]
             import logging
 
-            logging.getLogger("robotapp").warning(
+            logging.getLogger("robotapp").debug(
                 "editable(%d): count=%d picked=%s edits=[%s]",
                 index,
                 raw_count,
