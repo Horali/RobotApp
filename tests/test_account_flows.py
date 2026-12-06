@@ -1627,3 +1627,23 @@ def test_u2screen_editable_skips_offscreen_viewpager_edittext(monkeypatch) -> No
     scr.type_text("horalixscripts7@gmail.com")
     assert email_field.writes and email_field.writes[-1] == "horalixscripts7@gmail.com"
     assert phone_field.writes == []
+
+
+def test_tiktok_tap_any_dismisses_play_store_overlay_and_recovers(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore="com.android.vending")
+    states: dict[str, object] = {
+        "play": [],
+        "landing": "tiktok_login_choice.xml",
+    }
+    screen = ReplayScreen("play", states, phone)
+
+    def on_back(scr: ReplayScreen) -> None:
+        phone._fore = TIKTOK_PKG
+        scr.state = "landing"
+
+    screen.set_transitions(on_back=on_back)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    tt._tap_any(("Use phone / email / username", "Log in with email"), package=TIKTOK_PKG)
+    assert "back" in screen.taps
+    assert "Use phone / email / username" in screen.taps

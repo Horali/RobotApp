@@ -504,7 +504,7 @@ class TikTokLogin:
                 nudged = False
                 elements: list[Element] = []
                 while time.monotonic() < deadline:
-                    self._dismiss_play_sheet()
+                    self._dismiss_play_sheet(package)
                     elements = self.screen.elements()
                     if self._dismiss_google_onetap(elements, package):
                         continue
@@ -574,7 +574,7 @@ class TikTokLogin:
                     )
 
                 if LANDING.matches(elements) and not HOME.matches(elements):
-                    self._tap_any(("Use phone / email / username", "Log in with email"))
+                    self._tap_any(("Use phone / email / username", "Log in with email"), package=package)
                     break
 
                 if find_exact(elements, "Profile menu") is None:
@@ -644,7 +644,7 @@ class TikTokLogin:
                     before_submit=True,
                     on_poll=_retry_profile_login,
                 )
-                self._tap_any(("Use phone / email / username", "Log in with email"))
+                self._tap_any(("Use phone / email / username", "Log in with email"), package=package)
                 break
 
             self._wait_signature(
@@ -1641,12 +1641,14 @@ class TikTokLogin:
         clickable = next((e for e in matches if e.clickable), None)
         return clickable if clickable is not None else (matches[0] if matches else None)
 
-    def _tap_any(self, labels: tuple[str, ...]) -> None:
+    def _tap_any(self, labels: tuple[str, ...], package: str = "") -> None:
         for attempt in range(4):
             elements = self.screen.elements()
+            if self._dismiss_play_sheet(package, elements=elements):
+                continue
             if self._dismiss_keyboard_terms(elements):
                 continue
-            if self._dismiss_google_onetap(elements):
+            if self._dismiss_google_onetap(elements, package):
                 continue
             agree = find_exact(elements, "Agree and continue")
             if agree is not None:
@@ -1709,14 +1711,17 @@ class TikTokLogin:
         time.sleep(1.0)
         self.phone.start_app(package, self.user)
 
-    def _dismiss_play_sheet(self) -> bool:
-        for _ in range(3):
-            els = self.screen.elements()
+    def _dismiss_play_sheet(self, package: str = "", elements: list[Element] | None = None) -> bool:
+        dismissed = False
+        fore = ""
+        for i in range(3):
+            els = elements if (i == 0 and elements is not None) else self.screen.elements()
             try:
                 fore, _ = self.phone.fore_app()
             except Exception:  # noqa: BLE001
                 fore = ""
             if _says_play_sheet(els) or fore == PLAY_PACKAGE:
+                dismissed = True
                 btn = _dismiss_control(els)
                 if btn is not None:
                     self.screen.tap(btn)
@@ -1724,7 +1729,15 @@ class TikTokLogin:
                     self.screen.press_back()
                 time.sleep(1.5)
                 continue
-            return False
+            return dismissed
+        if fore == PLAY_PACKAGE:
+            try:
+                self.phone.force_stop(PLAY_PACKAGE, self.user)
+            except Exception:  # noqa: BLE001
+                pass
+            if package:
+                self.phone.start_app(package, self.user)
+                time.sleep(2.0)
         return True
 
     def _wait_signature(
@@ -1776,7 +1789,7 @@ class TikTokLogin:
     ) -> list[Element]:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            self._dismiss_play_sheet()
+            self._dismiss_play_sheet(package)
             els = self.screen.elements()
             if self._dismiss_google_onetap(els, package):
                 continue
