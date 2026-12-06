@@ -100,12 +100,13 @@ only hard constraint. Everything else is yours to change, including `robotapp/po
 The proof is your choice, but it must be reproducible and pasted in the report. If you cannot
 prove it, revert the change.
 
-**3. Work alongside the phone, do not stop.** The phone is shared. When it is busy, work on
-something that does not need it. When it frees, resume. Never sit idle waiting. Never take the
-lock from a live holder.
+**3. The phone is shared. The lock decides.** `robotapp/window.py` holds the lock. If the lock is
+free, take it and work. If another holder has it, work on something that does not need the phone
+and come back. Never take it from a live holder. Release it when your phone work ends.
 
-**4. Never run a real post, sitting, or views job during 06:00–10:00.** That takes the phone from
-the live run. `ROBOTAPP_BUILD_MODE=1` is not a licence.
+**4. The morning run does not own the phone for four hours.** It posts between 06:00 and 10:00 WIB,
+but it is idle most of that time. The lock tells you when. Use the phone whenever the lock is free,
+including inside that window. Do not sit idle because of the clock.
 
 **5. Never solve a CAPTCHA.** Write the incident and stop that lane.
 
