@@ -16,10 +16,13 @@ from ..config import REPO_ROOT, load_dotenv
 from ..errors import NeedsHuman, RobotError
 from ..log import Secret
 from ..secrets import Chameleon
-from ..ui import Element, Screen, is_system_nav
+from ..ui import Element, Screen, find, find_exact, is_system_nav
 
 _PASSWORD_SCRUB_RE = re.compile(r"\b\d{6}\b")
+_OTP_SIX_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_OTP_SPLIT_RE = re.compile(r"(?<!\d)(\d{3})\s(\d{3})(?!\d)")
 _YEAR_MIN = 1920
+_GMAIL_PKG = "com.google.android.gm"
 
 
 @dataclass
@@ -262,9 +265,158 @@ def account_in_space(phone: Any, user: int, email: str) -> bool:
     return False
 
 
-class GmailCodeReader:
-    """Reads fresh 6-digit verification codes from Android Gmail notifications without reusing stale ones."""
+def _extract_codes_from_text(text: str) -> list[str]:
+    found: list[str] = []
+    for m in _OTP_SIX_RE.finditer(text or ""):
+        found.append(m.group(1))
+    for m in _OTP_SPLIT_RE.finditer(text or ""):
+        joined = f"{m.group(1)}{m.group(2)}"
+        if joined not in found:
+            found.append(joined)
+    return found
 
+
+def _top_resumed_component(phone: Any) -> str:
+    try:
+        out = phone.shell("dumpsys activity activities | grep -m1 topResumedActivity", timeout=15)
+    except Exception:  # noqa: BLE001
+        return ""
+    m = re.search(r"u\d+\s+([\w.$]+/[\w.$]+)", out or "")
+    return m.group(1) if m else ""
+
+
+def sync_gmail_inbox(
+    phone: Any,
+    screen: Any,
+    user: int,
+    email: str = "",
+    *,
+    pull_refresh: bool = True,
+    sleep: Callable[[float], None] | None = None,
+) -> list[Element]:
+    """Open Gmail in `user`, exit open threads, switch to `email`, and pull-to-refresh Inbox."""
+    sleep_fn = time.sleep if sleep is None else sleep
+    phone.start_app(_GMAIL_PKG, user)
+    elements: list[Element] = []
+    deadline = time.monotonic() + 18.0
+    while time.monotonic() < deadline:
+        sleep_fn(1.5)
+        elements = screen.elements()
+        tapped = False
+        for label in ("Got it", "Take me to Gmail", "Allow", "ALLOW", "Done", "OK"):
+            btn = find_exact(elements, label)
+            if btn is not None and btn.enabled:
+                screen.tap(btn)
+                tapped = True
+                break
+        if tapped:
+            continue
+        nav_up = find_exact(elements, "Navigate up")
+        if nav_up is not None and find(elements, "Search in mail") is None and find(elements, "Search in emails") is None and find_exact(elements, "Select all") is None:
+            screen.tap(nav_up)
+            continue
+        has_avatar = any(e.resource_id == "com.google.android.gm:id/selected_account_disc_gmail" for e in elements)
+        if has_avatar:
+            break
+        txt = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
+        if any(k in txt for k in ("primary", "inbox", "search in mail", "compose")) or (
+            email and email.lower() in txt and "take me to gmail" not in txt
+        ):
+            break
+
+    elements = screen.elements()
+    avatar = next(
+        (e for e in non_system_elements(elements) if e.enabled and e.resource_id == "com.google.android.gm:id/selected_account_disc_gmail"),
+        None,
+    ) or next(
+        (
+            e
+            for e in non_system_elements(elements)
+            if e.enabled
+            and e.bounds[0] >= 800
+            and e.bounds[1] <= 300
+            and ("signed in as" in (e.desc or "").lower() or "account and settings" in (e.desc or "").lower())
+        ),
+        None,
+    )
+    if avatar is not None and email and email.lower() not in (avatar.desc or "").lower():
+        screen.tap(avatar)
+        pick_deadline = time.monotonic() + 6.0
+        while time.monotonic() < pick_deadline:
+            sleep_fn(1.5)
+            p_els = screen.elements()
+            row = find(p_els, email)
+            if row is not None and row.enabled:
+                screen.tap(row)
+                sleep_fn(3.0)
+                break
+        for _ in range(3):
+            cur = screen.elements()
+            dismiss_btn = find_exact(cur, "No thanks") or find_exact(cur, "Dismiss") or find_exact(cur, "Got it")
+            if dismiss_btn is not None and dismiss_btn.enabled:
+                screen.tap(dismiss_btn)
+                sleep_fn(1.0)
+            else:
+                break
+
+    if pull_refresh:
+        cur = screen.elements()
+        if (
+            any(e.resource_id == "com.google.android.gm:id/selected_account_disc_gmail" for e in cur)
+            or find(cur, "Search in mail") is not None
+            or find_exact(cur, "Select all") is not None
+        ):
+            screen.drag(540, 520, 540, 1450, steps=18)
+            sleep_fn(3.5)
+    return screen.elements()
+
+
+def _resume_app_from_gmail(
+    phone: Any,
+    screen: Any,
+    return_package: str,
+    saved_component: str,
+    user: int,
+    *,
+    sleep: Callable[[float], None] | None = None,
+) -> None:
+    if not return_package or screen is None:
+        return
+    sleep_fn = time.sleep if sleep is None else sleep
+    for _ in range(3):
+        try:
+            fore, _ = phone.fore_app()
+        except Exception:  # noqa: BLE001
+            fore = ""
+        if fore == return_package:
+            return
+        if fore and fore != _GMAIL_PKG:
+            break
+        screen.press_back()
+        sleep_fn(1.5)
+    try:
+        fore, _ = phone.fore_app()
+    except Exception:  # noqa: BLE001
+        fore = ""
+    if fore != return_package:
+        if saved_component and saved_component.startswith(f"{return_package}/"):
+            try:
+                phone.shell(f"am start --user {user} -f 0x10000000 -n '{saved_component}'", timeout=20)
+                sleep_fn(2.0)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            phone.start_app(return_package, user)
+            sleep_fn(2.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class GmailCodeReader:
+    """Reads fresh 6-digit verification codes from Android Gmail notifications and Inbox UI."""
+
+    _CONSUMED_CODES: set[str] = set()
     _KEYWORDS: dict[str, tuple[str, ...]] = {
         "tiktok": ("tiktok", "verify", "verification", "code", "security", "confirm", "login"),
         "instagram": ("instagram", "verify", "verification", "code", "security", "confirm", "login"),
@@ -277,23 +429,22 @@ class GmailCodeReader:
         codes: list[str] = []
         in_gmail = False
         block: list[str] = []
+        fields = ("android.title", "android.text", "android.bigText", "android.textLines", "android.subText", "tickerText")
 
         def _flush() -> None:
-            relevant = [
-                ln for ln in block
-                if any(k in ln for k in ("android.title", "android.text", "android.bigText", "tickerText"))
-            ]
+            relevant = [ln for ln in block if any(k in ln for k in fields)]
             joined = " ".join(relevant)
             low = joined.lower()
             if any(w in low for w in keywords):
-                for m in re.finditer(r"\b(\d{6})\b", joined):
-                    codes.append(m.group(1))
+                for code in _extract_codes_from_text(joined):
+                    if code not in codes:
+                        codes.append(code)
 
         for raw in (dump or "").splitlines():
             if "NotificationRecord(" in raw:
                 if in_gmail and block:
                     _flush()
-                in_gmail = "pkg=com.google.android.gm" in raw
+                in_gmail = f"pkg={_GMAIL_PKG}" in raw
                 block = [raw] if in_gmail else []
             elif in_gmail:
                 block.append(raw)
@@ -310,6 +461,81 @@ class GmailCodeReader:
         return set(cls.extract_all_gmail_codes(dump, app=app))
 
     @classmethod
+    def _first_fresh(cls, candidates: Iterable[str], existing: set[str]) -> str:
+        for code in candidates:
+            if code and code not in existing and code not in cls._CONSUMED_CODES:
+                cls._CONSUMED_CODES.add(code)
+                return code
+        return ""
+
+    @classmethod
+    def _read_code_from_gmail_ui(
+        cls,
+        phone: Any,
+        screen: Any,
+        *,
+        user: int,
+        email: str,
+        app: str,
+        existing: set[str],
+        sleep: Callable[[float], None],
+    ) -> str:
+        inbox_els = sync_gmail_inbox(phone, screen, user, email, pull_refresh=True, sleep=sleep)
+        app_needle = app.strip().lower()
+        try:
+            dump = phone.shell("dumpsys notification --noredact", timeout=20)
+            notif_code = cls._first_fresh(cls.extract_all_gmail_codes(dump, app=app), existing)
+            if notif_code:
+                return notif_code
+        except Exception:  # noqa: BLE001
+            pass
+
+        matching_rows = [
+            e
+            for e in non_system_elements(inbox_els)
+            if e.enabled
+            and e.clickable
+            and e.bounds[1] >= 250
+            and app_needle in ((e.text or "") + " " + (e.desc or "")).lower()
+            and "search" not in ((e.text or "") + " " + (e.desc or "")).lower()
+            and not (e.text or "").lower().startswith("copy code")
+        ]
+        if not matching_rows:
+            matching_rows = [
+                e
+                for e in non_system_elements(inbox_els)
+                if e.enabled
+                and e.clickable
+                and e.bounds[1] >= 250
+                and app_needle in ((e.text or "") + " " + (e.desc or "")).lower()
+                and "search" not in ((e.text or "") + " " + (e.desc or "")).lower()
+            ]
+        for row in matching_rows[:2]:
+            row_text = (row.text or "") + " " + (row.desc or "")
+            preview_code = cls._first_fresh(_extract_codes_from_text(row_text), existing)
+            screen.tap(row)
+            sleep(2.5)
+            body_els = screen.elements()
+            body_text = " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(body_els))
+            code = preview_code or cls._first_fresh(_extract_codes_from_text(body_text), existing)
+            if code:
+                del_btn = find_exact(body_els, "Delete") or find_exact(body_els, "Archive")
+                if del_btn is not None and del_btn.enabled:
+                    screen.tap(del_btn)
+                    sleep(1.5)
+                else:
+                    nav = find_exact(body_els, "Navigate up")
+                    if nav is not None:
+                        screen.tap(nav)
+                        sleep(1.5)
+                return code
+            nav = find_exact(body_els, "Navigate up")
+            if nav is not None:
+                screen.tap(nav)
+                sleep(1.5)
+        return ""
+
+    @classmethod
     def poll_fresh_code(
         cls,
         phone: Any,
@@ -322,34 +548,67 @@ class GmailCodeReader:
         wait_s: float = 45.0,
         emit: Callable[[dict[str, object]], None] | None = None,
         code_provider: Callable[[], str] | None = None,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
+        screen: Any = None,
+        return_package: str = "",
     ) -> str:
+        sleep_fn = time.sleep if sleep is None else sleep
         if code_provider is not None:
             raw = (code_provider() or "").strip()
             digits = re.sub(r"\D", "", raw)
             if len(digits) == 6:
+                cls._CONSUMED_CODES.add(digits)
                 return digits
             if dry_run:
                 return ""
-            return digits
 
         if dry_run and not account_in_space(phone, user, email):
             return ""
 
+        use_ui = (not dry_run) and (screen is not None) and bool(return_package) and account_in_space(phone, user, email)
+        saved_component = _top_resumed_component(phone) if use_ui else ""
+        notif_window = min(15.0, wait_s) if use_ui else wait_s
+
         if emit:
             emit({"t": "info", "name": "code", "note": f"polling Gmail notifications for fresh {app} code ({wait_s:.0f}s)"})
-        deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline:
+        total_deadline = time.monotonic() + wait_s
+        notif_deadline = min(total_deadline, time.monotonic() + notif_window)
+        while time.monotonic() < notif_deadline:
             try:
                 dump = phone.shell("dumpsys notification --noredact", timeout=20)
-                for code in cls.extract_all_gmail_codes(dump, app=app):
-                    if code not in existing:
-                        if emit:
-                            emit({"t": "info", "name": "code", "source": "gmail_notification"})
-                        return code
+                code = cls._first_fresh(cls.extract_all_gmail_codes(dump, app=app), existing)
+                if code:
+                    if emit:
+                        emit({"t": "info", "name": "code", "source": "gmail_notification"})
+                    return code
             except Exception:  # noqa: BLE001
                 pass
-            sleep(3.0)
+            sleep_fn(3.0)
+
+        if use_ui:
+            opened_gmail = False
+            try:
+                for _ in range(3):
+                    if time.monotonic() >= total_deadline:
+                        break
+                    opened_gmail = True
+                    code = cls._read_code_from_gmail_ui(
+                        phone,
+                        screen,
+                        user=user,
+                        email=email,
+                        app=app,
+                        existing=existing,
+                        sleep=sleep_fn,
+                    )
+                    if code:
+                        if emit:
+                            emit({"t": "info", "name": "code", "source": "gmail_ui"})
+                        return code
+                    sleep_fn(3.0)
+            finally:
+                if opened_gmail:
+                    _resume_app_from_gmail(phone, screen, return_package, saved_component, user, sleep=sleep_fn)
         return ""
 
 

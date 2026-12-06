@@ -666,7 +666,7 @@ class TikTokLogin:
                     stopped_on="tiktok_code_form:6digit_auto_submit",
                     elapsed_s=time.monotonic() - t0,
                 )
-            self._enter_code_for_account(email, existing_codes)
+            self._enter_code_for_account(email, existing_codes, package=package)
         else:
             self._stop_if_blocked(post_els, step="password_form", secrets=sec_strings, job_id=job_id)
             pw = secret if secret is not None else self.chameleon.platform_password(profile_id, "tiktok")  # type: ignore[union-attr]
@@ -715,7 +715,7 @@ class TikTokLogin:
                 )
             self._tap_any(("Log in", "Continue", "Next"))
 
-        self._after_password_account(secret, email, existing_codes, profile_id=profile_id, secrets=sec_strings, job_id=job_id)
+        self._after_password_account(secret, email, existing_codes, profile_id=profile_id, package=package, secrets=sec_strings, job_id=job_id)
         handle = self._read_handle()
         return AccountResult(
             ok=handle is not None,
@@ -986,7 +986,7 @@ class TikTokLogin:
                         elapsed_s=time.monotonic() - t0,
                     )
                 if not code_entered:
-                    self._enter_code_for_account(email, existing_codes)
+                    self._enter_code_for_account(email, existing_codes, package=package)
                     code_entered = True
                     last_progress = time.monotonic()
                 elif time.monotonic() - last_progress > 35.0:
@@ -1040,6 +1040,24 @@ class TikTokLogin:
                         stopped_on="tiktok_signup_password:Sign up",
                         elapsed_s=time.monotonic() - t0,
                     )
+                nxt_btn = find_exact(cur_pw, "Next") or find_exact(cur_pw, "Continue") or find_exact(cur_pw, "Sign up")
+                if not dry_run and nxt_btn is not None and not nxt_btn.enabled:
+                    time.sleep(1.5)
+                    cur_pw = self.screen.elements()
+                    nxt_btn = find_exact(cur_pw, "Next") or find_exact(cur_pw, "Continue") or find_exact(cur_pw, "Sign up")
+                    if nxt_btn is not None and not nxt_btn.enabled:
+                        raise stop_with_dump(
+                            "TikTok Create password left Next disabled (password rejected by complexity rules)",
+                            incidents_dir=self.incidents_dir,
+                            shots_dir=self.shots_dir,
+                            app="tiktok",
+                            step="signup_password_rejected",
+                            screen=self.screen,
+                            user=self.user,
+                            secrets=sec_strings,
+                            job_id=job_id,
+                            take_shot=False,
+                        )
                 self._tap_any(("Next", "Continue", "Sign up"))
                 last_progress = time.monotonic()
                 continue
@@ -1694,7 +1712,7 @@ class TikTokLogin:
         time.sleep(3.5)
         return None
 
-    def _enter_code_for_account(self, email: str, existing_codes: set[str]) -> None:
+    def _enter_code_for_account(self, email: str, existing_codes: set[str], package: str = TIKTOK) -> None:
         cp = self.code_provider if self.code_provider else None
         raw_override = ""
         if cp is not None:
@@ -1708,11 +1726,32 @@ class TikTokLogin:
                 app="tiktok",
                 existing=existing_codes,
                 dry_run=False,
-                wait_s=60.0,
+                wait_s=75.0,
                 emit=self.emit,
+                screen=self.screen,
+                return_package=package,
             )
         if len(digits) != 6:
             raise NeedsCode("tiktok")
+        els = self.screen.elements()
+        if not CODE_FORM.matches(els):
+            raise RuntimeError("TikTok verification code screen was lost while reading Gmail")
+        code_box = next(
+            (
+                e
+                for e in non_system_elements(els)
+                if e.enabled
+                and e.clickable
+                and 650 <= e.bounds[1] <= 900
+                and (e.bounds[2] - e.bounds[0]) >= 500
+                and not e.says("Resend code")
+            ),
+            None,
+        )
+        if code_box is not None:
+            self.screen.tap(code_box)
+            time.sleep(0.5)
+            self._dismiss_keyboard_terms(self.screen.elements())
         self.screen.type_text(digits, min_ms=120, max_ms=300)
         time.sleep(2.5)
 
@@ -1723,6 +1762,7 @@ class TikTokLogin:
         existing_codes: set[str],
         *,
         profile_id: str,
+        package: str = TIKTOK,
         secrets: tuple[str, ...],
         job_id: str,
     ) -> None:
@@ -1743,7 +1783,7 @@ class TikTokLogin:
                 )
                 continue
             if CODE_FORM.matches(els):
-                self._enter_code_for_account(email, existing_codes)
+                self._enter_code_for_account(email, existing_codes, package=package)
                 continue
             for label in ("Not now", "Skip", "Don't allow", "Later", "Agree and continue"):
                 btn = find_exact(els, label)

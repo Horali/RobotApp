@@ -887,3 +887,101 @@ def test_cmd_account_wakes_inside_space_and_exempts_pre_submit_abort(tmp_path, m
     assert j.account_tries_today("tiktok", 11, dry_run=False) == 0
     assert j.has("pre-submit-test-1", ABORTED_BEFORE_SUBMIT)
     j.close()
+
+
+def test_gmail_code_reader_extracts_textlines_spaced_and_falls_back_to_ui(monkeypatch) -> None:
+    GmailCodeReader._CONSUMED_CODES.clear()
+    dump = (
+        "  NotificationRecord(0x1: pkg=com.google.android.gm user=UserHandle{11})\n"
+        "    android.title=2 new messages\n"
+        "    android.textLines=[Instagram: 618 420 is your Instagram code]\n"
+    )
+    assert GmailCodeReader.extract_all_gmail_codes(dump, app="instagram") == ["618420"]
+
+    fake_clock = {"t": 100.0}
+    monkeypatch.setattr("robotapp.login.common.time.monotonic", lambda: fake_clock["t"])
+
+    def advance_sleep(secs: float) -> None:
+        fake_clock["t"] += secs
+
+    phone = ScriptedPhone(fore=TIKTOK_PKG, accounts_user11=["horalixscripts7@gmail.com", "horalixscripts8@gmail.com"])
+    switched = {"email": "horalixscripts7@gmail.com", "refreshed": False}
+
+    states = {
+        "tiktok_code": "tiktok_signup_code_form.xml",
+        "gmail_inbox": lambda _scr: (
+            [
+                el("", desc=f"Signed in as Horali {switched['email']}", rid="com.google.android.gm:id/selected_account_disc_gmail", bounds=(927, 132, 1080, 276), clickable=True),
+                el("Search in mail", rid="com.google.android.gm:id/open_search", clickable=True),
+            ]
+            + (
+                [el("Unread, TikTok, Code inside", bounds=(24, 459, 1056, 808), clickable=True)]
+                if switched["email"] == "horalixscripts8@gmail.com" and switched["refreshed"]
+                else [el("Unread, ChatGPT, Old msg", bounds=(24, 459, 1056, 808), clickable=True)]
+            )
+        ),
+        "gmail_picker": [
+            el("Close", desc="Close", rid="com.google.android.gm:id/og_bento_toolbar_close_button", clickable=True),
+            el("horalixscripts8@gmail.com", rid="com.google.android.gm:id/og_secondary_account_information", clickable=True),
+        ],
+        "gmail_thread": [
+            el("", desc="Navigate up", clickable=True, bounds=(0, 120, 168, 288)),
+            el("", desc="Delete", rid="com.google.android.gm:id/delete", clickable=True, bounds=(672, 132, 816, 276)),
+            el("Your TikTok verification code is 739 204."),
+        ],
+    }
+    screen = ReplayScreen("tiktok_code", states, phone)
+    orig_start = phone.start_app
+
+    def on_start(pkg: str, user: int = 0) -> None:
+        if pkg == "com.google.android.gm":
+            screen.state = "gmail_inbox"
+
+    phone.on_start = on_start
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if elem.resource_id == "com.google.android.gm:id/selected_account_disc_gmail":
+            scr.state = "gmail_picker"
+        elif "horalixscripts8@gmail.com" in label:
+            switched["email"] = "horalixscripts8@gmail.com"
+            scr.state = "gmail_inbox"
+        elif "Unread, TikTok" in label:
+            scr.state = "gmail_thread"
+        elif label == "Delete":
+            scr.state = "gmail_inbox"
+
+    def on_back(scr: ReplayScreen) -> None:
+        if scr.state == "gmail_inbox":
+            phone._fore = TIKTOK_PKG
+            scr.state = "tiktok_code"
+
+    orig_drag = screen.drag
+
+    def custom_drag(x1: int, y1: int, x2: int, y2: int, steps: int = 20) -> None:
+        orig_drag(x1, y1, x2, y2, steps=steps)
+        if y2 > y1 and screen.state == "gmail_inbox":
+            switched["refreshed"] = True
+
+    screen.drag = custom_drag  # type: ignore[method-assign]
+    screen.set_transitions(on_tap=on_tap, on_back=on_back)
+
+    code = GmailCodeReader.poll_fresh_code(
+        phone,
+        user=11,
+        email="horalixscripts8@gmail.com",
+        app="tiktok",
+        existing=set(),
+        dry_run=False,
+        wait_s=60.0,
+        code_provider=lambda: "",
+        sleep=advance_sleep,
+        screen=screen,
+        return_package=TIKTOK_PKG,
+    )
+    assert code == "739204"
+    assert switched["email"] == "horalixscripts8@gmail.com"
+    assert switched["refreshed"] is True
+    assert "Delete" in screen.taps
+    assert phone.fore_app()[0] == TIKTOK_PKG
+    assert GmailCodeReader._first_fresh(["739204"], set()) == ""
+    GmailCodeReader._CONSUMED_CODES.clear()

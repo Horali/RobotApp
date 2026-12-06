@@ -481,7 +481,7 @@ class InstagramLogin:
             )
 
         self._tap_next_clean(("Log in", "Next", "Continue"))
-        self._after_password_account(email, existing_codes, sec_strings=sec_strings, job_id=job_id)
+        self._after_password_account(email, existing_codes, package=package, sec_strings=sec_strings, job_id=job_id)
         handle = self._read_handle()
         return AccountResult(
             ok=handle is not None,
@@ -659,9 +659,11 @@ class InstagramLogin:
                         app="instagram",
                         existing=existing_codes,
                         dry_run=dry_run,
-                        wait_s=60.0,
+                        wait_s=75.0,
                         emit=self.emit,
                         code_provider=self.code_provider,
+                        screen=self.screen,
+                        return_package=package,
                     )
                     digits = re.sub(r"\D", "", code)
                     if dry_run and len(digits) != 6:
@@ -1180,6 +1182,7 @@ class InstagramLogin:
         email: str,
         existing_codes: set[str],
         *,
+        package: str = INSTAGRAM,
         sec_strings: tuple[str, ...] = (),
         job_id: str = "",
     ) -> None:
@@ -1222,9 +1225,11 @@ class InstagramLogin:
                         app="instagram",
                         existing=existing_codes,
                         dry_run=False,
-                        wait_s=60.0,
+                        wait_s=75.0,
                         emit=self.emit,
                         code_provider=self.code_provider,
+                        screen=self.screen,
+                        return_package=package,
                     )
                     digits = re.sub(r"\D", "", code)
                     if len(digits) != 6:

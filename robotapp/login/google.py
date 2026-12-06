@@ -24,7 +24,7 @@ from ..errors import NeedsCode, NeedsHuman
 from ..log import Secret
 from ..secrets import Chameleon
 from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
-from .common import AccountResult, stop_with_dump
+from .common import AccountResult, stop_with_dump, sync_gmail_inbox
 
 log = logging.getLogger("robotapp")
 
@@ -754,7 +754,7 @@ class GoogleLogin:
 
 
 def ensure_gmail_ready(phone: Phone, screen: Screen, user: int, email: str = "", emit=None) -> None:
-    """Ensure Gmail is enabled, allowed to notify in background, and past onboarding in `user`."""
+    """Ensure Gmail is enabled, allowed to notify in background, and synced on `email` in `user`."""
     cmds = (
         f"pm enable --user {user} {GMAIL}",
         f"pm grant --user {user} {GMAIL} android.permission.POST_NOTIFICATIONS",
@@ -767,27 +767,8 @@ def ensure_gmail_ready(phone: Phone, screen: Screen, user: int, email: str = "",
             pass
 
     try:
-        phone.start_app(GMAIL, user)
+        sync_gmail_inbox(phone, screen, user, email=email, pull_refresh=bool(email))
     except Exception:  # noqa: BLE001
         return
-
-    deadline = time.monotonic() + 18.0
-    while time.monotonic() < deadline:
-        time.sleep(1.5)
-        elements = screen.elements()
-        tapped = False
-        for label in ("Got it", "Take me to Gmail", "Allow", "ALLOW", "Done", "Skip", "OK", "Next"):
-            btn = find_exact(elements, label) or find(elements, label)
-            if btn is not None and btn.enabled:
-                screen.tap(btn)
-                tapped = True
-                break
-        if tapped:
-            continue
-        txt = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
-        if any(k in txt for k in ("primary", "inbox", "search in mail", "compose")) or (
-            email and email.lower() in txt and "take me to gmail" not in txt
-        ):
-            break
     if emit:
         emit({"t": "info", "name": "gmail_ready", "user": user, "email": email})
