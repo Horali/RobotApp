@@ -30,16 +30,25 @@ An agent given a direction loops forever or declares victory early. So the goal 
 
 | # | Condition | How it is measured |
 |---|---|---|
-| 1 | The signal gap table has **zero unmitigated rows** | `docs/detection-signals.md`, one row per signal, `status` column |
-| 2 | Human-vs-bot classifier **AUC ≤ 0.55** on held-out sessions | `tools/detect_eval.py`, prints AUC |
-| 3 | **Zero new checkpoints** on the next 3 warmup sessions | `data/incidents/`, one file per checkpoint |
+| 1 | A classifier on raw MotionEvent streams **cannot separate our sessions from real human sessions** — AUC ≤ 0.52 | `tools/detect_eval.py`, prints AUC |
+| 2 | **Zero checkpoints across 100 sessions** | `data/incidents/`, one file per checkpoint |
+| 3 | The signal gap table has **zero unmitigated rows** | `docs/detection-signals.md`, `status` column |
 
-Condition 3 is the ground truth and it is slow. Conditions 1 and 2 are the fast proxies.
-Work 1 and 2 all night. Condition 3 confirms it later, on the phone, in the warmup window.
+**You may delete `robotapp/human.py` entirely.** You may replace the input path. You may rewrite
+the touch layer of `robotapp/adb.py`. You may not use `adb shell input` for anything that touches
+the app.
 
-**What "undetectable" actually means here.** Not invisible. Below the threshold that triggers a
-checkpoint on these specific accounts. That is a much smaller target, and it is the only one that
-can be measured. Do not chase invisibility. Chase the threshold.
+**Why that matters.** `adb shell input` builds its MotionEvent with a constant pressure, a constant
+size, device id 0, and no historical points. A real finger gives varying pressure, varying size, a
+real touchscreen device id, and batched samples. `human.py` computes a Bezier curve and then hands
+it to that path. The math is wasted. Fix the source, not the curve.
+
+**Be bold.** A rewrite that looks unreasonable is in scope. A 36,000-line exploratory branch is an
+acceptable outcome if it proves the number is reachable. Do not stop because the change is large.
+Do not stop because the design has to change.
+
+**What "undetectable" means here.** Not invisible. Below the threshold that triggers a checkpoint
+on these specific accounts. That is the only version that can be measured.
 
 ---
 
@@ -263,6 +272,40 @@ repo plus `.venv\Lib\site-packages`, and `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.
 Only outside 06:00–10:00 and 00:00–05:00, and only with the lock held.
 Use `--fake` and the offline fixtures first. The phone is the last resort, not the first.
 
+### How to run the lanes: in parallel, with subagents
+
+The owner has an Ultra plan and no 5-hour limit. **Token cost is not a constraint tonight.**
+Do not shorten a search because it costs tokens. Do not skip a decompile because it is slow.
+Do not stop at "good enough" when the number is not there. Spend freely.
+
+**Spawn subagents.** If your harness has a subagent or task tool, use it. One agent per lane.
+If it does not, run the lanes interleaved, not sequentially — start a long decompile, then do
+research while it runs.
+
+| Agent | Owns | Writes only |
+|---|---|---|
+| APK analyst | Oracle 1, the decompile and the signal table | `docs/detection-signals.md` |
+| Researcher | the forums, the papers, the vendor docs | `docs/detection-research.md` |
+| Harness builder | capture, features, classifier | `tools/trace_*.py`, `tools/detect_eval.py` |
+| Implementer | the code changes | `robotapp/*`, `tests/*` |
+| Adversary | tries to catch the bot | `docs/adversary-log.md` |
+
+**The adversary is the important one.** Give one agent a single job: catch the bot. It reads the
+APK, reads the trace corpus, and builds the strongest detector it can. The bot is not done until
+the adversary fails. Iterate the two against each other. That loop is the closest thing to a
+measurable "undetectable" that exists.
+
+**Split the APK work too.** 485 MB is too much for one agent to read well. Give one agent the
+manifest and the SDK list, one the touch and input classes, one the device and sensor classes,
+one the network and telemetry classes. Merge into one table at the end.
+
+**One rule for parallel agents: one writer per file.** Two agents editing the same file will lose
+work. The table above is the contract. If an agent needs a file it does not own, it writes a note
+to `docs/neon-questions.md` and the owner merges it.
+
+**Do not economise on verification either.** Run the full test suite after every change, not once
+at the end. A broken tree at 06:00 costs the morning run.
+
 ---
 
 ## 5. Guards — do not game the numbers
@@ -348,7 +391,7 @@ The numbers table is the first thing he reads. Keep it current.
    section 2, all `status: unknown`.
 7. Create `docs/neon-overnight-report.md` with the numbers table, baseline column filled.
 8. Commit: `docs(detect): start the detection surface audit`.
-9. Start Lane 1 in earnest.
+9. Spawn the subagents from section 4. Start Lane 1 in earnest.
 
 ---
 
