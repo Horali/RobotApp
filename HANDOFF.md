@@ -47,8 +47,8 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   lets posting go on; no 1,000/200 bar, no "new account". The robot reads each account's latest TT/IG post.
 - Phone account tools (`robot account login|signup|logout|switch|google-add`, `10:00-23:30 WIB`): Chameleon
   `--email`/`--profile-id` auto-lookup, `--ensure-gmail` + Gmail UI OTP reader, `--use-fallback-phone` (`.env`), `--dry-run`.
-  Space 11 live checks passed for IG (`@horalixscripts8`), YT (`h8` + switch `h8->h7->h8`), and TT (`@vtubersclips70`); remaining `--dry-run` checks wait on Infinix reconnect (dropped `03:00:22 WIB`; IG `@vtubersclips90` skipped during appeal #11).
-- Phone: Wi-Fi ADB (`192.168.1.8:5555` / mDNS, offline since `03:00:22 WIB`), USB `0953925324001286`, `lock=free` (needs `connect` + `leave-space` before `06:00 WIB`).
+  Space 11 live + `--dry-run` verification complete (`54` offline tests pass; IG `@horalixscripts8`, YT `h8`/`h7` switch, TT `@vtubersclips70`, `h9` signup `--dry-run`, `h7`/`h8` login `--dry-run`; live IG `@vtubersclips90` skipped during appeal #11; `tt login h8` awaits laptop signup).
+- Phone: Wi-Fi ADB (`192.168.1.52:38763` / mDNS), USB `0953925324001286`, User 0 (`stay_on=0`), `Asia/Jakarta`, `lock=free`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.

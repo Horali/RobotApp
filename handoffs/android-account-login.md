@@ -1,37 +1,29 @@
 Status: waiting
-Needs user: Reconnect Infinix X6815D (dropped offline at 03:00:22 WIB before leave-space; run `robot connect` + `robot leave-space` before 06:00 WIB), sign up `horalixscripts8@gmail.com` on TikTok on laptop Chameleon, and check `@vtubersclips90` IG appeal (flag #11).
-Updated: 2026-12-07 03:05
+Needs user: Sign up `horalixscripts8@gmail.com` on TikTok in Chameleon on laptop, then run live Space 11 TikTok login; check `@vtubersclips90` IG appeal (flag #11).
+Updated: 2026-12-07 03:45
 Agent: T3 Code (Antigravity, thread b4a11f5b)
 
 ## Goal and why
-Finish live and `--dry-run` Space 11 verification for `robot account` (`login`, `signup`, `logout`, `switch`, `google-add`), harden UI/transport edge cases found live, and leave shared files unblocked for overnight thread `2695ec93`.
+Complete Space 11 live and `--dry-run` verification for `robot account` (`login`, `signup`, `logout`, `switch`, `google-add`), fix live UI edge cases, and hand the phone back cleanly on `User 0` for `06:00 WIB` morning posts.
 
 ## Current state
-- Shared-file edits (`robotapp/ui.py`, `robotapp/login/*`, `HANDOFF.md`) are committed and pushed to `main`; thread `b4a11f5b` is paused so overnight thread `2695ec93` is unblocked (`PhoneLock` is free).
-- Live Space 11 checks completed in `data/live_runs_summary.json`:
-  - `google-add horalixscripts8`: PASSED (`68.8s`).
-  - `tiktok signup horalixscripts8`: hit `tiktok_signup_phone_wall` after Gmail UI OTP (`230.0s`).
-  - `instagram signup/logout/login horalixscripts8`: created `@horalixscripts8`, passed logout (`48.8s`) and login (`151.2s`).
-  - `youtube login/logout/login horalixscripts8` & `switch h8 -> h7 -> h8`: ALL 5 PASSED (`34.8s`, `23.4s`, `26.2s`, `50.8s`, `43.6s`).
-  - `tiktok login horalixscripts7` (`@vtubersclips70`): PASSED (`135.8s`, auto Gmail notification OTP).
-  - Live `instagram switch horalixscripts7` skipped (`@vtubersclips90` appeal pending flag #11).
-- Remaining Space 11 checks (`tiktok switch h7`, `instagram switch h7 --dry-run`, `signup --dry-run` `h9`, `login --dry-run`) blocked after `03:00:22 WIB` when Infinix X6815D went offline (missing from ARP/mDNS/LAN port 5555).
+- All Space 11 live + `--dry-run` checks finished cleanly (all 24 entries in `data/live_runs_summary.json`):
+  - **Live**: `google-add h8` (`68.8s`), `ig signup/logout/login h8` (`@horalixscripts8`: `48.8s` logout, `151.2s` login), `yt login/logout/login h8` + `switch h8->h7->h8` (`34.8s`, `23.4s`, `26.2s`, `50.8s`, `43.6s`), `tt login h7` (`@vtubersclips70`: `135.8s`, Gmail notification OTP), `tt switch h7` (`11.7s`, `already_logged_in`), `ig logout` (`63.9s`), `tt logout` (`65.7s`), `yt logout` (`19.4s`).
+  - **`--dry-run` (`horalixscripts9` signup & `horalixscripts7/8` switch/login)**: `ig switch h7 --dry-run` (`82.5s`), `ig signup h9 --dry-run` (`63.2s`), `yt signup h9 --dry-run` (`33.1s`), `tt signup h9 --dry-run` (`135.8s`, `tiktok_signup_code_form`), `ig login h8 --dry-run` (`65.2s`), `yt login h8 --dry-run` (`10.8s`), `tt login h7 --dry-run` (`153.6s`, `tiktok_code_form:6digit_auto_submit`). Verified `account_in_space(phone, 11, "horalixscripts9@gmail.com") is False`.
+  - **Expected walls/skips**: `tt signup h8` hit `tiktok_signup_phone_wall`; `tt login h8 --dry-run` showed `"Account doesn't exist"`; live `ig switch h7` (`@vtubersclips90`) skipped while appeal #11 is pending.
+- Phone state verified: online (`0953925324001286` USB + `192.168.1.52:38763` Wi-Fi), `User 0`, `Asia/Jakarta`, `stay_on=0`, `PhoneLock=None`. `54` offline tests pass (`test_account_flows.py`, `test_journal.py`, `test_login_flow.py`).
 
 ## Next steps
-1. Plug Infinix USB cable (`0953925324001286`) or restore Wi-Fi ADB (`192.168.1.8:5555`), then run `robot connect` and `robot leave-space` before `06:00 WIB`.
-2. During `10:00-23:30 WIB` (or `ROBOTAPP_BUILD_MODE=1`), run remaining `--dry-run` checks in Space 11:
-   - `switch --app tiktok --user 11 --email horalixscripts7@gmail.com` & `switch --app instagram ... --dry-run`
-   - `logout` + `signup --dry-run` (`horalixscripts9@gmail.com`) on IG/YT/TT + verify `account_in_space == False`
-   - `login --dry-run` on IG (`h8`), YT (`h8`), TT (`h7`, `h8`).
-3. Finish `horalixscripts8@gmail.com` TikTok signup in Chameleon on laptop, then run live `login --app tiktok --user 11 --email horalixscripts8@gmail.com` and delete this file when done.
+1. Sign up `horalixscripts8@gmail.com` on TikTok in Chameleon on laptop.
+2. Run live `robot account login --app tiktok --user 11 --email horalixscripts8@gmail.com` during `10:00-23:30 WIB`.
+3. Once confirmed (and `@vtubersclips90` appeal resolves), remove this task file and its `HANDOFF.md` line.
 
 ## Open problems
-- Infinix X6815D disconnected from Wi-Fi at `03:00:22 WIB` mid-`leave-space` after Step 4.2 (`VTubers Clips`); `robot leave-space` must run once reconnected.
 - Native Android `tiktok signup` hits `mssdk` phone-number wall on SIM-less phone; laptop Chameleon signup avoids it.
 
 ## Decisions and lessons (keep)
-- Bounded `_within(ACTION_TIMEOUT=30s)` on `U2Screen` actions + off-screen `ViewPager` `EditText` filtering + strict `_is_email_login_form` + `com.android.vending` overlay force-stop eliminated all TikTok/IG/YT live UI hangs.
-- Never live-login `@vtubersclips90` (`horalixscripts7` IG) while checkpoint appeal #11 is pending; never touch User 0, User 10, User 12, Samsung S25, or GTA 6 Clips.
+- Bounded `_within(ACTION_TIMEOUT=30s)`, off-screen `ViewPager` `EditText` filtering, strict `_is_email_login_form`, button-level waits + 10 retries in `_tap_any`, and Play Store dismissal/retry in `_type_into_field` keep all Space 11 flows reliable.
+- Never live-login `@vtubersclips90` while appeal #11 is pending; never touch Users 0/10/12, Samsung S25, or GTA 6 Clips.
 
 ## Where to look
 - `docs/android-account-ui.md`, `data/live_runs_summary.json`, `robotapp/ui.py`, `robotapp/login/{tiktok,instagram,youtube,google,common}.py`, `tests/test_account_flows.py`
