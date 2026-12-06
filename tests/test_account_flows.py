@@ -1476,3 +1476,26 @@ def test_u2screen_type_text_retries_set_text_before_send_keys(monkeypatch) -> No
     scr.type_text("horalixscripts8@gmail.com")
     assert "set_text:horalixscripts8@gmail.com" in dev.calls
     assert dev.send_keys_calls == []
+
+
+def test_youtube_dismisses_premium_promo_before_you_tab(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = ScriptedPhone(fore=YOUTUBE_PKG, accounts_user11=["horalixscripts8@gmail.com"])
+    states = {
+        "promo": "youtube_premium_promo.xml",
+        "home": "youtube_home.xml",
+        "you": "youtube_you_tab.xml",
+    }
+    screen = ReplayScreen("promo", states, phone)
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "promo" and label == "Close":
+            scr.state = "home"
+        elif scr.state == "home" and label == "You" and elem.bounds[1] >= 1800:
+            scr.state = "you"
+
+    screen.set_transitions(on_tap=on_tap)
+    yt = YouTubeAccount(phone, screen, incidents_dir=tmp_path)
+    els = yt._open_you_tab(11)
+    assert any(e.says("Accounts") for e in els)
+    assert "Close" in screen.taps

@@ -463,6 +463,15 @@ class YouTubeAccount:
                 self.screen.tap(btn)
                 time.sleep(1.0)
                 return True
+        txt = " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(elements)).lower()
+        if find(elements, "Manage accounts") is None and any(
+            k in txt for k in ("try it now", "new users only", "cancel anytime", "youtube premium", "get premium")
+        ):
+            close_btn = find_exact(elements, "Close") or find(elements, "Close")
+            if close_btn is not None and close_btn.enabled:
+                self.screen.tap(close_btn)
+                time.sleep(1.2)
+                return True
         return False
 
     @staticmethod
@@ -505,7 +514,8 @@ class YouTubeAccount:
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
             elements = self.screen.elements()
-            self._dismiss_popups(elements)
+            if self._dismiss_popups(elements):
+                continue
             if find(elements, "Manage accounts") is not None or find(elements, "Add account") is not None:
                 self._close_sheet()
                 continue
@@ -580,6 +590,8 @@ class YouTubeAccount:
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             els = self.screen.elements()
+            if self._dismiss_popups(els):
+                continue
             if (
                 find(els, "Turn on Incognito") is not None
                 or find(els, "Manage accounts") is not None
