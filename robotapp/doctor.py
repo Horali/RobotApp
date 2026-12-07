@@ -8,10 +8,20 @@ blocking problem is found.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 
 from .adb import AdbError, AndroidUser, Battery, MAX_TEMP_C, Phone
+from .spaces import restore_stock_ime
 from .vpn import active_tun_interfaces, global_ipv6_addresses, read_http_proxy
 from .window import describe, describe_warmup, in_warmup_window, in_window
+
+U2_FORBIDDEN_PORTS: tuple[int, ...] = (9008, 7912)
+AUTOMATION_PACKAGES: tuple[str, ...] = (
+    "com.github.uiautomator",
+    "com.github.uiautomator.test",
+    "com.android.adbkeyboard",
+)
+_AUTOMATION_PROC_MARKERS: tuple[str, ...] = ("atx-agent", "u2.jar", "uiautomator")
 
 # The apps a US space needs (§4.2). G2G's owner user has its own list (§3.3).
 SPACE_APPS = {
@@ -113,6 +123,119 @@ def disable_usb_adb_safely(phone: Phone) -> dict[str, object]:
     }
 
 
+def _read_secure_setting(phone: Phone, key: str, user_id: int | None = None) -> str:
+    try:
+        flag = f"--user {user_id} " if user_id is not None else ""
+        val = (phone.shell(f"settings get {flag}secure {key}", timeout=10) or "").strip()
+        return "" if val.lower() == "null" else val
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _parse_listening_u2_ports(output: str) -> list[int]:
+    """Return any listening forbidden u2 ports (`9008`, `7912`) found in `ss`/`netstat`/`/proc/net/tcp` output."""
+    found: set[int] = set()
+    for port in U2_FORBIDDEN_PORTS:
+        if re.search(rf"(?:[:.]|\b){port}\b", output):
+            found.add(port)
+        hex_port = f":{port:04X}"
+        for line in output.splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and hex_port in parts[1].upper() and parts[3].upper() == "0A":
+                found.add(port)
+    return sorted(found)
+
+
+def inspect_automation_traces(phone: Phone, user_id: int | None = None) -> dict[str, object]:
+    """Inspect device for active uiautomator2 / atx-agent / AdbKeyboard / Accessibility traces."""
+    uid = 0 if user_id is None else int(user_id)
+    try:
+        sock_out = phone.shell(
+            "ss -tlnp 2>/dev/null || netstat -tln 2>/dev/null || cat /proc/net/tcp /proc/net/tcp6 2>/dev/null",
+            timeout=15,
+        ) or ""
+    except Exception:  # noqa: BLE001
+        sock_out = ""
+    listening_ports = _parse_listening_u2_ports(sock_out)
+
+    try:
+        ps_out = phone.shell("ps -A -o PID,ARGS 2>/dev/null || ps -ef 2>/dev/null || ps", timeout=15) or ""
+    except Exception:  # noqa: BLE001
+        ps_out = ""
+    procs: list[str] = []
+    for line in ps_out.splitlines():
+        low = line.lower()
+        if any(marker in low for marker in _AUTOMATION_PROC_MARKERS) and "grep" not in low:
+            procs.append(line.strip())
+
+    accessibility = _read_secure_setting(phone, "accessibility_enabled", uid) or "0"
+    enabled_services = _read_secure_setting(phone, "enabled_accessibility_services", uid)
+
+    installed_pkgs: list[str] = []
+    try:
+        pkgs = set(phone.packages(uid))
+        installed_pkgs = [p for p in AUTOMATION_PACKAGES if p in pkgs]
+    except Exception:  # noqa: BLE001
+        installed_pkgs = []
+
+    clean_runtime = (not listening_ports) and (not procs) and (accessibility == "0")
+    return {
+        "user_id": uid,
+        "clean_runtime": clean_runtime,
+        "listening_ports": listening_ports,
+        "processes": procs,
+        "accessibility_enabled": accessibility,
+        "enabled_accessibility_services": enabled_services,
+        "installed_packages": installed_pkgs,
+    }
+
+
+def clean_automation_traces(
+    phone: Phone,
+    user_id: int | None = None,
+    *,
+    uninstall_packages: bool = False,
+) -> dict[str, object]:
+    """Kill `atx-agent`/`u2.jar`/`uiautomator`, clear accessibility, restore stock IME, and optionally uninstall traces."""
+    uid = 0 if user_id is None else int(user_id)
+    kill_cmds = [
+        "pkill -9 -f atx-agent >/dev/null 2>&1 || true",
+        "pkill -9 -f u2.jar >/dev/null 2>&1 || true",
+        "pkill -9 -f uiautomator >/dev/null 2>&1 || true",
+        "am force-stop com.github.uiautomator >/dev/null 2>&1 || true",
+        "am force-stop com.github.uiautomator.test >/dev/null 2>&1 || true",
+        f"settings put --user {uid} secure accessibility_enabled 0 >/dev/null 2>&1 || settings put secure accessibility_enabled 0",
+    ]
+    try:
+        phone.shell(" ; ".join(kill_cmds), timeout=20)
+    except Exception:  # noqa: BLE001
+        pass
+
+    ime_chosen = restore_stock_ime(phone, uid)
+
+    uninstalled: list[str] = []
+    if uninstall_packages:
+        for pkg in AUTOMATION_PACKAGES:
+            try:
+                out = phone.shell(f"pm uninstall --user {uid} {pkg} 2>&1 || true", timeout=20) or ""
+                if "success" in out.lower():
+                    uninstalled.append(pkg)
+                elif uid == 0:
+                    out2 = phone.shell(f"pm uninstall {pkg} 2>&1 || true", timeout=20) or ""
+                    if "success" in out2.lower():
+                        uninstalled.append(pkg)
+            except Exception:  # noqa: BLE001
+                pass
+
+    after = inspect_automation_traces(phone, uid)
+    after["ime"] = ime_chosen
+    after["uninstalled_packages"] = uninstalled
+    after["ok"] = bool(after["clean_runtime"]) and (
+        not uninstall_packages or not after["installed_packages"]
+    )
+    return after
+
+
 def _inspect_stealth(phone: Phone, report: Report) -> None:
     """Gather non-destructive OS/network/ADB stealth facts into `report.stealth` / `warnings` / `problems`."""
     http_proxy = read_http_proxy(phone)
@@ -124,6 +247,7 @@ def _inspect_stealth(phone: Phone, report: Report) -> None:
     airplane = _read_global_setting(phone, "airplane_mode_on")
     wifi_scan = _read_global_setting(phone, "wifi_scan_always_enabled")
     ble_scan = _read_global_setting(phone, "ble_scan_always_enabled")
+    traces = inspect_automation_traces(phone, report.current_user)
 
     report.stealth = {
         "http_proxy": http_proxy,
@@ -135,6 +259,9 @@ def _inspect_stealth(phone: Phone, report: Report) -> None:
         "airplane_mode_on": airplane,
         "wifi_scan_always_enabled": wifi_scan,
         "ble_scan_always_enabled": ble_scan,
+        "automation_ports": traces["listening_ports"],
+        "accessibility_enabled": traces["accessibility_enabled"],
+        "automation_packages": traces["installed_packages"],
     }
 
     if http_proxy:
@@ -165,6 +292,14 @@ def _inspect_stealth(phone: Phone, report: Report) -> None:
         report.warnings.append("wifi_scan_always_enabled=1: disable background Wi-Fi location scanning")
     if ble_scan == "1":
         report.warnings.append("ble_scan_always_enabled=1: disable background BLE scanning")
+    if traces["listening_ports"]:
+        report.warnings.append(
+            f"uiautomator2/atx-agent port(s) listening ({traces['listening_ports']}): stop u2 via clean_automation_traces()"
+        )
+    if traces["accessibility_enabled"] == "1":
+        report.warnings.append(
+            "accessibility_enabled=1: disable Accessibility services for zero-u2 pure-vision stealth"
+        )
 
 
 def check(phone: Phone, apps: dict[str, str] | None = None, moment=None, *, mode: str = "post") -> Report:

@@ -196,7 +196,7 @@ def test_sitting_never_calls_stayon_true_and_restores_screen_timeout(tmp_path) -
         "user": 10,
         "network_mode": "router_ssid",
         "router_ssid": "Brand_Speed_NY",
-        "posts": [{"upload_id": "u1", "platform": "unknown_platform", "video": ""}],
+        "posts": [{"upload_id": "u1", "platform": "unknown_platform", "video": str(tmp_path / "missing.mp4")}],
     })
     assert sitting.network_mode == "router_ssid"
     assert sitting.router_ssid == "Brand_Speed_NY"

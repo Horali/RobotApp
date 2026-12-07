@@ -345,6 +345,7 @@ class YouTubePoster:
         # Picker -> editor -> details: this build shows a Next on each, and the first Shorts editor
         # visit asks for consent ("I agree" / "No thanks") before the editor appears (2026-11-21).
         repicks = 0
+        stale_gallery_next = 0
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             elements = self.screen.elements()
@@ -360,14 +361,35 @@ class YouTubePoster:
                 continue
             button = find_exact(elements, "Next")
             if button is not None:
+                was_gallery = GALLERY.matches(elements) and any(
+                    e.says("Create from gallery") or e.says("Recents") for e in elements
+                )
                 self.screen.tap(button)
                 time.sleep(3.0)
+                if was_gallery:
+                    after = self.screen.elements()
+                    still_gallery = (
+                        not DETAILS.matches(after)
+                        and GALLERY.matches(after)
+                        and any(e.says("Create from gallery") or e.says("Recents") for e in after)
+                    )
+                    if still_gallery:
+                        stale_gallery_next += 1
+                        if stale_gallery_next >= 2 and repicks < 2:
+                            repicks += 1
+                            stale_gallery_next = 0
+                            self._pick_video(spec)
+                    else:
+                        stale_gallery_next = 0
+                else:
+                    stale_gallery_next = 0
                 continue
             has_disabled_next = any(e.says("Next") and not e.enabled for e in elements)
             if has_disabled_next and GALLERY.matches(elements) and repicks < 2:
                 # 2026-12-07 12:37: the first tile tap did not select a video while the gallery
                 # settled, leaving 'Create from gallery' up with Next disabled (skipped by find_exact).
                 repicks += 1
+                stale_gallery_next = 0
                 self._pick_video(spec)
                 continue
             time.sleep(1.5)
@@ -757,10 +779,18 @@ class YouTubePoster:
                 break
         if edited:
             self.screen.hide_keyboard()
-            done = find_exact(self.screen.elements(), "Done") or find_exact(self.screen.elements(), "Save")
+            after_els = self.screen.elements()
+            done = find_exact(after_els, "Done") or find_exact(after_els, "Save")
             if done is not None:
                 self.screen.tap(done)
                 time.sleep(1.5)
+                after_els = self.screen.elements()
+            if not DETAILS.matches(after_els):
+                log.info(
+                    "youtube: after title, screen does not match DETAILS: %s",
+                    sorted({(e.text or e.desc).strip() for e in after_els if e.text or e.desc})[:20],
+                )
+                self._shot("youtube-after-title")
         else:
             log.warning("youtube: the title did not stick; YouTube's default title is used")
 

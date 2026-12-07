@@ -38,6 +38,8 @@ reboot until step 2 adds the Keeper app.
 .\.venv\Scripts\python.exe -m robotapp.cli login tiktok --user 11 --profile-id <id> --email <address>
 .\.venv\Scripts\python.exe -m robotapp.cli post tiktok --user 11 --video C:\clips\x.mp4 --caption "..." --hashtags "#tag"
 .\.venv\Scripts\python.exe -m robotapp.cli status <job id>
+.\.venv\Scripts\python.exe -m robotapp.cli keyboard-calibrate # calibrate stock keyboard key boxes (VisionScreen)
+.\.venv\Scripts\python.exe -m robotapp.cli clean-traces       # kill u2/atx-agent, clear accessibility, restore stock IME
 ```
 
 Events are JSON lines on stdout (`step`, `needs`, `done`, `error`); human logs go to stderr and to
@@ -70,7 +72,9 @@ robotapp/
   vpn.py        sing-box config, import, always-on + lockdown
   leakcheck.py  the VPN / IP / DNS / time-zone checks before a sitting
   media.py      pushing the clip into a space's gallery
-  ui.py         reading the screen and tapping it (uiautomator2)
+  ui.py         Screen protocol + legacy uiautomator2 backend
+  vision_screen.py  zero-u2 pure-vision backend (screencap|gzip + OpenCV + RapidOCR + dHash)
+  keyboard.py   stock-keyboard RapidOCR calibration and mtk-tpd key-by-key typing
   login/tiktok.py, post/tiktok.py, engage.py
   cli.py        the `robot` command
 ```

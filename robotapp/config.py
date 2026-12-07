@@ -44,6 +44,7 @@ class Settings:
     chameleon_url: str = DEFAULT_CHAMELEON
     chameleon_token: str = ""
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
+    screen_backend: str = "u2"
     # The robot's own clock: the 06:00-10:00 WIB rule (PLAN §7.2, §9). Not configurable on purpose.
     window_start: str = "06:00"
     window_end: str = "10:00"
@@ -58,6 +59,9 @@ class Settings:
             return os.environ.get(name, file_values.get(name, default))
 
         data = get("ROBOTAPP_DATA")
+        backend = (get("ROBOTAPP_SCREEN_BACKEND") or "u2").strip().lower()
+        if backend not in ("u2", "vision"):
+            backend = "u2"
         return cls(
             adb=Path(get("ADB_PATH") or DEFAULT_ADB),
             serial=get("PHONE_SERIAL") or DEFAULT_SERIAL,
@@ -65,6 +69,7 @@ class Settings:
             chameleon_url=(get("CHAMELEON_API_URL") or DEFAULT_CHAMELEON).rstrip("/"),
             chameleon_token=get("CHAMELEON_TOKEN") or "",
             data_dir=Path(data) if data else REPO_ROOT / "data",
+            screen_backend=backend,
         )
 
     @property

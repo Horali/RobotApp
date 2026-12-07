@@ -315,8 +315,13 @@ class InstagramPoster:
         # gallery button does not exist there; older builds show the reel camera first, whose
         # gallery button is at the bottom left.
         elements = self.screen.elements()
-        on_picker = any(
-            (e.text or "").strip() == "New post" or "Video thumbnail" in (e.desc or "") for e in elements
+        on_picker = (
+            any(
+                (e.text or "").strip() in ("New post", "New reel")
+                or "Video thumbnail" in (e.desc or "")
+                for e in elements
+            )
+            or (find(elements, "Recents") is not None and find_exact(elements, "Select") is not None)
         )
         if not on_picker:
             self._open_gallery()
@@ -328,7 +333,8 @@ class InstagramPoster:
         # One Next for the picker and one for the editor on this build; the share screen has the
         # caption field instead. Tap Next until the field arrives, never past it, and tap away the
         # one-time sheets that cover these screens.
-        for _ in range(6):
+        missing_next = 0
+        for _ in range(8):
             elements = self._screen_past_sheets()
             if CAPTION.matches(elements):
                 return
@@ -348,7 +354,17 @@ class InstagramPoster:
                     self.screen.press_back()
                     time.sleep(2.0)
                     continue
+                if missing_next < 2 and not HOME.matches(elements):
+                    missing_next += 1
+                    time.sleep(2.0)
+                    continue
+                log.info(
+                    "instagram: editor has no Next; on screen: %s",
+                    sorted({(e.text or e.desc).strip() for e in elements if e.text or e.desc})[:20],
+                )
+                self._shot("instagram-editor-miss")
                 return
+            missing_next = 0
             self.screen.tap(next_button)
             time.sleep(2.0)
 
@@ -694,8 +710,15 @@ class InstagramPoster:
                 if not fits:
                     shown = sorted({tl for _, tl in labelled})
                     raise AbortPost(f"the gallery shows {shown}s videos, the clip is {spec.length_s:.0f}s")
-                self.screen.tap(min(fits, key=lambda e: (e.bounds[1], e.bounds[0])))
+                chosen = min(fits, key=lambda e: (e.bounds[1], e.bounds[0]))
+                self.screen.tap(chosen)
                 time.sleep(2.5)
+                if any((e.text or "").strip() == "New reel" for e in elements):
+                    after = self.screen.elements()
+                    if any((e.text or "").strip() == "New reel" for e in after) and self._find_next(after) is None:
+                        log.info("instagram: still on New reel after tile tap; re-tapping tile")
+                        self.screen.tap(chosen)
+                        time.sleep(3.0)
                 return
         self._assert_length(elements, spec)
         if thumbs:
@@ -794,11 +817,25 @@ class InstagramPoster:
         if wanted != spec.full_caption:
             log.warning("instagram: non-ASCII characters dropped from the caption (the field mangles them)")
         for attempt in (0, 1):
+            if attempt > 0:
+                ref = (
+                    find(self.screen.elements(), "Write a caption")
+                    or find(self.screen.elements(), "Add a caption")
+                    or field
+                )
+                self.screen.tap(ref)
+                time.sleep(1.0)
             try:
                 self.screen.clear_field()
             except Exception:  # noqa: BLE001 - an empty field may refuse a clear
                 pass
-            self.screen.set_text(wanted)
+            try:
+                self.screen.set_text(wanted)
+            except RuntimeError as exc:
+                if attempt == 0 and "keyboard" in str(exc).lower():
+                    log.warning("instagram: %s; re-tapping caption field", exc)
+                    continue
+                raise
             time.sleep(1.0)
             # Read it back: a half-written caption must not post. The field reports its tail while the
             # keyboard is up; the screen text is the fallback.
@@ -1052,9 +1089,10 @@ class InstagramPoster:
         if exact is not None:
             return exact
         for element in elements:
-            label = ((element.text or "") + " " + (element.desc or "")).strip()
-            if label.lower().startswith("next") and len(label) <= 12:
-                return element
+            for part in (element.text, element.desc):
+                label = (part or "").strip()
+                if label.lower().startswith("next") and len(label) <= 12:
+                    return element
         return None
 
     def _find_share(self, timeout_s: float = 60.0) -> Element:

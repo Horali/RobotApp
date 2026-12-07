@@ -101,6 +101,18 @@ def restore_stock_ime(phone: Phone, user_id: int) -> str | None:
     return chosen
 
 
+def clean_automation_traces(
+    phone: Phone,
+    user_id: int | None = None,
+    *,
+    uninstall_packages: bool = False,
+) -> dict[str, object]:
+    """Convenience wrapper delegating to `doctor.clean_automation_traces`."""
+    from .doctor import clean_automation_traces as _clean
+
+    return _clean(phone, user_id=user_id, uninstall_packages=uninstall_packages)
+
+
 def wake_screen_stealth(
     phone: Phone,
     user_id: int = 0,

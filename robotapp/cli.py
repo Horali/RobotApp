@@ -124,13 +124,25 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post"):
     return AdbPhone(settings.adb, serial, guard=WindowGuard(mode=mode)), serial
 
 
-def screen_for(phone, settings: Settings, *, input_driver=None):
+def screen_for(phone, settings: Settings, *, input_driver=None, platform: str = ""):
     """The screen for the phone we are actually talking to (`phone.serial` is the resolved one)."""
     if isinstance(phone, FakePhone):
         from .fake import FakeScreen
 
         return FakeScreen()
     _close_popups(phone)
+    backend = (os.environ.get("ROBOTAPP_SCREEN_BACKEND") or getattr(settings, "screen_backend", "u2") or "u2").strip().lower()
+    if backend == "vision":
+        from .vision_screen import VisionScreen
+
+        return VisionScreen.connect(
+            phone.serial,
+            phone=phone,
+            guard=getattr(phone, "guard", None),
+            input_driver=input_driver,
+            adb=settings.adb,
+            platform=platform,
+        )
     return U2Screen.connect(phone.serial, guard=getattr(phone, "guard", None), input_driver=input_driver)
 
 
@@ -2029,6 +2041,76 @@ def cmd_incidents(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK
 
 
+def cmd_keyboard_calibrate(args: argparse.Namespace, settings: Settings) -> int:
+    """Capture the open stock keyboard, run RapidOCR calibration, and save `data/keyboard_layout_<model>.json`."""
+    from .keyboard import calibrate_keyboard, default_qwerty_layout, layout_path_for_model
+    from .vision_screen import VisionScreen
+
+    phone, _ = build(args, settings)
+    if not phone.online():
+        emit({"t": "error", "reason": "phone is offline"})
+        return EXIT_ERROR
+
+    model = phone.prop("ro.product.model") or "default"
+    out_path = Path(args.output) if getattr(args, "output", "") else layout_path_for_model(settings.data_dir, model)
+    user = getattr(args, "user", None)
+    if args.fake:
+        layout = default_qwerty_layout(1080, 2460, model=model, ime="fake")
+        layout.calibrated = True
+        layout.save(out_path)
+        emit({"t": "keyboard_calibrated", "model": model, "path": str(out_path), "calibrated": True, "keys": len(layout.layers.get("alpha", {}))})
+        return EXIT_OK
+
+    if user is not None:
+        enter_space(phone, user)
+    uid = user if user is not None else phone.current_user()
+    ime = restore_stock_ime(phone, uid) or ""
+    screen = VisionScreen.connect(phone.serial, phone=phone, guard=phone.guard, adb=settings.adb)
+    try:
+        tap_fn = screen._driver_tap if screen.input_driver is not None else None
+        layout = calibrate_keyboard(
+            screen.capture_frame,
+            model=model,
+            ime=ime,
+            output_path=out_path,
+            tap_fn=tap_fn,
+        )
+        emit(
+            {
+                "t": "keyboard_calibrated",
+                "model": layout.model,
+                "ime": layout.ime,
+                "path": str(out_path),
+                "width": layout.width,
+                "height": layout.height,
+                "calibrated": layout.calibrated,
+                "alpha_keys": len(layout.layers.get("alpha", {})),
+                "symbol_keys": len(layout.layers.get("symbols", {})),
+            }
+        )
+        return EXIT_OK if layout.calibrated else EXIT_ERROR
+    finally:
+        screen.close()
+        if user is not None and not getattr(args, "keep_space", False):
+            leave_space(phone)
+
+
+def cmd_clean_traces(args: argparse.Namespace, settings: Settings) -> int:
+    """Kill `atx-agent`/`u2.jar`/`uiautomator`, clear accessibility, and optionally uninstall automation APKs."""
+    phone, _ = build(args, settings)
+    if not phone.online():
+        emit({"t": "error", "reason": "phone is offline"})
+        return EXIT_ERROR
+    uid = getattr(args, "user", None)
+    res = doctor.clean_automation_traces(
+        phone,
+        user_id=uid,
+        uninstall_packages=bool(getattr(args, "uninstall", False)),
+    )
+    emit({"t": "clean_traces", **res})
+    return EXIT_OK if res.get("ok") else EXIT_ERROR
+
+
 # -- wiring ----------------------------------------------------------------------------------------
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="robot", description="The phone robot (see PLAN.md)")
@@ -2254,6 +2336,17 @@ def parser() -> argparse.ArgumentParser:
 
     ls = sub.add_parser("leave-space", help="switch back to owner user 0 and stop secondary spaces")
     ls.set_defaults(func=cmd_leave_space)
+
+    kc = sub.add_parser("keyboard-calibrate", help="calibrate stock keyboard coordinates with RapidOCR (zero AdbKeyboard)")
+    kc.add_argument("--user", type=int, default=None, help="switch into this user first")
+    kc.add_argument("--output", default="", help="output layout JSON path (default: data/keyboard_layout_<model>.json)")
+    kc.add_argument("--keep-space", action="store_true", help="do not switch back to user 0 after calibration")
+    kc.set_defaults(func=cmd_keyboard_calibrate)
+
+    ct = sub.add_parser("clean-traces", help="kill u2/atx-agent, assert ports 9008/7912 closed, optionally uninstall u2/AdbKeyboard")
+    ct.add_argument("--user", type=int, default=None, help="target user id (default: 0)")
+    ct.add_argument("--uninstall", action="store_true", help="uninstall com.github.uiautomator* and com.android.adbkeyboard")
+    ct.set_defaults(func=cmd_clean_traces)
     return p
 
 
@@ -2263,10 +2356,10 @@ def main(argv: list[str] | None = None) -> int:
     settings.ensure_dirs()
     setup(settings.logs_dir)
 
-    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup"):
+    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "keyboard-calibrate", "clean-traces"):
         if args.command == "warmup" or getattr(args, "warmup", False):
             window_mode = "warmup"
-        elif args.command == "account":
+        elif args.command in ("account", "keyboard-calibrate", "clean-traces"):
             window_mode = "account"
         else:
             window_mode = "post"
@@ -2279,7 +2372,7 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
-        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup", "views"
+        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
     )
     if args.command == "screen" and (
         getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")
