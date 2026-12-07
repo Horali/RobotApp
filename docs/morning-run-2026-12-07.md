@@ -65,6 +65,20 @@ P10. Clip supply (ClipMaker). Speed's campaign allows only 2:56:29-3:04:11 of on
   A judge verdict added without a `candidates.json` entry crashed `/api/state` (`KeyError: 'scan_why'` in `tools/ui.py` state());
   make `state()` tolerate a missing `scan_why`.
 
+## Late findings (09:20) - these change P1 and add P11
+- P1 cause PROVEN for the "space in the background" part: the 06:20 Timmy TikTok went live at 09:12, exactly when the robot
+  opened space 12 again for the new post (the new one went live 09:13). Timmy IG went live ~08:55. The uploads were PAUSED,
+  not failed. So the robot must keep the space in front until the upload is done; leaving early pauses it for hours.
+- Result: Timmy has 2 TikToks 1 minute apart; Speed TT may get 2 too (the new one ran at 09:19). Late posts miss the
+  30-min Content Rewards window (Timmy IG submit `failed`), so a paused upload also loses money.
+- Rule for the fix: never re-queue an account whose earlier post is "unsure" on the same day; first bring its space back to the
+  front and let the paused upload finish.
+P11. Timmy TikTok (`@timmyclips56`) looks shadowbanned and the 24 h check did not see it: 134/140 views on Nov 16-17, then
+  0-1 views on every post since Nov 30 (yt-dlp, 2026-12-07). `phone_posts.verdict` said "cleared: a post had 139 views" because
+  it uses the best post ever, and the recent TikTok views reads failed on the phone ("could not read them"), so the latest posts
+  had no number. Fix: judge on the latest posts only; a failed read is "unknown" (ask/alert), never "cleared"; read TikTok
+  views with yt-dlp on the laptop. The agent also turned on `skip_24h_check_until`, which would skip the rest anyway.
+
 ## Overrides the agent used today (undo or keep on purpose)
 - `ClipMaker/data/phone_robot.json`: `skip_24h_check_until` and `skip_daily_limit_until` = 2026-12-07 10:05 (they expire).
 - Accepted by the agent: Timmy `twitch_2945411829|101`, `twitch_2938511694|8`; G2G `twitch_2948508483|201` (judge score 4).

@@ -23,8 +23,11 @@ after Post inside the VPN spaces. The 06:00-10:00 window is too short to lose an
 6. P6, P7, P9 and P10 as written in the doc.
 7. Write a test for each fix. Run the full RobotApp and ClipMaker suites. Do a dry sitting outside 06:00-10:00 only.
 
+8. P11: the 24 h check must use the latest posts and treat a failed views read as unknown, not cleared. Timmy TikTok
+   looks shadowbanned (0-1 views on every post since Nov 30); the user decides what to do with that account.
+
 ## Open problems
-- The P1 cause is not proven (engage starving the upload, or the space in the background, or sing-box speed).
+- P1 is partly proven: a paused upload continues when its space opens again (Timmy TT went live 09:12). The low VPN speed may add to it.
 
 ## Decisions and lessons (keep)
 - Never re-post the same clip after an unsure post. Use a different clip: a late upload can still go live (Timmy IG went live 2.5 h late).
