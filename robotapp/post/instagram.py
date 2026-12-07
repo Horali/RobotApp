@@ -23,8 +23,9 @@ from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner, detect_non_recoverable
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
+from ..upload_watch import UploadProgressTracker, beat_fields, hard_timeout_s, upload_timeout_s
 from ..window import WIB
-from .base import PostResult, PostSpec, detach_screen, heal_vpn_interval
+from .base import PostResult, PostSpec, bring_app_to_front, detach_screen, heal_vpn_interval
 
 log = logging.getLogger("robotapp")
 
@@ -233,7 +234,7 @@ class InstagramPoster:
 
         try:
             self._step(8, "wait for shared")
-            self._run(runner, "wait for shared", self._wait_shared, phase="post_press", budget=1,
+            self._run(runner, "wait for shared", lambda: self._wait_shared(video=spec.video), phase="post_press", budget=1,
                       unknown_dismiss=False)
             result.outcome = POSTED
         except NeedsHuman:
@@ -813,38 +814,75 @@ class InstagramPoster:
         self._shot("instagram-caption")
         raise RuntimeError("the caption could not be written into the share screen")
 
-    def _wait_shared(self, timeout_s: float = 180.0) -> None:
-        """The app coming back to the feed after Share, or its own confirmation.
+    def _wait_shared(self, timeout_s: float | None = None, video: Path | None = None) -> None:
+        """Wait until Instagram's upload bar and Android upload notification finish (P1 + P4).
 
-        Measured 2026-11-21: after a real Share the app can sit on a preview screen and never say
-        "shared", so a timeout here is *not* proof that nothing went out (that mistake made the row post
-        twice). The screenshot is for the log; the profile check in `_read_link` is the real verdict.
+        2026-12-07: returning on HOME while 'Posting...' / 'Reel uploading...' was still running
+        let `engage` starve the upload and `leave-space` pause it for hours. Wait until upload
+        progress clears, scaling timeout to file size and extending while bytes/progress move.
         """
         start = time.monotonic()
         last_vpn = start
         last_beat = start
-        deadline = start + timeout_s
-        while time.monotonic() < deadline:
+        last_probe = start - 10.0
+        base_timeout = float(timeout_s) if timeout_s is not None else upload_timeout_s(video, base_s=300.0)
+        hard_max = hard_timeout_s(video, base_s=base_timeout)
+        deadline = start + base_timeout
+        tracker = UploadProgressTracker()
+        snap: dict[str, object] = {}
+        quiet = 0
+        while True:
             now = time.monotonic()
             elements = self.screen.elements()
-            if SHARED.matches(elements):
+            ui_done = SHARED.matches(elements)
+            ui_active = (not ui_done) and self._still_uploading(elements)
+            ui_text = self._own_elements_text(elements)
+            on_home = HOME.matches(elements)
+            should_probe = (now - last_probe >= 5.0) or ui_done or (on_home and not ui_active) or (now >= deadline)
+            if should_probe:
+                last_probe = now
+                snap = tracker.sample(
+                    self.phone, (self.package,), self.user,
+                    now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
+                )
+            active = bool(ui_active or snap.get("notif_active"))
+            done = bool((ui_done or snap.get("done")) and not snap.get("notif_active"))
+            if done:
                 return
-            if HOME.matches(elements):
-                return
-            if now - start > 12:
-                self.screen.press_back()      # leave the preview/sheet that follows Share
-                time.sleep(1.5)
+            if active:
+                quiet = 0
+                if not self._in_front():
+                    try:
+                        bring_app_to_front(self.phone, self.package, self.user)
+                    except Exception:  # noqa: BLE001
+                        pass
+            elif on_home:
+                quiet += 1
+                if quiet >= 2 or (quiet >= 1 and tracker.saw_active):
+                    return
+            else:
+                quiet = 0
+                if now - start > 12:
+                    self.screen.press_back()      # leave the preview/sheet that follows Share
+                    time.sleep(1.5)
             if now - last_beat >= 30.0:
                 last_beat = now
-                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - start)})
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - start),
+                           **beat_fields(snap)})
+            if now >= deadline:
+                if (active or tracker.saw_active) and (snap.get("moving") or tracker.recently_moving(now)) \
+                        and (now - start) < hard_max:
+                    deadline = min(start + hard_max, now + 120.0)
+                    self.emit({"t": "info", "name": "upload wait extended", "waited_s": round(now - start),
+                               **beat_fields(snap)})
+                else:
+                    self._shot("instagram-share-unconfirmed")
+                    raise RuntimeError("the share did not finish")
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(2.0)
-        self._shot("instagram-share-unconfirmed")
-        raise RuntimeError("the share did not finish")
 
     @staticmethod
-    def _still_uploading(elements: list[Element]) -> bool:
-        """True while Instagram's own UI or Reel notification still says the Reel is uploading."""
+    def _own_elements_text(elements: list[Element]) -> str:
         parts: list[str] = []
         for e in elements:
             combined = f"{e.text} {e.desc}".strip()
@@ -856,8 +894,28 @@ class InstagramPoster:
             ):
                 continue
             parts.append(low)
-        text = " ".join(parts)
-        return any(word in text for word in ("reel uploading", "uploading…", "uploading...", "finishing up", "posting…"))
+        return " ".join(parts)
+
+    @classmethod
+    def _still_uploading(cls, elements: list[Element]) -> bool:
+        """True while Instagram's own UI or Reel notification still says the Reel is uploading."""
+        text = cls._own_elements_text(elements)
+        for done_phrase in ("your reel has been shared", "reel shared", "your reel was shared", "upload complete", "posted to reels"):
+            text = text.replace(done_phrase, " ")
+        return any(
+            word in text
+            for word in (
+                "reel uploading",
+                "uploading…",
+                "uploading...",
+                "uploading",
+                "finishing up",
+                "posting…",
+                "posting...",
+                "posting to reels",
+                "sharing to reels",
+            )
+        )
 
     def _read_new_link(self, pressed_at: float, tries: int = 4, wait_s: float = 30.0) -> tuple[str | None, str | None]:
         """The new reel's link, or (None, why). A link older than the Share press is never returned.

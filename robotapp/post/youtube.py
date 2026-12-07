@@ -23,8 +23,9 @@ from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
+from ..upload_watch import UploadProgressTracker, beat_fields, hard_timeout_s, upload_timeout_s
 from ..window import WIB
-from .base import PostResult, PostSpec, detach_screen, heal_vpn_interval
+from .base import PostResult, PostSpec, bring_app_to_front, detach_screen, heal_vpn_interval
 
 # Words the details screen itself shows: recovery never taps a control carrying one (Stage 2a/2b).
 _DETAILS_KEEP = ("Caption your Short", "Upload Short", "Save draft", "Add a title", "Describe your Short",
@@ -247,7 +248,7 @@ class YouTubePoster:
 
         try:
             self._step(9, "wait for upload")
-            self._run(runner, "wait for upload", self._wait_uploaded, phase="post_press", budget=1,
+            self._run(runner, "wait for upload", lambda: self._wait_uploaded(spec.video), phase="post_press", budget=1,
                       unknown_dismiss=False)
             result.outcome = POSTED
         except NeedsHuman:
@@ -850,31 +851,46 @@ class YouTubePoster:
         txt = cls._own_elements_text(elements)
         return any(w in txt for w in ("uploading", "processing", "% uploaded", "preparing"))
 
-    def _wait_uploaded(self) -> None:
-        """Upload + processing, up to 5 minutes; keep YouTube foregrounded until upload finishes.
+    def _wait_uploaded(self, video: Path | None = None) -> None:
+        """Upload + processing; keep YouTube foregrounded until UI and notification both finish.
 
-        2026-12-05: matching bare "uploading" caused an early exit after 2 s while Android's
-        status bar showed "YouTube notification: Uploading 1 video", and opening TikTok next
-        killed YouTube's background upload. Stay inside YouTube until the banner clears or
-        completion text appears, emitting a 30 s heartbeat for StallWatch.
+        Timeout scales to video file size and extends while bytes or percentage advance (P1 + P4).
         """
         pressed_at = time.monotonic()
         last_vpn = pressed_at
         last_beat = pressed_at
-        deadline = pressed_at + 300
+        last_probe = pressed_at - 10.0
+        base_timeout = upload_timeout_s(video, base_s=300.0)
+        hard_max = hard_timeout_s(video, base_s=300.0)
+        deadline = pressed_at + base_timeout
+        tracker = UploadProgressTracker()
+        snap: dict[str, object] = {}
         saw_uploading = False
         quiet = 0
-        while time.monotonic() < deadline:
+        while True:
             now = time.monotonic()
             elements = self.screen.elements()
-            if self._upload_done_banner(elements):
+            ui_done = self._upload_done_banner(elements)
+            ui_active = (not ui_done) and self._still_uploading(elements)
+            ui_text = self._own_elements_text(elements)
+            on_home = HOME.matches(elements)
+            should_probe = (now - last_probe >= 5.0) or ui_done or (on_home and not ui_active) or (now >= deadline)
+            if should_probe:
+                last_probe = now
+                snap = tracker.sample(
+                    self.phone, (self.package,), self.user,
+                    now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
+                )
+            active = bool(ui_active or snap.get("notif_active"))
+            done = bool((ui_done or snap.get("done")) and not snap.get("notif_active"))
+            if done:
                 return
-            if self._still_uploading(elements):
+            if active:
                 saw_uploading = True
                 quiet = 0
                 if not self._in_front():
                     try:
-                        self.phone.start_app(self.package, self.user)
+                        bring_app_to_front(self.phone, self.package, self.user)
                     except Exception:  # noqa: BLE001
                         pass
             elif DETAILS.matches(elements) and find_exact(elements, "Upload Short") is not None:
@@ -884,7 +900,7 @@ class YouTubePoster:
                         "nothing else was pressed"
                     )
                 quiet = 0
-            elif HOME.matches(elements) or (
+            elif on_home or (
                 saw_uploading and self._in_front() and not DETAILS.matches(elements)
             ):
                 if saw_uploading or now - pressed_at >= 6.0:
@@ -895,10 +911,18 @@ class YouTubePoster:
                 quiet = 0
             if now - last_beat >= 30.0:
                 last_beat = now
-                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at)})
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at),
+                           **beat_fields(snap)})
+            if now >= deadline:
+                if (active or saw_uploading) and (snap.get("moving") or tracker.recently_moving(now)) \
+                        and (now - pressed_at) < hard_max:
+                    deadline = min(pressed_at + hard_max, now + 120.0)
+                    self.emit({"t": "info", "name": "upload wait extended", "waited_s": round(now - pressed_at),
+                               **beat_fields(snap)})
+                else:
+                    raise RuntimeError("the upload did not finish")
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(1.5)
-        raise RuntimeError("the upload did not finish")
 
     def _read_link(self) -> str | None:
         """You -> View channel / Your videos -> More actions -> Share -> Copy link.

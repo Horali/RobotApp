@@ -28,6 +28,7 @@ from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
 from .recovery import detect_non_recoverable
 from .secrets import Chameleon
 from .ui import Screen
+from .upload_watch import UploadProgressTracker, beat_fields
 from .window import WIB, build_mode, post_allowed
 
 log = logging.getLogger("robotapp")
@@ -310,9 +311,15 @@ def run(
             restore_turn[0] += 1
             bring_app_to_front(phone, pkg, user)
 
+        tracker = UploadProgressTracker()
+
+        def _hold_progress() -> dict[str, object]:
+            targets = unsure_pkgs or ([last_posted_pkg] if last_posted_pkg else [])
+            return tracker.sample(phone, targets, user)
+
         hold(
             sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0,
-            restore_app=_restore_hold_app,
+            restore_app=_restore_hold_app, progress=_hold_progress,
         )
     return results
 
@@ -357,29 +364,51 @@ def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: J
 
 
 def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,
-         vpn_every_s: float = 60.0, restore_app=None) -> str:
+         vpn_every_s: float = 60.0, restore_app=None, progress=None, max_extend_minutes: float | None = None,
+         stall_grace_s: float = 120.0) -> str:
     """Keep the space in front until ClipMaker says every post is live, or the hold time ends.
 
     A space put in the background pauses its uploads (Android stops background users). The VPN is
-    checked periodically meanwhile, because a dropped VPN freezes an upload just as well. Returns
-    "released", "timeout" or "off" (no hold asked for). Emits a step every ``beat_s`` so a watcher
-    sees the robot is alive.
+    checked periodically meanwhile, because a dropped VPN freezes an upload just as well. While
+    upload bytes or percentage keep advancing, the hold extends up to `max_extend_minutes` (P4).
+    Returns "released", "timeout" or "off" (no hold asked for). Emits a step every ``beat_s`` with
+    upload progress/bytes so a watcher sees the robot is alive.
     """
     if not sitting.release_file or sitting.hold_minutes <= 0:
         return "off"
     release = Path(sitting.release_file)
     started = clock()
     last_vpn = started
+    last_moved: float | None = None
     limit = sitting.hold_minutes * 60.0
+    extend_min = max_extend_minutes if max_extend_minutes is not None else max(sitting.hold_minutes * 2.0, sitting.hold_minutes + 20.0)
+    hard_limit = max(limit, extend_min * 60.0)
+    snap: dict[str, object] = {}
     emit({"t": "step", "job": sitting.job_id, "name": "holding", "max_minutes": sitting.hold_minutes})
     while True:
         if release.exists():
-            emit({"t": "info", "name": "hold released", "waited_s": round(clock() - started)})
+            emit({"t": "info", "name": "hold released", "waited_s": round(clock() - started), **beat_fields(snap)})
             return "released"
+        if progress is not None:
+            try:
+                snap = progress() or {}
+            except Exception:  # noqa: BLE001
+                snap = {}
+            if snap.get("moving"):
+                last_moved = clock()
         waited = clock() - started
         if waited >= limit:
-            emit({"t": "warning", "name": "hold timeout", "waited_s": round(waited)})
-            return "timeout"
+            still_moving = bool(
+                snap.get("moving")
+                or (last_moved is not None and (clock() - last_moved) <= stall_grace_s)
+            )
+            past_deadline = sitting.must_finish_by is not None and datetime.now(WIB) >= sitting.must_finish_by
+            if still_moving and waited < hard_limit and not past_deadline:
+                limit = min(hard_limit, waited + max(beat_s * 2.0, 120.0))
+                emit({"t": "info", "name": "hold extended", "waited_s": round(waited), **beat_fields(snap)})
+            else:
+                emit({"t": "warning", "name": "hold timeout", "waited_s": round(waited), **beat_fields(snap)})
+                return "timeout"
         if vpn_ok is not None and clock() - last_vpn >= vpn_every_s:
             last_vpn = clock()
             if not vpn_ok():
@@ -390,7 +419,7 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
                 except Exception as exc:  # noqa: BLE001
                     emit({"t": "warning", "name": "app restore while holding", "reason": str(exc)[:120]})
         sleep(beat_s)
-        emit({"t": "step", "job": sitting.job_id, "name": "holding", "waited_s": round(clock() - started)})
+        emit({"t": "step", "job": sitting.job_id, "name": "holding", "waited_s": round(clock() - started), **beat_fields(snap)})
 
 
 def _user_of(phone: Phone) -> int:

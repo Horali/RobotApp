@@ -23,8 +23,9 @@ from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, is_system_nav, wait_for
+from ..upload_watch import UploadProgressTracker, beat_fields, hard_timeout_s, upload_timeout_s
 from ..window import WIB
-from .base import PostResult, PostSpec, detach_screen, heal_vpn_interval
+from .base import PostResult, PostSpec, bring_app_to_front, detach_screen, heal_vpn_interval
 
 log = logging.getLogger("robotapp")
 
@@ -288,7 +289,7 @@ class TikTokPoster:
 
         try:
             self._step(10, "wait for upload")
-            self._run(runner, "wait for upload", self._wait_uploaded, phase="post_press", budget=1,
+            self._run(runner, "wait for upload", lambda: self._wait_uploaded(spec.video), phase="post_press", budget=1,
                       unknown_dismiss=False)
             result.outcome = POSTED
         except NeedsHuman:
@@ -942,13 +943,7 @@ class TikTokPoster:
                 break
 
     @staticmethod
-    def _still_uploading(elements: list[Element]) -> bool:
-        """True while TikTok's own UI or TikTok status notification shows an active upload.
-
-        2026-12-05: SystemUI notifications from *other* apps (e.g. 'YouTube notification:
-        Uploading 1 video') and finished phrasing ('uploaded') matched the bare substring check
-        and froze TikTok's upload wait for 10 minutes after returning to For You.
-        """
+    def _own_elements_text(elements: list[Element]) -> str:
         parts: list[str] = []
         for e in elements:
             combined = f"{e.text} {e.desc}".strip()
@@ -960,37 +955,73 @@ class TikTokPoster:
             ):
                 continue
             parts.append(low)
-        txt = " ".join(parts)
+        return " ".join(parts)
+
+    @classmethod
+    def _upload_done_banner(cls, elements: list[Element]) -> bool:
+        txt = cls._own_elements_text(elements)
+        return any(w in txt for w in ("upload complete", "video uploaded", "video posted", "your video is live"))
+
+    @classmethod
+    def _still_uploading(cls, elements: list[Element]) -> bool:
+        """True while TikTok's own UI or TikTok status notification shows an active upload.
+
+        2026-12-05: SystemUI notifications from *other* apps (e.g. 'YouTube notification:
+        Uploading 1 video') and finished phrasing ('uploaded') matched the bare substring check
+        and froze TikTok's upload wait for 10 minutes after returning to For You.
+        """
+        txt = cls._own_elements_text(elements)
         for done_phrase in ("upload complete", "uploaded", "your video is live", "video posted"):
             txt = txt.replace(done_phrase, " ")
         return any(word in txt for word in ("uploading", "posting", "processing"))
 
-    def _wait_uploaded(self) -> None:
-        """The upload overlay: up to 5 minutes (§6.4 step 10). Done when the composer stays gone.
+    def _wait_uploaded(self, video: Path | None = None) -> None:
+        """Wait for upload completion (UI bar + Android notification) before engage or app switch.
 
-        Measured 2026-11-22: the old version returned the moment a home/profile signature appeared — and
-        the first hierarchy read after the tap could still be the *profile* from step 2, so a post that
-        never uploaded was called "done" in 1.3 s. The composer has to be gone on three reads in a row
-        (a stale tree cannot pass), an overlay counts as evidence, and a composer still up after 25 s is
-        said out loud: the tap started nothing.
+        Timeout scales to video file size and extends while bytes or percentage advance (P1 + P4).
         """
         pressed_at = time.monotonic()
         last_vpn = pressed_at
         last_beat = pressed_at
-        deadline = pressed_at + 300
+        last_probe = pressed_at - 10.0
+        base_timeout = upload_timeout_s(video, base_s=300.0)
+        hard_max = hard_timeout_s(video, base_s=300.0)
+        deadline = pressed_at + base_timeout
+        tracker = UploadProgressTracker()
+        snap: dict[str, object] = {}
         quiet = 0
-        while time.monotonic() < deadline:
+        while True:
             now = time.monotonic()
             elements = self.screen.elements()
-            if self._still_uploading(elements):
+            ui_active = self._still_uploading(elements)
+            ui_done = self._upload_done_banner(elements) and not ui_active
+            ui_text = self._own_elements_text(elements)
+            home_or_profile = HOME.matches(elements) or PROFILE.matches(elements)
+            should_probe = (now - last_probe >= 5.0) or ui_done or (home_or_profile and not ui_active) or (now >= deadline)
+            if should_probe:
+                last_probe = now
+                snap = tracker.sample(
+                    self.phone, (self.package,), self.user,
+                    now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
+                )
+            active = bool(ui_active or snap.get("notif_active"))
+            done = bool((ui_done or snap.get("done")) and not active)
+            if done:
+                return
+            if active:
                 quiet = 0
+                if not self._in_front():
+                    try:
+                        bring_app_to_front(self.phone, self.package, self.user)
+                    except Exception:  # noqa: BLE001
+                        pass
             elif POST_SCREEN.matches(elements) and find_exact(elements, "Post") is not None:
                 if now - pressed_at > 25:
                     raise RuntimeError(
                         "the Post tap did not start an upload (the composer is still up); nothing else was pressed"
                     )
                 quiet = 0
-            elif HOME.matches(elements) or PROFILE.matches(elements):
+            elif home_or_profile:
                 quiet += 1
                 if quiet >= 3:
                     return
@@ -1002,10 +1033,18 @@ class TikTokPoster:
                     continue
             if now - last_beat >= 30.0:
                 last_beat = now
-                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at)})
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at),
+                           **beat_fields(snap)})
+            if now >= deadline:
+                if (active or tracker.saw_active) and (snap.get("moving") or tracker.recently_moving(now)) \
+                        and (now - pressed_at) < hard_max:
+                    deadline = min(pressed_at + hard_max, now + 120.0)
+                    self.emit({"t": "info", "name": "upload wait extended", "waited_s": round(now - pressed_at),
+                               **beat_fields(snap)})
+                else:
+                    raise RuntimeError("the upload overlay did not finish")
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(1.5)
-        raise RuntimeError("the upload overlay did not finish")
 
     def _read_link(self) -> str | None:
         """Profile → newest published video → Share → Copy link, then read the clipboard (§6.4 step 11).
