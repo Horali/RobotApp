@@ -148,7 +148,7 @@ def test_connect_router_ssid_avoids_vpn_and_blocks_leftover_tun() -> None:
     assert any("tun0" in p for p in res_leaky["problems"])
 
 
-def test_tiktok_on_tun_emits_loud_warning_and_strict_mode_blocks() -> None:
+def test_tiktok_on_tun_emits_neutral_t1_note_and_strict_mode_blocks() -> None:
     phone = FakePhone(guard=fake_guard())
     phone.expect(r"ip -o link show", "1: lo: <LOOPBACK,UP>\n12: tun0: <POINTOPOINT,UP>")
     phone.expect(r"dumpsys connectivity", "NetworkAgentInfo VPN CONNECTED OwnerUid: 1000123")
@@ -159,9 +159,10 @@ def test_tiktok_on_tun_emits_loud_warning_and_strict_mode_blocks() -> None:
     )
     assert res["ok"] is True
     assert any(e.get("name") == "tiktok_on_tun" for e in events)
-    assert any("Use-Vpn: 1" in w for w in res["warnings"])
+    assert any("on-device VPN active" in w and "optional pending Test T1" in w for w in res["warnings"])
+    assert not any("Use-Vpn: 1" in w or "OpenWrt" in w for w in res["warnings"])
 
-    with pytest.raises(RuntimeError, match="Use-Vpn: 1"):
+    with pytest.raises(RuntimeError, match="on-device VPN active"):
         vpn.check_network_mode_for_platforms(
             phone, 10, ["tiktok"], mode="tun", strict_tiktok_tun=True
         )
@@ -230,7 +231,8 @@ def test_doctor_flags_http_proxy_and_reports_tun_ipv6_and_adb_hygiene() -> None:
     rep = doctor.check(phone, moment=datetime(2026, 12, 7, 8, 0, tzinfo=WIB))
     assert rep.ok is False
     assert any("http_proxy" in p for p in rep.problems)
-    assert any("tun0" in w for w in rep.warnings)
+    assert any("tun0" in w and "optional pending Test T1" in w for w in rep.warnings)
+    assert not any("Use-Vpn: 1" in w for w in rep.warnings)
     assert any("IPv6" in w for w in rep.warnings)
     assert any("adb_enabled=1" in w for w in rep.warnings)
     assert any("stay_on_while_plugged_in=7" in w for w in rep.warnings)

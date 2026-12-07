@@ -815,7 +815,7 @@ def check_network_mode_for_platforms(
     emit=lambda event: None,
     strict_tiktok_tun: bool = False,
 ) -> dict[str, object]:
-    """Validate network mode (`router_ssid` vs `tun`) and emit loud warnings/guards for TikTok on `tun0`."""
+    """Validate network mode (`router_ssid` vs `tun`), enforce the `http_proxy` block, and note TikTok on `tun0` (D1 / Test T1)."""
     norm_mode = (mode or NETWORK_MODE_TUN).strip().lower()
     if norm_mode not in VALID_NETWORK_MODES:
         raise ValueError(f"unknown network mode {mode!r}; expected one of {VALID_NETWORK_MODES}")
@@ -829,12 +829,11 @@ def check_network_mode_for_platforms(
     if norm_mode == NETWORK_MODE_TUN:
         if "tiktok" in norm_platforms and (user != 0 or tuns or state.get("up")):
             msg = (
-                f"TikTok job in user {user} is running over on-device VpnService (mode='tun', "
-                f"tuns={tuns or ['tun0']}): TikTok VPNInterceptor flags Use-Vpn: 1! "
-                "Move TikTok brands to mode='router_ssid' on an OpenWrt PassWall2 SSID."
+                f"TikTok job in user {user} is using on-device VPN (mode='tun', "
+                f"tuns={tuns or ['tun0']}): on-device VPN active; router_ssid is optional pending Test T1."
             )
             warnings.append(msg)
-            log.warning(msg)
+            log.info(msg)
             emit({
                 "t": "warning",
                 "name": "tiktok_on_tun",

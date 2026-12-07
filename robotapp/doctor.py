@@ -270,7 +270,7 @@ def _inspect_stealth(phone: Phone, report: Report) -> None:
         )
     if tuns:
         report.warnings.append(
-            f"active VPN/TUN interface(s) detected ({', '.join(tuns)}): TikTok flags Use-Vpn: 1; use router_ssid mode for TikTok"
+            f"on-device VPN active ({', '.join(tuns)}): router_ssid is optional pending Test T1"
         )
     if ipv6_global:
         report.warnings.append(

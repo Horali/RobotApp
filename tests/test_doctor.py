@@ -74,3 +74,12 @@ def test_warmup_doctor_window() -> None:
     bad_rep = check(phone(warmup=True), apps=SPACE_APPS, moment=datetime(2026, 11, 18, 5, 30, tzinfo=WIB), mode="warmup")
     assert bad_rep.ok is False
     assert any("warmup window" in p for p in bad_rep.problems)
+
+
+def test_doctor_tun_note_is_neutral_and_non_blocking_for_t1() -> None:
+    p = phone()
+    p.expect(r"ip -o link show", "1: lo: <LOOPBACK,UP>\n14: tun0: <POINTOPOINT,UP>")
+    rep = check(p, apps=SPACE_APPS, moment=datetime(2026, 11, 18, 9, 0, tzinfo=WIB))
+    assert rep.ok is True
+    assert any("tun0" in w and "optional pending Test T1" in w for w in rep.warnings)
+    assert not any("Use-Vpn: 1" in w for w in rep.warnings)
