@@ -1555,6 +1555,35 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
                 emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
                 return EXIT_ERROR
+            if not isinstance(phone, FakePhone):
+                from .vpn import MIN_VPN_UPLOAD_KBPS, ensure_vpn_speed
+
+                speed_ok, kbps = ensure_vpn_speed(
+                    phone,
+                    screen,
+                    sitting.user,
+                    sitting.proxy_id,
+                    emit,
+                    rebuild=lambda: setup_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
+                )
+                if not speed_ok:
+                    measured = f"{kbps:.1f} KB/s" if kbps is not None else "unreadable"
+                    why = (
+                        f"space {sitting.user} VPN upload speed is {measured} "
+                        f"(below {MIN_VPN_UPLOAD_KBPS:.0f} KB/s floor even after 1 rebuild): skipping brand"
+                    )
+                    emit({
+                        "t": "needs",
+                        "kind": "human",
+                        "scope": "brand",
+                        "reason_code": "vpn_slow",
+                        "brand": sitting.brand,
+                        "user": sitting.user,
+                        "upload_kbps": kbps,
+                        "floor_kbps": MIN_VPN_UPLOAD_KBPS,
+                        "why": why,
+                    })
+                    return EXIT_NEEDS
             results = run_sitting(
                 sitting, phone, screen, journal, chameleon, emit, shots_dir=settings.shots_dir,
                 dry_run=args.dry_run,
@@ -1587,6 +1616,102 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             pass
         leave_space(phone)
     return EXIT_OK if all(r.ok or r.outcome == "dry_run" for r in results) else EXIT_ERROR
+
+
+def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
+    """Bring a brand's space back to the front so paused uploads can finish (A2 / P1).
+
+    Never presses Post, Share, or Create: wakes the space and its VPN, brings the target app(s)
+    forward, and holds while bytes/progress advance until the release file appears or the upload
+    completes. Always leaves the phone back on User 0 in Asia/Jakarta.
+    """
+    from .post.base import bring_app_to_front
+    from .sitting import Sitting, hold as hold_sitting
+    from .upload_watch import UploadProgressTracker
+
+    user = int(args.user)
+    packages = [p for p in (getattr(args, "packages", None) or []) if p]
+    proxy_id = str(getattr(args, "proxy_id", "") or "")
+    release_file = str(getattr(args, "release_file", "") or "")
+    max_minutes = float(getattr(args, "max_minutes", 15.0) or 15.0)
+    job_id = str(getattr(args, "job", "") or f"flush-u{user}-{uuid.uuid4().hex[:6]}")
+
+    phone, _ = build(args, settings)
+    _wake_screen(phone)
+    screen = screen_for(phone, settings)
+    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
+    if user != 0:
+        for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+            try:
+                phone.force_stop(pkg, 0)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            timezone.to_us(phone, timezone.NEW_YORK)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("flush-space: could not set timezone: %s", exc)
+    enter_space(phone, user)
+    try:
+        vpn_ok = None
+        if user != 0:
+            if not ensure_vpn(phone, screen, chameleon, settings, user, proxy_id, emit):
+                emit({"t": "error", "reason": f"space {user} VPN is not up: cannot flush paused uploads"})
+                return EXIT_ERROR
+            vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, user, proxy_id, emit)  # noqa: E731
+
+        turn = [0]
+
+        def _restore() -> None:
+            if not packages:
+                return
+            pkg = packages[turn[0] % len(packages)]
+            turn[0] += 1
+            bring_app_to_front(phone, pkg, user)
+
+        _restore()
+        tracker = UploadProgressTracker()
+
+        def _progress() -> dict[str, object]:
+            return tracker.sample(phone, packages, user)
+
+        tmp_release = release_file or str(settings.data_dir / f"{job_id}.norelease")
+        sitting = Sitting(
+            job_id=job_id,
+            brand=f"flush-u{user}",
+            posts=[],
+            user=user,
+            proxy_id=proxy_id,
+            release_file=tmp_release,
+            hold_minutes=max_minutes,
+        )
+        outcome = hold_sitting(
+            sitting,
+            emit,
+            vpn_ok=vpn_ok,
+            vpn_every_s=30.0,
+            restore_app=_restore,
+            progress=_progress,
+        )
+        emit({"t": "flush_space", "user": user, "packages": packages, "outcome": outcome})
+        return EXIT_OK
+    finally:
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:  # noqa: BLE001
+                pass
+        if user != 0:
+            try:
+                if phone.timezone() != timezone.JAKARTA:
+                    timezone.to_jakarta(phone)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            phone.shell("svc power stayon false", timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+        leave_space(phone)
 
 
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
@@ -1928,6 +2053,15 @@ def parser() -> argparse.ArgumentParser:
     si.add_argument("--dry-run", action="store_true", help="walk every post up to its Post button, then stop")
     si.set_defaults(func=cmd_sitting)
 
+    fs = sub.add_parser("flush-space", help="keep a space in front so paused uploads can finish (never presses Post)")
+    fs.add_argument("--user", type=int, required=True)
+    fs.add_argument("--packages", nargs="*", default=[])
+    fs.add_argument("--proxy-id", default="")
+    fs.add_argument("--release-file", default="")
+    fs.add_argument("--max-minutes", type=float, default=15.0)
+    fs.add_argument("--job", default="")
+    fs.set_defaults(func=cmd_flush_space)
+
     wm = sub.add_parser("warmup", help="one account's warmup session (JSON, 00:00-05:00 WIB)")
     wm.add_argument("--file", default="", help="the warmup JSON; stdin when omitted")
     wm.add_argument("--test-mode", action="store_true", help="short session lengths for smoke verification")
@@ -1981,7 +2115,7 @@ def main(argv: list[str] | None = None) -> int:
     settings.ensure_dirs()
     setup(settings.logs_dir)
 
-    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "vpn", "zone", "leak", "warmup"):
+    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup"):
         if args.command == "warmup" or getattr(args, "warmup", False):
             window_mode = "warmup"
         elif args.command == "account":
@@ -1997,7 +2131,7 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
-        "provision", "login", "account", "post", "screen", "sitting", "vpn", "zone", "leak", "leave-space", "warmup"
+        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup"
     )
     if needs_lock:
         try:

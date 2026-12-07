@@ -28,6 +28,13 @@ from .log import Secret
 
 SFA_PACKAGE = "io.nekohasekai.sfa"
 LAN_IP_HINT = "8.8.8.8"  # a UDP "connect" tells us the LAN address without sending a packet
+MIN_VPN_UPLOAD_KBPS = 60.0  # 2026-12-07: spaces at 9-55 KB/s froze uploads; healthy proxies hit ~400 KB/s
+VPN_SPEED_PROBE_BYTES = 256 * 1024
+VPN_SPEED_TIMEOUT_S = 25.0
+SPEED_PROBE_URLS = (
+    "https://speed.cloudflare.com/__up",
+    "https://postman-echo.com/post",
+)
 
 
 @dataclass
@@ -443,3 +450,168 @@ def vpn_state(phone: Phone, user: int) -> dict[str, object]:
         "lockdown": lockdown == "1",
         "detail": " ".join(" ".join((matched or [connectivity])[:2]).split())[:200],
     }
+
+
+def _speed_probe_html(token: str, payload_bytes: int, urls: tuple[str, ...]) -> bytes:
+    urls_json = json.dumps(list(urls))
+    html = f"""<!doctype html><html><body><pre id="s">running</pre><script>
+(async () => {{
+  const urls = {urls_json};
+  const buf = new Uint8Array({int(payload_bytes)});
+  for (let i = 0; i < buf.length; i++) buf[i] = (i * 31) & 255;
+  let result = {{ok: false, bytes: buf.length, ms: 0, kbps: 0, error: "all endpoints failed"}};
+  for (const url of urls) {{
+    try {{
+      const t0 = performance.now();
+      const resp = await fetch(url, {{method: "POST", body: buf, cache: "no-store", mode: "cors"}});
+      const ms = Math.max(1, performance.now() - t0);
+      if (resp.ok || resp.type === "opaque") {{
+        const kbps = (buf.length / 1024.0) / (ms / 1000.0);
+        result = {{ok: true, bytes: buf.length, ms: Math.round(ms), kbps: Math.round(kbps * 10) / 10, url}};
+        break;
+      }}
+      result.error = "http " + resp.status;
+    }} catch (e) {{
+      result.error = String(e);
+    }}
+  }}
+  document.getElementById("s").textContent = JSON.stringify(result);
+  try {{
+    await fetch("/{token}/result", {{
+      method: "POST",
+      headers: {{"Content-Type": "application/json"}},
+      body: JSON.stringify(result),
+    }});
+  }} catch (_e) {{}}
+}})();
+</script></body></html>"""
+    return html.encode("utf-8")
+
+
+def measure_vpn_upload_kbps(
+    phone: Phone,
+    screen,
+    user: int,
+    *,
+    payload_bytes: int = VPN_SPEED_PROBE_BYTES,
+    timeout_s: float = VPN_SPEED_TIMEOUT_S,
+    urls: tuple[str, ...] = SPEED_PROBE_URLS,
+) -> float | None:
+    """Measure real upload throughput (KB/s) through `user`'s sing-box VPN using Chrome + adb reverse.
+
+    Chrome inside `user` loads the probe page from `127.0.0.1` (over `adb reverse`, bypassing VPN),
+    uploads `payload_bytes` to an external endpoint through the space's VPN tunnel, and posts the
+    measured KB/s back to `127.0.0.1`. Returns KB/s (0.0 if the upload timed out/failed) or None
+    only when the local probe harness could not start.
+    """
+    import time
+
+    from .leakcheck import CHROME, dismiss_chrome_intro, open_url
+
+    token = py_secrets.token_urlsafe(12)
+    page = _speed_probe_html(token, payload_bytes, urls)
+    box: dict[str, object] = {"loaded": False, "result": None}
+    done = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path != f"/{token}/probe":
+                self.send_error(404)
+                return
+            box["loaded"] = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path != f"/{token}/result":
+                self.send_error(404)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(min(length, 65536))
+            try:
+                box["result"] = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                box["result"] = {"ok": False, "kbps": 0.0, "error": "invalid json"}
+            done.set()
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        try:
+            phone.reverse_port(port, port)
+        except Exception:  # noqa: BLE001
+            return None
+        open_url(phone, user, f"http://127.0.0.1:{port}/{token}/probe")
+        if screen is not None:
+            try:
+                dismiss_chrome_intro(screen, timeout_s=3.0)
+            except Exception:  # noqa: BLE001
+                pass
+        deadline = time.monotonic() + timeout_s
+        while not done.is_set() and time.monotonic() < deadline:
+            done.wait(timeout=0.5)
+        res = box.get("result")
+        if isinstance(res, dict):
+            if res.get("ok"):
+                return round(float(res.get("kbps") or 0.0), 1)
+            return 0.0
+        return 0.0 if box.get("loaded") else None
+    finally:
+        try:
+            phone.force_stop(CHROME, user)
+        except Exception:  # noqa: BLE001
+            pass
+        server.shutdown()
+        server.server_close()
+
+
+def ensure_vpn_speed(
+    phone: Phone,
+    screen,
+    user: int,
+    proxy_id: str,
+    emit,
+    *,
+    floor_kbps: float = MIN_VPN_UPLOAD_KBPS,
+    measure=None,
+    rebuild=None,
+) -> tuple[bool, float | None]:
+    """Verify space VPN upload throughput >= `floor_kbps`; rebuild once if slow, else fail (A3)."""
+    probe = measure or (lambda: measure_vpn_upload_kbps(phone, screen, user))
+    kbps = probe()
+    emit({"t": "info", "name": "vpn speed", "user": user, "upload_kbps": kbps, "floor_kbps": floor_kbps, "attempt": 1})
+    if kbps is not None and kbps >= floor_kbps:
+        return True, kbps
+
+    emit({
+        "t": "warning",
+        "name": "vpn speed low",
+        "user": user,
+        "upload_kbps": kbps,
+        "floor_kbps": floor_kbps,
+        "action": "rebuild once",
+    })
+    if not proxy_id or rebuild is None:
+        return False, kbps
+    try:
+        state = rebuild()
+    except Exception as exc:  # noqa: BLE001
+        emit({"t": "error", "name": "vpn speed rebuild", "user": user, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
+        return False, kbps
+    if isinstance(state, dict) and not state.get("up"):
+        return False, 0.0
+    kbps2 = probe()
+    emit({"t": "info", "name": "vpn speed", "user": user, "upload_kbps": kbps2, "floor_kbps": floor_kbps, "attempt": 2})
+    if kbps2 is not None and kbps2 >= floor_kbps:
+        return True, kbps2
+    return False, kbps2
