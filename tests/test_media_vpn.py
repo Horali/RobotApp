@@ -22,7 +22,8 @@ def test_the_owner_users_clip_is_pushed_and_indexed(tmp_path) -> None:
     assert "robot" not in remote.lower()
     assert remote.endswith(".mp4")
     assert phone.pushes == [(str(clip), remote)]
-    assert any("MEDIA_SCANNER_SCAN_FILE" in command or "am broadcast" in command for command in phone.commands)
+    assert any("scan_volume" in command for command in phone.commands)
+    assert any("content query --user 0 --uri content://media/external/video/media" in command for command in phone.commands)
 
 
 def test_a_secondary_users_clip_goes_in_through_that_spaces_browser(tmp_path, monkeypatch) -> None:
@@ -78,7 +79,7 @@ def test_secondary_user_clip_stages_via_mediastore_without_browser(tmp_path) -> 
 
     remote = push_video(phone, clip, 10, name="robot-1.mp4")
 
-    assert remote == "/storage/emulated/10/Download/robot-1.mp4"
+    assert remote == "/storage/emulated/10/DCIM/Camera/robot-1.mp4"
     assert phone.pushes == [(str(clip), "/data/local/tmp/robot-1.mp4")]
     assert "content write --user 10 --uri content://media/external/video/media/74 < /data/local/tmp/robot-1.mp4" in phone.commands
     assert "rm -f /data/local/tmp/robot-1.mp4" in phone.commands
@@ -700,7 +701,7 @@ def test_push_image_owner_and_secondary_space(tmp_path) -> None:
     assert remote0 == "/storage/emulated/0/Pictures/avatar.png"
     assert "robot" not in remote0.lower()
     assert phone0.pushes == [(str(img), remote0)]
-    assert any("am broadcast" in c and remote0 in c for c in phone0.commands)
+    assert any("scan_volume" in c for c in phone0.commands)
 
     phone11 = FakePhone(guard=fake_guard())
     remote11 = push_image(phone11, img, 11, name="avatar.png")

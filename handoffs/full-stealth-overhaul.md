@@ -1,18 +1,17 @@
-Status: waiting
-Needs user: Start a brand-new fresh session with the `/goal` prompt in `docs/plans/next-session-goal-prompt.md` (and optionally order an OpenWrt router such as `Cudy WR3000 v2.0` or `GL-MT3000 Beryl AX` to eliminate Android `VpnService` `Use-Vpn: 1` for TikTok).
-Updated: 2026-12-07 12:15
-Agent: T3 Code, gemini-4-neon, 2ec18bd0-e6c0-4717-a79d-5e962524ba6e
+Status: active
+Needs user: no (hardware purchase optional later: OpenWrt router such as `Cudy WR3000 v2.0` or `GL-MT3000 Beryl AX` for 24/7 zero-`VpnService` TikTok routing)
+Updated: 2026-12-07 12:50
+Agent: T3 Code, gemini-4-neon, 18252979-4124-4688-bc4b-23175a4e2a12
 Touches: ClipMaker (../ClipMaker), CustomBrowser (../CustomBrowser/app)
 
 ## Goal and why
 Execute the full 4-phase Stealth & Platform-Split Overhaul backed by our 20-agent multilingual research corpus (`docs/research/{community-intelligence-2026,warmup-recipes-2026,desktop-vs-phone-hybrid-2026}.md`) so RobotApp, ClipMaker, and Chameleon stop triggering TikTok `Use-Vpn` / Android 13 / Day-1 warmup shadowbans and safely offload mature YouTube Shorts channels off the single Infinix X6815D phone.
 
 ## Current state
-- **Completed & pushed on `origin/main`:**
-  - Live hardware-calibrated Infinix `mtk-tpd` 240 Hz `/dev/uinput` clone (`5fa43e4`, `4ef94d5`: `raw_kernel <= 0.498`, `expand_all <= 0.510`, bit-exact `InputDevice`, `MotionProbe.apk` uninstalled).
-  - Morning-run self-healing A1–D15 (`276f665`..`fdfed00`: 1 login/account, 2/day cap, CAPTCHA halt, TikTok `InputDriver` wiring, TikTok W2 caps, heat cool-down).
-  - All 20 multilingual research tracks synthesized into 3 master playbooks (`docs/research/`) + complete 4-phase engineering plan (`docs/plans/stealth-overhaul-master-plan.md`) + ready-to-paste fresh `/goal` prompt (`docs/plans/next-session-goal-prompt.md`).
-- **Ready for fresh-session execution:** Zero code written yet for Phases 1–4.
+- **Phase 1 (`RobotApp` P0 Stealth) COMPLETE & LIVE-VERIFIED:**
+  - `vpn.py` (`router_ssid` mode, anti-`http_proxy` guard, `tun*`/IPv6 inspect, `tiktok_on_tun` warning, static IP lock), `timezone.py` (`am stop-user -f` before TZ flips), `spaces.py` (`time_12_24=12`, Airplane+Wi-Fi radio hygiene, `wake_screen_stealth`), `sitting.py`/`cli.py`/`g2g.py`/`recovery.py` (removed `svc power stayon true`), `doctor.py` (stealth warnings + safe `adb_enabled=0` helper), `media.py` (Android 13 `scan_volume` + `content query` assert + `DCIM/Camera/` + FFmpeg bitexact/SEI-strip/UTC `creation_time` cache).
+  - Verified: 566/566 `RobotApp` pytest passing (including 13/13 in `tests/test_stealth_env.py` with real FFmpeg) + live Infinix X6815D non-destructive gate (`doctor`, `stay_on=0`, `push_video` -> `scan_volume` -> `content://media/external/video/media/1001262094`, cleaned up, left on User 0 / `Asia/Jakarta`).
+- **Next:** Starting Phase 2 (`ClipMaker` + `RobotApp` Warmup Presets, Tiered `4d/14d` Recovery & Behavioral Engine).
 
 ## Next steps
 1. **Phase 1 (`RobotApp` P0 Stealth):** `router_ssid` proxy mode + anti-`http_proxy` guard (`vpn.py`), `am stop-user -f` before TZ switches (`timezone.py`), Airplane+Wi-Fi + `time_12_24=12` (`spaces.py`), remove `svc power stayon true` (`sitting.py`), `adb_enabled=0` check (`doctor.py`), Android 13 `scan_volume` + `content query` + FFmpeg bitexact/SEI-strip (`media.py`). Test + live Infinix check.

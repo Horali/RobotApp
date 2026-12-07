@@ -180,7 +180,7 @@ class RecoveryEngine:
             return None
 
     def _wake(self) -> None:
-        for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP"):
+        for command in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
             try:
                 self.ctx.phone.shell(command)
             except Exception:  # noqa: BLE001 - best effort

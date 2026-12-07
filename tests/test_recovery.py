@@ -90,7 +90,8 @@ def test_guard_transport_switches_back_to_the_space_and_brings_the_app_forward(t
     engine = recovery.RecoveryEngine(_ctx(tmp_path, phone=phone))
     engine.guard_transport()
     assert phone.current == 10
-    assert "svc power stayon true" in phone.commands and "input keyevent KEYCODE_WAKEUP" in phone.commands
+    assert "input keyevent KEYCODE_WAKEUP" in phone.commands
+    assert "svc power stayon true" not in phone.commands
     assert [a["action"] for a in engine.attempts] == ["switch to user 10", f"bring {TIKTOK} forward"]
 
 

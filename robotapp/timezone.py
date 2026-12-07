@@ -41,6 +41,32 @@ def set_zone(phone: Phone, zone: str) -> str:
     return actual
 
 
+def stop_secondary_spaces(phone: Phone) -> list[int]:
+    """Stop all running secondary brand Spaces via `am stop-user -f` before any global timezone flip.
+
+    `persist.sys.timezone` is device-wide and broadcasts `ACTION_TIMEZONE_CHANGED` to every running
+    user. Stopping secondary Spaces first prevents TikTok/IG/YT from seeing Indonesia<->US jumps.
+    """
+    stopped: list[int] = []
+    try:
+        if phone.current_user() != 0:
+            phone.switch_user(0)
+    except Exception:  # noqa: BLE001 - best effort; stop_user may still succeed on background spaces
+        pass
+    try:
+        users = phone.users()
+    except Exception:  # noqa: BLE001 - unreadable user list should not crash timezone switch
+        return stopped
+    for u in users:
+        if not u.owner and u.running:
+            try:
+                phone.stop_user(u.id)
+                stopped.append(u.id)
+            except Exception:  # noqa: BLE001 - already stopped or busy is fine
+                pass
+    return stopped
+
+
 def freeze_g2g(phone: Phone) -> None:
     for package in G2G_APPS:
         try:
@@ -50,9 +76,11 @@ def freeze_g2g(phone: Phone) -> None:
 
 
 def to_us(phone: Phone, zone: str = NEW_YORK) -> str:
+    stop_secondary_spaces(phone)
     freeze_g2g(phone)
     return set_zone(phone, zone or NEW_YORK)
 
 
 def to_jakarta(phone: Phone) -> str:
+    stop_secondary_spaces(phone)
     return set_zone(phone, JAKARTA)

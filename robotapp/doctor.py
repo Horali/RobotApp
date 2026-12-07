@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .adb import AdbError, AndroidUser, Battery, MAX_TEMP_C, Phone
+from .vpn import active_tun_interfaces, global_ipv6_addresses, read_http_proxy
 from .window import describe, describe_warmup, in_warmup_window, in_window
 
 # The apps a US space needs (§4.2). G2G's owner user has its own list (§3.3).
@@ -39,6 +40,8 @@ class Report:
     window: str = ""
     apps: dict[str, str | None] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    stealth: dict[str, object] = field(default_factory=dict)
 
     @property
     def free_spaces(self) -> int:
@@ -68,8 +71,100 @@ class Report:
             "window": self.window,
             "apps": self.apps,
             "problems": self.problems,
+            "warnings": self.warnings,
+            "stealth": self.stealth,
             "ok": self.ok,
         }
+
+
+def _read_global_setting(phone: Phone, key: str) -> str:
+    try:
+        val = (phone.shell(f"settings get global {key}", timeout=10) or "").strip()
+        return "" if val.lower() == "null" else val
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def disable_usb_adb_safely(phone: Phone) -> dict[str, object]:
+    """Flip USB `adb_enabled=0` ONLY when connected over active wireless TLS ADB (`adb_wifi_enabled=1`).
+
+    Refuses to run over USB or when `adb_wifi_enabled != 1` so we never cut off our own link.
+    """
+    serial = str(getattr(phone, "serial", "") or "")
+    if ":" not in serial and "_adb-tls-connect" not in serial:
+        raise RuntimeError(
+            f"refusing to set adb_enabled=0 on non-wireless serial {serial!r}: connect over TLS Wi-Fi ADB first"
+        )
+    wifi_adb = _read_global_setting(phone, "adb_wifi_enabled")
+    if wifi_adb != "1":
+        raise RuntimeError(
+            f"refusing to set adb_enabled=0 while adb_wifi_enabled={wifi_adb!r} (must be '1')"
+        )
+    phone.shell("settings put global adb_enabled 0", timeout=10)
+    still_online = phone.online()
+    usb_adb = _read_global_setting(phone, "adb_enabled")
+    if not still_online:
+        raise RuntimeError("phone went offline after flipping adb_enabled=0")
+    return {
+        "ok": usb_adb in ("0", ""),
+        "adb_enabled": usb_adb or "0",
+        "adb_wifi_enabled": wifi_adb,
+        "online": still_online,
+    }
+
+
+def _inspect_stealth(phone: Phone, report: Report) -> None:
+    """Gather non-destructive OS/network/ADB stealth facts into `report.stealth` / `warnings` / `problems`."""
+    http_proxy = read_http_proxy(phone)
+    tuns = active_tun_interfaces(phone)
+    ipv6_global = global_ipv6_addresses(phone)
+    adb_enabled = _read_global_setting(phone, "adb_enabled")
+    adb_wifi_enabled = _read_global_setting(phone, "adb_wifi_enabled")
+    stay_on = _read_global_setting(phone, "stay_on_while_plugged_in")
+    airplane = _read_global_setting(phone, "airplane_mode_on")
+    wifi_scan = _read_global_setting(phone, "wifi_scan_always_enabled")
+    ble_scan = _read_global_setting(phone, "ble_scan_always_enabled")
+
+    report.stealth = {
+        "http_proxy": http_proxy,
+        "tun_interfaces": tuns,
+        "ipv6_global": ipv6_global,
+        "adb_enabled": adb_enabled,
+        "adb_wifi_enabled": adb_wifi_enabled,
+        "stay_on_while_plugged_in": stay_on,
+        "airplane_mode_on": airplane,
+        "wifi_scan_always_enabled": wifi_scan,
+        "ble_scan_always_enabled": ble_scan,
+    }
+
+    if http_proxy:
+        report.problems.append(
+            f"global http_proxy is set ({http_proxy}): forbidden (triggers TikTok Is-Mockip: 1 and UDP/DNS leaks)"
+        )
+    if tuns:
+        report.warnings.append(
+            f"active VPN/TUN interface(s) detected ({', '.join(tuns)}): TikTok flags Use-Vpn: 1; use router_ssid mode for TikTok"
+        )
+    if ipv6_global:
+        report.warnings.append(
+            f"global IPv6 address(es) active ({', '.join(ipv6_global[:3])}): risk of IPv6 leak outside IPv4 proxy"
+        )
+    if adb_enabled == "1" and adb_wifi_enabled == "1":
+        report.warnings.append(
+            "USB adb_enabled=1 while wireless TLS adb_wifi_enabled=1 is active: flip adb_enabled=0 via disable_usb_adb_safely()"
+        )
+    if stay_on and stay_on != "0":
+        report.warnings.append(
+            f"stay_on_while_plugged_in={stay_on} (should be 0 to avoid Overt/freeRASP stay-awake flag)"
+        )
+    if airplane == "0":
+        report.warnings.append(
+            "airplane_mode_on=0: cellular baseband may scan local MCC towers (use Airplane Mode ON + Wi-Fi ON)"
+        )
+    if wifi_scan == "1":
+        report.warnings.append("wifi_scan_always_enabled=1: disable background Wi-Fi location scanning")
+    if ble_scan == "1":
+        report.warnings.append("ble_scan_always_enabled=1: disable background BLE scanning")
 
 
 def check(phone: Phone, apps: dict[str, str] | None = None, moment=None, *, mode: str = "post") -> Report:
@@ -95,6 +190,8 @@ def check(phone: Phone, apps: dict[str, str] | None = None, moment=None, *, mode
     except AdbError as exc:
         report.problems.append(f"adb error: {exc}")
         return report
+
+    _inspect_stealth(phone, report)
 
     if report.battery and not report.battery.ok:
         report.problems.append(
@@ -134,6 +231,17 @@ def format_report(report: Report) -> str:
         lines.append(f"in front   user {report.current_user}")
         for package, version in report.apps.items():
             lines.append(f"app        {package} {version or 'NOT INSTALLED'}")
+        if report.stealth:
+            tuns = report.stealth.get("tun_interfaces") or []
+            proxy = report.stealth.get("http_proxy") or "none"
+            lines.append(
+                f"stealth    http_proxy={proxy}  tuns={','.join(tuns) if tuns else 'none'}  "
+                f"adb={report.stealth.get('adb_enabled') or '?'}  adb_wifi={report.stealth.get('adb_wifi_enabled') or '?'}  "
+                f"stay_on={report.stealth.get('stay_on_while_plugged_in') or '?'}"
+            )
+    if report.warnings:
+        lines.append("warnings:")
+        lines.extend(f"  ! {w}" for w in report.warnings)
     if report.problems:
         lines.append("problems:")
         lines.extend(f"  - {p}" for p in report.problems)

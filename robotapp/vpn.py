@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import http.server
 import json
+import logging
 import re
 import secrets as py_secrets
 import socket
 import threading
+import time
 import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -26,7 +28,14 @@ from pathlib import Path
 from .adb import Phone
 from .log import Secret
 
+log = logging.getLogger("robotapp")
+
 SFA_PACKAGE = "io.nekohasekai.sfa"
+NETWORK_MODE_ROUTER_SSID = "router_ssid"
+NETWORK_MODE_TUN = "tun"
+VALID_NETWORK_MODES = (NETWORK_MODE_ROUTER_SSID, NETWORK_MODE_TUN)
+HTTP_PROXY_EMPTY = {"", "null", "none", ":0"}
+_SAFE_SSID_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,64}$")
 LAN_IP_HINT = "8.8.8.8"  # a UDP "connect" tells us the LAN address without sending a packet
 MIN_VPN_UPLOAD_KBPS = 60.0  # 2026-12-07: spaces at 9-55 KB/s froze uploads; healthy proxies hit ~400 KB/s
 VPN_SPEED_PROBE_BYTES = 256 * 1024
@@ -615,3 +624,269 @@ def ensure_vpn_speed(
     if kbps2 is not None and kbps2 >= floor_kbps:
         return True, kbps2
     return False, kbps2
+
+
+def read_http_proxy(phone: Phone) -> str:
+    """Return any configured Android global manual HTTP proxy, or '' when cleanly unset."""
+    for cmd in (
+        "settings get global http_proxy",
+        "settings get global global_http_proxy_host",
+    ):
+        try:
+            raw = (phone.shell(cmd, timeout=10) or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if raw.lower() not in HTTP_PROXY_EMPTY:
+            return raw
+    return ""
+
+
+def assert_no_http_proxy(phone: Phone, *, clear: bool = False) -> str:
+    """Hard guard: never allow Android `global http_proxy` (causes TikTok `Is-Mockip: 1` + UDP/DNS leaks)."""
+    current = read_http_proxy(phone)
+    if not current:
+        return ""
+    if clear:
+        for cmd in (
+            "settings delete global http_proxy",
+            "settings put global http_proxy :0",
+            "settings delete global global_http_proxy_host",
+            "settings delete global global_http_proxy_port",
+        ):
+            try:
+                phone.shell(cmd, timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+        remaining = read_http_proxy(phone)
+        if not remaining:
+            return ""
+        current = remaining
+    raise RuntimeError(
+        f"global http_proxy is set ({current!r}): forbidden because Android manual HTTP proxy "
+        "triggers TikTok Is-Mockip: 1 and leaks QUIC/DNS"
+    )
+
+
+def active_tun_interfaces(phone: Phone) -> list[str]:
+    """List active TUN/VPN network interfaces (`tun*`, `wg*`, `ppp*`) visible on the device."""
+    out = ""
+    for cmd in ("ip -o link show", "ip addr show"):
+        try:
+            out = phone.shell(cmd, timeout=10) or ""
+            if out.strip():
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    found: list[str] = []
+    for line in out.splitlines():
+        m = re.match(r"^\s*\d+:\s+((?:tun|wg|ppp)\d+)(?:@[^:]*)?:", line)
+        if m:
+            name = m.group(1)
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def global_ipv6_addresses(phone: Phone) -> list[str]:
+    """List global-scope IPv6 addresses assigned on the phone (excluding link-local fe80:: and loopback)."""
+    try:
+        out = phone.shell("ip -6 addr show scope global", timeout=10) or ""
+    except Exception:  # noqa: BLE001
+        return []
+    addrs: list[str] = []
+    for line in out.splitlines():
+        m = re.search(r"\binet6\s+([0-9a-fA-F:]+(?:/\d+)?)\b", line)
+        if not m:
+            continue
+        addr = m.group(1)
+        low = addr.lower()
+        if low.startswith("fe80:") or low.startswith("::1"):
+            continue
+        if addr not in addrs:
+            addrs.append(addr)
+    return addrs
+
+
+def current_wifi_ssid(phone: Phone) -> str:
+    """Read the currently connected Wi-Fi SSID (Android 11-13 `cmd wifi status`, fallback `dumpsys wifi`)."""
+    try:
+        out = phone.shell("cmd wifi status", timeout=10) or ""
+        m = re.search(r'Wifi is connected to\s+"([^"]+)"', out)
+        if m:
+            val = m.group(1).strip()
+            return "" if val.lower() == "<unknown ssid>" else val
+        m = re.search(r'\bSSID:\s*"?([^",\r\n]+)"?', out)
+        if m:
+            val = m.group(1).strip()
+            return "" if val.lower() == "<unknown ssid>" else val
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out = phone.shell("dumpsys wifi | grep -m1 'mWifiInfo SSID:'", timeout=10) or ""
+        m = re.search(r'SSID:\s*"?([^",\r\n]+)"?', out)
+        if m:
+            val = m.group(1).strip()
+            return "" if val.lower() == "<unknown ssid>" else val
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def connect_router_ssid(
+    phone: Phone,
+    ssid: str,
+    *,
+    password: str = "",
+    security: str = "wpa2",
+    user: int | None = None,
+    timeout_s: float = 20.0,
+    sleep=time.sleep,
+    emit=lambda event: None,
+) -> dict[str, object]:
+    """Connect the phone to a dedicated upstream OpenWrt/PassWall2 Wi-Fi SSID (`mode="router_ssid"`).
+
+    Guarantees zero on-device `VpnService` (`tun0` / `TRANSPORT_VPN`) and zero `global http_proxy`
+    (`Is-Mockip: 1`), so TikTok sees native `TRANSPORT_WIFI` while the router pins the brand's static IP.
+    """
+    clean_ssid = (ssid or "").strip()
+    if not clean_ssid or not _SAFE_SSID_RE.match(clean_ssid):
+        raise ValueError(f"invalid router_ssid: {ssid!r}")
+    sec = (security or "open").strip().lower()
+    if sec not in ("open", "wpa2", "wpa3", "owe"):
+        raise ValueError(f"unsupported Wi-Fi security type: {security!r}")
+
+    # Hard guard: never allow manual HTTP proxy to linger alongside router_ssid mode.
+    assert_no_http_proxy(phone)
+
+    if user is not None and user != 0:
+        clear_lockdown(phone, user)
+        try:
+            phone.force_stop(SFA_PACKAGE, user)
+        except Exception:  # noqa: BLE001
+            pass
+
+    phone.shell("svc wifi enable", timeout=15)
+    actual = current_wifi_ssid(phone)
+    if actual != clean_ssid:
+        if sec in ("open", "owe") or not password:
+            phone.shell(f"cmd wifi connect-network '{clean_ssid}' {sec}", timeout=20)
+        else:
+            escaped_pw = password.replace("'", "'\\''")
+            phone.shell(f"cmd wifi connect-network '{clean_ssid}' {sec} '{escaped_pw}'", timeout=20)
+        deadline = time.monotonic() + max(1.0, float(timeout_s))
+        while time.monotonic() < deadline:
+            actual = current_wifi_ssid(phone)
+            if actual == clean_ssid:
+                break
+            sleep(1.0)
+
+    tuns = active_tun_interfaces(phone)
+    proxy_val = read_http_proxy(phone)
+    ipv6s = global_ipv6_addresses(phone)
+    problems: list[str] = []
+    if actual != clean_ssid:
+        problems.append(f"Wi-Fi SSID is {actual!r}, expected {clean_ssid!r}")
+    if tuns:
+        problems.append(f"on-device VPN interface(s) still active in router_ssid mode: {', '.join(tuns)}")
+    if proxy_val:
+        problems.append(f"global http_proxy is set ({proxy_val!r}): Is-Mockip: 1 risk")
+
+    report: dict[str, object] = {
+        "ok": not problems,
+        "mode": NETWORK_MODE_ROUTER_SSID,
+        "ssid": actual,
+        "expected_ssid": clean_ssid,
+        "tun_interfaces": tuns,
+        "http_proxy": proxy_val,
+        "ipv6_global": ipv6s,
+        "problems": problems,
+    }
+    emit({"t": "info" if report["ok"] else "warning", "name": "router_ssid", **report})
+    return report
+
+
+def check_network_mode_for_platforms(
+    phone: Phone,
+    user: int,
+    platforms: list[str] | tuple[str, ...],
+    *,
+    mode: str = NETWORK_MODE_TUN,
+    router_ssid: str = "",
+    emit=lambda event: None,
+    strict_tiktok_tun: bool = False,
+) -> dict[str, object]:
+    """Validate network mode (`router_ssid` vs `tun`) and emit loud warnings/guards for TikTok on `tun0`."""
+    norm_mode = (mode or NETWORK_MODE_TUN).strip().lower()
+    if norm_mode not in VALID_NETWORK_MODES:
+        raise ValueError(f"unknown network mode {mode!r}; expected one of {VALID_NETWORK_MODES}")
+
+    assert_no_http_proxy(phone)
+    norm_platforms = [str(p).strip().lower() for p in platforms]
+    tuns = active_tun_interfaces(phone)
+    state = vpn_state(phone, user) if user != 0 else {"up": False}
+    warnings: list[str] = []
+
+    if norm_mode == NETWORK_MODE_TUN:
+        if "tiktok" in norm_platforms and (user != 0 or tuns or state.get("up")):
+            msg = (
+                f"TikTok job in user {user} is running over on-device VpnService (mode='tun', "
+                f"tuns={tuns or ['tun0']}): TikTok VPNInterceptor flags Use-Vpn: 1! "
+                "Move TikTok brands to mode='router_ssid' on an OpenWrt PassWall2 SSID."
+            )
+            warnings.append(msg)
+            log.warning(msg)
+            emit({
+                "t": "warning",
+                "name": "tiktok_on_tun",
+                "user": user,
+                "mode": norm_mode,
+                "tun_interfaces": tuns,
+                "reason": msg,
+            })
+            if strict_tiktok_tun:
+                raise RuntimeError(msg)
+    else:
+        if tuns or state.get("up"):
+            raise RuntimeError(
+                f"router_ssid mode refuses active on-device VpnService (user={user}, tuns={tuns}, vpn_up={state.get('up')})"
+            )
+        if router_ssid:
+            actual = current_wifi_ssid(phone)
+            if actual and actual != router_ssid:
+                raise RuntimeError(
+                    f"router_ssid mismatch: connected to {actual!r}, expected {router_ssid!r}"
+                )
+
+    return {
+        "ok": True,
+        "mode": norm_mode,
+        "user": user,
+        "router_ssid": router_ssid,
+        "tun_interfaces": tuns,
+        "warnings": warnings,
+    }
+
+
+def verify_static_ip_lock(
+    expected_ip: str,
+    observed_ip: str,
+    *,
+    brand: str = "",
+    expected_city: str = "",
+    observed_city: str = "",
+) -> None:
+    """Enforce strict 1-brand : 1-static-IP lock; refuse any proxy fallback or city-hop across sessions."""
+    exp_ip = (expected_ip or "").strip()
+    obs_ip = (observed_ip or "").strip()
+    if exp_ip and obs_ip != exp_ip:
+        raise RuntimeError(
+            f"static IP lock violation for {brand or 'brand'}: expected {exp_ip}, observed {obs_ip or 'none'} "
+            "(refusing proxy fallback that changes IP across sessions)"
+        )
+    exp_city = (expected_city or "").strip().lower()
+    obs_city = (observed_city or "").strip().lower()
+    if exp_city and obs_city and obs_city != exp_city:
+        raise RuntimeError(
+            f"static city lock violation for {brand or 'brand'}: expected {expected_city!r}, "
+            f"observed {observed_city!r} (refusing city-hop)"
+        )

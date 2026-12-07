@@ -212,8 +212,8 @@ def enter_space(phone, user: int) -> None:
 
 
 def _wake_screen(phone) -> None:
-    """Wake the display and keep it on for the sitting so leakcheck and UI reads never see black."""
-    for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
+    """Wake the display WITHOUT `svc power stayon true` (keeps `stay_on_while_plugged_in=0`)."""
+    for command in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
         try:
             phone.shell(command, timeout=10)
         except Exception as exc:  # noqa: BLE001 - best effort; Guard 0.5 retries if still asleep
@@ -1642,6 +1642,33 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 reconnect_screen=reattach,
                 cool_space=None if args.dry_run else (lambda: _cool_screen_off(phone, emit)),
             ).run(sitting, dry_run=args.dry_run)
+        elif sitting.network_mode == "router_ssid":
+            from .vpn import connect_router_ssid
+
+            log.info("sitting start: connecting upstream router_ssid %r (zero VpnService)", sitting.router_ssid)
+            ssid_res = connect_router_ssid(
+                phone,
+                sitting.router_ssid,
+                password=sitting.router_password,
+                security=sitting.router_security,
+                user=sitting.user,
+                emit=emit,
+            )
+            if not ssid_res.get("ok"):
+                emit({"t": "error", "reason": f"router_ssid check failed: {'; '.join(ssid_res.get('problems') or [])}"})
+                return EXIT_ERROR
+            results = run_sitting(
+                sitting, phone, screen, journal, chameleon, emit, shots_dir=settings.shots_dir,
+                dry_run=args.dry_run,
+                vpn_ok=None,
+                incidents_dir=settings.data_dir / "incidents",
+                reconnect_screen=reattach,
+                cool_space=(
+                    (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
+                    if args.dry_run
+                    else (lambda: _cool_screen_off(phone, emit))
+                ),
+            )
         else:
             log.info("sitting start: checking the space VPN")
             if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):

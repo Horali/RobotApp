@@ -27,8 +27,10 @@ from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
 from .recovery import detect_non_recoverable
 from .secrets import Chameleon
+from .spaces import restore_screen_timeout, wake_screen_stealth
 from .ui import Screen
 from .upload_watch import UploadProgressTracker, beat_fields
+from .vpn import NETWORK_MODE_TUN, check_network_mode_for_platforms
 from .window import WIB, build_mode, post_allowed
 
 log = logging.getLogger("robotapp")
@@ -47,6 +49,11 @@ class Sitting:
     must_finish_by: datetime | None = None
     read_views: list[dict] = field(default_factory=list)
     proxy_id: str = ""   # the space's Chameleon proxy: lets a dead VPN be rebuilt before the first post
+    network_mode: str = NETWORK_MODE_TUN  # "router_ssid" (OpenWrt upstream, zero tun0) or "tun" (legacy SFA)
+    router_ssid: str = ""
+    router_password: str = ""
+    router_security: str = "wpa2"
+    expected_ip: str = ""
     tiktok_package: str = ""  # the brand's own TikTok build; empty = the default for the user
     # After the last post: stay in the space until ClipMaker writes this file (every post confirmed live)
     # or hold_minutes pass. 2026-12-01: uploads froze when the robot left the space (Android stops it).
@@ -93,6 +100,11 @@ class Sitting:
             must_finish_by=deadline,
             read_views=list(body.get("read_views") or []),
             proxy_id=str(body.get("proxy_id") or ""),
+            network_mode=str(body.get("network_mode") or NETWORK_MODE_TUN),
+            router_ssid=str(body.get("router_ssid") or ""),
+            router_password=str(body.get("router_password") or ""),
+            router_security=str(body.get("router_security") or "wpa2"),
+            expected_ip=str(body.get("expected_ip") or ""),
             tiktok_package=str(body.get("tiktok_package") or ""),
             release_file=str((body.get("hold") or {}).get("release_file") or ""),
             hold_minutes=float((body.get("hold") or {}).get("max_minutes") or 0),
@@ -126,7 +138,56 @@ def run(
     journal.start_job(sitting.job_id, "sitting", brand=sitting.brand, payload={"posts": len(sitting.posts)})
     results: list[PostResult] = []
     inc_dir = incidents_dir or ((shots_dir.parent / "incidents") if shots_dir else Path("data") / "incidents")
-    # The gallery shows the clip pushed last, so only a repeat of that same clip may skip the push.
+    user = sitting.user if sitting.user is not None else _user_of(phone)
+
+    # Wake the display cleanly WITHOUT `svc power stayon true` (Overt/freeRASP flags stay_on_while_plugged_in != 0).
+    # Extend `screen_off_timeout` during the sitting and restore it in `finally`.
+    prev_timeout: str | None = None
+    try:
+        prev_timeout = wake_screen_stealth(phone, user_id=user, extend_timeout_ms=300000)
+    except Exception as exc:  # noqa: BLE001 - a sitting must not fail because a wake-up nudge did
+        emit({"t": "warning", "name": "stay awake", "reason": str(exc)})
+
+    try:
+        check_network_mode_for_platforms(
+            phone,
+            user,
+            [spec.platform for spec in sitting.posts],
+            mode=sitting.network_mode,
+            router_ssid=sitting.router_ssid,
+            emit=emit,
+        )
+    except Exception as exc:  # noqa: BLE001 - hard guard (e.g. global http_proxy set) must abort before posting
+        restore_screen_timeout(phone, user, prev_timeout)
+        raise RobotError(str(exc)) from exc
+
+    try:
+        return _run_posts(
+            sitting, phone, screen, journal, chameleon, emit,
+            shots_dir=shots_dir, dry_run=dry_run, vpn_ok=vpn_ok, inc_dir=inc_dir,
+            reconnect_screen=reconnect_screen, cool_space=cool_space, user=user, results=results,
+        )
+    finally:
+        restore_screen_timeout(phone, user, prev_timeout)
+
+
+def _run_posts(
+    sitting: Sitting,
+    phone: Phone,
+    screen: Screen,
+    journal: Journal,
+    chameleon: Chameleon,
+    emit,
+    *,
+    shots_dir: Path | None,
+    dry_run: bool,
+    vpn_ok,
+    inc_dir: Path,
+    reconnect_screen,
+    cool_space,
+    user: int,
+    results: list[PostResult],
+) -> list[PostResult]:
     last_video: str | None = None
     last_remote: str | None = None
     last_media_uri: str | None = None
@@ -134,18 +195,6 @@ def run(
     unsure_pkgs: list[str] = []
     seen_urls: set[str] = set()
     pruned = False
-    user = sitting.user if sitting.user is not None else _user_of(phone)
-
-    # Keep the screen on for the whole sitting (measured 2026-11-23 06:05): with the phone charging
-    # at 100 %, XOS's own charging screen ("13 / XOS LAUNCHER") takes the foreground mid-flow and the
-    # next tap lands on the launcher's app drawer. Stay-awake is the cheap half of the answer; the
-    # posters' "is my app still in front" recovery is the other.
-    try:
-        phone.shell("svc power stayon true", timeout=10)
-        phone.shell("input keyevent KEYCODE_WAKEUP", timeout=10)
-    except Exception as exc:  # noqa: BLE001 - a sitting must not fail because a wake-up nudge did
-        emit({"t": "warning", "name": "stay awake", "reason": str(exc)})
-
     for index, spec in enumerate(sitting.posts, start=1):
         package: str | None = None
         emit({"t": "step", "job": sitting.job_id, "post": spec.upload_id, "n": index, "of": len(sitting.posts), "name": "start"})

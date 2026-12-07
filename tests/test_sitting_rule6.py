@@ -221,7 +221,7 @@ def test_cmd_sitting_wakes_before_running_and_clears_stayon_after(tmp_path, monk
 
     assert cli.cmd_sitting(args, settings) == cli.EXIT_ERROR
     assert "input keyevent KEYCODE_WAKEUP" in order[:order.index("screen_for")]
-    assert "svc power stayon true" in order[:order.index("screen_for")]
+    assert "svc power stayon true" not in order
     assert order[-2:] == ["svc power stayon false", "leave_space"]
 
 

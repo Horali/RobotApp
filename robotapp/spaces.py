@@ -9,11 +9,17 @@ from __future__ import annotations
 
 import logging
 import random
+import re
+import time
 from dataclasses import dataclass
 
 from .adb import AndroidUser, Phone
 
 log = logging.getLogger("robotapp")
+
+US_TIME_FORMAT = "12"
+# Non-English IME keywords to disable in US Spaces (keep stock English Latin/Simeji only).
+_NON_EN_IME_MARKERS = ("pinyin", "zhuyin", "cangjie", "japanese", "korean", "hindi", "arabic", "russian", "indonesian")
 
 # Stock OEM/Google IMEs preferred over uiautomator's AdbKeyboard.
 PREFERRED_STOCK_IMES = (
@@ -54,20 +60,30 @@ META_COMPANION_PACKAGES = (
 
 
 def restore_stock_ime(phone: Phone, user_id: int) -> str | None:
-    """Ensure AdbKeyboard is disabled and a stock human soft keyboard is the active IME."""
+    """Ensure AdbKeyboard and non-EN IMEs are disabled and a stock English soft keyboard is the active IME."""
     chosen: str | None = None
+    non_en_to_disable: list[str] = []
     try:
         raw = phone.shell(f"ime list -a -s --user {user_id}", timeout=15)
-        available = [line.strip() for line in raw.splitlines() if line.strip() and "uiautomator" not in line.lower()]
+        all_imes = [line.strip() for line in raw.splitlines() if line.strip()]
+        available = [ime for ime in all_imes if "uiautomator" not in ime.lower()]
         for pref in PREFERRED_STOCK_IMES:
             if pref in available:
                 chosen = pref
                 break
         if chosen is None:
             for ime in available:
-                if "voice" not in ime.lower() and "autofill" not in ime.lower():
+                low = ime.lower()
+                if "voice" not in low and "autofill" not in low and not any(m in low for m in _NON_EN_IME_MARKERS):
                     chosen = ime
                     break
+        if user_id != 0:
+            for ime in all_imes:
+                low = ime.lower()
+                if ime != chosen and (
+                    "adbkeyboard" in low or "uiautomator" in low or any(m in low for m in _NON_EN_IME_MARKERS)
+                ):
+                    non_en_to_disable.append(ime)
     except Exception:  # noqa: BLE001 - fall back to known Infinix stock IME
         chosen = None
     if chosen is None:
@@ -76,12 +92,154 @@ def restore_stock_ime(phone: Phone, user_id: int) -> str | None:
         f"ime enable --user {user_id} {chosen} >/dev/null 2>&1",
         f"ime set --user {user_id} {chosen} >/dev/null 2>&1",
         f"ime disable --user {user_id} {ADB_KEYBOARD_IME} >/dev/null 2>&1",
+        *(f"ime disable --user {user_id} {ime} >/dev/null 2>&1" for ime in non_en_to_disable if ime != ADB_KEYBOARD_IME),
     ]
     try:
         phone.shell(" ; ".join(cmds), timeout=15)
     except Exception:  # noqa: BLE001
         pass
     return chosen
+
+
+def wake_screen_stealth(
+    phone: Phone,
+    user_id: int = 0,
+    *,
+    extend_timeout_ms: int | None = None,
+) -> str | None:
+    """Wake the display WITHOUT `svc power stayon true` (keeps `stay_on_while_plugged_in=0` always).
+
+    Optionally extends `screen_off_timeout` for the sitting and returns the previous timeout value so
+    the caller can restore it in `finally` via `restore_screen_timeout`.
+    """
+    previous_timeout: str | None = None
+    if extend_timeout_ms is not None and extend_timeout_ms > 0:
+        try:
+            raw = phone.settings_get("system", "screen_off_timeout", user_id).strip()
+            if raw.isdigit():
+                previous_timeout = raw
+            phone.settings_put("system", "screen_off_timeout", str(int(extend_timeout_ms)), user_id)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+    for command in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
+        try:
+            phone.shell(command, timeout=10)
+        except Exception as exc:  # noqa: BLE001 - best effort
+            log.warning("could not wake the screen (%s): %s", command, exc)
+    return previous_timeout
+
+
+def restore_screen_timeout(phone: Phone, user_id: int, previous_timeout: str | None) -> None:
+    """Restore previous `screen_off_timeout` and ensure `stay_on_while_plugged_in` stays 0."""
+    if previous_timeout and previous_timeout.isdigit():
+        try:
+            phone.settings_put("system", "screen_off_timeout", previous_timeout, user_id)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        phone.shell("settings put global stay_on_while_plugged_in 0", timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _wifi_is_connected(phone: Phone) -> bool:
+    try:
+        out = phone.shell("cmd wifi status", timeout=10) or ""
+        if "wifi is connected" in out.lower():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out = phone.shell("dumpsys connectivity | grep -i -E 'WIFI CONNECTED|TRANSPORT_WIFI'", timeout=10) or ""
+        if "wifi connected" in out.lower() or "transport_wifi" in out.lower():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def enforce_radio_hygiene(
+    phone: Phone,
+    user_id: int | None = None,
+    *,
+    wait_wifi_s: float = 15.0,
+    sleep=time.sleep,
+) -> dict[str, object]:
+    """Enforce Airplane Mode ON + Wi-Fi ON, Location/Wi-Fi/BT scanning OFF, and US 12h/EN locale hygiene.
+
+    Keeping Airplane Mode ON with Wi-Fi ON stops the cellular baseband from scanning local Indonesia
+    MCC 510 towers (`getNetworkCountryIso="id"`).
+    """
+    from .vpn import read_http_proxy
+
+    problems: list[str] = []
+    # 1. Airplane Mode ON -> Wi-Fi ON (order matters: enabling airplane mode toggles Wi-Fi off first).
+    phone.shell("settings put global airplane_mode_on 1", timeout=10)
+    try:
+        phone.shell("cmd connectivity airplane-mode enable", timeout=15)
+    except Exception:  # noqa: BLE001 - fallback broadcast on older Android builds
+        try:
+            phone.shell(
+                "am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true",
+                timeout=10,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    phone.shell("svc wifi enable", timeout=15)
+
+    wifi_connected = _wifi_is_connected(phone)
+    if not wifi_connected and wait_wifi_s > 0:
+        deadline = time.monotonic() + float(wait_wifi_s)
+        while time.monotonic() < deadline:
+            sleep(1.0)
+            wifi_connected = _wifi_is_connected(phone)
+            if wifi_connected:
+                break
+    if not wifi_connected:
+        problems.append("Wi-Fi did not reconnect after enabling Airplane Mode + Wi-Fi")
+
+    # 2. Disable background Wi-Fi/BLE scanning and location services.
+    phone.shell("settings put global wifi_scan_always_enabled 0", timeout=10)
+    phone.shell("settings put global ble_scan_always_enabled 0", timeout=10)
+    target_user = 0 if user_id is None else user_id
+    phone.settings_put("secure", "location_mode", "0", target_user)
+
+    ime_chosen: str | None = None
+    if user_id is not None and user_id != 0:
+        phone.settings_put("system", "time_12_24", US_TIME_FORMAT, user_id)
+        phone.settings_put("system", "system_locales", "en-US", user_id)
+        ime_chosen = restore_stock_ime(phone, user_id)
+
+    # 3. Verify readback and hard-check global http_proxy is unset.
+    airplane_val = (phone.shell("settings get global airplane_mode_on", timeout=10) or "").strip()
+    wifi_scan_val = (phone.shell("settings get global wifi_scan_always_enabled", timeout=10) or "").strip()
+    ble_scan_val = (phone.shell("settings get global ble_scan_always_enabled", timeout=10) or "").strip()
+    loc_val = phone.settings_get("secure", "location_mode", target_user).strip()
+    http_proxy_val = read_http_proxy(phone)
+
+    if airplane_val and airplane_val != "1":
+        problems.append(f"airplane_mode_on is {airplane_val!r}, expected '1'")
+    if wifi_scan_val and wifi_scan_val != "0":
+        problems.append(f"wifi_scan_always_enabled is {wifi_scan_val!r}, expected '0'")
+    if ble_scan_val and ble_scan_val != "0":
+        problems.append(f"ble_scan_always_enabled is {ble_scan_val!r}, expected '0'")
+    if loc_val and loc_val != "0":
+        problems.append(f"location_mode is {loc_val!r}, expected '0'")
+    if http_proxy_val:
+        problems.append(f"global http_proxy is set ({http_proxy_val!r}): Is-Mockip: 1 risk")
+
+    return {
+        "ok": not problems,
+        "airplane_mode_on": airplane_val or "1",
+        "wifi_connected": wifi_connected,
+        "location_mode": loc_val or "0",
+        "wifi_scan_always_enabled": wifi_scan_val or "0",
+        "ble_scan_always_enabled": ble_scan_val or "0",
+        "time_12_24": US_TIME_FORMAT if (user_id is not None and user_id != 0) else "",
+        "ime": ime_chosen,
+        "http_proxy": http_proxy_val,
+        "problems": problems,
+    }
 
 
 def silence_bloatware(phone: Phone, user_id: int) -> None:
@@ -101,6 +259,7 @@ def silence_bloatware(phone: Phone, user_id: int) -> None:
             f"settings --user {user_id} put system screen_brightness {brightness} >/dev/null 2>&1",
             f"settings --user {user_id} put system screen_off_timeout {timeout_ms} >/dev/null 2>&1",
             f"settings --user {user_id} put system system_locales en-US >/dev/null 2>&1",
+            f"settings --user {user_id} put system time_12_24 {US_TIME_FORMAT} >/dev/null 2>&1",
             f"settings --user {user_id} put secure accessibility_enabled 0 >/dev/null 2>&1",
         ]
     )
@@ -153,12 +312,18 @@ class Spaces:
         return Space(user_id, name, True)
 
     def configure(self, user_id: int) -> None:
-        """US-shaped settings: location off, English-only locale, realistic timeout, no auto-rotate surprises."""
+        """US-shaped settings: location off, English-only 12h locale, realistic timeout, no background Wi-Fi/BT scans."""
         self.phone.settings_put("secure", "location_mode", "0", user_id)
         self.phone.settings_put("system", "screen_off_timeout", "180000", user_id)  # 3 min
         self.phone.settings_put("system", "accelerometer_rotation", "0", user_id)
+        try:
+            self.phone.shell("settings put global wifi_scan_always_enabled 0", timeout=10)
+            self.phone.shell("settings put global ble_scan_always_enabled 0", timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
         if user_id != 0:
             self.phone.settings_put("system", "system_locales", "en-US", user_id)
+            self.phone.settings_put("system", "time_12_24", US_TIME_FORMAT, user_id)
             silence_bloatware(self.phone, user_id)
 
     def grant_media(self, user_id: int, packages: tuple[str, ...] = SPACE_PACKAGES) -> None:

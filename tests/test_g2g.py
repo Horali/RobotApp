@@ -118,4 +118,4 @@ def test_g2g_wakes_the_screen_before_checking_the_trace_page(monkeypatch, journa
     assert "check_g2g" in order
     idx = order.index("check_g2g")
     assert any("KEYCODE_WAKEUP" in c for c in order[:idx])
-    assert any("svc power stayon true" in c for c in order[:idx])
+    assert not any("svc power stayon true" in c for c in order)

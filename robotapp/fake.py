@@ -93,6 +93,15 @@ class FakePhone:
                 return ans
             last = next((sz for sz in self._pushed_sizes.values()), 0)
             return f"Row: 0 _id=101 _size={last}"
+        if command.startswith("content query ") and "media/external/video/media" in command:
+            ans = self._answer(command)
+            if ans:
+                return ans
+            m = re.search(r"_display_name='([^']+)'", command)
+            if m:
+                fname = m.group(1)
+                if any(remote.endswith("/" + fname) or remote == fname for _, remote in self.pushes):
+                    return f"Row: 0 _id=201, _display_name={fname}, date_added=1765080000"
         return self._answer(command)
 
     def prop(self, name: str) -> str:
