@@ -21,7 +21,9 @@ A. Posting self-healing (RobotApp + ClipMaker `tools/phone_robot.py`, `phone_pos
    "upload done" (in-app bar or notification) before `engage`, before the next app and before `leave-space`. Extend the hold while bytes move.
 2. Never re-queue an account whose post of the day is "unsure": first bring its space to the front and let the upload finish.
 3. Measure the space's VPN upload speed at the sitting start; below a floor, rebuild once, then skip the brand and alert.
-4. P2/P8/P11: read post links and TikTok/IG views on the laptop (yt-dlp, public profile). Fix the stale URL in `done` events (B2; it hit TikTok and Timmy on 2026-12-07).
+4. P2/P8/P11: read post links and TikTok views on the laptop (yt-dlp; YouTube already works this way). yt-dlp gives
+   NO Instagram view counts (NA), so fix the phone IG reader (it failed 3 of 3 on 2026-12-07) or read IG on the laptop
+   Chameleon session. Fix the stale URL in `done` events (B2; it hit TikTok and Timmy on 2026-12-07).
 5. P3: an unsure row blocks only its own account (`phone_posts._out`), and its link is searched for 3 h.
 6. P5 heat check before each app; P6 Chameleon daemon dies at night; P7 `leave-space` in a `finally`; P9 `adb.fore_app` crash, `screen` lock clash, TikTok overlay popup.
 B. Views gate (ClipMaker `phone_posts.verdict`)
@@ -31,6 +33,8 @@ C. Warmup (ClipMaker `warmup_worker*.py`, `warmup_db.py`, `campaign_posts.py`, `
 9. W2 TikTok: no comments on days 1-2, max 5 follows a day.
 10. W3: the posting gate checks each day's real actions (Speed IG graduated after 1 of 3 days, 0 actions).
 11. W4: `profile_setup` failed 14 of 22: retry it and block the first post until the profile is complete (rule 9).
+12a. Night warmup 2026-12-07 00:02-00:30: 4 vtubers runs ended "robot doctor --warmup failed before launch" with no
+   reason stored (`scheduler_runs.detail`). Store the doctor's reason. The light warmup has never run (no account qualified).
 12. W5: one proxy from warmup to posting: refuse a sitting or VPN rebuild when `warmup_profiles.proxy_id` differs from the space's proxy.
 D. Detection rules for the batch (RobotApp)
 13. Logins: one per account, max 2 tries a day, stop on a CAPTCHA. Never move an account between devices.
