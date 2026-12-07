@@ -12,8 +12,7 @@ failed. Fix the code so neither can happen again. The user agreed to every item 
 ## Read first (the evidence; do not redo it)
 - `docs/morning-run-2026-12-07.md`: the 2026-12-07 run, problems P1-P11 with facts.
 - `docs/research/tiktok-outcome-evidence.md`: the 13 factors that may have killed TikTok, warmup findings, the batch test.
-- `../ClipMaker/docs/account-status-2026-12-07.md`: every account's low-view phases. `../ClipMaker/docs/account-trust-lessons.md` section 5: the MUST rules.
-- Many factors added up. Never blame or fix only one thing.
+- `../ClipMaker/docs/account-status-2026-12-07.md`: every account's low-view phases. `../ClipMaker/docs/account-trust-lessons.md` section 5: the MUST rules. Many factors added up: never fix only one.
 
 ## Next steps (in this order; a test for each fix)
 A. Posting self-healing (RobotApp + ClipMaker `tools/phone_robot.py`, `phone_posts.py`)
