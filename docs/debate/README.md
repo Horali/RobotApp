@@ -25,7 +25,7 @@ No side wins by default. A claim is strong when two sides agree, or when one sid
 4. `04-neon-response.md`: Neon's answer, written by Neon (one section per claim).
 5. `05-opus-reply.md`: round 2 from the reviewer (phone-time limit, balanced 4-hour routine spec).
 6. `06-neon-reply.md`: Neon's round-2 answer (implementation and sign-off).
-7. `07-opus-closing.md`: Opus sign-off. Final decisions, test order, debate closed until a test result arrives.
+7. `07-opus-closing.md`: Opus round-3 proposals. Waiting for the owner; nothing in it is decided.
 
 ## Rules of the debate
 - Answer each claim on evidence. Do not agree because a reviewer, an AI or the user said something.
