@@ -12,10 +12,12 @@ using only the Python standard library (so RobotApp stays light and fast under t
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 DIGRAPHS: frozenset[str] = frozenset({"th", "he", "in", "er", "an", "re", "on", "at", "en", "nd"})
 
@@ -72,11 +74,60 @@ class SwipePlan:
     segment_steps: int
 
 
+@dataclass(frozen=True)
+class AccountPersona:
+    """Deterministic per-account behavioral fingerprint so co-hosted accounts never share identical habits."""
+
+    account_key: str
+    seed: int
+    hand: Literal["right", "left"]
+    swipe_x_bias: float
+    watch_speed_mult: float
+    regime_weights: tuple[float, float, float, float]  # (instant_skip, quick_glance, full_watch, rewatch_loop)
+    reverse_scroll_prob: float
+    hold_pause_prob: float
+    comment_browse_prob: float
+    session_jitter_mult: float
+
+
+def persona_for_account(account_key: str) -> AccountPersona:
+    """Derive a stable per-account behavioral persona from `account_key` via SHA-256."""
+    clean = (account_key or "default").strip().lower()
+    digest = hashlib.sha256(clean.encode("utf-8")).digest()
+    seed = int.from_bytes(digest[:8], "big") & 0x7FFFFFFF
+    rng = random.Random(seed)
+    hand: Literal["right", "left"] = "left" if rng.random() < 0.28 else "right"
+    swipe_x_bias = rng.uniform(0.36, 0.44) if hand == "left" else rng.uniform(0.55, 0.64)
+    watch_speed_mult = rng.uniform(0.84, 1.18)
+    raw_weights = (
+        max(0.20, 0.30 + rng.uniform(-0.05, 0.05)),
+        max(0.18, 0.25 + rng.uniform(-0.04, 0.04)),
+        max(0.22, 0.30 + rng.uniform(-0.04, 0.04)),
+        max(0.10, 0.15 + rng.uniform(-0.03, 0.03)),
+    )
+    total = sum(raw_weights)
+    regime_weights = tuple(w / total for w in raw_weights)  # type: ignore[assignment]
+    return AccountPersona(
+        account_key=clean,
+        seed=seed,
+        hand=hand,
+        swipe_x_bias=round(swipe_x_bias, 4),
+        watch_speed_mult=round(watch_speed_mult, 4),
+        regime_weights=regime_weights,  # type: ignore[arg-type]
+        reverse_scroll_prob=round(rng.uniform(0.025, 0.055), 4),
+        hold_pause_prob=round(rng.uniform(0.035, 0.080), 4),
+        comment_browse_prob=round(rng.uniform(0.12, 0.24), 4),
+        session_jitter_mult=round(rng.uniform(0.85, 1.15), 4),
+    )
+
+
 class Humanizer:
     """Stateful human timing and trajectory planner for one phone screen session."""
 
-    def __init__(self, seed: int | None = None) -> None:
-        self.rng = random.Random(seed) if seed is not None else random.Random()
+    def __init__(self, seed: int | None = None, *, persona: AccountPersona | None = None) -> None:
+        self.persona = persona
+        effective_seed = seed if seed is not None else (persona.seed if persona is not None else None)
+        self.rng = random.Random(effective_seed) if effective_seed is not None else random.Random()
         self.fitts_a = 0.050
         self.fitts_b = 0.150
         self.keystroke_mean = 0.220
@@ -93,6 +144,17 @@ class Humanizer:
         self.backspace_std = 0.030
         self.jitter_sigma = 0.8
         self.last_pos: tuple[float, float] | None = None
+
+    @classmethod
+    def for_account(cls, account_key: str, *, session_salt: str = "") -> "Humanizer":
+        """Build a Humanizer seeded for `account_key` with distinct per-session RNG if `session_salt` is given."""
+        persona = persona_for_account(account_key)
+        if session_salt:
+            raw = f"{persona.account_key}:{session_salt}".encode("utf-8")
+            seed = int.from_bytes(hashlib.sha256(raw).digest()[:8], "big") & 0x7FFFFFFF
+        else:
+            seed = persona.seed
+        return cls(seed=seed, persona=persona)
 
     @staticmethod
     def bezier_point(
@@ -223,13 +285,56 @@ class Humanizer:
         return SwipePlan(points=points, duration_s=dur, segment_steps=segment_steps)
 
     def feed_swipe(self, width: int = 1080, height: int = 2400) -> SwipePlan:
-        """Human upward feed swipe with randomized thumb zone and curved trajectory."""
-        x0 = _clamp(self.rng.gauss(0.54 * width, 0.065 * width), 0.28 * width, 0.78 * width)
+        """Human upward feed swipe with persona-biased thumb zone and curved trajectory."""
+        x_center = self.persona.swipe_x_bias if self.persona is not None else 0.54
+        x0 = _clamp(self.rng.gauss(x_center * width, 0.065 * width), 0.22 * width, 0.78 * width)
         y0 = _clamp(self.rng.gauss(0.76 * height, 0.045 * height), 0.65 * height, 0.85 * height)
         y1 = _clamp(self.rng.gauss(0.24 * height, 0.045 * height), 0.14 * height, 0.35 * height)
-        x1 = _clamp(x0 + self.rng.gauss(16.0, 26.0), 0.20 * width, 0.84 * width)
+        drift = -14.0 if (self.persona is not None and self.persona.hand == "left") else 16.0
+        x1 = _clamp(x0 + self.rng.gauss(drift, 26.0), 0.18 * width, 0.84 * width)
         dur = _clamp(math.exp(self.rng.gauss(math.log(0.26), 0.20)), 0.17, 0.40)
         return self.curve_swipe((x0, y0), (x1, y1), width=width, height=height, duration_s=dur, clamp_edges=True)
+
+    def reverse_swipe(self, width: int = 1080, height: int = 2400) -> SwipePlan:
+        """Human downward swipe scrolling back up 1 clip in a vertical feed."""
+        x_center = self.persona.swipe_x_bias if self.persona is not None else 0.52
+        x0 = _clamp(self.rng.gauss(x_center * width, 0.06 * width), 0.24 * width, 0.76 * width)
+        y0 = _clamp(self.rng.gauss(0.30 * height, 0.04 * height), 0.22 * height, 0.40 * height)
+        y1 = _clamp(self.rng.gauss(0.74 * height, 0.04 * height), 0.64 * height, 0.83 * height)
+        x1 = _clamp(x0 + self.rng.gauss(0.0, 24.0), 0.20 * width, 0.82 * width)
+        dur = _clamp(math.exp(self.rng.gauss(math.log(0.29), 0.18)), 0.20, 0.44)
+        return self.curve_swipe((x0, y0), (x1, y1), width=width, height=height, duration_s=dur, clamp_edges=True)
+
+    def bimodal_dwell(self, persona: AccountPersona | None = None) -> tuple[str, float]:
+        """4-regime bimodal watch dwell model (CHI 2024 / KuaiRand consensus, Phase 2.3):
+          1. instant_skip: 1.0 - 2.8 s (~25-35%)
+          2. quick_glance: 3.0 - 7.5 s (~25%)
+          3. full_watch:   10.0 - 35.0 s (~30%)
+          4. rewatch_loop: 35.0 - 75.0 s (~10-15%)
+        Returns `(regime_name, dwell_seconds)`.
+        """
+        p = persona or self.persona
+        weights = p.regime_weights if p is not None else (0.30, 0.25, 0.30, 0.15)
+        speed = p.watch_speed_mult if p is not None else 1.0
+        r = self.rng.random()
+        acc = 0.0
+        regime = "rewatch_loop"
+        for name, w in zip(("instant_skip", "quick_glance", "full_watch", "rewatch_loop"), weights):
+            acc += w
+            if r <= acc:
+                regime = name
+                break
+        if regime == "instant_skip":
+            raw = math.exp(self.rng.gauss(math.log(1.75), 0.26)) * speed
+            return regime, _clamp(raw, 1.0, 2.8)
+        if regime == "quick_glance":
+            raw = math.exp(self.rng.gauss(math.log(4.8), 0.28)) * speed
+            return regime, _clamp(raw, 3.0, 7.5)
+        if regime == "full_watch":
+            raw = math.exp(self.rng.gauss(math.log(19.0), 0.34)) * speed
+            return regime, _clamp(raw, 10.0, 35.0)
+        raw = math.exp(self.rng.gauss(math.log(48.0), 0.28)) * speed
+        return regime, _clamp(raw, 35.0, 75.0)
 
     def dwell_time(self, complexity: str = "medium", *, allow_quick_skip: bool = True) -> float:
         """Log-normal watch dwell time matching ClipMaker's ``generate_dwell_time``."""

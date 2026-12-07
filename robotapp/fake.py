@@ -39,6 +39,7 @@ class FakePhone:
         self.current = 0
         self._fore = ""        # fore_app's answer; "" means "the phone did not say"
         self.focus = ""        # focused_window's answer
+        self.wifi_ssid = ""
         self.versions = {"com.zhiliaoapp.musically": "39.5.4", "com.ss.android.ugc.trill": "47.8.3"}
 
     # -- fixture helpers ---------------------------------------------------------------------------
@@ -87,6 +88,17 @@ class FakePhone:
             new_id = (max(ids) if ids else 0) + 1
             self.user_rows.append(f"\tUserInfo{{{new_id}:{name}:10}} ")
             return f"Success: created user id {new_id}"
+        if command.startswith("cmd wifi connect-network"):
+            m = re.search(r"connect-network\s+'([^']+)'", command)
+            if m:
+                self.wifi_ssid = m.group(1)
+            return "Connection succeeded"
+        if command.startswith("cmd wifi status"):
+            ans = self._answer(command)
+            if ans:
+                return ans
+            if self.wifi_ssid:
+                return f'Wifi is connected to "{self.wifi_ssid}"'
         if command.startswith("content query ") and "media/external/images" in command:
             ans = self._answer(command)
             if ans:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
 import subprocess
 import time
@@ -24,6 +25,44 @@ log = logging.getLogger("robotapp")
 
 PROTO = 1
 PLATFORMS = ("youtube", "tiktok", "instagram")
+LIKE_STICK_STATE_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "warmup_like_stick.json"
+
+
+def load_liked_hints(profile_id: str, platform: str, path: Path | None = None) -> list[str]:
+    """Load persisted liked-video hints for Like-Stick Check across warmup sessions."""
+    target = path or LIKE_STICK_STATE_PATH
+    try:
+        if not target.exists():
+            return []
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return []
+        raw = data.get(f"{platform}:{profile_id}") or []
+        return [str(x).strip() for x in raw if str(x).strip()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def record_liked_hint(profile_id: str, platform: str, hint: str, path: Path | None = None) -> None:
+    """Persist one liked-video hint (author handle or caption snippet) for next session's Like-Stick Check."""
+    clean = " ".join((hint or "").strip().split())[:80]
+    if not clean or not profile_id:
+        return
+    target = path or LIKE_STICK_STATE_PATH
+    try:
+        data: dict[str, list[str]] = {}
+        if target.exists():
+            parsed = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                data = {str(k): [str(v) for v in vals] for k, vals in parsed.items() if isinstance(vals, list)}
+        key = f"{platform}:{profile_id}"
+        items = [x for x in data.get(key, []) if x != clean]
+        items.append(clean)
+        data[key] = items[-8:]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
 FORBIDDEN_PRESS_LABELS = (
     "upload short",
     "create a short",
@@ -72,6 +111,8 @@ class WarmupSpec:
     stop_file: Path | None = None
     test_mode: bool = False
     time_zone: str = ""
+    gates: list[str] = field(default_factory=list)
+    like_stick_path: Path | None = None
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -112,6 +153,11 @@ class WarmupSpec:
             if day_index <= 2:
                 targets["comments"] = 0
             targets["follows"] = min(targets["follows"], 5)
+        if platform == "instagram" and not test_mode:
+            # Phase 2 guardrail: saves <= floor(likes * 0.35), zero comments on Days 1-2.
+            targets["saves"] = min(targets["saves"], math.floor(targets["likes"] * 0.35))
+            if day_index <= 2:
+                targets["comments"] = 0
         queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
         persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
         kw = niche_keywords(queries, persona_kw or None)
@@ -161,6 +207,8 @@ class WarmupSpec:
             stop_file=stop_file,
             test_mode=test_mode,
             time_zone=tz,
+            gates=[str(g).strip() for g in (body.get("gates") or []) if str(g).strip()],
+            like_stick_path=Path(str(body["like_stick_path"])) if body.get("like_stick_path") else None,
         )
 
 
@@ -188,6 +236,9 @@ class WarmupResult:
     reason: str | None = None
     reason_code: str | None = None
     battery_temp_c: float | None = None
+    like_stick_ok: bool | None = None
+    fyp_niche_ratio: float | None = None
+    fyp_gate_passed: bool | None = None
 
     @property
     def ok(self) -> bool:
@@ -287,6 +338,9 @@ class WarmupSessionDriver:
         self.handle: str | None = None
         self.channel_name: str | None = None
         self.last_battery_temp_c: float | None = None
+        self.like_stick_ok: bool | None = None
+        self.fyp_niche_ratio: float | None = None
+        self.fyp_gate_passed: bool | None = None
         self.engaged: dict[str, set[str]] = {k: set(v) for k, v in spec.already_engaged.items()}
         self._canned_idx = 0
         self._last_battery = self.clock()
@@ -530,6 +584,14 @@ class WarmupSessionDriver:
         if not backfill:
             if action_type == "like":
                 self.likes += 1
+                hint = author_handle or text
+                if hint:
+                    record_liked_hint(
+                        self.spec.profile_id,
+                        self.spec.platform,
+                        hint,
+                        path=self.spec.like_stick_path,
+                    )
             elif action_type == "save":
                 self.saves += 1
             elif action_type == "follow":
@@ -632,6 +694,9 @@ class WarmupSessionDriver:
             reason=reason,
             reason_code=reason_code,
             battery_temp_c=self.last_battery_temp_c,
+            like_stick_ok=self.like_stick_ok,
+            fyp_niche_ratio=self.fyp_niche_ratio,
+            fyp_gate_passed=self.fyp_gate_passed,
         )
 
     def shot(self, name: str) -> None:

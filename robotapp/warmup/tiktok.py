@@ -10,10 +10,20 @@ from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.tiktok import HOME, PLAY_PACKAGE, PROFILE, TikTokPoster, _dismiss_control, _says_play_sheet, check_handle, tiktok_package
 from ..ui import Element, ScreenTimeout, find, find_exact
-from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked
+from .base import (
+    SessionCutoff,
+    WarmupResult,
+    WarmupSessionDriver,
+    comment_appears_in_sheet,
+    filter_app_elements,
+    is_already_liked,
+    load_liked_hints,
+)
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
+    evaluate_fyp_niche_ratio,
+    evaluate_like_stick,
     is_off_niche,
     is_own_account,
     likes_owed,
@@ -75,6 +85,9 @@ class TikTokWarmup:
                 self._return_to_foryou()
             self.driver.handle = handle
 
+            if "like_stick_check" in (spec.gates or ()):
+                self._check_like_stick()
+
             if (spec.profile_setup or {}).get("enabled"):
                 pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
                 total_w = float(spec.targets.get("watch_time_s") or 0)
@@ -99,6 +112,60 @@ class TikTokWarmup:
             log.warning("tiktok warmup failed: %s", exc)
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
+
+    def _check_like_stick(self) -> bool:
+        """Run TikTok Like-Stick Check (Phase 2.2): verify previous session's likes stuck in Liked tab.
+
+        If prior likes dropped (0 stuck), abort immediately with `NonRecoverableStop(kind="action_blocked")`
+        and recommend a 24-48h pause instead of burning Post #1 on a soft-blocked account.
+        """
+        hints = load_liked_hints(self.spec.profile_id, "tiktok", path=self.spec.like_stick_path)
+        if not hints:
+            self.driver.like_stick_ok = True
+            self.driver.emit({"t": "gate", "name": "like_stick_check", "ok": True, "checked": 0, "stuck": 0})
+            return True
+
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "like_stick_check", "hints": len(hints)})
+        liked_texts: list[str] = []
+        try:
+            if self.poster._tap_nav("Profile"):
+                self.driver.sleep(1.5)
+                p_els = filter_app_elements(self.screen.elements())
+                liked_tab = (
+                    next(
+                        (
+                            e for e in p_els
+                            if e.enabled
+                            and any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "liked", "likes tab"))
+                        ),
+                        None,
+                    )
+                    or find(p_els, "Liked")
+                )
+                if liked_tab is not None:
+                    self.driver.safe_tap(liked_tab)
+                    self.driver.sleep(1.5)
+                tab_els = filter_app_elements(self.screen.elements())
+                liked_texts = [f"{e.text} {e.desc}".strip() for e in tab_els if (e.text or e.desc)]
+        finally:
+            self._return_to_foryou()
+
+        verdict = evaluate_like_stick(hints, liked_texts)
+        ok = bool(verdict["ok"])
+        self.driver.like_stick_ok = ok
+        self.driver.emit({"t": "gate", "name": "like_stick_check", **verdict})
+        if not ok:
+            why = str(verdict.get("reason") or "Like-Stick Check failed: pause 24-48h (action_blocked)")
+            self.driver.emit({
+                "t": "needs",
+                "kind": "action_blocked",
+                "scope": "brand",
+                "pause_hours": 36,
+                "profile_id": self.spec.profile_id,
+                "why": why,
+            })
+            raise NonRecoverableStop(why, scope="brand", kind="action_blocked")
+        return True
 
     def _dismiss_play_sheet(self) -> None:
         for _ in range(2):
@@ -290,6 +357,7 @@ class TikTokWarmup:
         re_searches = 0
         queries = [q for q in self.spec.search_queries if q.strip()]
         re_q_idx = 1 if len(queries) > 1 else 0
+        seen_fyp_texts: list[str] = []
 
         for _ in range(_MAX_ITERS):
             if self.driver.watch_s >= target_watch_s:
@@ -303,6 +371,8 @@ class TikTokWarmup:
             app_els = filter_app_elements(els)
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
+            if combined:
+                seen_fyp_texts.append(combined)
 
             if self._is_ad_or_live(app_els):
                 self.driver.watch_slice_loop(1.5 if self.spec.test_mode else self.driver.rng.uniform(3.5, 6.5))
@@ -379,6 +449,12 @@ class TikTokWarmup:
             if self.driver.watch_s < target_watch_s:
                 if not self.driver.maybe_scroll_back():
                     self.driver.swipe_next_feed_item()
+
+        fyp_eval = evaluate_fyp_niche_ratio(seen_fyp_texts, self.spec.niche_keywords, min_ratio=0.60)
+        self.driver.fyp_niche_ratio = float(fyp_eval["ratio"])
+        self.driver.fyp_gate_passed = bool(fyp_eval["ok"])
+        if "fyp_niche_min_60pct" in (self.spec.gates or ()) or seen_fyp_texts:
+            self.driver.emit({"t": "gate", "name": "fyp_niche_min_60pct", **fyp_eval})
 
     def _maybe_engage(self, els: list[Element], tid: str, creator: str, caption: str, est_left: float) -> None:
         if not tid:

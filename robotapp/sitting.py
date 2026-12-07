@@ -13,10 +13,11 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .adb import Phone
+from .engage import engage
 from .errors import NeedsHuman, NonRecoverableStop, RobotError
 from .incidents import save_incident
 from .journal import Journal
@@ -46,6 +47,8 @@ class Sitting:
     user: int | None = None
     time_zone: str = "Asia/Jakarta"
     engage_minutes: tuple[float, float] = (3.0, 5.0)
+    pre_browse_minutes: tuple[float, float] = (0.0, 0.0)   # Upload Sandwich pre-upload browse (bounded to window)
+    post_stay_minutes: tuple[float, float] = (0.0, 0.0)    # Upload Sandwich post-publish stay-on-app browse
     must_finish_by: datetime | None = None
     read_views: list[dict] = field(default_factory=list)
     proxy_id: str = ""   # the space's Chameleon proxy: lets a dead VPN be rebuilt before the first post
@@ -86,6 +89,11 @@ class Sitting:
                 )
             )
         window = tuple(body.get("engage_minutes") or (3, 5))
+        sandwich = body.get("upload_sandwich") or {}
+        raw_pre = sandwich.get("pre_browse_minutes") or body.get("pre_browse_minutes") or (0.0, 0.0)
+        raw_post = sandwich.get("post_stay_minutes") or body.get("post_stay_minutes") or (0.0, 0.0)
+        pre_browse = (max(0.0, float(raw_pre[0])), max(0.0, float(raw_pre[1])))
+        post_stay = (max(0.0, float(raw_post[0])), max(0.0, float(raw_post[1])))
         finish = body.get("must_finish_by")
         deadline = datetime.fromisoformat(finish.replace("Z", "+00:00")) if finish else None
         if deadline is not None and deadline.tzinfo is None:
@@ -97,6 +105,8 @@ class Sitting:
             user=int(body["user"]) if body.get("user") is not None else None,
             time_zone=str(body.get("time_zone") or "Asia/Jakarta"),
             engage_minutes=(float(window[0]), float(window[1])),
+            pre_browse_minutes=pre_browse,
+            post_stay_minutes=post_stay,
             must_finish_by=deadline,
             read_views=list(body.get("read_views") or []),
             proxy_id=str(body.get("proxy_id") or ""),
@@ -377,6 +387,35 @@ def _run_posts(
             emit(result.as_event())
             results.append(result)
             continue
+        account_key = f"{sitting.brand}:{spec.platform}:{spec.profile_id or user}"
+        if not dry_run and sitting.pre_browse_minutes[1] > 0:
+            bounded_pre = bounded_sandwich_minutes(
+                sitting.pre_browse_minutes,
+                datetime.now(WIB),
+                sitting.must_finish_by,
+                reserve_min=5.0,
+            )
+            if bounded_pre[1] > 0:
+                emit({
+                    "t": "step",
+                    "job": sitting.job_id,
+                    "post": spec.upload_id,
+                    "platform": spec.platform,
+                    "name": "upload_sandwich_pre_browse",
+                    "minutes": list(bounded_pre),
+                })
+                try:
+                    phone.start_app(package, user)
+                    engage(
+                        phone,
+                        bounded_pre,
+                        stop_at=sitting.must_finish_by,
+                        screen=screen,
+                        account_key=account_key,
+                    )
+                except Exception as exc:  # noqa: BLE001 - pre-browse failure must not block the post
+                    log.warning("sitting: pre_browse skipped (%s)", exc)
+
         try:
             result = poster.post(spec, dry_run=dry_run)
         except NeedsHuman as stop:
@@ -407,6 +446,33 @@ def _run_posts(
             last_posted_pkg = package
         if result.outcome == UNSURE and package and package not in unsure_pkgs:
             unsure_pkgs.append(package)
+        if not dry_run and result.outcome in (POSTED, UNSURE) and sitting.post_stay_minutes[1] > 0:
+            bounded_post = bounded_sandwich_minutes(
+                sitting.post_stay_minutes,
+                datetime.now(WIB),
+                sitting.must_finish_by,
+                reserve_min=2.0,
+            )
+            if bounded_post[1] > 0:
+                emit({
+                    "t": "step",
+                    "job": sitting.job_id,
+                    "post": spec.upload_id,
+                    "platform": spec.platform,
+                    "name": "upload_sandwich_post_stay",
+                    "minutes": list(bounded_post),
+                })
+                try:
+                    bring_app_to_front(phone, package, user)
+                    engage(
+                        phone,
+                        bounded_post,
+                        stop_at=sitting.must_finish_by,
+                        screen=screen,
+                        account_key=account_key,
+                    )
+                except Exception as exc:  # noqa: BLE001 - post-stay failure must not erase a posted result
+                    log.warning("sitting: post_stay ended early (%s)", exc)
         if (
             not dry_run
             and user != 0
@@ -543,6 +609,34 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
                     emit({"t": "warning", "name": "app restore while holding", "reason": str(exc)[:120]})
         sleep(beat_s)
         emit({"t": "step", "job": sitting.job_id, "name": "holding", "waited_s": round(clock() - started), **beat_fields(snap)})
+
+
+def bounded_sandwich_minutes(
+    requested: tuple[float, float],
+    now: datetime,
+    must_finish_by: datetime | None = None,
+    *,
+    reserve_min: float = 5.0,
+) -> tuple[float, float]:
+    """Bound Upload Sandwich browse minutes cleanly inside the 06:00-10:00 WIB window and `must_finish_by`."""
+    lo = max(0.0, float(requested[0]))
+    hi = max(lo, float(requested[1]))
+    if hi <= 0:
+        return (0.0, 0.0)
+    local = now.astimezone(WIB) if now.tzinfo else now.replace(tzinfo=WIB)
+    window_end = local.replace(hour=9, minute=55, second=0, microsecond=0)
+    hard_end = window_end if not build_mode() else None
+    if must_finish_by is not None:
+        mfb = must_finish_by.astimezone(WIB) if must_finish_by.tzinfo else must_finish_by.replace(tzinfo=WIB)
+        hard_end = mfb if hard_end is None else min(hard_end, mfb)
+    if hard_end is None:
+        return (lo, hi)
+    avail_min = ((hard_end - local).total_seconds() / 60.0) - max(0.0, float(reserve_min))
+    if avail_min <= 0.25:
+        return (0.0, 0.0)
+    capped_hi = min(hi, avail_min)
+    capped_lo = min(lo, capped_hi)
+    return (round(capped_lo, 2), round(capped_hi, 2))
 
 
 def _user_of(phone: Phone) -> int:

@@ -289,3 +289,58 @@ def stable_target_id(platform: str, creator: str, caption: str, explicit_id: str
     author_part = author or "anon"
     digest = hashlib.sha1(f"{prefix}|{author_part}|{norm_cap}".encode("utf-8")).hexdigest()[:12]
     return f"{prefix}:{author_part}:{digest}"
+
+
+def evaluate_like_stick(expected_hints: list[str], liked_tab_texts: list[str]) -> dict[str, object]:
+    """Evaluate TikTok Like-Stick Check (点赞留存测试, Phase 2.2):
+    Verify at least one previously liked video hint still appears in the Liked tab (or the Liked
+    tab is not empty/dropped). If prior likes vanished, return ok=False -> trigger 24-48h pause.
+    """
+    expected = [" ".join(h.strip().lower().lstrip("@").split()) for h in expected_hints if (h or "").strip()]
+    if not expected:
+        return {"checked": 0, "stuck": 0, "ok": True, "reason": "no prior likes to verify"}
+    haystack = " \n ".join(" ".join((t or "").lower().split()) for t in liked_tab_texts if (t or "").strip())
+    empty_markers = ("no liked videos", "videos you like will appear here", "liked videos are private", "0 liked")
+    if any(m in haystack for m in empty_markers):
+        return {
+            "checked": len(expected),
+            "stuck": 0,
+            "ok": False,
+            "reason": "Like-Stick Check failed: Liked tab is empty (likes dropped / action_blocked)",
+        }
+    stuck = 0
+    for hint in expected:
+        tokens = [tok for tok in re.split(r"[^a-z0-9]+", hint) if len(tok) >= 3]
+        if hint in haystack or (tokens and all(tok in haystack for tok in tokens[:3])):
+            stuck += 1
+    if stuck > 0:
+        return {"checked": len(expected), "stuck": stuck, "ok": True, "reason": f"{stuck}/{len(expected)} prior likes stuck"}
+    return {
+        "checked": len(expected),
+        "stuck": 0,
+        "ok": False,
+        "reason": f"Like-Stick Check failed: 0/{len(expected)} prior likes found in Liked tab (action_blocked)",
+    }
+
+
+def evaluate_fyp_niche_ratio(
+    seen_texts: list[str],
+    keywords: set[str],
+    *,
+    min_ratio: float = 0.60,
+    min_samples: int = 3,
+) -> dict[str, object]:
+    """Evaluate TikTok FYP >= 60% niche saturation gate before allowing Post #1."""
+    readable = [t.strip() for t in seen_texts if (t or "").strip()]
+    if not readable or not keywords:
+        return {"samples": len(readable), "matched": 0, "ratio": 1.0, "min_ratio": min_ratio, "ok": True}
+    matched = sum(1 for txt in readable if niche_match(txt, keywords))
+    ratio = round(matched / len(readable), 4)
+    ok = True if len(readable) < min_samples else (ratio >= min_ratio)
+    return {
+        "samples": len(readable),
+        "matched": matched,
+        "ratio": ratio,
+        "min_ratio": min_ratio,
+        "ok": ok,
+    }
