@@ -902,8 +902,8 @@ def compute_non_replay_diversity(
     }
 
 
-def evaluate_live_jsonl(jsonl_path: Path) -> dict[str, Any]:
-    """Score real Infinix X6815D MotionProbe JSONL captures against held-out humans."""
+def evaluate_live_jsonl(jsonl_path: Path, *, human_jsonl_path: Path | None = None) -> dict[str, Any]:
+    """Score real Infinix X6815D MotionProbe JSONL captures against held-out humans (or a recorded human JSONL)."""
     from robotapp.touch_model import from_live_motion_probe
 
     parsed = from_live_motion_probe(jsonl_path, return_metadata=True)
@@ -982,12 +982,46 @@ def evaluate_live_jsonl(jsonl_path: Path) -> dict[str, Any]:
         hw_checks["uhid_hardware_flags_pass"] and hw_checks["non_const_size_rate"] > 0.8
     )
 
-    # Load direction-matched held-out humans (BioIdent + Touchalytics)
-    bio = load_real_human_strokes("bioident", eval_only=True, max_strokes_per_user=60)
-    ta = load_real_human_strokes("touchalytics", eval_only=True, max_strokes_per_user=60)
-    humans = bio + ta
-    live_dirs = set(dir_counts.keys())
-    matched_humans = [s for s in humans if s.direction in live_dirs] or humans
+    if human_jsonl_path is not None:
+        h_parsed = from_live_motion_probe(human_jsonl_path, return_metadata=True)
+        matched_humans = []
+        for idx, (stroke, meta) in enumerate(h_parsed):
+            pts = stroke.samples
+            if len(pts) < 5:
+                continue
+            w = float(meta.get("width", SCREEN_W))
+            h = float(meta.get("height", SCREEN_H))
+            samples = [
+                EvalSample(
+                    t_ms=s.t_ms,
+                    action=0 if i == 0 else (1 if i == len(pts) - 1 else 2),
+                    x=s.x * (SCREEN_W / w),
+                    y=s.y * (SCREEN_H / h),
+                    pressure=max(0.0, min(1.0, s.pressure)),
+                    size=max(0.0, min(1.0, s.size)),
+                    touch_major=s.touch_major,
+                    touch_minor=s.touch_minor,
+                    device_id=int(meta.get("device_id", 3)),
+                    flags=int(meta.get("flags_max", 0)),
+                    is_virtual=bool(meta.get("is_virtual", False)),
+                    history_size=int(meta.get("history_max", 0)),
+                )
+                for i, s in enumerate(pts)
+            ]
+            dx = samples[-1].x - samples[0].x
+            dy = samples[-1].y - samples[0].y
+            if math.hypot(dx, dy) < 80.0:
+                continue
+            d = classify_direction(dx, dy)
+            blk = idx // 10
+            matched_humans.append(EvalStroke(f"real_infinix_b{blk}", f"real_infinix_s{blk}", samples, "human", "infinix_human", d, SCREEN_W, SCREEN_H))
+    else:
+        # Load direction-matched held-out humans (BioIdent + Touchalytics)
+        bio = load_real_human_strokes("bioident", eval_only=True, max_strokes_per_user=60)
+        ta = load_real_human_strokes("touchalytics", eval_only=True, max_strokes_per_user=60)
+        humans = bio + ta
+        live_dirs = set(dir_counts.keys())
+        matched_humans = [s for s in humans if s.direction in live_dirs] or humans
 
     out: dict[str, Any] = {"hardware_checks": hw_checks}
     live_users = {s.user_id for s in eval_live}
@@ -1283,13 +1317,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Un-gameable adversarial input-fidelity evaluator")
     parser.add_argument("--sanity-only", action="store_true", help="Run only Human-vs-Human and Legacy baseline checks")
     parser.add_argument("--live-jsonl", type=Path, default=None, help="Evaluate a live MotionProbe JSONL file")
+    parser.add_argument("--human-jsonl", type=Path, default=None, help="Optional real Infinix human MotionProbe JSONL reference")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--json-out", type=Path, default=None, help="Optional path to save JSON results")
     args = parser.parse_args()
 
     if args.live_jsonl is not None:
-        out = evaluate_live_jsonl(args.live_jsonl)
+        out = evaluate_live_jsonl(args.live_jsonl, human_jsonl_path=args.human_jsonl)
         print(json.dumps(out, indent=2))
+        if args.json_out:
+            args.json_out.write_text(json.dumps(out, indent=2), encoding="utf-8")
     else:
         out = run_full_benchmark(sanity_only=args.sanity_only, seed=args.seed)
         if args.json_out:

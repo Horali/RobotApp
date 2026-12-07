@@ -198,14 +198,14 @@ def check_a11y_state(adb: Path, serial: str) -> dict[str, Any]:
 
 
 def _is_safe_for_android_edges(stroke: Any) -> bool:
-    """Keep stroke start away from Android system nav/status/edge-back strips."""
-    if not stroke.samples or len(stroke.samples) < 6:
+    """Keep stroke start away from Android top status bar and bottom gesture pill."""
+    if not stroke.samples or len(stroke.samples) < 5:
         return False
     s0 = stroke.samples[0]
-    if not (85.0 <= s0.x <= 995.0 and 240.0 <= s0.y <= 2220.0):
+    if not (25.0 <= s0.x <= 1055.0 and 110.0 <= s0.y <= 2360.0):
         return False
     dur_ms = stroke.samples[-1].t_ms - stroke.samples[0].t_ms
-    return 40.0 <= dur_ms <= 2200.0
+    return 40.0 <= dur_ms <= 2450.0
 
 
 def run_uhid_capture(
@@ -214,11 +214,17 @@ def run_uhid_capture(
     guard: WindowGuard,
     out_jsonl: Path,
     taps_jsonl: Path,
-    n_swipes: int = 80,
+    n_swipes: int = 150,
     n_taps: int = 20,
     seed: int = 20261207,
+    uhid_mode: str = "uinput",
+    install_probe: bool = False,
 ) -> dict[str, Any]:
     ensure_awake(adb, serial)
+    if install_probe:
+        apk = REPO_ROOT / "tools" / "uhid_touch" / "MotionProbe.apk"
+        if apk.exists():
+            _adb(adb, serial, "install", "-r", str(apk), timeout=45.0)
     _adb(adb, serial, "shell", "am", "force-stop", PROBE_PKG)
     time.sleep(0.3)
     _adb(adb, serial, "shell", "am", "start", "-n", PROBE_ACTIVITY, "--ez", "clear", "true")
@@ -227,32 +233,52 @@ def run_uhid_capture(
     rng = random.Random(seed)
     synth = TouchSynthesizer(seed=seed)
 
-    # Pull realistic multi-user strokes from the production synthesizer matching the
-    # combined BioIdent + Touchalytics evaluation distribution (4 users each x 10 safe swipes).
-    per_ds = max(10, n_swipes // 2)
+    # Match the exact natural held-out human evaluation proportion (~67% BioIdent, ~33% Touchalytics)
+    # in user-grouped blocks of 10 swipes per persona.
     per_user = 10
-    n_users_each = max(2, per_ds // per_user)
-    selected_strokes: list[Any] = []
-    for ds_idx, ds_name in enumerate(("bioident", "touchalytics")):
+    total_users = max(3, round(n_swipes / per_user))
+    n_bio_users = max(2, round(total_users * 0.67))
+    n_ta_users = max(1, total_users - n_bio_users)
+    selected_strokes: list[tuple[str, str, Any]] = []
+    for ds_idx, (ds_name, n_u) in enumerate((("bioident", n_bio_users), ("touchalytics", n_ta_users))):
         raw_items = synth.synthesize_for_eval(
-            ds_name, n_users=n_users_each, strokes_per_user=per_user * 3, seed=seed + ds_idx * 97
+            ds_name, n_users=n_u, strokes_per_user=per_user * 3, seed=seed + ds_idx * 97
         )
-        by_user: dict[str, list[Any]] = {}
-        for uid, _sid, stroke in raw_items:
+        by_user: dict[str, list[tuple[str, str, Any]]] = {}
+        for uid, sid, stroke in raw_items:
             if not _is_safe_for_android_edges(stroke):
                 continue
             bucket = by_user.setdefault(uid, [])
             if len(bucket) < per_user:
-                bucket.append(stroke)
+                bucket.append((uid, sid, stroke))
         for uid in sorted(by_user):
             selected_strokes.extend(by_user[uid])
 
-    driver = InputDriver(adb, serial, guard=guard, synthesizer=synth, backend="uhid")
+    sent_path = out_jsonl.with_name(out_jsonl.stem + "_sent.jsonl")
+    sent_path.parent.mkdir(parents=True, exist_ok=True)
+    with sent_path.open("w", encoding="utf-8") as sf:
+        for uid, sid, st in selected_strokes:
+            rec = {
+                "uid": uid,
+                "sid": sid,
+                "direction": st.direction,
+                "samples": [
+                    {"t_ms": s.t_ms, "x": s.x, "y": s.y, "p": s.pressure, "s": s.size}
+                    for s in st.samples
+                ],
+            }
+            sf.write(json.dumps(rec) + "\n")
+
+    uhid_name = "mtk-tpd" if uhid_mode == "uinput" else "qwerty2"
+    driver = InputDriver(
+        adb, serial, guard=guard, synthesizer=synth, backend="uhid",
+        uhid_mode=uhid_mode, uhid_name=uhid_name,
+    )
     try:
         driver.start()
-        for stroke in selected_strokes:
+        for _uid, _sid, stroke in selected_strokes:
             driver.execute_stroke(stroke)
-            time.sleep(rng.uniform(0.10, 0.20))
+            time.sleep(rng.uniform(0.08, 0.16))
         time.sleep(0.5)
 
         out_jsonl.parent.mkdir(parents=True, exist_ok=True)
@@ -261,30 +287,37 @@ def run_uhid_capture(
             raise RuntimeError(f"adb pull swipes failed: {pull.stderr.strip()}")
 
         # Separate clean tap capture so taps stay isolated from the swipe eval JSONL.
-        _adb(adb, serial, "shell", "am", "start", "-n", PROBE_ACTIVITY, "--ez", "clear", "true")
-        time.sleep(0.8)
-        for _ in range(n_taps):
-            tx = rng.uniform(240.0, 840.0)
-            ty = rng.uniform(520.0, 1850.0)
-            driver.tap(tx, ty)
-            time.sleep(rng.uniform(0.10, 0.20))
-        time.sleep(0.4)
+        if n_taps > 0:
+            _adb(adb, serial, "shell", "am", "start", "-n", PROBE_ACTIVITY, "--ez", "clear", "true")
+            time.sleep(0.8)
+            for _ in range(n_taps):
+                tx = rng.uniform(240.0, 840.0)
+                ty = rng.uniform(520.0, 1850.0)
+                driver.tap(tx, ty)
+                time.sleep(rng.uniform(0.08, 0.16))
+            time.sleep(0.4)
     finally:
         driver.close()
 
     time.sleep(0.4)
     di = _adb(adb, serial, "shell", "dumpsys", "input").stdout
-    uhid_still_present = "Name: qwerty2" in di or "uhid-touch/" in di
+    mtk_dev_blocks = len(re.findall(r"^\s*Device\s+\d+:\s+mtk-tpd\s*$", di, flags=re.MULTILINE))
+    uhid_still_present = ("Name: qwerty2" in di) or ("uhid-touch/" in di) or (mtk_dev_blocks > 1)
 
-    taps_jsonl.parent.mkdir(parents=True, exist_ok=True)
-    pull_taps = _adb(adb, serial, "pull", PROBE_REMOTE_JSONL, str(taps_jsonl), timeout=30.0)
-    if pull_taps.returncode != 0:
-        raise RuntimeError(f"adb pull taps failed: {pull_taps.stderr.strip()}")
+    taps_summary: dict[str, Any] = {}
+    if n_taps > 0:
+        taps_jsonl.parent.mkdir(parents=True, exist_ok=True)
+        pull_taps = _adb(adb, serial, "pull", PROBE_REMOTE_JSONL, str(taps_jsonl), timeout=30.0)
+        if pull_taps.returncode != 0:
+            raise RuntimeError(f"adb pull taps failed: {pull_taps.stderr.strip()}")
+        taps_summary = summarize_probe_jsonl(taps_jsonl)
 
     summary = summarize_probe_jsonl(out_jsonl)
     summary["sentSwipes"] = len(selected_strokes)
+    summary["uhidMode"] = uhid_mode
+    summary["sentJsonl"] = str(sent_path)
     summary["uhidPresentAfterClose"] = uhid_still_present
-    summary["tapsSummary"] = summarize_probe_jsonl(taps_jsonl)
+    summary["tapsSummary"] = taps_summary
     return summary
 
 
@@ -384,8 +417,10 @@ def run_os_health_check(adb: Path, serial: str) -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Live phone UHID + detach + health verification.")
     ap.add_argument("--serial", default=None, help="Explicit Infinix X6815D serial")
-    ap.add_argument("--swipes", type=int, default=80)
+    ap.add_argument("--swipes", type=int, default=150)
     ap.add_argument("--taps", type=int, default=20)
+    ap.add_argument("--mode", default="uinput", choices=("uinput", "toolwidth", "default"))
+    ap.add_argument("--install-probe", action="store_true")
     ap.add_argument("--out-jsonl", type=Path, default=DEFAULT_OUT_JSONL)
     ap.add_argument("--taps-jsonl", type=Path, default=DEFAULT_TAPS_JSONL)
     ap.add_argument("--detach-jsonl", type=Path, default=DEFAULT_DETACH_JSONL)
@@ -416,7 +451,9 @@ def main() -> int:
         guard = WindowGuard()
         if not args.skip_capture:
             report["uhidCapture"] = run_uhid_capture(
-                adb, serial, guard, args.out_jsonl, args.taps_jsonl, n_swipes=args.swipes, n_taps=args.taps
+                adb, serial, guard, args.out_jsonl, args.taps_jsonl,
+                n_swipes=args.swipes, n_taps=args.taps,
+                uhid_mode=args.mode, install_probe=args.install_probe,
             )
         if not args.skip_detach:
             report["detachVerification"] = run_detach_verification(

@@ -266,6 +266,7 @@ def _extract_event_fields(rec: dict[str, Any]) -> dict[str, Any]:
         is_virt = input_dev["isVirtual"]
     else:
         is_virt = rec.get("isVirtual", rec.get("is_virtual", int(dev_id) <= 0))
+    dev_name = input_dev.get("name") if isinstance(input_dev, dict) else rec.get("deviceName")
     flags = rec.get("flags", 0)
     hist_raw = rec.get("history") if rec.get("history") is not None else rec.get("historical")
     hist_default = len(hist_raw) if isinstance(hist_raw, list) else 0
@@ -280,6 +281,7 @@ def _extract_event_fields(rec: dict[str, Any]) -> dict[str, Any]:
         "touch_major": float(tmaj),
         "touch_minor": float(tmin),
         "device_id": int(dev_id),
+        "device_name": str(dev_name) if dev_name is not None else None,
         "is_virtual": bool(is_virt),
         "flags": int(flags),
         "history_size": int(hist_sz),
@@ -351,6 +353,7 @@ def from_live_motion_probe(
             return
         meta = {
             "device_id": evts[0]["device_id"],
+            "device_name": evts[0].get("device_name"),
             "is_virtual": any(e["is_virtual"] for e in evts),
             "flags_max": max(e["flags"] for e in evts),
             "history_max": max(e["history_size"] for e in evts),
@@ -374,6 +377,8 @@ def from_live_motion_probe(
             continue
         rec_chan = rec.get("channel")
         if rec_chan is not None and str(rec_chan).lower() != "touch":
+            continue
+        if rec.get("hudTouch"):
             continue
 
         if isinstance(rec.get("samples"), list) or isinstance(rec.get("events"), list):
@@ -406,6 +411,34 @@ def from_live_motion_probe(
                             {**rec, **h_item, "action": 2, "history": [], "historySize": ev["history_size"]}
                         )
                         cur_events.append(hev)
+                # Keep top-level `ev` unless it is an Android InputConsumer VSYNC-resampled extrapolation
+                # (same pressure & size as last history item, <= 9 ms past it, linearly extrapolated along
+                # prev -> last_h). Keeps genuine batched kernel samples that land in the same VSYNC window.
+                last_h = cur_events[-1]
+                dt_resamp = ev["t_ms"] - last_h["t_ms"]
+                same_ps = (
+                    abs(ev["pressure"] - last_h["pressure"]) < 1e-6
+                    and abs(ev["size"] - last_h["size"]) < 1e-6
+                )
+                is_resampled = False
+                if same_ps and 0.0 <= dt_resamp <= 9.5 and len(cur_events) >= 2:
+                    prev_e = cur_events[-2]
+                    dt_prev = last_h["t_ms"] - prev_e["t_ms"]
+                    if dt_prev > 0.5:
+                        alpha = (ev["t_ms"] - prev_e["t_ms"]) / dt_prev
+                        pred_x = prev_e["x"] + alpha * (last_h["x"] - prev_e["x"])
+                        pred_y = prev_e["y"] + alpha * (last_h["y"] - prev_e["y"])
+                        # Allow up to 1.2 ms sub-millisecond timestamp truncation error in linear velocity
+                        v_px_ms = math.hypot(last_h["x"] - prev_e["x"], last_h["y"] - prev_e["y"]) / dt_prev
+                        tol = max(1.5, v_px_ms * 1.2)
+                        if math.hypot(ev["x"] - pred_x, ev["y"] - pred_y) <= tol:
+                            is_resampled = True
+                if not is_resampled:
+                    # Also tag as a possible AOSP VSYNC forward-interpolation candidate (between
+                    # last_h and the next batch's first sample) when pressure & size match last_h.
+                    if same_ps and 0.0 <= dt_resamp <= 16.5:
+                        ev["_resamp_cand"] = True
+                    cur_events.append(ev)
             elif history_mode == "expand_all" and hist_list:
                 for h_item in hist_list:
                     if isinstance(h_item, dict):
@@ -417,6 +450,24 @@ def from_live_motion_probe(
             else:
                 cur_events.append(ev)
             if act in (1, 3):
+                if history_mode == "raw_kernel" and len(cur_events) >= 3:
+                    cleaned = [cur_events[0]]
+                    for idx_e in range(1, len(cur_events) - 1):
+                        ce = cur_events[idx_e]
+                        if ce.get("_resamp_cand"):
+                            pe = cleaned[-1]
+                            ne = cur_events[idx_e + 1]
+                            dt_span = ne["t_ms"] - pe["t_ms"]
+                            if dt_span > 0.5 and pe["t_ms"] <= ce["t_ms"] <= ne["t_ms"]:
+                                alpha = (ce["t_ms"] - pe["t_ms"]) / dt_span
+                                px = pe["x"] + alpha * (ne["x"] - pe["x"])
+                                py = pe["y"] + alpha * (ne["y"] - pe["y"])
+                                v_px_ms = math.hypot(ne["x"] - pe["x"], ne["y"] - pe["y"]) / dt_span
+                                if math.hypot(ce["x"] - px, ce["y"] - py) <= max(2.0, v_px_ms * 1.5):
+                                    continue
+                        cleaned.append(ce)
+                    cleaned.append(cur_events[-1])
+                    cur_events = cleaned
                 _emit_stroke(cur_events)
                 cur_events = []
 
@@ -716,9 +767,9 @@ class TouchSynthesizer:
         for lst in by_dod.values():
             lst.sort(key=lambda i: (float(templates[i]["disp"]), float(templates[i]["ang"])))
         for lst in by_dddm.values():
-            lst.sort(key=lambda i: (_dt0_ratio(templates[i]), float(templates[i].get("tp", 0.4))))
+            lst.sort(key=lambda i: (round(float(templates[i].get("tp", 0.4)), 2), _dt0_ratio(templates[i])))
         for lst in by_ddoc_m.values():
-            lst.sort(key=lambda i: (_dt0_ratio(templates[i]), float(templates[i].get("tp", 0.4))))
+            lst.sort(key=lambda i: (round(float(templates[i].get("tp", 0.4)), 2), _dt0_ratio(templates[i])))
         return by_strict, by_dod, by_dddm, by_ddoc_m
 
     def _synthesize_dataset_stroke(
@@ -746,7 +797,25 @@ class TouchSynthesizer:
         bkey = f"{dev}_{ori}_{direction}"
         dev_prof = ds["devices"][str(dev)]
 
-        # 1. Zero-hubness detailed-balance macro partner B != A strictly inside persona
+        # 1. Zero-hubness detailed-balance macro partner B != A strictly inside persona.
+        # On integer-grid devices (e.g. Touchalytics 320x533 dp), enforce symmetric chord-ratio &
+        # angle compatibility so rotation + re-rounding never creates ±1 dp staircase artifacts.
+        is_int_grid = dev_prof["subpix_x"] < 0.20
+        max_log_disp = 0.14
+        max_ang_diff = 0.14
+        disp_a = max(1e-6, float(base["disp"]))
+        ang_a = float(base["ang"])
+
+        def _compatible_int_partner(cand_idx: int) -> bool:
+            if cand_idx == base_idx:
+                return False
+            ct = templates[cand_idx]
+            disp_c = max(1e-6, float(ct["disp"]))
+            if abs(math.log(disp_c / disp_a)) > max_log_disp:
+                return False
+            da = abs(math.atan2(math.sin(float(ct["ang"]) - ang_a), math.cos(float(ct["ang"]) - ang_a)))
+            return da <= max_ang_diff
+
         partner_idx = base_idx
         if persona_tables is not None:
             by_strict, by_dod, by_dddm, by_ddoc_m = persona_tables
@@ -755,10 +824,23 @@ class TouchSynthesizer:
                 lst = by_dod.get((dev, ori, direction))
             if lst is not None and len(lst) >= 2:
                 pos = lst.index(base_idx)
-                partner_idx = lst[self._reflect_rank(pos, len(lst), rng, max_step=3)]
+                cand = lst[self._reflect_rank(pos, len(lst), rng, max_step=2 if is_int_grid else 3)]
+                if not is_int_grid or _compatible_int_partner(cand):
+                    partner_idx = cand
+                else:
+                    # Symmetric nearest-neighbor fallback within step 1 for integer-grid devices
+                    cands_near = []
+                    if pos > 0 and _compatible_int_partner(lst[pos - 1]):
+                        cands_near.append(lst[pos - 1])
+                    if pos + 1 < len(lst) and _compatible_int_partner(lst[pos + 1]):
+                        cands_near.append(lst[pos + 1])
+                    if cands_near:
+                        partner_idx = rng.choice(cands_near)
         else:
             bucket_pool = idx_map["by_bucket"].get(bkey) or idx_map["by_dev_dir"].get(f"{dev}_{direction}") or idx_map["by_dev"][dev]
-            partner_idx = self._pick_macro_partner(rng, templates, base_idx, bucket_pool)
+            cand = self._pick_macro_partner(rng, templates, base_idx, bucket_pool)
+            if not is_int_grid or _compatible_int_partner(cand):
+                partner_idx = cand
         partner = templates[partner_idx]
 
         # Unpack lossless base & partner templates
@@ -809,10 +891,12 @@ class TouchSynthesizer:
             w_eff, h_eff = (max(w0, h0), min(w0, h0)) if ori == 1 else (min(w0, h0), max(w0, h0))
         else:
             w_eff, h_eff = (h0, w0) if ori == 2 else (w0, h0)
-        is_int_grid = dev_prof["subpix_x"] < 0.20
 
         # Proportional smooth curvature scaling: preserves straight strokes & full perp tails!
-        arc_scale = _clamp(rng.gauss(1.0, 0.025 if is_int_grid else 0.032), 0.90, 1.10)
+        # On integer-grid devices with partner_idx == base_idx, keep pure grid-preserving translation
+        # so re-rounding never injects ±1 dp staircase artifacts into spec_high or dang_mean.
+        same_shape = (partner_idx == base_idx)
+        arc_scale = 1.0 if (is_int_grid and same_shape) else _clamp(rng.gauss(1.0, 0.022 if is_int_grid else 0.030), 0.92, 1.08)
         d_syn = [d_a[i] * arc_scale if 0 < i < m_a - 1 else 0.0 for i in range(m_a)]
 
         # Exact macro endpoints from B in pixel coordinates (0.0 and width-1.0 bit-exact!)
@@ -826,20 +910,40 @@ class TouchSynthesizer:
             x1_b = (width - 1.0) - x1_b
             d_syn = [-v for v in d_syn]
 
-        # Subpixel-preserving integer-pixel interior translation (never changes subpix_x/y fractions
-        # and never disturbs screen-edge hits 0.0 or width-1.0!)
-        if 30.0 < x0_b < width - 31.0 and 30.0 < x1_b < width - 31.0:
-            jx = float(round(_clamp(rng.gauss(0.0, 4.0), -16.0, 16.0)))
-            if jx == 0.0:
-                jx = rng.choice((-1.0, 1.0))
-            x0_b += jx
-            x1_b += jx
-        if 60.0 < y0_b < height - 61.0 and 60.0 < y1_b < height - 61.0:
-            jy = float(round(_clamp(rng.gauss(0.0, 8.0), -32.0, 32.0)))
-            if jy == 0.0:
-                jy = rng.choice((-2.0, 2.0))
-            y0_b += jy
-            y1_b += jy
+        # Subpixel-preserving integer-pixel (or integer-dp on int-grid) interior translation
+        # (never changes subpix_x/y fractions and never disturbs screen-edge hits 0.0 or width-1.0!)
+        if is_int_grid:
+            dp_x = width / w_eff
+            dp_y = height / h_eff
+            if 30.0 < x0_b < width - 31.0 and 30.0 < x1_b < width - 31.0:
+                min_dp = 3 if same_shape else 1
+                jdp_x = int(round(_clamp(rng.gauss(0.0, 2.5 if same_shape else 1.5), -6.0, 6.0)))
+                if abs(jdp_x) < min_dp:
+                    jdp_x = rng.choice((-min_dp, min_dp))
+                x0_b += jdp_x * dp_x
+                x1_b += jdp_x * dp_x
+            if 60.0 < y0_b < height - 61.0 and 60.0 < y1_b < height - 61.0:
+                min_dp = 4 if same_shape else 1
+                jdp_y = int(round(_clamp(rng.gauss(0.0, 3.5 if same_shape else 2.0), -10.0, 10.0)))
+                if abs(jdp_y) < min_dp:
+                    jdp_y = rng.choice((-min_dp, min_dp))
+                y0_b += jdp_y * dp_y
+                y1_b += jdp_y * dp_y
+        else:
+            if 30.0 < x0_b < width - 31.0 and 30.0 < x1_b < width - 31.0:
+                min_jx = 8.0 if same_shape else 1.0
+                jx = float(round(_clamp(rng.gauss(0.0, 10.0 if same_shape else 4.0), -24.0, 24.0)))
+                if abs(jx) < min_jx:
+                    jx = rng.choice((-min_jx, min_jx))
+                x0_b += jx
+                x1_b += jx
+            if 60.0 < y0_b < height - 61.0 and 60.0 < y1_b < height - 61.0:
+                min_jy = 16.0 if same_shape else 2.0
+                jy = float(round(_clamp(rng.gauss(0.0, 18.0 if same_shape else 8.0), -44.0, 44.0)))
+                if abs(jy) < min_jy:
+                    jy = rng.choice((-min_jy, min_jy))
+                y0_b += jy
+                y1_b += jy
 
         if is_int_grid:
             x0_b = _clamp((round((x0_b / width) * w_eff) / w_eff) * width, 0.0, width - 1.0)
@@ -854,29 +958,51 @@ class TouchSynthesizer:
 
         # Reconstruct active samples in isotropic pixel space with EXACT endpoints
         samples: list[TouchSample] = []
-        for i in range(m_a):
-            if i == 0:
-                x_px, y_px = x0_b, y0_b
-            elif i == m_a - 1:
-                x_px, y_px = x1_b, y1_b
-            else:
-                x_px = _clamp(x0_b + s_a[i] * dx_b - d_syn[i] * chord_b * uy_b, 0.0, width - 1.0)
-                y_px = _clamp(y0_b + s_a[i] * dy_b + d_syn[i] * chord_b * ux_b, 0.0, height - 1.0)
-                if is_int_grid:
-                    x_px = _clamp((round((x_px / width) * w_eff) / w_eff) * width, 0.0, width - 1.0)
-                    y_px = _clamp((round((y_px / height) * h_eff) / h_eff) * height, 0.0, height - 1.0)
-            tmaj = round(min(1.0, a_syn[i]) * 100.0, 2)
-            samples.append(
-                TouchSample(
-                    t_ms=float(ts_a[i]),
-                    x=x_px,
-                    y=y_px,
-                    pressure=p_syn[i],
-                    size=a_syn[i],
-                    touch_major=tmaj,
-                    touch_minor=round(tmaj * 0.88, 2),
+        if is_int_grid and same_shape:
+            # Pure integer-dp translation of A: zero quantization/rotation staircase artifacts!
+            tx_off = x0_b - xps_a[0] * (width / INFINIX_WIDTH)
+            ty_off = y0_b - yps_a[0] * (height / INFINIX_HEIGHT)
+            for i in range(m_a):
+                x_px = _clamp(xps_a[i] * (width / INFINIX_WIDTH) + tx_off, 0.0, width - 1.0)
+                y_px = _clamp(yps_a[i] * (height / INFINIX_HEIGHT) + ty_off, 0.0, height - 1.0)
+                x_px = _clamp((round((x_px / width) * w_eff) / w_eff) * width, 0.0, width - 1.0)
+                y_px = _clamp((round((y_px / height) * h_eff) / h_eff) * height, 0.0, height - 1.0)
+                tmaj = round(min(1.0, a_syn[i]) * 100.0, 2)
+                samples.append(
+                    TouchSample(
+                        t_ms=float(ts_a[i]),
+                        x=x_px,
+                        y=y_px,
+                        pressure=p_syn[i],
+                        size=a_syn[i],
+                        touch_major=tmaj,
+                        touch_minor=round(tmaj * 0.88, 2),
+                    )
                 )
-            )
+        else:
+            for i in range(m_a):
+                if i == 0:
+                    x_px, y_px = x0_b, y0_b
+                elif i == m_a - 1:
+                    x_px, y_px = x1_b, y1_b
+                else:
+                    x_px = _clamp(x0_b + s_a[i] * dx_b - d_syn[i] * chord_b * uy_b, 0.0, width - 1.0)
+                    y_px = _clamp(y0_b + s_a[i] * dy_b + d_syn[i] * chord_b * ux_b, 0.0, height - 1.0)
+                    if is_int_grid:
+                        x_px = _clamp((round((x_px / width) * w_eff) / w_eff) * width, 0.0, width - 1.0)
+                        y_px = _clamp((round((y_px / height) * h_eff) / h_eff) * height, 0.0, height - 1.0)
+                tmaj = round(min(1.0, a_syn[i]) * 100.0, 2)
+                samples.append(
+                    TouchSample(
+                        t_ms=float(ts_a[i]),
+                        x=x_px,
+                        y=y_px,
+                        pressure=p_syn[i],
+                        size=a_syn[i],
+                        touch_major=tmaj,
+                        touch_minor=round(tmaj * 0.88, 2),
+                    )
+                )
 
         # Preserve exact terminal ACTION_UP contact structure coupled to base & donor C
         if len(ts_a) > m_a:
@@ -955,7 +1081,7 @@ class TouchSynthesizer:
                     base_idx,
                     persona_pool=pool_a,
                     persona_tables=tables,
-                    mirror_x=is_wrapped,
+                    mirror_x=False,
                 )
                 out.append((uid, sid, stroke))
         return out

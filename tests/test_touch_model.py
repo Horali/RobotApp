@@ -262,3 +262,36 @@ def test_eval_live_jsonl_uhid_size_zero_schema(tmp_path: Path) -> None:
     assert hw["uhid_hardware_flags_pass"] is True
     assert "top_z_score_deviations" in res
 
+
+def test_from_live_motion_probe_skips_hud_and_sensor_records(tmp_path: Path) -> None:
+    synth = TouchSynthesizer(seed=515)
+    jsonl_path = tmp_path / "feed_capture.jsonl"
+    lines: list[str] = [
+        json.dumps({"type": "snapshot", "feedMode": True}),
+        json.dumps({"type": "sensor", "sensor": "accel", "x": 0.1, "y": 4.2, "z": 8.9}),
+    ]
+    st = synth.feed_swipe(1080, 2460, direction="up")
+    for ev in st.to_motion_events(device_id=31, tool_type=1, flags=0, down_time_ms=1_700_000_000_000):
+        ev["type"] = "motion"
+        ev["channel"] = "touch"
+        ev["inputDevice"] = {"id": 31, "name": "mtk-tpd", "isVirtual": False, "isExternal": False}
+        lines.append(json.dumps(ev))
+    # Simulate tapping the DONE button in the HUD bar (must be skipped)
+    tap_st = synth.tap(980, 90)
+    for ev in tap_st.to_motion_events(device_id=31, tool_type=1, flags=0, down_time_ms=1_700_000_005_000):
+        ev["type"] = "motion"
+        ev["channel"] = "touch"
+        ev["hudTouch"] = True
+        lines.append(json.dumps(ev))
+    lines.append(json.dumps({"type": "session_end", "swipes": 1, "taps": 0, "reason": "done_button"}))
+    jsonl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    parsed = from_live_motion_probe(jsonl_path, return_metadata=True)
+    assert len(parsed) == 1
+    stroke, meta = parsed[0]
+    assert stroke.direction == "up"
+    assert meta["device_id"] == 31
+    assert meta["device_name"] == "mtk-tpd"
+    assert meta["is_virtual"] is False
+
+
