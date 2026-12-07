@@ -160,16 +160,30 @@ def run(
             results.append(result)
             continue
 
-        if index > 1 and dry_run and user != 0 and cool_space is not None:
-            try:
-                bat = phone.battery()
-            except Exception:  # noqa: BLE001 - Guard 0 / 0.5 handles a dead link
-                bat = None
-            if bat is not None and bat.temperature_c >= 39.2:
+        try:
+            bat = phone.battery()
+        except Exception:  # noqa: BLE001 - Guard 0 / 0.5 handles a dead link
+            bat = None
+        if bat is not None:
+            emit({
+                "t": "info",
+                "name": "battery check",
+                "post": spec.upload_id,
+                "platform": spec.platform,
+                "temp_c": bat.temperature_c,
+                "level": bat.level,
+            })
+            cool_trigger_c = 39.2 if dry_run else 42.0
+            should_cool = (
+                cool_space is not None
+                and bat.temperature_c >= cool_trigger_c
+                and (not dry_run or (index > 1 and user != 0))
+            )
+            if should_cool:
                 new_screen = cool_space()
                 if new_screen is not None:
                     screen = new_screen
-                if last_remote:
+                if dry_run and last_remote:
                     refreshed = find_media_uri(phone, user, last_remote)
                     if refreshed:
                         last_media_uri = refreshed

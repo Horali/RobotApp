@@ -17,6 +17,7 @@ import argparse
 import calendar
 import json
 import logging
+import os
 import random
 import re
 import sys
@@ -293,6 +294,35 @@ def _cool_secondary_space(
     return reconnect_screen() if reconnect_screen is not None else None
 
 
+def _cool_screen_off(
+    phone,
+    emit,
+    *,
+    target_c: float = 40.5,
+    max_polls: int = 20,
+    poll_s: float = 15.0,
+    sleep=time.sleep,
+) -> None:
+    """Cool the phone in-place with the screen off between live apps without leaving the space (P5)."""
+    for command in ("svc power stayon false", "input keyevent KEYCODE_SLEEP"):
+        try:
+            phone.shell(command, timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        for _ in range(max_polls):
+            try:
+                bat = phone.battery()
+            except Exception:  # noqa: BLE001
+                break
+            emit({"t": "info", "name": "cooling screen off", "temp_c": bat.temperature_c, "target_c": target_c})
+            if bat.temperature_c <= target_c:
+                break
+            sleep(poll_s)
+    finally:
+        _wake_screen(phone)
+
+
 # -- commands --------------------------------------------------------------------------------------
 def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
     mode = "warmup" if getattr(args, "warmup", False) else "post"
@@ -432,25 +462,26 @@ def cmd_provision(args: argparse.Namespace, settings: Settings) -> int:
         space_user = created.user_id
         emit({"t": "info", "name": "space created", "user": space_user, "name": created.name})
     enter_space(phone, space_user)
+    try:
+        if args.proxy_id:
+            screen = screen_for(phone, settings)
+            setup_vpn(phone, screen, chameleon, settings, space_user, args.proxy_id, emit)
+        else:
+            screen = None
 
-    if args.proxy_id:
-        screen = screen_for(phone, settings)
-        setup_vpn(phone, screen, chameleon, settings, space_user, args.proxy_id, emit)
-    else:
-        screen = None
+        if args.zone:
+            emit({"t": "step", "name": "time zone"})
+            emit({"t": "info", "name": "time zone", "zone": timezone.set_zone(phone, args.zone)})
 
-    if args.zone:
-        emit({"t": "step", "name": "time zone"})
-        emit({"t": "info", "name": "time zone", "zone": timezone.set_zone(phone, args.zone)})
-
-    emit({"t": "step", "name": "leak check"})
-    screen = screen or screen_for(phone, settings)
-    from .leakcheck import check_us
-    result = check_us(phone, screen, space_user, expected_ip=args.expected_ip, shots_dir=settings.shots_dir)
-    emit({"t": "leakcheck", **result.as_dict()})
-    emit({"t": "info", "name": "space ready", "user": space_user, "ok": result.ok})
-    leave_space(phone)
-    return EXIT_OK if result.ok else EXIT_ERROR
+        emit({"t": "step", "name": "leak check"})
+        screen = screen or screen_for(phone, settings)
+        from .leakcheck import check_us
+        result = check_us(phone, screen, space_user, expected_ip=args.expected_ip, shots_dir=settings.shots_dir)
+        emit({"t": "leakcheck", **result.as_dict()})
+        emit({"t": "info", "name": "space ready", "user": space_user, "ok": result.ok})
+        return EXIT_OK if result.ok else EXIT_ERROR
+    finally:
+        leave_space(phone)
 
 
 def setup_vpn(
@@ -576,10 +607,10 @@ def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings)
     _wake_screen(phone)
     enter_space(phone, args.user)
-    _wake_screen(phone)
-    screen = screen_for(phone, settings)
-    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     try:
+        _wake_screen(phone)
+        screen = screen_for(phone, settings)
+        chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
         state = setup_vpn(
             phone,
             screen,
@@ -645,8 +676,8 @@ def cmd_leak(args: argparse.Namespace, settings: Settings) -> int:
 
     phone, _ = build(args, settings)
     enter_space(phone, args.user)
-    screen = screen_for(phone, settings)
     try:
+        screen = screen_for(phone, settings)
         if args.user == 0:
             result = check_g2g(phone, screen, settings.shots_dir)
         else:
@@ -749,84 +780,87 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
     journal = Journal(settings.db_path)
     job_id = args.job or f"login-{uuid.uuid4().hex[:8]}"
     journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
-    enter_space(phone, args.user)
 
     # The login name comes from Chameleon (the email assigned to the profile) unless given.
+    # Look it up before entering the space so a Chameleon error never strands the phone in a secondary space.
     email = args.email
-    looked_up_email, account_id = chameleon.login_identity(args.profile_id, args.platform)
+    try:
+        looked_up_email, account_id = chameleon.login_identity(args.profile_id, args.platform)
+    except Exception:
+        journal.set_state(job_id, "failed")
+        raise
     if not email:
         email = looked_up_email
         if not email:
             emit({"t": "error", "reason": "no email assigned to this profile in Chameleon: pass --email, "
                                           "or link the account on the brand page"})
             journal.set_state(job_id, "failed")
-            leave_space(phone)
             return EXIT_ERROR
         emit({"t": "info", "name": "login name", "email": email})
         args.email = email
     if args.platform == "youtube" and not account_id:
         emit({"t": "error", "reason": "no Gmail account assigned to this YouTube profile in Chameleon"})
         journal.set_state(job_id, "failed")
-        leave_space(phone)
         return EXIT_ERROR
 
-    def code_provider() -> str:
-        if args.code:
-            return args.code
-        if args.code_file:
-            # A manual run in the background: the code arrives after TikTok has sent it, so the
-            # robot polls a file - the person writes the code into it when they read the email.
-            path = Path(args.code_file)
-            emit({"t": "needs", "kind": "email_code", "platform": args.platform,
-                  "note": f"type the 6-digit code into {path}; the robot waits (5 min)"})
-            deadline = time.monotonic() + 300
-            while time.monotonic() < deadline:
-                try:
-                    if path.is_file():
-                        value = path.read_text(encoding="utf-8").strip()
-                        if value:
-                            return value
-                except OSError:
-                    pass
-                time.sleep(5.0)
-            print("the code file never appeared; giving up", file=sys.stderr, flush=True)
-            return ""
-        if not sys.stdin.isatty():
-            return _poll_gmail_notification_code(phone, emit)
-        emit({"t": "needs", "kind": "email_code", "platform": args.platform})
-        print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
-        return sys.stdin.readline().strip()
-
-    if args.platform == "youtube":
-        # The Google sign-in (PLAN section 5.6): the brand's Gmail goes into the space's settings,
-        # and YouTube's avatar is checked to be the brand's channel. The email and its account id
-        # were looked up above, the same way as the other platforms.
-        from .login.google import GoogleLogin
-
-        login = GoogleLogin(
-            phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider
-        )
-    elif args.platform == "tiktok":
-        from .login.tiktok import TikTokLogin
-
-        if not args.package:
-            args.package = tiktok_package(args.user)     # trill for G2G's owner user, musically in a space
-        login = TikTokLogin(
-            phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
-            user=args.user,
-        )
-    else:
-        from .login.instagram import InstagramLogin
-        from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE
-
-        if not args.package:
-            args.package = INSTAGRAM_PACKAGE
-        login = InstagramLogin(
-            phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
-            user=args.user,
-        )
+    enter_space(phone, args.user)
     leave = True
     try:
+        def code_provider() -> str:
+            if args.code:
+                return args.code
+            if args.code_file:
+                # A manual run in the background: the code arrives after TikTok has sent it, so the
+                # robot polls a file - the person writes the code into it when they read the email.
+                path = Path(args.code_file)
+                emit({"t": "needs", "kind": "email_code", "platform": args.platform,
+                      "note": f"type the 6-digit code into {path}; the robot waits (5 min)"})
+                deadline = time.monotonic() + 300
+                while time.monotonic() < deadline:
+                    try:
+                        if path.is_file():
+                            value = path.read_text(encoding="utf-8").strip()
+                            if value:
+                                return value
+                    except OSError:
+                        pass
+                    time.sleep(5.0)
+                print("the code file never appeared; giving up", file=sys.stderr, flush=True)
+                return ""
+            if not sys.stdin.isatty():
+                return _poll_gmail_notification_code(phone, emit)
+            emit({"t": "needs", "kind": "email_code", "platform": args.platform})
+            print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
+            return sys.stdin.readline().strip()
+
+        if args.platform == "youtube":
+            # The Google sign-in (PLAN section 5.6): the brand's Gmail goes into the space's settings,
+            # and YouTube's avatar is checked to be the brand's channel. The email and its account id
+            # were looked up above, the same way as the other platforms.
+            from .login.google import GoogleLogin
+
+            login = GoogleLogin(
+                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider
+            )
+        elif args.platform == "tiktok":
+            from .login.tiktok import TikTokLogin
+
+            if not args.package:
+                args.package = tiktok_package(args.user)     # trill for G2G's owner user, musically in a space
+            login = TikTokLogin(
+                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
+                user=args.user,
+            )
+        else:
+            from .login.instagram import InstagramLogin
+            from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE
+
+            if not args.package:
+                args.package = INSTAGRAM_PACKAGE
+            login = InstagramLogin(
+                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
+                user=args.user,
+            )
         try:
             if args.user > 0:
                 _ensure_vpn_up(phone, screen, args.user, emit)
@@ -1299,70 +1333,71 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
     job_id = args.job or f"post-{uuid.uuid4().hex[:8]}"
     journal.start_job(job_id, "post", payload={"user": args.user, "video": str(args.video)})
     enter_space(phone, args.user)
-
-    if args.leakcheck:
-        from .leakcheck import check_g2g, check_us
-
-        if args.user == 0:
-            leak = check_g2g(phone, screen, settings.shots_dir)
-        else:
-            leak = check_us(phone, screen, args.user, expected_ip=args.expected_ip, shots_dir=settings.shots_dir)
-        emit({"t": "leakcheck", **leak.as_dict()})
-        if not leak.ok:
-            emit({"t": "done", "post": args.upload_id, "outcome": FAILED, "reason": "leak check failed"})
-            return EXIT_ERROR
-
-    length = args.length or video_length(args.video)
-    remote = push_video(phone, args.video, args.user)
-    media_uri = find_media_uri(phone, args.user, remote)
-    emit({"t": "info", "name": "video pushed", "remote": remote, "length_s": length, "media_uri": media_uri})
-
-    caption_text = args.caption
-    if args.caption_file:
-        caption_text = Path(args.caption_file).read_text(encoding="utf-8")
-    caption, tags = split_caption(caption_text)
-    if args.hashtags:
-        tags = [t.strip() for t in args.hashtags.split(",") if t.strip()]
-    spec = PostSpec(
-        upload_id=args.upload_id,
-        platform=args.platform,
-        video=args.video,
-        length_s=length,
-        caption=caption,
-        hashtags=tags,
-        sound=args.sound,
-        sound_required=args.sound_required,
-        media_uri=media_uri,
-    )
-    if args.platform == "tiktok":
-        package = args.package or tiktok_package(args.user)
-        poster = TikTokPoster(
-            phone, screen, journal, job_id, package=package, user=args.user, emit=emit, shots_dir=settings.shots_dir
-        )
-    elif args.platform == "instagram":
-        from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
-
-        poster = InstagramPoster(
-            phone, screen, journal, job_id, package=args.package or INSTAGRAM_PACKAGE, user=args.user,
-            emit=emit, shots_dir=settings.shots_dir,
-        )
-    else:
-        from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
-
-        poster = YouTubePoster(
-            phone, screen, journal, job_id, package=args.package or YOUTUBE_PACKAGE, user=args.user,
-            emit=emit, shots_dir=settings.shots_dir,
-        )
     try:
-        result = poster.post(spec, dry_run=args.dry_run)
-    except NeedsHuman as exc:
-        emit(exc.as_event())
-        journal.set_state(job_id, "needs_human")
-        return EXIT_NEEDS
-    journal.set_state(job_id, "done" if result.ok else result.outcome)
-    emit(result.as_event())
-    leave_space(phone)
-    return EXIT_OK if result.ok or result.outcome == "dry_run" else EXIT_ERROR
+        if args.leakcheck:
+            from .leakcheck import check_g2g, check_us
+
+            if args.user == 0:
+                leak = check_g2g(phone, screen, settings.shots_dir)
+            else:
+                leak = check_us(phone, screen, args.user, expected_ip=args.expected_ip, shots_dir=settings.shots_dir)
+            emit({"t": "leakcheck", **leak.as_dict()})
+            if not leak.ok:
+                emit({"t": "done", "post": args.upload_id, "outcome": FAILED, "reason": "leak check failed"})
+                return EXIT_ERROR
+
+        length = args.length or video_length(args.video)
+        remote = push_video(phone, args.video, args.user)
+        media_uri = find_media_uri(phone, args.user, remote)
+        emit({"t": "info", "name": "video pushed", "remote": remote, "length_s": length, "media_uri": media_uri})
+
+        caption_text = args.caption
+        if args.caption_file:
+            caption_text = Path(args.caption_file).read_text(encoding="utf-8")
+        caption, tags = split_caption(caption_text)
+        if args.hashtags:
+            tags = [t.strip() for t in args.hashtags.split(",") if t.strip()]
+        spec = PostSpec(
+            upload_id=args.upload_id,
+            platform=args.platform,
+            video=args.video,
+            length_s=length,
+            caption=caption,
+            hashtags=tags,
+            sound=args.sound,
+            sound_required=args.sound_required,
+            media_uri=media_uri,
+        )
+        if args.platform == "tiktok":
+            package = args.package or tiktok_package(args.user)
+            poster = TikTokPoster(
+                phone, screen, journal, job_id, package=package, user=args.user, emit=emit, shots_dir=settings.shots_dir
+            )
+        elif args.platform == "instagram":
+            from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
+
+            poster = InstagramPoster(
+                phone, screen, journal, job_id, package=args.package or INSTAGRAM_PACKAGE, user=args.user,
+                emit=emit, shots_dir=settings.shots_dir,
+            )
+        else:
+            from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
+
+            poster = YouTubePoster(
+                phone, screen, journal, job_id, package=args.package or YOUTUBE_PACKAGE, user=args.user,
+                emit=emit, shots_dir=settings.shots_dir,
+            )
+        try:
+            result = poster.post(spec, dry_run=args.dry_run)
+        except NeedsHuman as exc:
+            emit(exc.as_event())
+            journal.set_state(job_id, "needs_human")
+            return EXIT_NEEDS
+        journal.set_state(job_id, "done" if result.ok else result.outcome)
+        emit(result.as_event())
+        return EXIT_OK if result.ok or result.outcome == "dry_run" else EXIT_ERROR
+    finally:
+        leave_space(phone)
 
 
 def cmd_screen(args: argparse.Namespace, settings: Settings) -> int:
@@ -1371,36 +1406,41 @@ def cmd_screen(args: argparse.Namespace, settings: Settings) -> int:
     This is the tool for writing and fixing a step's signature on a real app version ( section 6.2).
     """
     phone, _ = build(args, settings)
-    if getattr(args, "user", None) is not None:
+    switched = getattr(args, "user", None) is not None
+    if switched:
         enter_space(phone, args.user)
-    screen = screen_for(phone, settings)
-    package, fore_user = phone.fore_app()
-    emit({"t": "info", "name": "in front", "package": package or "?", "user": fore_user})
-    elements = screen.elements()
-    rows = [
-        {"text": e.text, "desc": e.desc, "id": e.resource_id, "bounds": list(e.bounds), "clickable": e.clickable}
-        for e in elements
-        if e.text or e.desc or e.clickable
-    ]
-    if args.json:
-        emit({"t": "screen", "count": len(rows), "elements": rows[: args.limit]})
-    else:
-        for row in rows[: args.limit]:
-            label = row["text"] or row["desc"]
-            line = f"{label!r:45.45}  id={row['id'][-40:]:40.40}  {row['bounds']}"
-            # a Windows console may not speak emoji (cp1252); the text must still be readable
-            print(line.encode("ascii", "backslashreplace").decode("ascii"))
-    if args.shot:
-        path = settings.shots_dir / "screen.png"
-        screen.screenshot(path)
-        print(f"screenshot: {path}")
-    if args.save_as:
-        from .screens import save_screen
+    try:
+        screen = screen_for(phone, settings)
+        package, fore_user = phone.fore_app()
+        emit({"t": "info", "name": "in front", "package": package or "?", "user": fore_user})
+        elements = screen.elements()
+        rows = [
+            {"text": e.text, "desc": e.desc, "id": e.resource_id, "bounds": list(e.bounds), "clickable": e.clickable}
+            for e in elements
+            if e.text or e.desc or e.clickable
+        ]
+        if args.json:
+            emit({"t": "screen", "count": len(rows), "elements": rows[: args.limit]})
+        else:
+            for row in rows[: args.limit]:
+                label = row["text"] or row["desc"]
+                line = f"{label!r:45.45}  id={row['id'][-40:]:40.40}  {row['bounds']}"
+                # a Windows console may not speak emoji (cp1252); the text must still be readable
+                print(line.encode("ascii", "backslashreplace").decode("ascii"))
+        if args.shot:
+            path = settings.shots_dir / "screen.png"
+            screen.screenshot(path)
+            print(f"screenshot: {path}")
+        if args.save_as:
+            from .screens import save_screen
 
-        # The phone is already in the right state (the user put the screen there); save it as-is.
-        path = _save_fixture(args.save_as, screen)
-        print(f"fixture: {path}")
-    return EXIT_OK
+            # The phone is already in the right state (the user put the screen there); save it as-is.
+            path = _save_fixture(args.save_as, screen)
+            print(f"fixture: {path}")
+        return EXIT_OK
+    finally:
+        if switched and not getattr(args, "keep_space", False):
+            leave_space(phone)
 
 
 def _save_fixture(name: str, screen) -> Path:
@@ -1524,26 +1564,27 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     log.info("sitting start: screen attached (%.1fs)", time.monotonic() - started)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     journal = Journal(settings.db_path)
-    if sitting.user != 0:
-        for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
-            try:
-                phone.force_stop(pkg, 0)
-            except Exception:  # noqa: BLE001 - best effort per PLAN §7.2
-                pass
-        target_tz = sitting.time_zone if sitting.time_zone and sitting.time_zone != timezone.JAKARTA else timezone.NEW_YORK
-        try:
-            timezone.to_us(phone, target_tz)
-        except Exception as exc:  # noqa: BLE001 - keep existing sitting tests/resilience intact
-            log.warning("sitting: could not set timezone %s: %s", target_tz, exc)
-    if sitting.user is not None:
-        enter_space(phone, sitting.user)
-        log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)
     try:
+        if sitting.user != 0:
+            for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+                try:
+                    phone.force_stop(pkg, 0)
+                except Exception:  # noqa: BLE001 - best effort per PLAN §7.2
+                    pass
+            target_tz = sitting.time_zone if sitting.time_zone and sitting.time_zone != timezone.JAKARTA else timezone.NEW_YORK
+            try:
+                timezone.to_us(phone, target_tz)
+            except Exception as exc:  # noqa: BLE001 - keep existing sitting tests/resilience intact
+                log.warning("sitting: could not set timezone %s: %s", target_tz, exc)
+        if sitting.user is not None:
+            enter_space(phone, sitting.user)
+            log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)
         if sitting.user == 0:
             leak, results = G2GSitting(
                 phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir,
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=lambda: screen_for(phone, settings),
+                cool_space=None if args.dry_run else (lambda: _cool_screen_off(phone, emit)),
             ).run(sitting, dry_run=args.dry_run)
         else:
             def reattach():
@@ -1590,7 +1631,11 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 vpn_ok=lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
-                cool_space=(lambda: _cool_secondary_space(phone, sitting.user, reattach, emit)) if args.dry_run else None,
+                cool_space=(
+                    (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
+                    if args.dry_run
+                    else (lambda: _cool_screen_off(phone, emit))
+                ),
             )
     except NeedsHuman as stop:
         # Rule 6 (docs/self-healing.md §6): the sitting already said it once; say it if it did not.
@@ -1640,18 +1685,18 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
     _wake_screen(phone)
     screen = screen_for(phone, settings)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
-    if user != 0:
-        for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
-            try:
-                phone.force_stop(pkg, 0)
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            timezone.to_us(phone, timezone.NEW_YORK)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("flush-space: could not set timezone: %s", exc)
-    enter_space(phone, user)
     try:
+        if user != 0:
+            for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+                try:
+                    phone.force_stop(pkg, 0)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                timezone.to_us(phone, timezone.NEW_YORK)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("flush-space: could not set timezone: %s", exc)
+        enter_space(phone, user)
         vpn_ok = None
         if user != 0:
             if not ensure_vpn(phone, screen, chameleon, settings, user, proxy_id, emit):
@@ -1733,21 +1778,21 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         payload={"platform": spec.platform, "profile_id": spec.profile_id, "user": spec.user},
     )
 
-    if spec.user != 0:
-        for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
-            try:
-                phone.force_stop(pkg, 0)
-            except Exception:  # noqa: BLE001
-                pass
-        # Critical geo-consistency fix (Flag #11 root cause): US spaces MUST match US timezone before launching apps.
-        target_tz = spec.time_zone if spec.time_zone and spec.time_zone != timezone.JAKARTA else timezone.NEW_YORK
-        timezone.to_us(phone, target_tz)
-    _wake_screen(phone)
-    enter_space(phone, spec.user)
-    if not is_fake:
-        restore_stock_ime(phone, spec.user)
     package = ""
     try:
+        if spec.user != 0:
+            for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
+                try:
+                    phone.force_stop(pkg, 0)
+                except Exception:  # noqa: BLE001
+                    pass
+            # Critical geo-consistency fix (Flag #11 root cause): US spaces MUST match US timezone before launching apps.
+            target_tz = spec.time_zone if spec.time_zone and spec.time_zone != timezone.JAKARTA else timezone.NEW_YORK
+            timezone.to_us(phone, target_tz)
+        _wake_screen(phone)
+        enter_space(phone, spec.user)
+        if not is_fake:
+            restore_stock_ime(phone, spec.user)
         if spec.user == 0:
             if not is_fake and vpn_state(phone, 0).get("up"):
                 journal.set_state(spec.job_id, "failed")
@@ -1837,13 +1882,13 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings)
     _wake_screen(phone)
     screen = screen_for(phone, settings)
-    if args.user != 0:
-        try:
-            timezone.to_us(phone, timezone.NEW_YORK)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("views: could not set timezone: %s", exc)
-    enter_space(phone, args.user)
     try:
+        if args.user != 0:
+            try:
+                timezone.to_us(phone, timezone.NEW_YORK)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("views: could not set timezone: %s", exc)
+        enter_space(phone, args.user)
         if args.user != 0:
             # A space's apps go out only through its VPN (lockdown): wake it, or the profile never loads.
             try:
@@ -2118,6 +2163,8 @@ def parser() -> argparse.ArgumentParser:
     sc.add_argument("--shot", action="store_true", help="also save a screenshot to data/shots/screen.png")
     sc.add_argument("--save-as", default="", help="also save the elements as a test fixture with this name")
     sc.add_argument("--limit", type=int, default=40)
+    sc.add_argument("--no-lock", action="store_true", help="skip taking PhoneLock (caller already holds the lock)")
+    sc.add_argument("--keep-space", action="store_true", help="do not switch back to user 0 after --user")
     sc.set_defaults(func=cmd_screen)
 
     inc = sub.add_parser("incidents", help="what recovery and the posters recorded (reads data/incidents, never the phone)")
@@ -2155,6 +2202,10 @@ def main(argv: list[str] | None = None) -> int:
     needs_lock = args.command in (
         "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup", "views"
     )
+    if args.command == "screen" and (
+        getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")
+    ):
+        needs_lock = False
     if needs_lock:
         try:
             lock.acquire(wait_s=60)

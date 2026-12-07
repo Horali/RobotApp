@@ -226,17 +226,26 @@ class AdbPhone:
     def fore_app(self) -> tuple[str, int]:
         """(package, Android user) of the app actually in front - from the display, not a cached value.
 
-        `am get-current-user` answers what the phone *thinks*; this answers what is on the screen, which
-        is what a tap hits. On 2026-11-19 the two disagreed and a read was blamed on the wrong account.
-
-        `dumpsys window`'s mCurrentFocus is printed once per root task on this XOS build - a background
-        user's window comes first and blamed the user's own Instagram while the space's TikTok was on
-        screen (2026-11-19). `topResumedActivity` is one line and was proven right both ways on the
-        phone (u11 musically in front; after `am switch-user 0`, u0)."""
-        out = self.shell("dumpsys activity activities | grep -m1 topResumedActivity", timeout=20)
-        # topResumedActivity=ActivityRecord{d7f682f u11 com.zhiliaoapp.musically/...SplashActivity} t1100032}
-        m = re.search(r"u(\d+)\s+([\w.]+)/", out)
-        return (m.group(2), int(m.group(1))) if m else ("", self.current_user())
+        `dumpsys activity activities | grep` exits 1 when no line matches (screen locked, build without
+        topResumedActivity); catch AdbError and fall back cleanly instead of crashing callers (P9).
+        """
+        out = ""
+        for cmd in (
+            "dumpsys activity activities | grep -m1 topResumedActivity",
+            "dumpsys activity activities | grep -m1 -E 'mResumedActivity|ResumedActivity'",
+        ):
+            try:
+                out = self.shell(cmd, timeout=20)
+            except AdbError:
+                out = ""
+            m = re.search(r"u(\d+)\s+([\w.]+)/", out)
+            if m:
+                return m.group(2), int(m.group(1))
+        focus = self.focused_window()
+        m = re.search(r"u(\d+)\s+([\w.]+)/", focus)
+        if m:
+            return m.group(2), int(m.group(1))
+        return "", self.current_user()
 
     def package_version(self, package: str) -> str | None:
         """None when the app is not installed: `grep` finds nothing and adb exits 1, which is an answer too."""
@@ -278,7 +287,10 @@ class AdbPhone:
 
     def focused_window(self) -> str:
         """The window in front (`mCurrentFocus`), read with plain adb: works when uiautomator2 cannot."""
-        out = self.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=20)
+        try:
+            out = self.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=20)
+        except AdbError:
+            return ""
         return out.strip().splitlines()[0] if out.strip() else ""
 
     def close_system_dialogs(self) -> str:
