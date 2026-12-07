@@ -246,9 +246,15 @@ class YouTubePoster:
                 self._shot("youtube-upload-tap")
             return result
 
+        def wait_uploaded() -> None:
+            try:
+                self._wait_uploaded(spec.video)
+            except TypeError:
+                self._wait_uploaded()
+
         try:
             self._step(9, "wait for upload")
-            self._run(runner, "wait for upload", lambda: self._wait_uploaded(spec.video), phase="post_press", budget=1,
+            self._run(runner, "wait for upload", wait_uploaded, phase="post_press", budget=1,
                       unknown_dismiss=False)
             result.outcome = POSTED
         except NeedsHuman:

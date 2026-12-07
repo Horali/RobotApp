@@ -27,6 +27,28 @@ def detach_screen(screen) -> None:
             pass
 
 
+def ensure_input_driver_started(screen) -> bool:
+    """Start `screen.input_driver` before app launch so `/dev/uinput` is never hot-plugged mid-session."""
+    driver = getattr(screen, "input_driver", None)
+    starter = getattr(driver, "start", None)
+    if not callable(starter):
+        return False
+    try:
+        starter()
+        return True
+    except Exception:  # noqa: BLE001 - graceful fallback so morning runs never stall
+        return False
+
+
+def tap_xy(screen, phone, x: int, y: int) -> None:
+    """Route coordinate taps through `screen.tap_xy` (InputDriver when on) instead of raw `adb shell input tap`."""
+    fn = getattr(screen, "tap_xy", None)
+    if callable(fn):
+        fn(x, y)
+    else:
+        phone.tap(x, y)
+
+
 def bring_app_to_front(phone, package: str | None, user: int) -> None:
     """Resume ``package`` in front only when another window (for example SFA) stole focus."""
     if phone is None or not package:

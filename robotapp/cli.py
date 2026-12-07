@@ -124,14 +124,14 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post"):
     return AdbPhone(settings.adb, serial, guard=WindowGuard(mode=mode)), serial
 
 
-def screen_for(phone, settings: Settings):
+def screen_for(phone, settings: Settings, *, input_driver=None):
     """The screen for the phone we are actually talking to (`phone.serial` is the resolved one)."""
     if isinstance(phone, FakePhone):
         from .fake import FakeScreen
 
         return FakeScreen()
     _close_popups(phone)
-    return U2Screen.connect(phone.serial, guard=getattr(phone, "guard", None))
+    return U2Screen.connect(phone.serial, guard=getattr(phone, "guard", None), input_driver=input_driver)
 
 
 def _close_popups(phone) -> None:
@@ -1623,19 +1623,26 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
         if sitting.user is not None:
             enter_space(phone, sitting.user)
             log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)
+        def reattach():
+            nonlocal screen
+            existing_driver = getattr(screen, "input_driver", None)
+            detacher = getattr(screen, "detach", None)
+            if callable(detacher):
+                try:
+                    detacher()
+                except Exception:  # noqa: BLE001
+                    pass
+            screen = screen_for(phone, settings, input_driver=existing_driver)
+            return screen
+
         if sitting.user == 0:
             leak, results = G2GSitting(
                 phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir,
                 incidents_dir=settings.data_dir / "incidents",
-                reconnect_screen=lambda: screen_for(phone, settings),
+                reconnect_screen=reattach,
                 cool_space=None if args.dry_run else (lambda: _cool_screen_off(phone, emit)),
             ).run(sitting, dry_run=args.dry_run)
         else:
-            def reattach():
-                nonlocal screen
-                screen = screen_for(phone, settings)
-                return screen
-
             log.info("sitting start: checking the space VPN")
             if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
                 emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})

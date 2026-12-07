@@ -25,7 +25,15 @@ from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, is_system_nav, wait_for
 from ..upload_watch import UploadProgressTracker, beat_fields, hard_timeout_s, upload_timeout_s
 from ..window import WIB
-from .base import PostResult, PostSpec, bring_app_to_front, detach_screen, heal_vpn_interval
+from .base import (
+    PostResult,
+    PostSpec,
+    bring_app_to_front,
+    detach_screen,
+    ensure_input_driver_started,
+    heal_vpn_interval,
+    tap_xy,
+)
 
 log = logging.getLogger("robotapp")
 
@@ -295,9 +303,15 @@ class TikTokPoster:
                 self._shot("tiktok-post-tap")
             return result
 
+        def wait_uploaded() -> None:
+            try:
+                self._wait_uploaded(spec.video)
+            except TypeError:
+                self._wait_uploaded()
+
         try:
             self._step(10, "wait for upload")
-            self._run(runner, "wait for upload", lambda: self._wait_uploaded(spec.video), phase="post_press", budget=1,
+            self._run(runner, "wait for upload", wait_uploaded, phase="post_press", budget=1,
                       unknown_dismiss=False)
             result.outcome = POSTED
         except NeedsHuman:
@@ -405,6 +419,7 @@ class TikTokPoster:
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
+        ensure_input_driver_started(self.screen)
         time.sleep(1.0)
         self.phone.start_app(self.package, self.user)
         time.sleep(6.0)  # TikTok's splash lasts several seconds; reading before that gives a stale screen
@@ -735,7 +750,7 @@ class TikTokPoster:
         width, height = self.screen.size()
         point = (int(width * 0.11), int(height * 0.895))
         if force_point:
-            self.phone.tap(*point)
+            tap_xy(self.screen, self.phone, *point)
             return
         elements = self.screen.elements()
         for label in ("Upload", "Gallery", "Uploads"):
@@ -753,7 +768,7 @@ class TikTokPoster:
         if tiles:
             self.screen.tap(min(tiles, key=lambda e: e.area))
             return
-        self.phone.tap(*point)
+        tap_xy(self.screen, self.phone, *point)
 
     def _pick_video(self, spec: PostSpec) -> None:
         elements = self.screen.elements()
@@ -793,7 +808,7 @@ class TikTokPoster:
             elif best_dur is not durs[0][0]:
                 tx = max(40, best_dur.bounds[2] - int(width * 0.16))
                 ty = max(int(height * 0.20), best_dur.bounds[3] - int(height * 0.08))
-                self.phone.tap(tx, ty)
+                tap_xy(self.screen, self.phone, tx, ty)
                 tapped = True
         if not tapped:
             self._assert_length(elements, spec)
@@ -801,7 +816,7 @@ class TikTokPoster:
             if tile is not None:
                 self.screen.tap(tile)
             else:  # the gallery grid is often one big clickable surface: tap the newest tile's corner
-                self.phone.tap(int(width * 0.17), int(height * 0.34))
+                tap_xy(self.screen, self.phone, int(width * 0.17), int(height * 0.34))
         time.sleep(2.0)
         for _ in range(4):
             after = self.screen.elements()
@@ -1108,7 +1123,7 @@ class TikTokPoster:
             self.screen.press_back()
             time.sleep(2.0)
         width, height = self.screen.size()
-        self.phone.tap(int(width * 0.17), int(height * 0.45))  # the grid's first tile, last resort
+        tap_xy(self.screen, self.phone, int(width * 0.17), int(height * 0.45))  # the grid's first tile, last resort
         if self._wait_video_page(self.VIDEO_PAGE_WAIT_S):
             return
         self.screen.press_back()
