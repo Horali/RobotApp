@@ -105,6 +105,13 @@ class WarmupSpec:
             "comments": max(0, int(raw_targets.get("comments") or 0)),
             "off_niche": max(0, int(raw_targets.get("off_niche") or 0)),
         }
+        day_index = max(1, int(body.get("day_index") or 1))
+        test_mode = bool(body.get("test_mode")) or force_test_mode
+        if platform == "tiktok" and not test_mode:
+            # W2 (2026-12-07): no comments on TikTok days 1-2; max 5 follows a day.
+            if day_index <= 2:
+                targets["comments"] = 0
+            targets["follows"] = min(targets["follows"], 5)
         queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
         persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
         kw = niche_keywords(queries, persona_kw or None)
@@ -116,7 +123,6 @@ class WarmupSpec:
         deadline = datetime.fromisoformat(str(finish).replace("Z", "+00:00")) if finish else None
         if deadline is not None and deadline.tzinfo is None:
             deadline = deadline.replace(tzinfo=WIB)
-        test_mode = bool(body.get("test_mode")) or force_test_mode
         engage_after = float(body["engage_after_s"]) if body.get("engage_after_s") is not None else (
             0.0 if test_mode else 180.0
         )
@@ -137,7 +143,7 @@ class WarmupSpec:
             proxy_id=str(body.get("proxy_id") or ""),
             profile_id=profile_id,
             platform=platform,
-            day_index=max(1, int(body.get("day_index") or 1)),
+            day_index=day_index,
             targets=targets,
             account_handle=str(body.get("account_handle") or "").strip(),
             tiktok_package=str(body.get("tiktok_package") or "").strip(),
