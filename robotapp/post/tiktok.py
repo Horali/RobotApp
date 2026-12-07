@@ -119,10 +119,36 @@ def check_handle(seen: str | None, expected: str, strict: bool = True) -> None:
         raise AbortPost(f"signed in as @{_bare(seen)}, expected @{_bare(expected)}: not posting")
 
 
+def _is_gallery(elements: list[Element]) -> bool:
+    """True while TikTok's media picker overlay is open (even when Camera stays in the tree behind it)."""
+    has_videos = any(e.says("Videos") for e in elements)
+    has_photos = any(e.says("Photos") for e in elements)
+    has_multi = any("select multiple" in ((e.text or "") + " " + (e.desc or "")).lower() for e in elements)
+    return has_multi or (has_videos and has_photos)
+
+
+def _is_camera(elements: list[Element]) -> bool:
+    """True while TikTok's camera capture UI is shown (Camera also has 'Add sound', unlike Editor)."""
+    if any(e.says("Flip") for e in elements):
+        return True
+    has_cam = any(e.says("CAMERA") for e in elements)
+    has_dur = any(e.says("15s") or e.says("60s") or e.says("10m") for e in elements)
+    return has_cam and has_dur
+
+
+class _EditorSignature(Signature):
+    """Matches TikTok's post-pick editor only — never Camera ('Add sound') or Gallery ('Next')."""
+
+    def matches(self, elements: list[Element]) -> bool:
+        if _is_gallery(elements) or _is_camera(elements):
+            return False
+        return super().matches(elements)
+
+
 HOME = Signature("tiktok home", any_of=("For You", "Following", "Inbox", "Profile"))
 CAMERA = Signature("tiktok camera", any_of=("Upload", "Add sound", "Flip", "Record"))
 GALLERY = Signature("tiktok gallery", any_of=("Videos", "Photos", "Select", "Next"))
-EDITOR = Signature("tiktok editor", any_of=("Next", "Add sound", "Edit", "Sound"))
+EDITOR = _EditorSignature("tiktok editor", any_of=("Next", "Add sound", "Edit", "Sound"))
 POST_SCREEN = Signature("tiktok post screen", any_of=("Add description", "Who can watch", "Post", "Describe your video"))
 UPLOADED = Signature("tiktok uploaded", any_of=("Video uploaded", "Your video is being uploaded", "Uploading", "Posting"))
 PROFILE = Signature("tiktok profile", any_of=("Edit profile", "Followers", "Following"))
@@ -818,19 +844,35 @@ class TikTokPoster:
             else:  # the gallery grid is often one big clickable surface: tap the newest tile's corner
                 tap_xy(self.screen, self.phone, int(width * 0.17), int(height * 0.34))
         time.sleep(2.0)
-        for _ in range(4):
+        retapped_tile = False
+        for attempt in range(4):
             after = self.screen.elements()
-            still_gallery = any(
-                e.says("Videos") or e.says("Photos") or "select multiple" in ((e.text or "") + " " + (e.desc or "")).lower()
-                for e in after
-            )
-            if not still_gallery:
+            if self._handle_play_sheet(after):
+                self._leave_play()
+                continue
+            if not _is_gallery(after):
                 break
             nxt = find_exact(after, "Next")
-            if nxt is None or not nxt.enabled:
+            if nxt is not None and nxt.enabled and nxt.clickable:
+                self.screen.tap(nxt)
+                time.sleep(1.5)
+                continue
+            if not retapped_tile:
+                # 2026-12-07 12:08: Play's sheet or transition ate the first tile tap, leaving
+                # gallery open with a disabled (clickable=false) 'Next' button. Re-tap the tile once.
+                tile = self._first_tile(after)
+                if tile is not None:
+                    self.screen.tap(tile)
+                else:
+                    tap_xy(self.screen, self.phone, int(width * 0.17), int(height * 0.34))
+                retapped_tile = True
+                time.sleep(2.0)
+                continue
+            if nxt is not None and nxt.enabled:
+                self.screen.tap(nxt)
+                time.sleep(1.5)
+            else:
                 break
-            self.screen.tap(nxt)
-            time.sleep(1.5)
 
     def _assert_length(self, elements: list[Element], spec: PostSpec) -> None:
         """The tile shows the clip's length; a different one means the wrong video (§6.4 step 5)."""

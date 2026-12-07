@@ -507,3 +507,43 @@ def test_wait_uploaded_ignores_other_apps_systemui_notification(journal, monkeyp
     poster = _poster(screen, journal, tmp_path)
     poster._wait_uploaded()
     assert screen.state == "home"
+
+
+def test_editor_signature_rejects_camera_and_gallery_over_camera_xml_fixtures() -> None:
+    """2026-12-07 12:08/12:09 real Space 12 incidents: Camera ('Add sound') and Gallery ('Next') are not Editor."""
+    from robotapp.post.tiktok import EDITOR as TT_EDITOR
+
+    cam = load_xml_fixture(FIXTURES / "2026-12-07-tiktok-camera-not-editor.xml")
+    gal = load_xml_fixture(FIXTURES / "2026-12-07-tiktok-gallery-over-camera.xml")
+    assert TT_EDITOR.matches(cam) is False
+    assert TT_EDITOR.matches(gal) is False
+
+
+def test_pick_video_retaps_tile_when_gallery_next_stays_unclickable(journal, monkeypatch, tmp_path) -> None:
+    """2026-12-07 12:08 real Space 12 incident: Play sheet ate first tile tap; Next stayed clickable=false."""
+    _fake_clock(monkeypatch)
+    gal_unselected = load_xml_fixture(FIXTURES / "2026-12-07-tiktok-gallery-over-camera.xml")
+    editor = [
+        _el("Next", bounds=(743, 2184, 852, 2244), clickable=True),
+        _el("Add sound", bounds=(433, 222, 718, 354)),
+        _el("Edit", bounds=(912, 411, 1080, 567), clickable=True),
+    ]
+
+    class _GalleryRecoveryScreen(ReplayScreen):
+        def __init__(self) -> None:
+            super().__init__({"gallery": gal_unselected, "editor": editor}, state="gallery")
+            self.tile_taps = 0
+
+        def tap(self, element: Element) -> None:
+            self.taps.append(element.text or element.desc or f"{element.bounds}")
+            if self.state == "gallery" and element.bounds[1] >= 390 and element.bounds[3] <= 1850:
+                self.tile_taps += 1
+                if self.tile_taps >= 2:
+                    self.state = "editor"
+
+    screen = _GalleryRecoveryScreen()
+    poster = _poster(screen, journal, tmp_path)
+    poster._pick_video(PostSpec(upload_id="u1", platform="tiktok", video=Path("x.mp4"), length_s=64.0))
+    assert screen.tile_taps == 2
+    assert screen.state == "editor"
+
