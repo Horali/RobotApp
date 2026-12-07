@@ -1,7 +1,7 @@
 Status: waiting
 Needs user: no
 Updated: 2026-12-07 12:10
-Agent: Claude Code desktop, Opus, morning-run session (handing off to a new session)
+Agent: next owner = a NEW Neon thread (T3 Code, Gemini); write its thread id here when it starts
 Touches: ClipMaker (../ClipMaker)
 
 ## Goal and why
@@ -13,15 +13,15 @@ Done = every item has code + a test, both suites pass, one dry sitting passes, t
 - `docs/morning-run-2026-12-07.md` (problems P1-P11), `docs/research/tiktok-outcome-evidence.md` (13 factors, warmup).
 - `../ClipMaker/docs/account-status-2026-12-07.md`, `account-trust-lessons.md` s.5; extend `docs/self-healing.md` (no 2nd spec).
 
-## Work beside other sessions (Gemini "Neon" in T3 Code works in this repo at the same time)
-- Neon owns the input stack: `robotapp/input_driver.py`, `robotapp/touch_model.py`, `robotapp/data/touch_*`,
+## Work beside other sessions (two Neon threads in T3 Code share this repo)
+- "Input Neon" (thread 24591389, `handoffs/neon-input-fidelity.md`) owns the input stack: `robotapp/input_driver.py`, `robotapp/touch_model.py`, `robotapp/data/touch_*`,
   `tools/uhid_touch/*`, `tools/*input_fidelity*`, `tools/record_human_session.py`, `tools/build_touch_templates.py`,
   `tools/verify_live_input.py`, `tests/test_input_driver.py`, `tests/test_touch_model.py`, `docs/neon-*`,
-  `docs/research/{signal-matrix,uhid-design,input-fidelity-eval}.md`. Read them; never edit them. Use Neon's InputDriver.
+  `docs/research/{signal-matrix,uhid-design,input-fidelity-eval}.md`. Read them; never edit them. Use Input Neon's InputDriver.
 - The login task owns `robotapp/login/*`, `cmd_account` in `cli.py`, `tests/test_account_flows.py`, space 11.
 - Shared files (`cli.py`, `ui.py`, `sitting.py`): small edits only, never in the InputDriver code of `ui.py`.
-- Never edit another task file; put requests for Neon under "Needs from Neon" and tell the user. Git: `git pull --rebase` before each commit; `git commit -- <your paths>`; never `add -A`, stash, reset or force-push.
-  On a rebase conflict in a file you do not own, keep their side. Phone: take the robot lock for every adb step; never break another holder's lock; adb work goes to `haiku-runner`.
+- Never edit another task file; put requests for Input Neon under "Needs from Input Neon" and tell the user. Git: `git pull --rebase` before each commit; `git commit -- <your paths>`; never `add -A`, stash, reset or force-push.
+  On a rebase conflict in a file you do not own, keep their side. Phone: take the robot lock for every adb step; never break another holder's lock; keep adb output short (a cheap worker if you have one).
 
 ## Next steps (in this order; a test for each fix)
 A. Posting self-healing (RobotApp + ClipMaker `tools/phone_robot.py`, `phone_posts.py`)
@@ -40,8 +40,8 @@ C. Warmup (ClipMaker `warmup_worker*.py`, `warmup_db.py`, `campaign_posts.py`, `
 13. Night warmup: 4 vtubers runs ended "robot doctor --warmup failed before launch" with no reason. Store the reason
     in `scheduler_runs.detail`. Find why the light warmup never qualified an account.
 D. Detection rules (RobotApp). 14. Logins: one per account, max 2 tries a day, stop on a CAPTCHA, never move an account between devices.
-15. TikTok posts must go through Neon's InputDriver when it is on. Check the wiring and add a test; if it needs a change
-    in Neon's files, write it under "Needs from Neon". File names are already fixed (`DCIM/Camera/VID_*.mp4`, media.py).
+15. TikTok posts must go through Input Neon's InputDriver when it is on. Check the wiring and add a test; if it needs a change
+    in Input Neon's files, write it under "Needs from Input Neon". File names are already fixed (`DCIM/Camera/VID_*.mp4`, media.py).
 E. Run both full suites; one dry sitting outside 06:00-10:00 WIB (no Post press). Update this file; commit and push.
 
 ## Batch TikTok test (no code; record results here): Brand 1's TikTok gets all fixes from day 1. Judge its first 3 posts (24 h views). All > 5: spaces work. All 0-5:
@@ -50,7 +50,7 @@ stop TikTok in the spaces; brand 2's TikTok goes to the owner user of the old ph
 ## Open problems
 - Timmy TT, Speed TT/IG limited (notes only). vtubers paused to 2026-12-14 05:00 (`robot_pause.json`).
 
-## Needs from Neon
+## Needs from Input Neon
 - (none yet)
 
 ## Decisions and lessons (keep)
