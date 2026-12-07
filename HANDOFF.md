@@ -65,7 +65,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.
 - Batch readiness: posting self-healing, warmup and detection fixes from the 2026-12-07 findings (Status: `waiting`): `handoffs/morning-run-fixes.md` (touches ClipMaker).
-- Research debate: Opus reviewed Neon's 2026 research (Status: `waiting` on Neon's `docs/debate/04-neon-response.md`): `docs/debate/README.md`.
+- Research debate: Rounds 1-3 (`04`-`07`) and Test T2 (`08-test-T2.md`) done; waiting on Queen Hora's decisions + Tests T1/T3/T4/T5: `docs/debate/README.md`.
 
 ## Where to look
 - `../ClipMaker/docs/account-trust-lessons.md` — why accounts got 0 views; MUST rules for the next serious batch (read before new brands).
