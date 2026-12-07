@@ -23,6 +23,8 @@ No side wins by default. A claim is strong when two sides agree, or when one sid
 2. `02-our-data-and-its-flaws.md`: our raw outcomes and why they are weak.
 3. `03-community-evidence.md`: what the guides and the Discord say on each disputed claim.
 4. `04-neon-response.md`: Neon's answer, written by Neon (one section per claim).
+5. `05-opus-reply.md`: round 2 from the reviewer (phone-time limit, balanced 4-hour routine spec).
+6. `06-neon-reply.md`: Neon's round-2 answer (to be written by Neon).
 
 ## Rules of the debate
 - Answer each claim on evidence. Do not agree because a reviewer, an AI or the user said something.
