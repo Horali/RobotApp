@@ -238,3 +238,39 @@ Each change ships as a small, tested commit on `Horali` (Conventional Commits, n
    - Verify WIB clock and phone temperature (`< 40 C`) before each run; cool 8–10 min between rehearsals.
    - Run ClipMaker's rehearsal (`tools/robot_rehearsal.py <brand id> --requeue`, Post disabled) until achieving **3 clean rehearsals in a row** per active brand (`G2G` and `Speed`, plus `Timmy` if confirmed by user).
    - After every rehearsal, inspect `python -m robotapp.cli incidents`, inspect every saved incident bundle and `new_popups.jsonl` entry, add each real incident XML fixture under `tests/fixtures/incidents/`, and add its regression test before re-running.
+
+---
+
+## 8. Morning-Run Resilience, Views Gate, Warmup, and Detection Rules (2026-12-07)
+
+Extensions landed across `RobotApp`, `ClipMaker`, and `CustomBrowser` to resolve morning-run problems `P1`–`P11`, warmup gaps `W1`–`W5`, and detection rules:
+
+1. **Upload completion and extending hold (`A1` / `P1`, `P4`)**:
+   - After pressing Post/Share/Upload, `InstagramPoster`, `TikTokPoster`, and `YouTubePoster` wait for upload completion (in-app progress bar or Android notification) before `engage`, the next app, or `leave_space`.
+   - `robotapp/upload_watch.py` tracks network TX byte movement and extends the wait and post-sitting hold (`sitting.hold()`) up to a hard cap while bytes still move.
+2. **Unsure-today resume and VPN speed floor (`A2`, `A3`)**:
+   - ClipMaker never re-queues an account whose post of the day is `unsure`: `robotapp.cli flush-space` brings the brand's space to the front first so a paused Android upload can finish.
+   - `robotapp/vpn.py` measures space VPN upload speed (`ensure_vpn_speed`) at sitting start. Below the floor, it rebuilds the VPN once; if still slow, it skips the brand and emits a `vpn_slow` alert.
+3. **Laptop links/views and Instagram views reader (`A4` / `P2`, `P8`, `P11`)**:
+   - ClipMaker reads public post links and TikTok views on the laptop via `yt-dlp`.
+   - Phone Instagram views reader (`robotapp/views.py`) retries/parses Reels views cleanly and ClipMaker falls back to the laptop Chameleon session when phone reading fails.
+   - Stale URLs are stripped from `done` events so one platform's URL never leaks onto another post.
+4. **Per-account unsure isolation (`A5` / `P3`)**:
+   - `ClipMaker/phone_posts.py` scopes an `UNSURE:` row to its own account only (`_out`) and searches for its live link for up to 3 hours before timing out.
+5. **Thermal, Chameleon, space cleanup, and ADB/UI resilience (`A6` / `P5`–`P10`)**:
+   - Heat check runs before each app (`>= 42.0 C` triggers screen-off cool-down on live sittings); `leave_space` runs in `finally` on every command that enters a space.
+   - `CustomBrowser` logs lifecycle/exit reasons and `ClipMaker/tools/robot_watch.py` keeps Chameleon/bridge healthy 24/7 while keeping phone checks inside `05:35–10:05 WIB`.
+   - `adb.fore_app()` falls back cleanly across dumpsys formats, `cli screen --no-lock` reads without colliding with `PhoneLock`, TikTok overlay pop-ups live in `popups.json`, and `ClipMaker/tools/ui.py` guards missing `scan_why`.
+6. **Views gate (`B7` / `P11`)**:
+   - `ClipMaker/phone_posts.py` evaluates `verdict()` on the latest 2 posts (`VERDICT_RECENT_POSTS = 2`), not the best post ever. An unread or failed 24 h views check returns `ask` (`unknown=True`), never `cleared`.
+7. **Warmup rules (`C8`–`C13` / `W1`–`W5`)**:
+   - **W1**: one phone space login at warmup start; the last warmup day and light warmup days 4–7 run on the phone (`ClipMaker/tools/phone_warmup.py`, `scheduler.py`).
+   - **W2**: TikTok warmup forbids comments on days 1–2 and caps follows at 5/day in both `ClipMaker` and `RobotApp`.
+   - **W3**: a warmup day closes only after real engagement actions; the posting gate checks every warmup day's real actions.
+   - **W4**: failed `profile_setup` retries automatically; the posting gate blocks the first post until `profile_setup` succeeds.
+   - **W5**: one proxy from warmup to posting (`space_proxy_mismatch` refuses sittings, VPN rebuilds, and phone warmup on proxy mismatch).
+   - **Night warmup**: exact `robot doctor --warmup` failure reasons are stored in `scheduler_runs.detail`; light warmup anchors `days_4_7` from `graduated_at`, adds `gap_recovery`, and includes hybrid robot brands.
+8. **Detection rules (`D14`, `D15`)**:
+   - `robotapp/login_policy.py` enforces 1 login per account (`--force` required for re-login), max 2 login tries per day, immediate stop on CAPTCHA, and strict device/space binding (`account_devices` table).
+   - `TikTokPoster` starts Input Neon's `InputDriver` before `am start` (no `/dev/uinput` hot-plug mid-session), routes all coordinate taps through `screen.tap_xy` -> `InputDriver`, and `cmd_sitting` preserves the live `InputDriver` across screen re-attaches and closes it once on exit.
+
