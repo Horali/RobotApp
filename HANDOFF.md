@@ -49,9 +49,9 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   `--email`/`--profile-id` auto-lookup, `--ensure-gmail` + Gmail UI OTP reader, `--use-fallback-phone` (`.env`), `--dry-run`.
   Space 11 live + `--dry-run` verification complete (`54` offline tests pass; IG `@horalixscripts8`, YT `h8`/`h7` switch, TT `@vtubersclips70`, `h9` signup `--dry-run`, `h7`/`h8` login `--dry-run`; live IG `@vtubersclips90` skipped during appeal #11; `tt login h8` awaits laptop signup).
 - Phone: Wi-Fi ADB (`192.168.1.52:38763` / mDNS), USB `0953925324001286`, User 0 (`stay_on=0`), `Asia/Jakarta`, `lock=free`.
-- Input fidelity & community intelligence (2026-12-07, local commits on `main`, NOT pushed):
-  - Pure-stdlib synthesizer v9 + Infinix `mtk-tpd` 240 Hz profile (`robotapp/data/infinix_templates.json.gz`, even blocks only) + bit-exact `/dev/uinput` clone (`sources=0x00001103`, `keyboardType=1`, `IsExternal=false`, zero hot-plug). Live 90-swipe proof vs Queen Hora's 90 sealed real swipes: `raw_kernel` `<= 0.498`, `expand_all` `<= 0.510` (`pressure_and_kinematics`), `L2 min=0.0759`, `0` dupes. `MotionProbe.apk` uninstalled; phone clean.
-  - 10-track Chinese/Russian/English/AOSP research playbook saved in `docs/research/community-intelligence-2026.md` (raw dossiers in `data/research_notes/01..10_*.md`).
+- Input fidelity & 20-track research overhaul (2026-12-07, pushed on `main`):
+  - Infinix `mtk-tpd` 240 Hz `/dev/uinput` clone (`sources=0x00001103`, `keyboardType=1`, `IsExternal=false`, zero hot-plug, `infinix_templates.json.gz`). Live proof vs 90 sealed real swipes: `raw_kernel <= 0.498`, `expand_all <= 0.510`, `L2 min=0.0759`, `0` dupes. `MotionProbe.apk` uninstalled.
+  - 20-track CN/RU/EN/AOSP corpus saved in `docs/research/{community-intelligence-2026,warmup-recipes-2026,desktop-vs-phone-hybrid-2026}.md` + 4-phase overhaul plan in `docs/plans/{stealth-overhaul-master-plan,next-session-goal-prompt}.md`. Key rules: never use on-device `VpnService` (`Use-Vpn: 1`) or Wi-Fi HTTP proxy (`Is-Mockip: 1`) for TikTok; cap `2–3` TT brands/phone (shared Widevine DUID); graduate YT Shorts at Post 21+ to Data API v3 (`<=1/day`).
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
@@ -59,7 +59,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Input fidelity & 10-track anti-detect research roadmap (Status: `waiting` on Queen Hora's P0 priority choice): `handoffs/neon-input-fidelity.md`.
+- Full 4-phase Stealth & Platform-Split Overhaul (Status: `waiting` on fresh `/goal` session using `docs/plans/next-session-goal-prompt.md`): `handoffs/full-stealth-overhaul.md` (touches ClipMaker, CustomBrowser).
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.
