@@ -30,7 +30,7 @@ from .recovery import detect_non_recoverable
 from .secrets import Chameleon
 from .spaces import restore_screen_timeout, wake_screen_stealth
 from .ui import Screen
-from .upload_watch import UploadProgressTracker, beat_fields
+from .upload_watch import UploadProgressTracker, beat_fields, read_upload_notifications
 from .vpn import NETWORK_MODE_TUN, check_network_mode_for_platforms
 from .window import WIB, build_mode, post_allowed
 
@@ -47,8 +47,11 @@ class Sitting:
     user: int | None = None
     time_zone: str = "Asia/Jakarta"
     engage_minutes: tuple[float, float] = (3.0, 5.0)
-    pre_browse_minutes: tuple[float, float] = (0.0, 0.0)   # Upload Sandwich pre-upload browse (bounded to window)
-    post_stay_minutes: tuple[float, float] = (0.0, 0.0)    # Upload Sandwich post-publish stay-on-app browse
+    pre_browse_minutes: tuple[float, float] = (0.0, 0.0)   # Upload Sandwich pre-upload browse (later apps: 2-4 min)
+    first_pre_browse_minutes: tuple[float, float] = (0.0, 0.0)  # First app of sitting pre-browse (3-5 min; 05-opus-reply §4)
+    post_stay_minutes: tuple[float, float] = (0.0, 0.0)    # Upload Sandwich post-publish stay-on-app browse (3-5 min)
+    pre_browse_max_likes: int = 0                          # Safe mid-screen double-tap likes during pre-browse (0-2)
+    post_stay_wait_upload: bool = False                    # Keep scrolling calmly until upload notification is done
     must_finish_by: datetime | None = None
     read_views: list[dict] = field(default_factory=list)
     proxy_id: str = ""   # the space's Chameleon proxy: lets a dead VPN be rebuilt before the first post
@@ -91,9 +94,13 @@ class Sitting:
         window = tuple(body.get("engage_minutes") or (3, 5))
         sandwich = body.get("upload_sandwich") or {}
         raw_pre = sandwich.get("pre_browse_minutes") or body.get("pre_browse_minutes") or (0.0, 0.0)
+        raw_first_pre = sandwich.get("first_pre_browse_minutes") or body.get("first_pre_browse_minutes") or (0.0, 0.0)
         raw_post = sandwich.get("post_stay_minutes") or body.get("post_stay_minutes") or (0.0, 0.0)
         pre_browse = (max(0.0, float(raw_pre[0])), max(0.0, float(raw_pre[1])))
+        first_pre_browse = (max(0.0, float(raw_first_pre[0])), max(0.0, float(raw_first_pre[1])))
         post_stay = (max(0.0, float(raw_post[0])), max(0.0, float(raw_post[1])))
+        pre_max_likes = max(0, int(sandwich.get("pre_browse_max_likes") or body.get("pre_browse_max_likes") or 0))
+        post_wait_upload = bool(sandwich.get("post_stay_wait_upload") or body.get("post_stay_wait_upload") or False)
         finish = body.get("must_finish_by")
         deadline = datetime.fromisoformat(finish.replace("Z", "+00:00")) if finish else None
         if deadline is not None and deadline.tzinfo is None:
@@ -106,7 +113,10 @@ class Sitting:
             time_zone=str(body.get("time_zone") or "Asia/Jakarta"),
             engage_minutes=(float(window[0]), float(window[1])),
             pre_browse_minutes=pre_browse,
+            first_pre_browse_minutes=first_pre_browse,
             post_stay_minutes=post_stay,
+            pre_browse_max_likes=pre_max_likes,
+            post_stay_wait_upload=post_wait_upload,
             must_finish_by=deadline,
             read_views=list(body.get("read_views") or []),
             proxy_id=str(body.get("proxy_id") or ""),
@@ -388,9 +398,14 @@ def _run_posts(
             results.append(result)
             continue
         account_key = f"{sitting.brand}:{spec.platform}:{spec.profile_id or user}"
-        if not dry_run and sitting.pre_browse_minutes[1] > 0:
+        raw_pre = (
+            sitting.first_pre_browse_minutes
+            if index == 1 and sitting.first_pre_browse_minutes[1] > 0
+            else sitting.pre_browse_minutes
+        )
+        if not dry_run and raw_pre[1] > 0:
             bounded_pre = bounded_sandwich_minutes(
-                sitting.pre_browse_minutes,
+                raw_pre,
                 datetime.now(WIB),
                 sitting.must_finish_by,
                 reserve_min=5.0,
@@ -403,16 +418,20 @@ def _run_posts(
                     "platform": spec.platform,
                     "name": "upload_sandwich_pre_browse",
                     "minutes": list(bounded_pre),
+                    "first_app": index == 1,
                 })
                 try:
                     phone.start_app(package, user)
-                    engage(
-                        phone,
-                        bounded_pre,
-                        stop_at=sitting.must_finish_by,
-                        screen=screen,
-                        account_key=account_key,
-                    )
+                    pre_kw: dict[str, object] = {
+                        "stop_at": sitting.must_finish_by,
+                        "screen": screen,
+                        "account_key": account_key,
+                    }
+                    if sitting.pre_browse_max_likes > 0 or sitting.first_pre_browse_minutes[1] > 0:
+                        # Balanced routine (05-opus-reply §4): 0-2 safe center double-tap likes; no follows/comments.
+                        pre_kw["max_likes"] = sitting.pre_browse_max_likes
+                        pre_kw["allow_comment_drawer"] = False
+                    engage(phone, bounded_pre, **pre_kw)
                 except Exception as exc:  # noqa: BLE001 - pre-browse failure must not block the post
                     log.warning("sitting: pre_browse skipped (%s)", exc)
 
@@ -461,16 +480,31 @@ def _run_posts(
                     "platform": spec.platform,
                     "name": "upload_sandwich_post_stay",
                     "minutes": list(bounded_post),
+                    "wait_upload": bool(sitting.post_stay_wait_upload),
                 })
                 try:
                     bring_app_to_front(phone, package, user)
-                    engage(
-                        phone,
-                        bounded_post,
-                        stop_at=sitting.must_finish_by,
-                        screen=screen,
-                        account_key=account_key,
-                    )
+                    post_kw: dict[str, object] = {
+                        "stop_at": sitting.must_finish_by,
+                        "screen": screen,
+                        "account_key": account_key,
+                    }
+                    if sitting.post_stay_wait_upload:
+                        rel_path = (
+                            Path(sitting.release_file)
+                            if (sitting.release_file and index == len(sitting.posts))
+                            else None
+                        )
+
+                        def _upload_done(pkg: str = package, rp: Path | None = rel_path) -> bool:
+                            if rp is not None and rp.exists():
+                                return True
+                            return not read_upload_notifications(phone, pkg, user).active
+
+                        post_kw["allow_comment_drawer"] = False
+                        post_kw["upload_done_fn"] = _upload_done
+                        post_kw["max_wait_minutes"] = sitting.hold_minutes if sitting.hold_minutes > 0 else 20.0
+                    engage(phone, bounded_post, **post_kw)
                 except Exception as exc:  # noqa: BLE001 - post-stay failure must not erase a posted result
                     log.warning("sitting: post_stay ended early (%s)", exc)
         if (

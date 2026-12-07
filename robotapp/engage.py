@@ -35,6 +35,8 @@ class EngageStats:
     reverse_scrolls: int = 0
     hold_pauses: int = 0
     comment_opens: int = 0
+    likes: int = 0
+    extended_for_upload: bool = False
     persona_key: str = ""
 
 
@@ -153,6 +155,38 @@ def _dispatch_comment_browse(
     return True
 
 
+def _dispatch_double_tap_like(phone: Phone, driver, width: int, height: int, rng: random.Random) -> bool:
+    """Double-tap safe mid-video area to like a clip across TikTok, IG Reels, and YT Shorts.
+
+    Never touches the right action rail (avoids accidental Follow or Comment taps while u2 is detached).
+    """
+    x = int(round(width * rng.uniform(0.42, 0.56)))
+    y = int(round(height * rng.uniform(0.42, 0.54)))
+    gap_s = rng.uniform(0.085, 0.145)
+    x2 = x + int(round(rng.uniform(-10.0, 10.0)))
+    y2 = y + int(round(rng.uniform(-10.0, 10.0)))
+    if driver is not None:
+        if not hasattr(driver, "tap"):
+            return False
+        for tx, ty in ((x, y), (x2, y2)):
+            try:
+                driver.tap(tx, ty, width=width, height=height)
+            except TypeError:
+                try:
+                    driver.tap(tx, ty)
+                except Exception:  # noqa: BLE001
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
+            if tx == x and ty == y:
+                time.sleep(gap_s)
+        return True
+    phone.tap(x, y)
+    time.sleep(gap_s)
+    phone.tap(x2, y2)
+    return True
+
+
 def engage_detailed(
     phone: Phone,
     minutes: tuple[float, float] = (3.0, 5.0),
@@ -165,8 +199,18 @@ def engage_detailed(
     allow_comment_drawer: bool = True,
     allow_reverse_scroll: bool = True,
     allow_hold_pause: bool = True,
+    max_likes: int = 0,
+    upload_done_fn=None,
+    max_wait_minutes: float | None = None,
 ) -> EngageStats:
-    """Scroll the current feed using 4-regime bimodal dwell, persona seeds, and human micro-behaviors."""
+    """Scroll the current feed using 4-regime bimodal dwell, persona seeds, and human micro-behaviors.
+
+    Duration is drawn from a skewed log-normal curve inside ``minutes`` (05-opus-reply.md §4).
+    When ``max_likes > 0`` (e.g. pre-browse: 0-2 likes, no follows or comments), performs occasional
+    safe center-screen double-tap likes during deep watches. When ``upload_done_fn`` is given (post-stay),
+    scrolls for at least the drawn target (e.g. 3-5 min) and keeps watching the same app calmly until
+    ``upload_done_fn()`` returns True or ``max_wait_minutes`` (cap HOLD_MINUTES) / ``stop_at`` is reached.
+    """
     persona: AccountPersona | None = None
     if human is not None:
         h = human
@@ -189,8 +233,10 @@ def engage_detailed(
     jitter = persona.session_jitter_mult if persona is not None else 1.0
     lo_s = max(0.0, float(minutes[0]) * 60.0)
     hi_s = max(lo_s, float(minutes[1]) * 60.0)
-    raw_target = h.rng.uniform(lo_s, hi_s)
+    raw_target = h.skewed_duration(lo_s, hi_s) if hi_s > lo_s else lo_s
     target = max(lo_s, min(hi_s, raw_target * jitter)) if hi_s > lo_s else lo_s
+    hard_cap_s = max(target, float(max_wait_minutes) * 60.0) if max_wait_minutes is not None else target
+    like_budget = h.rng.randint(0, max(0, int(max_likes))) if max_likes > 0 else 0
 
     started = time.monotonic()
     width, height = _size(phone)
@@ -199,15 +245,30 @@ def engage_detailed(
     hold_prob = persona.hold_pause_prob if persona is not None else 0.06
     comment_prob = persona.comment_browse_prob if persona is not None else 0.16
 
-    while time.monotonic() - started < target:
+    while True:
+        elapsed = time.monotonic() - started
+        if elapsed >= target:
+            if upload_done_fn is None or elapsed >= hard_cap_s:
+                break
+            try:
+                if upload_done_fn():
+                    break
+            except Exception as exc:  # noqa: BLE001
+                log.debug("engage: upload_done_fn check failed (%s)", exc)
+                break
+            stats.extended_for_upload = True
         now = datetime.now(WIB)
         if (not in_window(now) and not build_mode()) or (stop_at and now >= stop_at):
             break  # the window is a hard stop, engagement included (§7.2)
-        remaining = target - (time.monotonic() - started)
+        in_extension = elapsed >= target
+        remaining = (hard_cap_s - elapsed) if in_extension else (target - elapsed)
         if remaining <= 0:
             break
 
         regime, raw_dwell = h.bimodal_dwell(persona)
+        if in_extension:
+            # Slower dwell while waiting for a slow VPN upload so feed pre-fetching does not starve upload bytes.
+            raw_dwell = max(raw_dwell, h.skewed_duration(14.0, 28.0))
         dwell = min(remaining, raw_dwell)
         stats.regimes[regime] = stats.regimes.get(regime, 0) + 1
 
@@ -215,7 +276,13 @@ def engage_detailed(
         if regime in ("full_watch", "rewatch_loop") and dwell >= 8.0:
             first_watch = dwell * h.rng.uniform(0.35, 0.55)
             time.sleep(first_watch)
-            rem_clip = min(dwell - first_watch, max(0.0, target - (time.monotonic() - started)))
+            rem_clip = min(dwell - first_watch, max(0.0, (hard_cap_s if in_extension else target) - (time.monotonic() - started)))
+            if stats.likes < like_budget and rem_clip >= 2.0 and h.rng.random() < 0.45:
+                if _dispatch_double_tap_like(phone, driver, width, height, h.rng):
+                    stats.likes += 1
+                    like_pause = min(rem_clip, h.rng.uniform(0.6, 1.4))
+                    time.sleep(like_pause)
+                    rem_clip = max(0.0, rem_clip - like_pause)
             if allow_hold_pause and rem_clip >= 2.5 and h.rng.random() < hold_prob:
                 hold_ms = int(h.rng.uniform(1200, 3200))
                 if _dispatch_hold_pause(phone, driver, width, height, hold_ms, h.rng):
@@ -224,7 +291,7 @@ def engage_detailed(
             if allow_comment_drawer and rem_clip >= 5.0 and h.rng.random() < comment_prob:
                 if _dispatch_comment_browse(phone, screen, driver, h, width, height, rem_clip):
                     stats.comment_opens += 1
-                    rem_clip = max(0.0, target - (time.monotonic() - started))
+                    rem_clip = max(0.0, (hard_cap_s if in_extension else target) - (time.monotonic() - started))
                     rem_clip = min(rem_clip, h.rng.uniform(0.8, 2.5))
             if rem_clip > 0:
                 time.sleep(rem_clip)
@@ -238,6 +305,7 @@ def engage_detailed(
         # Occasional reverse-scroll back up 1 clip after watching a clip.
         if (
             allow_reverse_scroll
+            and not in_extension
             and stats.swipes >= 2
             and (target - (time.monotonic() - started)) >= 4.0
             and h.rng.random() < reverse_prob
@@ -250,18 +318,19 @@ def engage_detailed(
                 if glance_back > 0:
                     time.sleep(glance_back)
                 if time.monotonic() - started >= target:
-                    break
+                    continue
 
         plan = h.feed_swipe(width, height)
         _dispatch_swipe(phone, screen, driver, plan, width, height, reverse=False)
         stats.swipes += 1
         # One line per swipe: ClipMaker's stall watch reads the log's age (no step for 2 min = stuck).
         log.info(
-            "engage: swipe %d [%s] (%.0f s of %.0f s)",
+            "engage: swipe %d [%s] (%.0f s of %.0f s%s)",
             stats.swipes,
             regime,
             time.monotonic() - started,
             target,
+            ", upload wait" if in_extension else "",
         )
         time.sleep(max(0.25, h.post_tap_pause_s() * h.rng.uniform(1.1, 2.2)))
 
@@ -278,8 +347,12 @@ def engage(
     human: Humanizer | None = None,
     input_driver=None,
     account_key: str = "",
+    allow_comment_drawer: bool = True,
+    max_likes: int = 0,
+    upload_done_fn=None,
+    max_wait_minutes: float | None = None,
 ) -> float:
-    """Scroll the current feed for a random time in `minutes`. Returns the seconds actually spent."""
+    """Scroll the current feed for a skewed random time in `minutes`. Returns the seconds actually spent."""
     return engage_detailed(
         phone,
         minutes=minutes,
@@ -288,6 +361,10 @@ def engage(
         human=human,
         input_driver=input_driver,
         account_key=account_key,
+        allow_comment_drawer=allow_comment_drawer,
+        max_likes=max_likes,
+        upload_done_fn=upload_done_fn,
+        max_wait_minutes=max_wait_minutes,
     ).seconds
 
 

@@ -344,6 +344,25 @@ class Humanizer:
         raw = math.exp(self.rng.gauss(mu, sigma)) * self.rng.uniform(0.8, 1.2)
         return _clamp(raw, 4.5, 34.0)
 
+    def skewed_duration(self, lo: float, hi: float, *, sigma: float = 0.45) -> float:
+        """Draw a right-skewed log-normal duration strictly within ``[lo, hi]``.
+
+        Used for per-post browse/stay durations (docs/debate/05-opus-reply.md §4) so no two posts
+        share a flat uniform shape while still respecting exact window bounds.
+        """
+        low = max(0.0, float(lo))
+        high = max(low, float(hi))
+        if high <= low:
+            return low
+        # Map a log-normal draw (median ~0.38 of span, right-skewed tail) cleanly into [low, high].
+        span = high - low
+        # Rejection-sample a right-skewed log-normal on [0, 1] so tails never pile up at the clamp.
+        for _ in range(12):
+            u = math.exp(self.rng.gauss(math.log(0.38), sigma))
+            if 0.0 <= u <= 1.0:
+                return low + span * u
+        return _clamp(low + span * (1.0 - math.exp(-abs(self.rng.gauss(0.0, 0.6)))), low, high)
+
     def plan_keystrokes(
         self,
         text: str,
