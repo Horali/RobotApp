@@ -396,3 +396,32 @@ def test_a_popup_after_the_press_is_cleared_without_a_restart_or_a_second_press(
     assert screen.taps.count("Upload Short") == 1
     assert journal.pressed("job-1", "u1") is True
     assert result.outcome in ("posted", "unsure_after_post")
+
+
+def test_next_to_details_repicks_video_when_gallery_next_is_disabled(journal, monkeypatch, tmp_path) -> None:
+    """2026-12-07 12:37 real Space 12 incident: gallery Next stayed enabled=false after missed tile tap."""
+    _fake_clock(monkeypatch)
+    gal_disabled = load_xml_fixture(FIXTURES / "2026-12-07-youtube-gallery-disabled-next.xml")
+    states = _states()
+    states["picker_disabled"] = gal_disabled
+
+    class _RepickScreen(ReplayScreen):
+        def __init__(self) -> None:
+            super().__init__(states, state="picker_disabled")
+            self.video_taps = 0
+
+        def tap(self, element: Element) -> None:
+            label = (element.text or element.desc or "").strip()
+            self.taps.append(label)
+            if self.state == "picker_disabled" and label.endswith(".mp4"):
+                self.video_taps += 1
+                self.state = "editor"
+            elif self.state == "editor" and label == "Next":
+                self.state = "details"
+
+    screen = _RepickScreen()
+    poster = _poster(screen, journal, tmp_path)
+    poster._next_to_details(PostSpec(upload_id="u1", platform="youtube", video=Path("x.mp4"), length_s=64.0))
+    assert screen.video_taps == 1
+    assert screen.state == "details"
+

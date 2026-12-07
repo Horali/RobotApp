@@ -344,6 +344,7 @@ class YouTubePoster:
     def _next_to_details(self, spec: PostSpec) -> None:
         # Picker -> editor -> details: this build shows a Next on each, and the first Shorts editor
         # visit asks for consent ("I agree" / "No thanks") before the editor appears (2026-11-21).
+        repicks = 0
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             elements = self.screen.elements()
@@ -361,6 +362,13 @@ class YouTubePoster:
             if button is not None:
                 self.screen.tap(button)
                 time.sleep(3.0)
+                continue
+            has_disabled_next = any(e.says("Next") and not e.enabled for e in elements)
+            if has_disabled_next and GALLERY.matches(elements) and repicks < 2:
+                # 2026-12-07 12:37: the first tile tap did not select a video while the gallery
+                # settled, leaving 'Create from gallery' up with Next disabled (skipped by find_exact).
+                repicks += 1
+                self._pick_video(spec)
                 continue
             time.sleep(1.5)
         raise ScreenTimeout("the YouTube details screen did not appear in 120 s")
