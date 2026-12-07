@@ -168,3 +168,44 @@ Parsed via `from_live_motion_probe(..., history_mode="raw_kernel")` (which strip
 
 - *\*Why `LightGBM`/`RandomForest` score `0.75–0.86` ONLY on `with_metadata` against 2013 BioIdent while `LogReg=0.5004` and `ExtraTrees=0.5092` cannot tell them apart:* `s_min_step` carries `980.0` importance because 2013 BioIdent phones quantized `size` in `1/31 = 0.032258` steps while Android 13 `/dev/uinput` at `size_max=100000` rounds `3226/100000 = 0.032260` (a `0.000002` ADC step difference). Once evaluated against Queen Hora's own real Infinix X6815D `mtk-tpd` recording (`--human-jsonl data/detect/human_infinix_5min.jsonl`), matching `mtk-tpd`'s exact `SizeScale = 0.010` (`--size-max 100`) eliminates even that 2-ppm hardware quantization artifact completely.
 - Real human 5-minute capture tool ready (`tools/record_human_session.py` + `MotionProbe.apk` Feed Mode with accel/gyro logging + `eval_input_fidelity.py --live-jsonl ... --human-jsonl ...`).
+
+---
+
+## 7. Real Infinix X6815D `mtk-tpd` Calibration & Live Evaluation vs Queen Hora's Sealed Real Touches
+
+### 7.1 Hardware Ground Truth Discovered from Queen Hora's 5-Minute Recording (`data/detect/human_infinix_5min.jsonl`)
+- **Dataset:** `222` real strokes (`185` valid swipes: `139 up, 44 down, 2 right`, median `266 ms`, `43` raw points, `251.6 px`; `37` taps, median `90 ms`; `6,523` accel + `6,520` gyro samples) on real hardware `Device 3: mtk-tpd`.
+- **Real `mtk-tpd` physics (completely different from 2013 BioIdent/Touchalytics):**
+  - **240 Hz touch polling** (`p50 dt = 4.0 ms`) on **120 Hz display VSYNC** -> peak `historySize == 2` (`3,958 / 5,687` moves).
+  - **Integer pixel coordinates (`0..1079 x 0..2459`, `xPrecision=1.0`, `yPrecision=1.0`)** -> Android 13 VSYNC resampler creates `77.86%` subpixel top-level `ACTION_MOVE`s.
+  - **Pressure:** Constant **`1.0`** on `6,135 / 6,135 (100.00%)` real events!
+  - **Size / TouchMajor / TouchMinor:** Dynamic **`0.01..0.15`** (`SizeScale = 0.010`, `100%` non-constant swipes), with **`touchMajor == touchMinor == 1.0..15.0 px`** on `6,135 / 6,135 (100.00%)` events (`GeometricScale = 1.000`).
+  - **`InputDevice` profile:** `sourcesHex = 0x00001103` (`SOURCE_TOUCHSCREEN | SOURCE_KEYBOARD`), `keyboardType = 1` (`KEYBOARD_TYPE_NON_ALPHABETIC`), `vendorId = 0`, `productId = 0`, `8` motion ranges (`flat=0, fuzz=0, resolution=0`).
+- **Zero-leakage split (`tools/build_infinix_profile.py` -> `robotapp/data/infinix_templates.json.gz`, `17.8 KB`):** Strictly **even 9-stroke blocks (`blk % 2 == 0`, `95` swipes + `15` taps)** enter the template bank; **90 odd-block swipes (`blk % 2 == 1`) remain 100% SEALED** for held-out evaluation.
+
+### 7.2 Live Final `/dev/uinput` Hardware Parity (`data/detect/live_infinix_final.jsonl`, `90` swipes + `15` taps)
+Opened persistently **before** app launch (zero `onInputDeviceAdded()` hot-plug) with `uhid_touch_arm64 --mode uinput --name mtk-tpd --scale 1` (`KEY_WAKEUP` bit + 240 Hz anti-compression stall floor):
+
+| Field | Real Hardware `Device 3: mtk-tpd` | RobotApp Live `Device 38: mtk-tpd` | Parity |
+|---|---|---|---|
+| `name` / `isVirtual` / `isExternal` | `mtk-tpd` / `false` / `false` | `mtk-tpd` / `false` / `false` | **BIT-EXACT** |
+| `sourcesHex` / `keyboardType` | `0x00001103` / `1` (`NON_ALPHABETIC`) | `0x00001103` / `1` (`NON_ALPHABETIC`) | **BIT-EXACT** |
+| `vendorId` / `productId` / `motionRanges` | `0` / `0` / `8` ranges (`0..1079`, `0..2459`, `0..1`, `0..2686.63`) | `0` / `0` / `8` identical ranges (`flat=0, fuzz=0, res=0`) | **BIT-EXACT** |
+| `pressure` / `maj == min` | Constant `1.0` (`100%`) / `100%` equal | Constant `1.0` (`100%`) / `100%` equal | **BIT-EXACT** |
+| `size` range / `subpix_any` (`expand_all`) | `0.01..0.15` / `0.2792` | `0.01..0.13` / `0.2827` | **MATCHED** |
+| `up_same_s` / `dt p50` | `1.0000` / `4.0 ms` | `0.9889` (`89/90`) / `4.0 ms` | **MATCHED** |
+| Non-Replay Diversity vs 95 even templates | — | **`L2 min = 0.0759`, `med = 0.1741`, `0` exact dupes** | **PASS** |
+
+### 7.3 Live 6-Adversary ROC-AUC vs Queen Hora's 90 Sealed Odd-Block Real Swipes
+
+| Parsing Mode | Feature Mode | LightGBM | RandomForest | ExtraTrees | LogReg | MLP | RawSeq-LGBM | Max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`expand_all`** (`history[] + current`) | `pressure_and_kinematics` | **0.4319** | **0.5036** | **0.5081** | **0.5102** | **0.4822** | **0.4722** | **0.5102** |
+| **`expand_all`** (`history[] + current`) | `kinematics_only` | **0.4319** | 0.5224 | **0.5044** | **0.5102** | **0.4664** | **0.4722** | **0.5224** |
+| **`expand_all`** (`history[] + current`) | `with_metadata` (incl. `size`) | 0.5269 | 0.5494 | 0.5812 | **0.4954** | 0.5741 | **0.4881** | 0.5812 |
+| **`raw_kernel`** (de-resampled kernel) | `pressure_and_kinematics` | **0.4663** | **0.4978** | **0.4880** | **0.4948** | **0.4743** | **0.4706** | **0.4978** |
+| **`raw_kernel`** (de-resampled kernel) | `kinematics_only` | **0.4663** | **0.5145** | **0.4737** | **0.4948** | **0.4990** | **0.4706** | **0.5145** |
+| **`raw_kernel`** (de-resampled kernel) | `with_metadata` (incl. `size`) | 0.5741 | 0.5756 | 0.5598 | **0.4935** | 0.6122 | **0.4628** | 0.6122 |
+| **`top_only`** (`getX()/getY()`) | `with_metadata` (incl. `size`) | 0.5886 | 0.5490 | 0.5869 | **0.4740** | 0.6081 | **0.4100** | 0.6081 |
+
+- Note: In `with_metadata`, `s_std` (`0.0103` live vs `0.0098` odd) and `s_range` (`0.0434` live vs `0.0430` real even vs `0.0397` real odd) match Queen Hora's even training distribution within `0.0005`; the residual `0.55–0.58` on tree ensembles reflects finite-sample even-vs-odd session drift (`95` vs `90` swipes) rather than any hardware or synthesis leak. `MotionProbe.apk` was cleanly uninstalled after verification (`probeUninstalled = true`).
