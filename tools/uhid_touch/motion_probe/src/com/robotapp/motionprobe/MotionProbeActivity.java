@@ -5,10 +5,18 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -16,9 +24,13 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.VerifiedInputEvent;
 import android.view.VerifiedMotionEvent;
+import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -32,6 +44,7 @@ import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -41,20 +54,58 @@ import java.util.Locale;
  *   - /sdcard/Android/data/com.robotapp.motionprobe/files/events.jsonl
  *   - Logcat tag "MotionProbe" (adb logcat -d -s MotionProbe:I)
  *
- * On ACTION_DOWN, ACTION_UP, and ACTION_CANCEL, also records InputDevice
- * metadata, InputManager.verifyInputEvent() attestation, and
- * AccessibilityManager state.
+ * Modes:
+ *   - Default (probe mode): blank capture canvas; consumes all touches cleanly.
+ *   - Human Feed Mode (--ez feed_mode true [--ei duration_sec 300]):
+ *     Interactive vertical social-feed mockup with Like/Save/Comment/Share buttons,
+ *     live countdown timer, swipe/tap counters, DONE button, and touch-gated
+ *     accelerometer/gyroscope logging for realistic human touch capture.
  */
-public final class MotionProbeActivity extends Activity {
+public final class MotionProbeActivity extends Activity implements SensorEventListener {
     private static final String TAG = "MotionProbe";
     private static final String LOG_FILE_NAME = "events.jsonl";
 
     private InputManager inputManager;
     private AccessibilityManager accessibilityManager;
+    private SensorManager sensorManager;
+    private Sensor accelSensor;
+    private Sensor gyroSensor;
+
+    private FrameLayout rootLayout;
     private TextView statusView;
+    private TextView hudTimerView;
+    private TextView hudBannerView;
+    private View hudBar;
     private BufferedWriter fileWriter;
     private File logFile;
     private long seq = 0L;
+
+    private boolean feedMode = false;
+    private int durationSec = 300;
+    private long sessionStartMs = 0L;
+    private boolean sessionEnded = false;
+    private int swipeCount = 0;
+    private int tapCount = 0;
+    private float strokeStartX = 0f;
+    private float strokeStartY = 0f;
+    private boolean fingerDown = false;
+    private long lastTouchWallMs = 0L;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable timerTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!feedMode || sessionEnded) return;
+            long elapsedSec = (System.currentTimeMillis() - sessionStartMs) / 1000L;
+            long rem = Math.max(0L, durationSec - elapsedSec);
+            updateFeedHud(rem);
+            if (rem <= 0L) {
+                finishHumanSession("timer");
+            } else {
+                uiHandler.postDelayed(this, 500L);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,42 +121,378 @@ public final class MotionProbeActivity extends Activity {
 
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         accessibilityManager = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+        sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sensorManager != null) {
+            accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        }
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#101418"));
+        Intent intent = getIntent();
+        feedMode = intent != null && intent.getBooleanExtra("feed_mode", false);
+        durationSec = intent != null ? intent.getIntExtra("duration_sec", 300) : 300;
+        if (durationSec < 10) durationSec = 10;
+        boolean clear = intent != null && intent.getBooleanExtra("clear", feedMode);
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.parseColor("#E6EDF3"));
-        statusView.setTextSize(13f);
-        statusView.setTypeface(Typeface.MONOSPACE);
-        statusView.setPadding(36, 96, 36, 36);
-        statusView.setGravity(Gravity.TOP | Gravity.START);
-        root.addView(statusView, new FrameLayout.LayoutParams(
+        buildUi();
+        openLogFile(clear);
+        emitSnapshot();
+
+        if (feedMode) {
+            startHumanSession();
+        } else {
+            updateOverlay("MotionProbe ready\nFile: " + (logFile != null ? logFile.getAbsolutePath() : "<none>"));
+        }
+    }
+
+    private void buildUi() {
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(Color.parseColor("#0D1117"));
+
+        if (feedMode) {
+            buildFeedModeUi(rootLayout);
+        } else {
+            statusView = new TextView(this);
+            statusView.setTextColor(Color.parseColor("#E6EDF3"));
+            statusView.setTextSize(13f);
+            statusView.setTypeface(Typeface.MONOSPACE);
+            statusView.setPadding(36, 96, 36, 36);
+            statusView.setGravity(Gravity.TOP | Gravity.START);
+            rootLayout.addView(statusView, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+
+        setContentView(rootLayout);
+
+        // Exclude left/right screen edges from Android back-gesture interception so full strokes arrive.
+        if (Build.VERSION.SDK_INT >= 29) {
+            rootLayout.post(() -> {
+                int w = rootLayout.getWidth();
+                int h = rootLayout.getHeight();
+                if (w > 0 && h > 0) {
+                    List<Rect> rects = new ArrayList<>();
+                    int strip = Math.min(80, w / 8);
+                    rects.add(new Rect(0, h / 6, strip, h - h / 8));
+                    rects.add(new Rect(w - strip, h / 6, w, h - h / 8));
+                    rootLayout.setSystemGestureExclusionRects(rects);
+                }
+            });
+        }
+    }
+
+    private void buildFeedModeUi(FrameLayout root) {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int screenH = dm.heightPixels > 0 ? dm.heightPixels : 2460;
+        int cardH = Math.max(900, (int) (screenH * 0.68f));
+
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
+        scrollView.setVerticalScrollBarEnabled(false);
+
+        LinearLayout feedList = new LinearLayout(this);
+        feedList.setOrientation(LinearLayout.VERTICAL);
+        feedList.setPadding(24, 190, 24, 160);
+
+        String[] creators = new String[] {
+                "@drift_lab", "@street_ramen", "@pixel_craft", "@night_drives",
+                "@tiny_kitchen", "@retro_arcade", "@cloud_sketches", "@espresso_shots",
+                "@synth_loops", "@urban_lens", "@cat_chronicles", "@mini_builds"
+        };
+        String[] captions = new String[] {
+                "Scroll naturally like your normal Shorts / Reels feed.",
+                "Mix fast flicks, slower reads, short scroll-backs, and taps.",
+                "Tap LIKE, SAVE, or COMMENT whenever it feels natural.",
+                "Hold the phone in your normal hand position.",
+                "Try a few shorter swipes and a few longer full-screen swipes.",
+                "Pause for 1-3 seconds on clips you like, then flick up.",
+                "Occasionally scroll back up one card to re-read.",
+                "Tap the top search pill or card buttons at your own pace."
+        };
+        int[][] palettes = new int[][] {
+                { Color.parseColor("#1B2838"), Color.parseColor("#2A475E") },
+                { Color.parseColor("#2B193D"), Color.parseColor("#442B48") },
+                { Color.parseColor("#16302B"), Color.parseColor("#26534C") },
+                { Color.parseColor("#3B1F2B"), Color.parseColor("#6B2D3D") },
+                { Color.parseColor("#1E293B"), Color.parseColor("#334155") },
+                { Color.parseColor("#2E2318"), Color.parseColor("#543D28") }
+        };
+
+        // Fake search pill at top of feed to encourage occasional upper-screen taps
+        TextView searchPill = new TextView(this);
+        searchPill.setText("Search clips, creators, tags...");
+        searchPill.setTextColor(Color.parseColor("#9CA3AF"));
+        searchPill.setTextSize(15f);
+        searchPill.setPadding(40, 28, 40, 28);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(Color.parseColor("#1F2937"));
+        pillBg.setCornerRadius(48f);
+        searchPill.setBackground(pillBg);
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pillLp.bottomMargin = 28;
+        searchPill.setOnClickListener(v -> searchPill.setText("Trending: gaming, food, music, edits"));
+        feedList.addView(searchPill, pillLp);
+
+        for (int i = 0; i < 60; i++) {
+            int[] pal = palettes[i % palettes.length];
+            GradientDrawable cardBg = new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM, pal);
+            cardBg.setCornerRadius(36f);
+
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(cardBg);
+            card.setPadding(40, 44, 40, 36);
+            card.setMinimumHeight(cardH);
+
+            TextView badge = new TextView(this);
+            badge.setText(String.format(Locale.US, "CLIP #%02d  •  %s", i + 1, creators[i % creators.length]));
+            badge.setTextColor(Color.parseColor("#E5E7EB"));
+            badge.setTextSize(16f);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(badge);
+
+            TextView body = new TextView(this);
+            body.setText(captions[i % captions.length]);
+            body.setTextColor(Color.parseColor("#D1D5DB"));
+            body.setTextSize(18f);
+            body.setPadding(0, 36, 0, 36);
+            LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+            card.addView(body, bodyLp);
+
+            LinearLayout actionsRow = new LinearLayout(this);
+            actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+            actionsRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            final int baseLikes = 120 + (i * 37) % 850;
+            final boolean[] liked = { false };
+            final boolean[] saved = { false };
+
+            Button likeBtn = makeActionChip("LIKE " + baseLikes);
+            likeBtn.setOnClickListener(v -> {
+                liked[0] = !liked[0];
+                likeBtn.setText(liked[0] ? ("LIKED " + (baseLikes + 1)) : ("LIKE " + baseLikes));
+                likeBtn.setTextColor(liked[0] ? Color.parseColor("#FF5C8A") : Color.parseColor("#F3F4F6"));
+            });
+
+            Button saveBtn = makeActionChip("SAVE");
+            saveBtn.setOnClickListener(v -> {
+                saved[0] = !saved[0];
+                saveBtn.setText(saved[0] ? "SAVED" : "SAVE");
+                saveBtn.setTextColor(saved[0] ? Color.parseColor("#60A5FA") : Color.parseColor("#F3F4F6"));
+            });
+
+            Button commentBtn = makeActionChip("COMMENT");
+            commentBtn.setOnClickListener(v -> commentBtn.setText("COMMENTS (" + (4 + (baseLikes % 19)) + ")"));
+
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            chipLp.setMargins(8, 0, 8, 0);
+            actionsRow.addView(likeBtn, chipLp);
+            actionsRow.addView(saveBtn, chipLp);
+            actionsRow.addView(commentBtn, chipLp);
+            card.addView(actionsRow);
+
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            cardLp.bottomMargin = 32;
+            feedList.addView(card, cardLp);
+        }
+
+        scrollView.addView(feedList);
+        root.addView(scrollView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        setContentView(root);
+        // Floating top recording HUD bar
+        LinearLayout hud = new LinearLayout(this);
+        hud.setOrientation(LinearLayout.HORIZONTAL);
+        hud.setGravity(Gravity.CENTER_VERTICAL);
+        hud.setBackgroundColor(Color.parseColor("#E6111827"));
+        hud.setPadding(32, 72, 24, 24);
+        hudBar = hud;
 
-        boolean clear = getIntent() != null && getIntent().getBooleanExtra("clear", false);
-        openLogFile(clear);
-        emitSnapshot();
-        updateOverlay("MotionProbe ready\nFile: " + (logFile != null ? logFile.getAbsolutePath() : "<none>"));
+        hudTimerView = new TextView(this);
+        hudTimerView.setTextColor(Color.parseColor("#F9FAFB"));
+        hudTimerView.setTextSize(14f);
+        hudTimerView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        LinearLayout.LayoutParams timerLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        hud.addView(hudTimerView, timerLp);
+
+        Button doneBtn = new Button(this);
+        doneBtn.setText("DONE");
+        doneBtn.setTextColor(Color.WHITE);
+        doneBtn.setTextSize(13f);
+        GradientDrawable doneBg = new GradientDrawable();
+        doneBg.setColor(Color.parseColor("#16A34A"));
+        doneBg.setCornerRadius(20f);
+        doneBtn.setBackground(doneBg);
+        doneBtn.setPadding(32, 12, 32, 12);
+        doneBtn.setOnClickListener(v -> finishHumanSession("done_button"));
+        hud.addView(doneBtn);
+
+        root.addView(hud, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP));
+
+        hudBannerView = new TextView(this);
+        hudBannerView.setVisibility(View.GONE);
+        hudBannerView.setBackgroundColor(Color.parseColor("#EE14532D"));
+        hudBannerView.setTextColor(Color.WHITE);
+        hudBannerView.setTextSize(18f);
+        hudBannerView.setTypeface(Typeface.DEFAULT_BOLD);
+        hudBannerView.setGravity(Gravity.CENTER);
+        hudBannerView.setPadding(48, 48, 48, 48);
+        root.addView(hudBannerView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+    }
+
+    private Button makeActionChip(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(Color.parseColor("#F3F4F6"));
+        b.setTextSize(13f);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#55000000"));
+        bg.setCornerRadius(24f);
+        b.setBackground(bg);
+        b.setPadding(16, 16, 16, 16);
+        return b;
+    }
+
+    private void startHumanSession() {
+        sessionStartMs = System.currentTimeMillis();
+        sessionEnded = false;
+        swipeCount = 0;
+        tapCount = 0;
+        updateFeedHud(durationSec);
+        registerSensors();
+        uiHandler.removeCallbacks(timerTick);
+        uiHandler.postDelayed(timerTick, 500L);
+    }
+
+    private void updateFeedHud(long remSec) {
+        if (hudTimerView == null) return;
+        long mm = remSec / 60L;
+        long ss = remSec % 60L;
+        hudTimerView.setText(String.format(Locale.US,
+                "REC %02d:%02d  |  Swipes: %d  Taps: %d", mm, ss, swipeCount, tapCount));
+    }
+
+    private void finishHumanSession(String reason) {
+        if (sessionEnded) return;
+        sessionEnded = true;
+        uiHandler.removeCallbacks(timerTick);
+        unregisterSensors();
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "session_end");
+            obj.put("wallMs", System.currentTimeMillis());
+            obj.put("elapsedSec", (System.currentTimeMillis() - sessionStartMs) / 1000.0);
+            obj.put("swipes", swipeCount);
+            obj.put("taps", tapCount);
+            obj.put("reason", reason);
+            writeJsonLine(obj);
+        } catch (JSONException e) {
+            Log.e(TAG, "session_end JSON error: " + e.getMessage());
+        }
+        if (hudBannerView != null) {
+            hudBannerView.setText(String.format(Locale.US,
+                    "Recording Saved!\nSwipes: %d  |  Taps: %d\nYou can put the phone down.",
+                    swipeCount, tapCount));
+            hudBannerView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void registerSensors() {
+        if (!feedMode || sensorManager == null) return;
+        if (accelSensor != null) {
+            sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+        }
+        if (gyroSensor != null) {
+            sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
+        }
+    }
+
+    private void unregisterSensors() {
+        if (sensorManager != null) {
+            sensorManager.unregisterListener(this);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (feedMode && !sessionEnded) {
+            registerSensors();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        unregisterSensors();
+        super.onPause();
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (!feedMode || sessionEnded) return;
+        long now = System.currentTimeMillis();
+        if (!fingerDown && (now - lastTouchWallMs) > 250L) {
+            return;
+        }
+        String kind = (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) ? "accel" : "gyro";
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "sensor");
+            obj.put("sensor", kind);
+            obj.put("wallMs", now);
+            obj.put("eventTimeNs", event.timestamp);
+            obj.put("x", round6(event.values[0]));
+            obj.put("y", round6(event.values[1]));
+            obj.put("z", round6(event.values[2]));
+            writeJsonLine(obj);
+        } catch (JSONException ignored) {
+            // Skip malformed sensor sample.
+        }
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        // Unused.
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        boolean nextFeed = intent != null && intent.getBooleanExtra("feed_mode", false);
+        if (nextFeed != feedMode) {
+            feedMode = nextFeed;
+            durationSec = intent != null ? intent.getIntExtra("duration_sec", 300) : 300;
+            buildUi();
+        }
         if (intent != null && intent.getBooleanExtra("clear", false)) {
             seq = 0L;
             openLogFile(true);
             emitSnapshot();
-            updateOverlay("MotionProbe cleared\nFile: " + (logFile != null ? logFile.getAbsolutePath() : "<none>"));
+            if (feedMode) {
+                startHumanSession();
+            } else {
+                updateOverlay("MotionProbe cleared\nFile: " + (logFile != null ? logFile.getAbsolutePath() : "<none>"));
+            }
         }
     }
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(timerTick);
+        unregisterSensors();
         closeLogFile();
         super.onDestroy();
     }
@@ -143,7 +530,9 @@ public final class MotionProbeActivity extends Activity {
 
     private synchronized void writeJsonLine(JSONObject obj) {
         String line = obj.toString();
-        Log.i(TAG, line);
+        if (!feedMode || !"sensor".equals(obj.optString("type"))) {
+            Log.i(TAG, line);
+        }
         if (fileWriter != null) {
             try {
                 fileWriter.write(line);
@@ -167,6 +556,7 @@ public final class MotionProbeActivity extends Activity {
             obj.put("type", "snapshot");
             obj.put("wallMs", System.currentTimeMillis());
             obj.put("sdkInt", Build.VERSION.SDK_INT);
+            obj.put("feedMode", feedMode);
 
             DisplayMetrics dm = new DisplayMetrics();
             getWindowManager().getDefaultDisplay().getRealMetrics(dm);
@@ -196,17 +586,26 @@ public final class MotionProbeActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        recordMotionEvent(ev, "touch");
+        boolean isHudTouch = false;
+        if (feedMode && hudBar != null && ev.getRawY() <= hudBar.getBottom()) {
+            isHudTouch = true;
+        }
+        if (!feedMode || !sessionEnded) {
+            recordMotionEvent(ev, "touch", isHudTouch);
+        }
+        if (feedMode) {
+            return super.dispatchTouchEvent(ev);
+        }
         return true;
     }
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent ev) {
-        recordMotionEvent(ev, "generic");
-        return true;
+        recordMotionEvent(ev, "generic", false);
+        return !feedMode || super.dispatchGenericMotionEvent(ev);
     }
 
-    private void recordMotionEvent(MotionEvent ev, String channel) {
+    private void recordMotionEvent(MotionEvent ev, String channel, boolean isHudTouch) {
         long currentSeq = ++seq;
         int action = ev.getAction();
         int actionMasked = ev.getActionMasked();
@@ -218,12 +617,34 @@ public final class MotionProbeActivity extends Activity {
         int source = ev.getSource();
         int flags = ev.getFlags();
 
+        lastTouchWallMs = System.currentTimeMillis();
+        if (actionMasked == MotionEvent.ACTION_DOWN) {
+            fingerDown = true;
+            strokeStartX = ev.getRawX();
+            strokeStartY = ev.getRawY();
+        } else if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+            fingerDown = false;
+            if (feedMode && !isHudTouch && actionMasked == MotionEvent.ACTION_UP) {
+                double dist = Math.hypot(ev.getRawX() - strokeStartX, ev.getRawY() - strokeStartY);
+                if (dist >= 80.0) {
+                    swipeCount++;
+                } else {
+                    tapCount++;
+                }
+                long rem = Math.max(0L, durationSec - (System.currentTimeMillis() - sessionStartMs) / 1000L);
+                updateFeedHud(rem);
+            }
+        }
+
         try {
             JSONObject obj = new JSONObject();
             obj.put("type", "motion");
             obj.put("channel", channel);
+            if (isHudTouch) {
+                obj.put("hudTouch", true);
+            }
             obj.put("seq", currentSeq);
-            obj.put("wallMs", System.currentTimeMillis());
+            obj.put("wallMs", lastTouchWallMs);
 
             obj.put("action", action);
             obj.put("actionMasked", actionMasked);
@@ -292,7 +713,7 @@ public final class MotionProbeActivity extends Activity {
 
             writeJsonLine(obj);
 
-            if (isBoundary || (currentSeq % 5 == 0)) {
+            if (!feedMode && (isBoundary || (currentSeq % 5 == 0))) {
                 String verifySummary = (verifyObj != null)
                         ? ("verified=" + verifyObj.optBoolean("verified")
                            + " vDevId=" + verifyObj.optInt("verifiedDeviceId", -999)
