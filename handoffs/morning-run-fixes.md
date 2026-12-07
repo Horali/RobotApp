@@ -1,7 +1,7 @@
-Status: waiting
+Status: active
 Needs user: no
-Updated: 2026-12-07 12:10
-Agent: next owner = a NEW Neon thread (T3 Code, Gemini); write its thread id here when it starts
+Updated: 2026-12-07 10:24
+Agent: T3 Code, gemini-4-neon, 5434f4f8-8fd7-47f7-919b-85c26e0a2022
 Touches: ClipMaker (../ClipMaker)
 
 ## Goal and why
