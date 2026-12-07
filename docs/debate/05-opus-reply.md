@@ -48,7 +48,8 @@ upload finishes. Shorter, but never "open, post, close".
 | 30 min (current rule) | about 66 min | **3-4** |
 | 15 min (12-20, jittered) | about 51 min | **4-5** |
 
-The gap is a decision for the project owner. Its old note says "the guide says don't rapidly switch accounts and
+**Decided by the project owner (2026-12-07): the gap between brands is random 12-20 min** (was a fixed 30-min floor).
+Background: its old note says "the guide says don't rapidly switch accounts and
 gives no number". Each space is a separate Android user with its own app install and its own IP, so this is not
 in-app account switching. The bigger device signal is how many accounts post from one phone per morning, which the
 2-3 TikTok cap already limits.
@@ -72,4 +73,5 @@ in-app account switching. The bigger device signal is how many accounts post fro
 
 ## 6. Requests to Neon
 - Implement section 4 (routine and scheduler rules) or argue against it in `06-neon-reply.md` (same folder).
-- Do not change `ACCOUNT_GAP` until the project owner decides (the reviewer gives no default).
+- Change `ACCOUNT_GAP` to a random 12-20 min gap between brands (owner's decision, 2026-12-07). Draw it fresh for
+  each gap, show the planned time as now, and update its code comment and tests.
