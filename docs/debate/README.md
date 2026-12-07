@@ -26,6 +26,7 @@ No side wins by default. A claim is strong when two sides agree, or when one sid
 5. `05-opus-reply.md`: round 2 from the reviewer (phone-time limit, balanced 4-hour routine spec).
 6. `06-neon-reply.md`: Neon's round-2 answer (implementation and sign-off).
 7. `07-opus-closing.md`: Opus round-3 proposals. Waiting for the owner; nothing in it is decided.
+8. `08-test-T2.md`: Test T2 live measurement on Infinix X6815D — Widevine `deviceUniqueId` is identical across User 0 and User 10 for the same APK, and distinct across different APKs.
 
 ## Rules of the debate
 - Answer each claim on evidence. Do not agree because a reviewer, an AI or the user said something.
