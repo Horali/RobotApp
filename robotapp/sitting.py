@@ -246,23 +246,70 @@ def run(
             )
             if chameleon is not None and spec.profile_id and hasattr(poster, "auto_login"):
                 def _auto_login_instagram(pid: str = spec.profile_id, pkg: str = package) -> bool:
+                    from . import login_policy
                     from .login.instagram import InstagramLogin
 
+                    login_job_id = f"autologin-{sitting.job_id}-{pid[:8]}"
+                    device_id = login_policy.phone_device_id(phone)
                     try:
                         email, _ = chameleon.login_identity(pid, "instagram")
                         if not email:
                             log.warning("instagram auto_login: no email in Chameleon for profile %s", pid)
                             return False
+                        login_policy.check_login_allowed(
+                            journal,
+                            platform="instagram",
+                            user=user,
+                            profile_id=pid,
+                            email=email,
+                            device_id=device_id,
+                            allow_relogin=True,
+                        )
+                        journal.start_job(
+                            login_job_id,
+                            "login",
+                            brand=sitting.brand,
+                            payload={
+                                "platform": "instagram",
+                                "user": user,
+                                "profile": pid,
+                                "email": email,
+                                "device_id": device_id,
+                            },
+                        )
                         login = InstagramLogin(
                             phone, screen, chameleon, emit=emit, shots_dir=shots_dir, user=user,
                         )
                         res = login.login(pid, email, pkg)
-                    except NeedsHuman:
+                    except NeedsHuman as exc:
+                        if "captcha" in str(getattr(exc, "kind", "") or "").lower() or "captcha" in (exc.why or "").lower():
+                            login_policy.record_captcha_stop(
+                                journal,
+                                login_job_id,
+                                platform="instagram",
+                                user=user,
+                                profile_id=pid,
+                                why=exc.why,
+                            )
+                        journal.set_state(login_job_id, "needs_human")
                         raise
                     except Exception as exc:  # noqa: BLE001 - fall back to AbortPost on relogin error
+                        journal.set_state(login_job_id, "failed")
                         log.warning("instagram auto_login failed for %s: %s", pid, exc)
                         return False
-                    return bool(res and res.logged_in)
+                    if res and res.logged_in:
+                        login_policy.record_device_binding(
+                            journal,
+                            platform="instagram",
+                            device_id=device_id,
+                            user=user,
+                            profile_id=pid,
+                            email=email,
+                        )
+                        journal.set_state(login_job_id, "done")
+                        return True
+                    journal.set_state(login_job_id, "failed")
+                    return False
 
                 poster.auto_login = _auto_login_instagram
         elif spec.platform == "youtube":

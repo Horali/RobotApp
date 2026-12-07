@@ -774,24 +774,22 @@ def cmd_release(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
+    from . import login_policy
+
     phone, _ = build(args, settings)
     screen = screen_for(phone, settings)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     journal = Journal(settings.db_path)
     job_id = args.job or f"login-{uuid.uuid4().hex[:8]}"
-    journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
 
     # The login name comes from Chameleon (the email assigned to the profile) unless given.
     # Look it up before entering the space so a Chameleon error never strands the phone in a secondary space.
     email = args.email
-    try:
-        looked_up_email, account_id = chameleon.login_identity(args.profile_id, args.platform)
-    except Exception:
-        journal.set_state(job_id, "failed")
-        raise
+    looked_up_email, account_id = chameleon.login_identity(args.profile_id, args.platform)
     if not email:
         email = looked_up_email
         if not email:
+            journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
             emit({"t": "error", "reason": "no email assigned to this profile in Chameleon: pass --email, "
                                           "or link the account on the brand page"})
             journal.set_state(job_id, "failed")
@@ -799,9 +797,37 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "info", "name": "login name", "email": email})
         args.email = email
     if args.platform == "youtube" and not account_id:
+        journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
         emit({"t": "error", "reason": "no Gmail account assigned to this YouTube profile in Chameleon"})
         journal.set_state(job_id, "failed")
         return EXIT_ERROR
+
+    device_id = login_policy.phone_device_id(phone)
+    try:
+        login_policy.check_login_allowed(
+            journal,
+            platform=args.platform,
+            user=args.user,
+            profile_id=args.profile_id,
+            email=email,
+            device_id=device_id,
+            allow_relogin=bool(getattr(args, "force", False)),
+        )
+    except NeedsHuman as exc:
+        emit(exc.as_event())
+        return EXIT_NEEDS
+
+    journal.start_job(
+        job_id,
+        "login",
+        payload={
+            "platform": args.platform,
+            "user": args.user,
+            "profile": args.profile_id,
+            "email": email,
+            "device_id": device_id,
+        },
+    )
 
     enter_space(phone, args.user)
     leave = True
@@ -869,6 +895,15 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
             else:
                 result = login.login(args.profile_id, args.email, args.package)
         except NeedsHuman as exc:
+            if "captcha" in str(getattr(exc, "kind", "") or "").lower() or "captcha" in (exc.why or "").lower():
+                login_policy.record_captcha_stop(
+                    journal,
+                    job_id,
+                    platform=args.platform,
+                    user=args.user,
+                    profile_id=args.profile_id,
+                    why=exc.why,
+                )
             emit(exc.as_event())
             journal.set_state(job_id, "needs_human")
             if getattr(args, "keep_space", False):
@@ -886,6 +921,15 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
             journal.set_state(job_id, "failed")
             emit({"t": "error", "job": job_id, "reason": f"{type(exc).__name__}: {exc}"})
             raise
+        if result.logged_in:
+            login_policy.record_device_binding(
+                journal,
+                platform=args.platform,
+                device_id=device_id,
+                user=args.user,
+                profile_id=args.profile_id,
+                email=email,
+            )
         journal.set_state(job_id, "done" if result.logged_in else "failed")
         handle = result.channel if args.platform == "youtube" else result.handle
         emit({"t": "done", "job": job_id, "handle": handle, "logged_in": result.logged_in})
@@ -2021,6 +2065,7 @@ def parser() -> argparse.ArgumentParser:
     lo.add_argument("--code-file", default="", help="read the 6-digit code from this file when the app asks (it may not exist yet)")
     lo.add_argument("--job", default="")
     lo.add_argument("--keep-space", action="store_true", help="stay in the space when pausing for human input")
+    lo.add_argument("--force", action="store_true", help="allow relogin on the same device/space if session was lost (still respects CAPTCHA stop and 2/day cap)")
     lo.set_defaults(func=cmd_login)
 
     ac = sub.add_parser("account", help="manage Google / TikTok / Instagram / YouTube accounts in a space")
