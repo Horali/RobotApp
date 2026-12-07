@@ -1835,7 +1835,13 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
     from .views import read_views
 
     phone, _ = build(args, settings)
+    _wake_screen(phone)
     screen = screen_for(phone, settings)
+    if args.user != 0:
+        try:
+            timezone.to_us(phone, timezone.NEW_YORK)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("views: could not set timezone: %s", exc)
     enter_space(phone, args.user)
     try:
         if args.user != 0:
@@ -1847,6 +1853,22 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
                 return EXIT_ERROR
         views = read_views(phone, screen, args.platform, args.user)
     finally:
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:  # noqa: BLE001
+                pass
+        if args.user != 0:
+            try:
+                if phone.timezone() != timezone.JAKARTA:
+                    timezone.to_jakarta(phone)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            phone.shell("svc power stayon false", timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
         leave_space(phone)
     if views is None:
         emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": "could not read the number"})
@@ -2131,7 +2153,7 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
-        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup"
+        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup", "views"
     )
     if needs_lock:
         try:

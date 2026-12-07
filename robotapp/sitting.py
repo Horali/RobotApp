@@ -21,7 +21,7 @@ from .errors import NeedsHuman, NonRecoverableStop, RobotError
 from .incidents import save_incident
 from .journal import Journal
 from .media import find_media_uri, prune_robot_videos, push_video
-from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front
+from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front, url_matches_platform
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
@@ -132,6 +132,7 @@ def run(
     last_media_uri: str | None = None
     last_posted_pkg: str | None = None
     unsure_pkgs: list[str] = []
+    seen_urls: set[str] = set()
     pruned = False
     user = sitting.user if sitting.user is not None else _user_of(phone)
 
@@ -280,6 +281,18 @@ def run(
                     phone.force_stop(package, user)
                 except Exception:  # noqa: BLE001 - best effort heat trim between dry-run posts
                     pass
+        if result.url:
+            clean_url = result.url.strip()
+            is_http = clean_url.lower().startswith(("http://", "https://"))
+            if is_http and (not url_matches_platform(spec.platform, clean_url) or clean_url in seen_urls):
+                log.warning("sitting: discarding stale/wrong-platform url %r on %s post %s",
+                            clean_url, spec.platform, spec.upload_id)
+                result.url = None
+                if result.outcome == POSTED:
+                    result.outcome = UNSURE
+                    result.reason = "posted, discarded stale or wrong-platform URL"
+            elif is_http:
+                seen_urls.add(clean_url)
         if result.outcome in (POSTED, UNSURE):
             last_posted_pkg = package
         if result.outcome == UNSURE and package and package not in unsure_pkgs:

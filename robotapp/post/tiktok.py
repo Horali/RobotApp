@@ -84,6 +84,14 @@ def _ocr_key(handle: str) -> str:
     return _bare(handle).translate(str.maketrans("01i|58", "olllsb"))
 
 
+def _extract_tiktok_url(text: str | None) -> str | None:
+    """Return the first TikTok URL in `text`, rejecting URLs left in the clipboard by YouTube/IG (P2/B2)."""
+    if not text:
+        return None
+    m = re.search(r"https?://\S*tiktok\.com/\S+", text, re.I)
+    return m.group(0).rstrip(".,;)>\"'") if m else None
+
+
 def check_handle(seen: str | None, expected: str, strict: bool = True) -> None:
     """Stop before Post when the app is signed in to another account (2026-12-02: G2G posts from the
     owner user, where the user's own accounts also live). No expected handle: nothing to compare.
@@ -1179,8 +1187,9 @@ class TikTokPoster:
                 time.sleep(2.0)
                 return link
         value = self.screen.clipboard()
-        if value and "http" in value:
-            return value.strip()
+        link = _extract_tiktok_url(value)
+        if link:
+            return link
         return self._paste_into_search()
 
     def _paste_into_search(self) -> str | None:
@@ -1215,8 +1224,9 @@ class TikTokPoster:
                 if m:
                     return m.group(0)
             text = self.screen.focused_text()
-            if text and "http" in text:
-                return text.strip()
+            link = _extract_tiktok_url(text)
+            if link:
+                return link
             texts = [f"{e.text}|{e.desc}" for e in elements if e.text or e.desc][:40]
             log.warning("tiktok link by paste: no link on screen: %s", texts)
         except Exception as exc:  # noqa: BLE001 - best effort, the post is already out

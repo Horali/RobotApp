@@ -67,6 +67,22 @@ def split_caption(caption: str) -> tuple[str, list[str]]:
     return re.sub(r"[ \t]*#\w+", "", caption or "").strip(), tags
 
 
+def url_matches_platform(platform: str, url: str | None) -> bool:
+    """True when `url` is an http(s) URL matching `platform` (or not an http(s) URL in synthetic stubs)."""
+    if not url:
+        return True
+    low = url.strip().lower()
+    if not (low.startswith("http://") or low.startswith("https://")):
+        return True
+    if platform == "tiktok":
+        return "tiktok.com/" in low
+    if platform == "instagram":
+        return "instagram.com/" in low
+    if platform == "youtube":
+        return "youtube.com/" in low or "youtu.be/" in low
+    return True
+
+
 @dataclass
 class PostSpec:
     upload_id: str
