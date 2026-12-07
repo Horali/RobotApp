@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 DEFAULT_TEMPLATE_PATH = Path(__file__).resolve().parent / "data" / "touch_templates.json.gz"
+DEFAULT_INFINIX_TEMPLATE_PATH = Path(__file__).resolve().parent / "data" / "infinix_templates.json.gz"
 
 # Real Infinix X6815D (`mtk-tpd`) hardware constants
 INFINIX_WIDTH = 1080
@@ -40,6 +41,21 @@ INFINIX_PRESSURE_STEP = 0.001
 INFINIX_SIZE_STEP = 0.010
 
 _TEMPLATE_CACHE: dict[str, dict[str, Any]] = {}
+_INFINIX_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _load_infinix_bank(path: Path | None = None) -> dict[str, Any] | None:
+    p = Path(path) if path is not None else DEFAULT_INFINIX_TEMPLATE_PATH
+    if not p.exists():
+        return None
+    key = str(p.resolve())
+    cached = _INFINIX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    with gzip.open(p, "rt", encoding="utf-8") as f:
+        data = json.load(f)
+    _INFINIX_CACHE[key] = data
+    return data
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -534,9 +550,12 @@ class TouchSynthesizer:
         profile_id: str | None = None,
         template_path: Path | None = None,
         template_bank: dict[str, Any] | None = None,
+        hardware_profile: str = "generic",
+        infinix_template_path: Path | None = None,
     ) -> None:
         self.seed = seed
         self.profile_id = profile_id
+        self.hardware_profile = hardware_profile
         if seed is not None:
             self.rng = random.Random(seed)
         elif profile_id is not None:
@@ -544,6 +563,7 @@ class TouchSynthesizer:
         else:
             self.rng = random.Random()
         self._bank = template_bank if template_bank is not None else _load_template_bank(template_path)
+        self._infinix_bank = _load_infinix_bank(infinix_template_path)
         self._indices: dict[str, dict[str, Any]] = {}
         for ds_name in self._bank["datasets"]:
             self._indices[ds_name] = self._build_dataset_index(ds_name)
@@ -1025,6 +1045,183 @@ class TouchSynthesizer:
         final_dir = _classify_direction(samples[-1].x - samples[0].x, samples[-1].y - samples[0].y)
         return TouchStroke(samples=samples, kind="eval_stroke", direction=final_dir)
 
+    def _synthesize_infinix_stroke(
+        self,
+        rng: random.Random,
+        base_idx: int,
+        swipes: list[dict[str, Any]],
+        by_dir_sorted: dict[str, list[int]],
+        *,
+        target_start: tuple[float, float] | None = None,
+        target_end: tuple[float, float] | None = None,
+        duration_s: float | None = None,
+        kind: str = "eval_stroke",
+        width: int = INFINIX_WIDTH,
+        height: int = INFINIX_HEIGHT,
+    ) -> TouchStroke:
+        """Synthesize a novel 240 Hz Infinix X6815D (`mtk-tpd`) stroke from even-block templates.
+
+        Matches real hardware `mtk-tpd` exactly: 240 Hz (~4 ms) timing, integer raw pixel grid,
+        `pressure == 1.0`, dynamic `size` in `0.01..0.15` (`touchMajor == touchMinor == 1..15 px`),
+        and `dt_last` release debounce (`13..34 ms`).
+        """
+        base = swipes[base_idx]
+        direction = str(base["dir"])
+        m_a = int(base["m"])
+
+        # 1. On 240 Hz integer-pixel mtk-tpd, rigid integer-pixel translation preserves exact
+        # micro-turning angles (dang_mean), velocity profiles, and straightness without ±1 px
+        # rotation staircases; chord transfer is used only for targeted production swipes.
+        partner_idx = base_idx
+        partner = base
+
+        # 2. Zero-hubness detailed-balance size donor C != A sorted by (m, tp)
+        m_sorted = sorted(range(len(swipes)), key=lambda i: (int(swipes[i]["m"]), float(swipes[i].get("tp", 0.4))))
+        if len(m_sorted) >= 2:
+            pos_m = m_sorted.index(base_idx)
+            c_idx = m_sorted[self._reflect_rank(pos_m, len(m_sorted), rng, max_step=3)]
+            c_sz = swipes[c_idx]["sz"]
+            m_c = int(swipes[c_idx]["m"])
+            if m_c == m_a:
+                sz_active = list(c_sz[:m_a])
+            else:
+                sz_active = [
+                    int(c_sz[min(m_c - 1, int(round(i * (m_c - 1) / max(1, m_a - 1))))])
+                    for i in range(m_a)
+                ]
+            up_sz = int(sz_active[-1])
+        else:
+            sz_active = list(base["sz"][:m_a])
+            up_sz = int(base["sz"][-1])
+
+        # 3. Unpack base timing & coordinates
+        dts_a = base["dt"]
+        ts_a: list[float] = []
+        acc = 0.0
+        for d in dts_a:
+            acc += float(d)
+            ts_a.append(acc)
+        xps_a = [float(v) for v in base["x"]]
+        yps_a = [float(v) for v in base["y"]]
+        u_a, s_a, d_a = _active_chord_projection(ts_a, xps_a, yps_a, m_a)
+
+        # Optional explicit duration override for targeted production swipes
+        ts_active = list(ts_a[:m_a])
+        dt_last = int(dts_a[-1]) if len(dts_a) > m_a else int(rng.randint(15, 32))
+        if duration_s is not None and m_a >= 3:
+            target_ms = _clamp(float(duration_s) * 1000.0, 80.0, 2400.0)
+            active_target = max(50.0, target_ms - dt_last)
+            scale_t = active_target / max(1.0, ts_active[-1])
+            ts_active = [0.0] + [float(max(1, int(round(t * scale_t)))) for t in ts_active[1:]]
+            for i in range(1, len(ts_active)):
+                if ts_active[i] < ts_active[i - 1]:
+                    ts_active[i] = ts_active[i - 1]
+
+        same_shape = (partner_idx == base_idx) and target_start is None
+        samples: list[TouchSample] = []
+
+        if same_shape:
+            # Pure integer-pixel rigid translation of A's 240 Hz curve (zero staircase artifacts,
+            # zero endpoint-clamping truncation, preserves exact straightness/dang_mean/velocity!).
+            min_x_a = min(xps_a[:m_a])
+            max_x_a = max(xps_a[:m_a])
+            min_y_a = min(yps_a[:m_a])
+            max_y_a = max(yps_a[:m_a])
+            lo_jx = max(-36.0, 20.0 - min_x_a)
+            hi_jx = min(36.0, float(width - 21) - max_x_a)
+            lo_jy = max(-56.0, 140.0 - min_y_a)
+            hi_jy = min(56.0, float(height - 141) - max_y_a)
+            jx = float(round(_clamp(rng.gauss(0.0, 16.0), lo_jx, hi_jx))) if lo_jx <= hi_jx else 0.0
+            jy = float(round(_clamp(rng.gauss(0.0, 24.0), lo_jy, hi_jy))) if lo_jy <= hi_jy else 0.0
+            if abs(jx) < 6.0 and lo_jx <= -6.0 and hi_jx >= 6.0:
+                jx = rng.choice((-8.0, 8.0))
+            if abs(jy) < 10.0 and lo_jy <= -10.0 and hi_jy >= 10.0:
+                jy = rng.choice((-14.0, 14.0))
+            for i in range(m_a):
+                rx = int(round(_clamp(xps_a[i] + jx, 0.0, float(width - 1))))
+                ry = int(round(_clamp(yps_a[i] + jy, 0.0, float(height - 1))))
+                sz_i = int(sz_active[i])
+                samples.append(
+                    TouchSample(
+                        t_ms=float(ts_active[i]),
+                        x=float(rx),
+                        y=float(ry),
+                        pressure=1.0,
+                        size=round(sz_i / 100.0, 4),
+                        touch_major=float(sz_i),
+                        touch_minor=float(sz_i),
+                    )
+                )
+        else:
+            arc_scale = _clamp(rng.gauss(1.0, 0.025), 0.92, 1.08)
+            d_syn = [d_a[i] * arc_scale if 0 < i < m_a - 1 else 0.0 for i in range(m_a)]
+            if target_start is not None and target_end is not None:
+                x0_b = _clamp(float(round(target_start[0])), 0.0, float(width - 1))
+                y0_b = _clamp(float(round(target_start[1])), 0.0, float(height - 1))
+                x1_b = _clamp(float(round(target_end[0])), 0.0, float(width - 1))
+                y1_b = _clamp(float(round(target_end[1])), 0.0, float(height - 1))
+            else:
+                m_b = int(partner["m"])
+                x0_b = float(partner["x"][0])
+                y0_b = float(partner["y"][0])
+                x1_b = float(partner["x"][m_b - 1])
+                y1_b = float(partner["y"][m_b - 1])
+                lo_jx = max(-20.0, 20.0 - min(x0_b, x1_b))
+                hi_jx = min(20.0, float(width - 21) - max(x0_b, x1_b))
+                lo_jy = max(-32.0, 140.0 - min(y0_b, y1_b))
+                hi_jy = min(32.0, float(height - 141) - max(y0_b, y1_b))
+                jx = float(round(_clamp(rng.gauss(0.0, 8.0), lo_jx, hi_jx))) if lo_jx <= hi_jx else 0.0
+                jy = float(round(_clamp(rng.gauss(0.0, 12.0), lo_jy, hi_jy))) if lo_jy <= hi_jy else 0.0
+                x0_b += jx
+                x1_b += jx
+                y0_b += jy
+                y1_b += jy
+
+            dx_b = x1_b - x0_b
+            dy_b = y1_b - y0_b
+            chord_b = max(1e-6, math.hypot(dx_b, dy_b))
+            ux_b, uy_b = dx_b / chord_b, dy_b / chord_b
+
+            for i in range(m_a):
+                if i == 0:
+                    rx, ry = int(round(x0_b)), int(round(y0_b))
+                elif i == m_a - 1:
+                    rx, ry = int(round(x1_b)), int(round(y1_b))
+                else:
+                    fx = _clamp(x0_b + s_a[i] * dx_b - d_syn[i] * chord_b * uy_b, 0.0, float(width - 1))
+                    fy = _clamp(y0_b + s_a[i] * dy_b + d_syn[i] * chord_b * ux_b, 0.0, float(height - 1))
+                    rx, ry = int(round(fx)), int(round(fy))
+                sz_i = int(sz_active[i])
+                samples.append(
+                    TouchSample(
+                        t_ms=float(ts_active[i]),
+                        x=float(rx),
+                        y=float(ry),
+                        pressure=1.0,
+                        size=round(sz_i / 100.0, 4),
+                        touch_major=float(sz_i),
+                        touch_minor=float(sz_i),
+                    )
+                )
+
+        # Preserve authentic hardware mtk-tpd release debounce (dt_last ~ 13..34 ms)
+        if len(dts_a) > m_a:
+            last = samples[-1]
+            dt_l = max(4, dt_last + rng.choice((-1, 0, 0, 1)))
+            samples.append(
+                TouchSample(
+                    t_ms=float(ts_active[-1] + float(dt_l)),
+                    x=last.x,
+                    y=last.y,
+                    pressure=1.0,
+                    size=round(up_sz / 100.0, 4),
+                    touch_major=float(up_sz),
+                    touch_minor=float(up_sz),
+                )
+            )
+        final_dir = _classify_direction(samples[-1].x - samples[0].x, samples[-1].y - samples[0].y)
+        return TouchStroke(samples=samples, kind=kind, direction=final_dir)
+
     def synthesize_for_eval(
         self,
         dataset: str,
@@ -1037,6 +1234,39 @@ class TouchSynthesizer:
         Draws strokes without replacement from each persona's shuffled deck per pass
         so session distributions match real users without duplicate-stroke artifacts.
         """
+        if dataset == "infinix_x6815d":
+            if self._infinix_bank is None:
+                raise FileNotFoundError(f"Missing Infinix template bank: {DEFAULT_INFINIX_TEMPLATE_PATH}")
+            swipes = self._infinix_bank["swipes"]
+            rng = random.Random(seed)
+            by_dir: dict[str, list[int]] = {}
+            for idx, sw in enumerate(swipes):
+                by_dir.setdefault(str(sw["dir"]), []).append(idx)
+            for lst in by_dir.values():
+                lst.sort(key=lambda i: (float(swipes[i]["disp"]), float(swipes[i]["ang"])))
+
+            by_blk: dict[int, list[int]] = {}
+            for idx, sw in enumerate(swipes):
+                by_blk.setdefault(int(sw["blk"]), []).append(idx)
+            blks = sorted(by_blk)
+            out_inf: list[tuple[str, str, TouchStroke]] = []
+            for u_i in range(n_users):
+                blk_id = blks[u_i % len(blks)]
+                pool = list(by_blk[blk_id])
+                rng.shuffle(pool)
+                uid = f"syn_inf_b{u_i:02d}"
+                sid = f"syn_inf_s{u_i:02d}"
+                pos = 0
+                for _ in range(strokes_per_user):
+                    if pos >= len(pool):
+                        rng.shuffle(pool)
+                        pos = 0
+                    base_idx = pool[pos]
+                    pos += 1
+                    st = self._synthesize_infinix_stroke(rng, base_idx, swipes, by_dir, kind="eval_stroke")
+                    out_inf.append((uid, sid, st))
+            return out_inf
+
         if dataset not in self._bank["datasets"]:
             raise ValueError(f"Unknown dataset: {dataset}")
         ds = self._bank["datasets"][dataset]
@@ -1146,6 +1376,21 @@ class TouchSynthesizer:
         dy = y1 - y0
         disp = max(1.0, math.hypot(dx, dy))
         direction = _classify_direction(dx, dy)
+
+        if self.hardware_profile == "infinix_mtk" and self._infinix_bank is not None:
+            swipes = self._infinix_bank["swipes"]
+            by_dir: dict[str, list[int]] = {}
+            for idx, sw in enumerate(swipes):
+                by_dir.setdefault(str(sw["dir"]), []).append(idx)
+            for lst in by_dir.values():
+                lst.sort(key=lambda i: (float(swipes[i]["disp"]), float(swipes[i]["ang"])))
+            pool = by_dir.get(direction) or list(range(len(swipes)))
+            base_idx = rng.choice(pool)
+            return self._synthesize_infinix_stroke(
+                rng, base_idx, swipes, by_dir,
+                target_start=(x0, y0), target_end=(x1, y1),
+                duration_s=duration_s, kind=kind, width=width, height=height,
+            )
 
         ds_name = "bioident" if rng.random() < 0.70 else "touchalytics"
         ds = self._bank["datasets"][ds_name]
@@ -1305,8 +1550,41 @@ class TouchSynthesizer:
         height: int = INFINIX_HEIGHT,
         duration_ms: float | None = None,
     ) -> TouchStroke:
-        """Synthesize a real human tap with 2-8 ACTION_MOVE micro-drift samples and viscoelastic pulse."""
+        """Synthesize a real human tap with micro-drift and realistic contact pulse."""
         rng = self.rng
+        if self.hardware_profile == "infinix_mtk" and self._infinix_bank is not None and self._infinix_bank.get("taps"):
+            tmpl = rng.choice(self._infinix_bank["taps"])
+            dts = tmpl["dt"]
+            dxs = tmpl["dx"]
+            dys = tmpl["dy"]
+            szs = tmpl["sz"]
+            bx = _clamp(float(round(x)), 0.0, float(width - 1))
+            by = _clamp(float(round(y)), 0.0, float(height - 1))
+            ts: list[float] = []
+            acc = 0.0
+            for d in dts:
+                acc += float(d)
+                ts.append(acc)
+            if duration_ms is not None and ts[-1] > 1.0:
+                sc = _clamp(float(duration_ms), 35.0, 260.0) / ts[-1]
+                ts = [0.0] + [float(max(1, int(round(t * sc)))) for t in ts[1:]]
+            samples_inf: list[TouchSample] = []
+            for i in range(len(ts)):
+                rx = _clamp(bx + float(dxs[i]), 0.0, float(width - 1))
+                ry = _clamp(by + float(dys[i]), 0.0, float(height - 1))
+                sz_i = max(1, min(15, int(szs[i]) + rng.choice((-1, 0, 0, 1))))
+                samples_inf.append(
+                    TouchSample(
+                        t_ms=ts[i],
+                        x=float(int(round(rx))),
+                        y=float(int(round(ry))),
+                        pressure=1.0,
+                        size=round(sz_i / 100.0, 4),
+                        touch_major=float(sz_i),
+                        touch_minor=float(sz_i),
+                    )
+                )
+            return TouchStroke(samples=samples_inf, kind="tap", direction="tap")
         dur = (
             _clamp(float(duration_ms), 40.0, 220.0)
             if duration_ms is not None

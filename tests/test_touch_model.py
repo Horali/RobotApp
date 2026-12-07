@@ -295,3 +295,44 @@ def test_from_live_motion_probe_skips_hud_and_sensor_records(tmp_path: Path) -> 
     assert meta["is_virtual"] is False
 
 
+def test_infinix_template_bank_size_and_zero_odd_block_leakage() -> None:
+    """Infinix mtk-tpd template bank must be compact and contain ONLY even 9-stroke blocks."""
+    from robotapp.touch_model import DEFAULT_INFINIX_TEMPLATE_PATH
+
+    assert DEFAULT_INFINIX_TEMPLATE_PATH.exists(), f"Missing {DEFAULT_INFINIX_TEMPLATE_PATH}"
+    size_b = DEFAULT_INFINIX_TEMPLATE_PATH.stat().st_size
+    assert 2_000 < size_b <= 256 * 1024
+    with gzip.open(DEFAULT_INFINIX_TEMPLATE_PATH, "rt", encoding="utf-8") as f:
+        bank = json.load(f)
+    assert bank["device"] == "Infinix_X6815D_mtk-tpd"
+    assert bank["hardware"]["pressure_const"] == 1.0
+    assert bank["hardware"]["size_max"] == 100
+    assert bank["hardware"]["equal_major_minor"] is True
+    assert len(bank["swipes"]) >= 50
+    leaked_blocks = [sw["blk"] for sw in bank["swipes"] if int(sw["blk"]) % 2 != 0]
+    assert not leaked_blocks, f"SEALED ODD-BLOCK LEAKAGE: {leaked_blocks}"
+
+
+def test_infinix_mtk_hardware_profile_physics() -> None:
+    """Infinix hardware profile must emit 240 Hz integer-grid strokes matching real mtk-tpd."""
+    synth = TouchSynthesizer(seed=2026, hardware_profile="infinix_mtk")
+    st = synth.feed_swipe(1080, 2460, direction="up")
+    assert st.direction == "up"
+    assert len(st.samples) >= 8
+    assert all(s.pressure == 1.0 for s in st.samples)
+    assert all(0.01 <= s.size <= 0.15 for s in st.samples)
+    assert all(s.touch_major == s.touch_minor for s in st.samples)
+    assert all(s.x == round(s.x) and s.y == round(s.y) for s in st.samples)
+    assert len({s.size for s in st.samples}) >= 2
+
+    tp = synth.tap(540, 1200)
+    assert tp.kind == "tap"
+    assert all(s.pressure == 1.0 for s in tp.samples)
+    assert all(s.touch_major == s.touch_minor for s in tp.samples)
+
+    eval_items = synth.synthesize_for_eval("infinix_x6815d", n_users=4, strokes_per_user=9, seed=77)
+    assert len(eval_items) == 36
+    assert len({uid for uid, _, _ in eval_items}) == 4
+
+
+
