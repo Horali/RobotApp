@@ -1,6 +1,6 @@
 # HANDOFF — RobotApp
 
-RobotApp drives a real Android phone (Infinix X6815D, Android 13) over adb + uiautomator2. It
+RobotApp drives a real Android phone (Infinix X6815D, Android 13) over adb + VisionScreen (or uiautomator2). It
 posts clips through the phone's own Instagram / TikTok / YouTube apps (no web APIs) and reads
 back post links. ClipMaker owns the schedule and hands RobotApp a JSON "sitting" job.
 Repo: github.com/Horali/RobotApp, branch `main`.
@@ -49,9 +49,10 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   `--email`/`--profile-id` auto-lookup, `--ensure-gmail` + Gmail UI OTP reader, `--use-fallback-phone` (`.env`), `--dry-run`.
   Space 11 live + `--dry-run` verification complete (`54` offline tests pass; IG `@horalixscripts8`, YT `h8`/`h7` switch, TT `@vtubersclips70`, `h9` signup `--dry-run`, `h7`/`h8` login `--dry-run`; live IG `@vtubersclips90` skipped during appeal #11; `tt login h8` awaits laptop signup).
 - Phone: Wi-Fi ADB (`192.168.1.52:38763` / mDNS), USB `0953925324001286`, User 0 (`stay_on=0`), `Asia/Jakarta`, `lock=free`.
-- Input fidelity & 20-track research overhaul (2026-12-07, pushed on `main`):
-  - Infinix `mtk-tpd` 240 Hz `/dev/uinput` clone (`sources=0x00001103`, `keyboardType=1`, `IsExternal=false`, zero hot-plug, `infinix_templates.json.gz`). Live proof vs 90 sealed real swipes: `raw_kernel <= 0.498`, `expand_all <= 0.510`, `L2 min=0.0759`, `0` dupes. `MotionProbe.apk` uninstalled.
-  - 20-track CN/RU/EN/AOSP corpus saved in `docs/research/{community-intelligence-2026,warmup-recipes-2026,desktop-vs-phone-hybrid-2026}.md` + 4-phase overhaul plan in `docs/plans/{stealth-overhaul-master-plan,next-session-goal-prompt}.md`. Key rules: never use on-device `VpnService` (`Use-Vpn: 1`) or Wi-Fi HTTP proxy (`Is-Mockip: 1`) for TikTok; cap `2–3` TT brands/phone (shared Widevine DUID); graduate YT Shorts at Post 21+ to Data API v3 (`<=1/day`).
+- Stealth & Platform-Split Overhaul (2026-12-07, pushed on `main` across 3 repos; spec in `docs/plans/stealth-overhaul-master-plan.md`, corpus in `docs/research/*-2026.md`):
+  - Input & P0/Warmup: Infinix `mtk-tpd` 240 Hz `/dev/uinput` clone (`raw_kernel <= 0.498`); Phase 1 `RobotApp` `8efc0de` (`router_ssid` mode, anti-`http_proxy`, `stop-user` before TZ, `stay_on=0`, Android 13 `scan_volume` + FFmpeg SEI strip); Phase 2 `ClipMaker` `d7525f2` + `RobotApp` `2d735f6` (safe 5d/6d/7d/10d warmup presets, Tiered `4d/14d` recovery, `AccountPersona`, 4-regime dwell, Upload Sandwich, Like-Stick/FYP `>=60%`).
+  - Phase 3 (`RobotApp` `b24fcf6`): zero-`u2` `VisionScreen` (`ROBOTAPP_SCREEN_BACKEND=vision`), calibrated `SimejiIME` `mtk-tpd` typer, `clean-traces` (`u2`/`atx`/`AdbKeyboard` off); live Space 12 TT/IG/YT `--dry-run` passed. Follow-up: cap `InputDriver.tap` hold on stock-keyboard taps (stops occasional `SimejiIME` top-row digit long-presses like `u->7`).
+  - Phase 4 (`CustomBrowser` `f06ad34`, `ClipMaker` `d46c35f`): Chameleon WebRTC guard + SOCKS5 UDP + `pw_persistent` (`camoufox@0.5.9` deferred, 4 blockers in `launch_manager.ts`); YT Post-20 Data API v3 graduation (`<=1/day`, `private->30-60m->public`, 5-post auto-rollback), TikTok phone-only warmup, `2-3` TT brands/phone cap (shared Widevine DUID). Optional HW: OpenWrt router (`Cudy WR3000 v2.0` / `GL-MT3000 Beryl AX`, `>=256MB RAM`) for zero-`VpnService` TikTok `router_ssid`.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
@@ -59,7 +60,6 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Full 4-phase Stealth & Platform-Split Overhaul (Status: `waiting` on fresh `/goal` session using `docs/plans/next-session-goal-prompt.md`): `handoffs/full-stealth-overhaul.md` (touches ClipMaker, CustomBrowser).
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.
