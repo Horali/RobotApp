@@ -24,6 +24,7 @@
 #include <linux/hid.h>
 #include <linux/input.h>
 #include <linux/uhid.h>
+#include <linux/uinput.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -50,8 +52,20 @@ typedef enum {
     MODE_DEFAULT = 0,    /* Touch Screen (0x04) + Finger Physical (0x22) + TipSwitch + InRange + X + Y + TipPressure (7B) */
     MODE_WIDTH,          /* MODE_DEFAULT + Digitizer Width (0x48) (9B) */
     MODE_COMPAT,         /* Touch Screen (0x04) + Finger Physical (0x22) + TipSwitch + X + Y only (5B) */
-    MODE_PEN_DIRECT      /* Pen App (0x02, sets INPUT_PROP_DIRECT on 5.x/backport) + Finger Physical (0x22 -> BTN_TOOL_FINGER) + TipSwitch + InRange + X + Y + TipPressure (7B) */
+    MODE_PEN_DIRECT,     /* Pen App (0x02, sets INPUT_PROP_DIRECT on 5.x/backport) + Finger Physical (0x22 -> BTN_TOOL_FINGER) + TipSwitch + InRange + X + Y + TipPressure (7B) */
+    MODE_TOOLWIDTH,      /* Linux 4.19.191 HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE (Saitek X52 BUS_USB) -> maps ABS_TOOL_WIDTH (0x1c) for dynamic MotionEvent.getSize()/getTouchMajor() (26B) */
+    MODE_UINPUT          /* /dev/uinput Protocol B MultiTouch (INPUT_PROP_DIRECT, ABS_MT_*, IsExternal: false, no IDC needed) */
 } desc_mode_t;
+
+typedef struct {
+    bool active;
+    int32_t raw_x;
+    int32_t raw_y;
+    int32_t raw_p;
+    int32_t raw_w;
+    int32_t raw_w_min;
+    int32_t tracking_id;
+} last_report_t;
 
 typedef struct {
     int width;
@@ -75,6 +89,9 @@ typedef struct {
     double y_px;
     double pressure;
     double size;
+    double touch_major;
+    double touch_minor;
+    bool has_geom;
 } stroke_sample_t;
 
 typedef struct {
@@ -114,6 +131,14 @@ static inline bool mode_has_width(desc_mode_t m) {
     return m == MODE_WIDTH;
 }
 
+static inline bool mode_has_toolwidth(desc_mode_t m) {
+    return m == MODE_TOOLWIDTH;
+}
+
+static inline bool mode_is_uinput(desc_mode_t m) {
+    return m == MODE_UINPUT;
+}
+
 static inline uint8_t mode_app_usage(desc_mode_t m) {
     return (m == MODE_PEN_DIRECT) ? 0x02 : 0x04;
 }
@@ -124,6 +149,8 @@ static const char *mode_name(desc_mode_t m) {
         case MODE_WIDTH:      return "width";
         case MODE_COMPAT:     return "compat";
         case MODE_PEN_DIRECT: return "pen_direct";
+        case MODE_TOOLWIDTH:  return "toolwidth";
+        case MODE_UINPUT:     return "uinput";
     }
     return "default";
 }
@@ -234,6 +261,28 @@ static size_t build_hid_descriptor(const config_t *cfg, uint8_t *out, size_t cap
         dw_b2(&w, 0x81, 0x02);                     /* Input (Data, Var, Abs) */
     }
 
+    /* Bytes 7..25: Linux 4.19.191 HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE path to ABS_TOOL_WIDTH (0x1c).
+     * Usage Page (Simulation 0x02) + Usage (Brake 0xC5) maps via map_abs(ABS_BRAKE = 0x0a) WITHOUT _clear.
+     * 17 dummy 8-bit 0..0 fields fill 0x0a..0x17, skip 0x18 (ABS_PRESSURE already set), and fill 0x19..0x1b;
+     * the 18th field (16-bit 0..size_max) lands on 0x1c = ABS_TOOL_WIDTH, which Android SingleTouchInputMapper
+     * reads as mRawPointerAxes.toolMajor -> GEOMETRIC size calibration (getSize() + getTouchMajor() > 0). */
+    if (mode_has_toolwidth(cfg->mode)) {
+        dw_b2(&w, 0x05, 0x02);                     /* Usage Page (Simulation Controls) */
+        dw_b2(&w, 0x09, 0xC5);                     /* Usage (Brake -> ABS_BRAKE 0x0a) */
+        dw_b2(&w, 0x15, 0x00);                     /* Logical Minimum (0) */
+        dw_b2(&w, 0x25, 0x00);                     /* Logical Maximum (0) */
+        dw_b2(&w, 0x75, 0x08);                     /* Report Size (8) */
+        dw_b2(&w, 0x95, 0x11);                     /* Report Count (17) -> 0x0a..0x17, 0x19..0x1b */
+        dw_b2(&w, 0x81, 0x02);                     /* Input (Data, Var, Abs) */
+
+        dw_b2(&w, 0x09, 0xC5);                     /* 18th duplicate -> 0x1c = ABS_TOOL_WIDTH */
+        dw_b2(&w, 0x15, 0x00);                     /* Logical Minimum (0) */
+        dw_item_s32(&w, 0x27, cfg->size_max);      /* Logical Maximum (size_max) */
+        dw_b2(&w, 0x75, 0x10);                     /* Report Size (16) */
+        dw_b2(&w, 0x95, 0x01);                     /* Report Count (1) */
+        dw_b2(&w, 0x81, 0x02);                     /* Input (Data, Var, Abs) */
+    }
+
     dw_b1(&w, 0xC0); /* End Collection (Physical) */
     dw_b1(&w, 0xC0); /* End Collection (Application) */
 
@@ -308,18 +357,190 @@ static void drain_uhid_events(int fd, bool *saw_start, bool *saw_open) {
     }
 }
 
-static uint16_t clamp_u16_round(double val, int lo, int hi) {
+static int32_t clamp_i32_round(double val, int32_t lo, int32_t hi) {
     if (isnan(val) || isinf(val)) val = (double)lo;
-    long r = lround(val);
-    if (r < lo) r = lo;
-    if (r > hi) r = hi;
-    return (uint16_t)r;
+    long long r = llround(val);
+    if (r < (long long)lo) r = (long long)lo;
+    if (r > (long long)hi) r = (long long)hi;
+    return (int32_t)r;
+}
+
+static uint16_t clamp_u16_round(double val, int lo, int hi) {
+    return (uint16_t)clamp_i32_round(val, (int32_t)lo, (int32_t)hi);
+}
+
+static int uinput_write_ev(int fd, uint16_t type, uint16_t code, int32_t value) {
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    for (;;) {
+        ssize_t ret = write(fd, &ev, sizeof(ev));
+        if (ret < 0) {
+            if (errno == EINTR) {
+                if (g_stop) return -1;
+                continue;
+            }
+            return -1;
+        }
+        return ((size_t)ret == sizeof(ev)) ? 0 : -1;
+    }
+}
+
+static int create_uinput_device(const config_t *cfg) {
+    int fd = open("/dev/uinput", O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        /* Try O_RDWR in case kernel/sepolicy prefers rw */
+        fd = open("/dev/uinput", O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            fprintf(stderr, "uhid_touch: open(/dev/uinput) failed: %s (errno=%d)\n",
+                    strerror(errno), errno);
+            return -1;
+        }
+    }
+
+    int32_t max_x = (int32_t)cfg->width * (int32_t)cfg->scale - 1;
+    int32_t max_y = (int32_t)cfg->height * (int32_t)cfg->scale - 1;
+    if (max_x < 1) max_x = 1;
+    if (max_y < 1) max_y = 1;
+
+    if (ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0 ||
+        ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 ||
+        ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0 ||
+        ioctl(fd, UI_SET_KEYBIT, BTN_TOUCH) < 0 ||
+        ioctl(fd, UI_SET_KEYBIT, BTN_TOOL_FINGER) < 0 ||
+        ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT) < 0 ||
+        ioctl(fd, UI_SET_ABSBIT, ABS_MT_SLOT) < 0 ||
+        ioctl(fd, UI_SET_ABSBIT, ABS_MT_TRACKING_ID) < 0 ||
+        ioctl(fd, UI_SET_ABSBIT, ABS_MT_POSITION_X) < 0 ||
+        ioctl(fd, UI_SET_ABSBIT, ABS_MT_POSITION_Y) < 0 ||
+        ioctl(fd, UI_SET_ABSBIT, ABS_MT_PRESSURE) < 0 ||
+        ioctl(fd, UI_SET_ABSBIT, ABS_MT_TOUCH_MAJOR) < 0 ||
+        ioctl(fd, UI_SET_ABSBIT, ABS_MT_TOUCH_MINOR) < 0) {
+        fprintf(stderr, "uhid_touch: uinput UI_SET_* ioctl failed: %s (errno=%d)\n",
+                strerror(errno), errno);
+        close(fd);
+        return -1;
+    }
+
+    struct uinput_user_dev uidev;
+    memset(&uidev, 0, sizeof(uidev));
+    snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "%s", cfg->name);
+    uidev.id.bustype = cfg->bus;
+    uidev.id.vendor = (uint16_t)cfg->vendor;
+    uidev.id.product = (uint16_t)cfg->product;
+    uidev.id.version = (uint16_t)cfg->version;
+
+    uidev.absmin[ABS_MT_SLOT] = 0;
+    uidev.absmax[ABS_MT_SLOT] = 9;
+    uidev.absmin[ABS_MT_TRACKING_ID] = 0;
+    uidev.absmax[ABS_MT_TRACKING_ID] = 65535;
+    uidev.absmin[ABS_MT_POSITION_X] = 0;
+    uidev.absmax[ABS_MT_POSITION_X] = max_x;
+    uidev.absmin[ABS_MT_POSITION_Y] = 0;
+    uidev.absmax[ABS_MT_POSITION_Y] = max_y;
+    uidev.absmin[ABS_MT_PRESSURE] = 0;
+    uidev.absmax[ABS_MT_PRESSURE] = cfg->pressure_max;
+    uidev.absmin[ABS_MT_TOUCH_MAJOR] = 0;
+    uidev.absmax[ABS_MT_TOUCH_MAJOR] = cfg->size_max;
+    uidev.absmin[ABS_MT_TOUCH_MINOR] = 0;
+    uidev.absmax[ABS_MT_TOUCH_MINOR] = cfg->size_max;
+
+    ssize_t wr = write(fd, &uidev, sizeof(uidev));
+    if (wr != (ssize_t)sizeof(uidev)) {
+        fprintf(stderr, "uhid_touch: write(uinput_user_dev) failed: %s (errno=%d)\n",
+                strerror(errno), errno);
+        close(fd);
+        return -1;
+    }
+    if (ioctl(fd, UI_DEV_CREATE) < 0) {
+        fprintf(stderr, "uhid_touch: ioctl(UI_DEV_CREATE) failed: %s (errno=%d)\n",
+                strerror(errno), errno);
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int emit_uinput_report(int fd,
+                              last_report_t *last_rep,
+                              bool touching,
+                              int32_t raw_x, int32_t raw_y,
+                              int32_t raw_p, int32_t raw_maj, int32_t raw_min) {
+    bool was_active = (last_rep != NULL && last_rep->active);
+    if (touching) {
+        if (!was_active) {
+            int32_t tid = last_rep ? (last_rep->tracking_id + 1) : 1;
+            if (tid <= 0 || tid > 65535) tid = 1;
+            if (last_rep) last_rep->tracking_id = tid;
+            if (uinput_write_ev(fd, EV_ABS, ABS_MT_SLOT, 0) < 0) return -1;
+            if (uinput_write_ev(fd, EV_ABS, ABS_MT_TRACKING_ID, tid) < 0) return -1;
+            if (uinput_write_ev(fd, EV_KEY, BTN_TOUCH, 1) < 0) return -1;
+            if (uinput_write_ev(fd, EV_KEY, BTN_TOOL_FINGER, 1) < 0) return -1;
+        } else {
+            if (uinput_write_ev(fd, EV_ABS, ABS_MT_SLOT, 0) < 0) return -1;
+        }
+        if (uinput_write_ev(fd, EV_ABS, ABS_MT_POSITION_X, raw_x) < 0) return -1;
+        if (uinput_write_ev(fd, EV_ABS, ABS_MT_POSITION_Y, raw_y) < 0) return -1;
+        if (uinput_write_ev(fd, EV_ABS, ABS_MT_PRESSURE, raw_p) < 0) return -1;
+        if (uinput_write_ev(fd, EV_ABS, ABS_MT_TOUCH_MAJOR, raw_maj) < 0) return -1;
+        if (uinput_write_ev(fd, EV_ABS, ABS_MT_TOUCH_MINOR, raw_min) < 0) return -1;
+        if (uinput_write_ev(fd, EV_SYN, SYN_REPORT, 0) < 0) return -1;
+    } else {
+        if (uinput_write_ev(fd, EV_ABS, ABS_MT_SLOT, 0) < 0) return -1;
+        if (uinput_write_ev(fd, EV_ABS, ABS_MT_TRACKING_ID, -1) < 0) return -1;
+        if (uinput_write_ev(fd, EV_KEY, BTN_TOUCH, 0) < 0) return -1;
+        if (uinput_write_ev(fd, EV_KEY, BTN_TOOL_FINGER, 0) < 0) return -1;
+        if (uinput_write_ev(fd, EV_SYN, SYN_REPORT, 0) < 0) return -1;
+    }
+    if (last_rep) {
+        last_rep->active = touching;
+        last_rep->raw_x = raw_x;
+        last_rep->raw_y = raw_y;
+        last_rep->raw_p = raw_p;
+        last_rep->raw_w = raw_maj;
+        last_rep->raw_w_min = raw_min;
+    }
+    return 0;
 }
 
 static int emit_touch_report(int fd, const config_t *cfg,
+                             last_report_t *last_rep,
                              bool touching,
                              double x_px, double y_px,
-                             double pressure_0_1, double size_0_1) {
+                             double pressure_0_1, double size_0_1,
+                             bool has_geom, double touch_major_px, double touch_minor_px) {
+    if (mode_is_uinput(cfg->mode)) {
+        int32_t max_x = (int32_t)cfg->width * (int32_t)cfg->scale - 1;
+        int32_t max_y = (int32_t)cfg->height * (int32_t)cfg->scale - 1;
+        int32_t raw_x = clamp_i32_round(x_px * (double)cfg->scale, 0, max_x);
+        int32_t raw_y = clamp_i32_round(y_px * (double)cfg->scale, 0, max_y);
+        int32_t raw_p = touching
+            ? clamp_i32_round(pressure_0_1 * (double)cfg->pressure_max, 1, cfg->pressure_max)
+            : 0;
+        int32_t raw_maj = 0;
+        int32_t raw_min = 0;
+        if (touching) {
+            if (has_geom && touch_major_px > 0.0) {
+                raw_maj = clamp_i32_round(touch_major_px * (double)cfg->scale, 1, cfg->size_max);
+                double tmin_use = (touch_minor_px > 0.0) ? touch_minor_px : (touch_major_px * 0.88);
+                raw_min = clamp_i32_round(tmin_use * (double)cfg->scale, 1, raw_maj);
+            } else {
+                /* Symmetric integer pair (raw_s + delta, raw_s - delta) guarantees Android's
+                 * cooked size == (raw_maj + raw_min)/2 * SizeScale == raw_s / size_max EXACTLY
+                 * with zero half-step rounding noise while keeping elliptical major > minor. */
+                int32_t raw_s = clamp_i32_round(size_0_1 * (double)cfg->size_max, 1, cfg->size_max);
+                int32_t delta = clamp_i32_round((double)raw_s * 0.06, 0, cfg->size_max);
+                if (raw_s - delta < 1) delta = raw_s - 1;
+                if (raw_s + delta > cfg->size_max) delta = cfg->size_max - raw_s;
+                raw_maj = raw_s + delta;
+                raw_min = raw_s - delta;
+            }
+        }
+        return emit_uinput_report(fd, last_rep, touching, raw_x, raw_y, raw_p, raw_maj, raw_min);
+    }
+
     int max_x = cfg->width * cfg->scale - 1;
     int max_y = cfg->height * cfg->scale - 1;
     if (max_x > 65535) max_x = 65535;
@@ -328,7 +549,7 @@ static int emit_touch_report(int fd, const config_t *cfg,
     uint16_t raw_x = clamp_u16_round(x_px * (double)cfg->scale, 0, max_x);
     uint16_t raw_y = clamp_u16_round(y_px * (double)cfg->scale, 0, max_y);
 
-    /* Android SingleTouchInputMapper treats pressure <= 0 as hovering when ABS_PRESSURE is valid!
+    /* Android TouchInputMapper treats pressure <= 0 as hovering when ABS_PRESSURE is valid!
      * Always clamp active touches to >= 1 so ACTION_DOWN/MOVE never degrade to ACTION_HOVER_MOVE. */
     uint16_t raw_p = touching
         ? clamp_u16_round(pressure_0_1 * (double)cfg->pressure_max, 1, cfg->pressure_max)
@@ -337,7 +558,22 @@ static int emit_touch_report(int fd, const config_t *cfg,
         ? clamp_u16_round(size_0_1 * (double)cfg->size_max, 1, cfg->size_max)
         : 0;
 
-    uint8_t report[16];
+    /* Prevent Linux evdev from silently dropping stationary human ACTION_MOVE frames
+     * (preserves zero_move_frac and terminal up_same_xy without moving (x, y)). */
+    if (touching && last_rep && last_rep->active &&
+        raw_x == last_rep->raw_x && raw_y == last_rep->raw_y &&
+        raw_p == last_rep->raw_p && raw_w == last_rep->raw_w) {
+        if (mode_has_pressure(cfg->mode)) {
+            if (raw_p < (uint16_t)cfg->pressure_max) {
+                raw_p++;
+            } else if (raw_p > 1) {
+                raw_p--;
+            }
+        }
+    }
+
+    uint8_t report[32];
+    memset(report, 0, sizeof(report));
     size_t pos = 0;
 
     if (mode_has_inrange(cfg->mode)) {
@@ -359,13 +595,26 @@ static int emit_touch_report(int fd, const config_t *cfg,
         report[pos++] = (uint8_t)(raw_w & 0xFF);
         report[pos++] = (uint8_t)((raw_w >> 8) & 0xFF);
     }
+    if (mode_has_toolwidth(cfg->mode)) {
+        pos += 17; /* 17 zero pad bytes for dummy 0x0a..0x17, 0x19..0x1b */
+        report[pos++] = (uint8_t)(raw_w & 0xFF);
+        report[pos++] = (uint8_t)((raw_w >> 8) & 0xFF);
+    }
 
     struct uhid_event ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = UHID_INPUT2;
     ev.u.input2.size = (uint16_t)pos;
     memcpy(ev.u.input2.data, report, pos);
-    return uhid_write_event(fd, &ev);
+    int rc = uhid_write_event(fd, &ev);
+    if (rc == 0 && last_rep) {
+        last_rep->active = touching;
+        last_rep->raw_x = raw_x;
+        last_rep->raw_y = raw_y;
+        last_rep->raw_p = raw_p;
+        last_rep->raw_w = raw_w;
+    }
+    return rc;
 }
 
 static void ts_add_ns(struct timespec *ts, int64_t add_ns) {
@@ -397,7 +646,7 @@ static int sleep_until_monotonic(const struct timespec *target) {
  *   0 = EOF or signal stop
  *  -1 = read error / line too long
  */
-static int read_stdin_line(stdin_reader_t *r, int uhid_fd, char *out, size_t out_cap) {
+static int read_stdin_line(stdin_reader_t *r, int uhid_fd, bool is_uinput, char *out, size_t out_cap) {
     for (;;) {
         char *nl = memchr(r->buf, '\n', r->len);
         if (nl != NULL) {
@@ -452,7 +701,7 @@ static int read_stdin_line(stdin_reader_t *r, int uhid_fd, char *out, size_t out
         pfds[1].events = POLLIN;
         pfds[1].revents = 0;
 
-        int prc = poll(pfds, 2, -1);
+        int prc = poll(pfds, is_uinput ? 1 : 2, -1);
         if (prc < 0) {
             if (errno == EINTR) {
                 if (g_stop) return 0;
@@ -461,7 +710,7 @@ static int read_stdin_line(stdin_reader_t *r, int uhid_fd, char *out, size_t out
             return -1;
         }
 
-        if (pfds[1].revents & POLLIN) {
+        if (!is_uinput && (pfds[1].revents & POLLIN)) {
             drain_uhid_events(uhid_fd, NULL, NULL);
         }
 
@@ -496,7 +745,7 @@ static void print_usage(const char *prog) {
         "  --product <hex>       HID product ID (default 0x0000)\n"
         "  --version <hex>       HID version (default 0x0100)\n"
         "  --bus <hex>           Input bus type (default 0x0006 = BUS_VIRTUAL)\n"
-        "  --mode <name>         Descriptor mode: default | width | compat | pen_direct\n"
+        "  --mode <name>         Descriptor mode: default | width | compat | pen_direct | toolwidth | uinput\n"
         "  --wait-ms <ms>        Startup wait for UHID_START/UHID_OPEN (default %d)\n"
         "  --dump-desc           Print HID report descriptor hex bytes and exit\n",
         prog, DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_SCALE,
@@ -518,6 +767,9 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
     cfg->dump_desc = false;
     snprintf(cfg->name, sizeof(cfg->name), "%s", DEFAULT_NAME);
 
+    bool bus_set = false, vendor_set = false, product_set = false, size_max_set = false, name_set = false;
+    bool scale_set = false, pmax_set = false;
+
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
@@ -530,22 +782,29 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
             cfg->height = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             cfg->scale = atoi(argv[++i]);
+            scale_set = true;
         } else if (strcmp(argv[i], "--pressure-max") == 0 && i + 1 < argc) {
             cfg->pressure_max = atoi(argv[++i]);
+            pmax_set = true;
         } else if (strcmp(argv[i], "--size-max") == 0 && i + 1 < argc) {
             cfg->size_max = atoi(argv[++i]);
+            size_max_set = true;
         } else if (strcmp(argv[i], "--wait-ms") == 0 && i + 1 < argc) {
             cfg->wait_ms = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
             snprintf(cfg->name, sizeof(cfg->name), "%s", argv[++i]);
+            name_set = true;
         } else if (strcmp(argv[i], "--vendor") == 0 && i + 1 < argc) {
             cfg->vendor = (uint32_t)strtoul(argv[++i], NULL, 0);
+            vendor_set = true;
         } else if (strcmp(argv[i], "--product") == 0 && i + 1 < argc) {
             cfg->product = (uint32_t)strtoul(argv[++i], NULL, 0);
+            product_set = true;
         } else if (strcmp(argv[i], "--version") == 0 && i + 1 < argc) {
             cfg->version = (uint32_t)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--bus") == 0 && i + 1 < argc) {
             cfg->bus = (uint16_t)strtoul(argv[++i], NULL, 0);
+            bus_set = true;
         } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "default") == 0) {
@@ -556,6 +815,10 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
                 cfg->mode = MODE_COMPAT;
             } else if (strcmp(m, "pen_direct") == 0) {
                 cfg->mode = MODE_PEN_DIRECT;
+            } else if (strcmp(m, "toolwidth") == 0) {
+                cfg->mode = MODE_TOOLWIDTH;
+            } else if (strcmp(m, "uinput") == 0) {
+                cfg->mode = MODE_UINPUT;
             } else {
                 fprintf(stderr, "uhid_touch: unknown mode '%s'\n", m);
                 return false;
@@ -566,20 +829,35 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
         }
     }
 
+    if (cfg->mode == MODE_TOOLWIDTH) {
+        if (!bus_set)      cfg->bus = BUS_USB;       /* 0x0003: matches Linux 4.19.191 hid_quirks entry */
+        if (!vendor_set)   cfg->vendor = 0x06a3;     /* USB_VENDOR_ID_SAITEK */
+        if (!product_set)  cfg->product = 0x075c;    /* USB_DEVICE_ID_SAITEK_X52 -> HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE */
+        if (!size_max_set) cfg->size_max = 1000;     /* SizeScale = 0.001, GeometricScale = 0.100 */
+    } else if (cfg->mode == MODE_UINPUT) {
+        if (!bus_set)      cfg->bus = 0x0000;        /* Internal bus (matches hardware mtk-tpd -> IsExternal: false) */
+        if (!name_set)     snprintf(cfg->name, sizeof(cfg->name), "mtk-tpd");
+        if (!scale_set)    cfg->scale = 1000;        /* 32-bit int32 uinput axis -> 0.001 px precision, GeometricScale=0.001 */
+        if (!pmax_set)     cfg->pressure_max = 100000; /* 0.00001 pressure resolution (preserves exact hardware steps) */
+        if (!size_max_set) cfg->size_max = 100000;   /* 0.00001 size resolution + touchMajor = size*100 px */
+    }
+
     if (cfg->width <= 0 || cfg->height <= 0 || cfg->scale <= 0) {
         fprintf(stderr, "uhid_touch: width, height, and scale must be > 0\n");
         return false;
     }
-    if ((int64_t)cfg->width * cfg->scale > 65536 || (int64_t)cfg->height * cfg->scale > 65536) {
-        fprintf(stderr, "uhid_touch: width*scale and height*scale must be <= 65536 (16-bit axis)\n");
+    int64_t axis_cap = mode_is_uinput(cfg->mode) ? 10000000LL : 65536LL;
+    if ((int64_t)cfg->width * cfg->scale > axis_cap || (int64_t)cfg->height * cfg->scale > axis_cap) {
+        fprintf(stderr, "uhid_touch: width*scale and height*scale exceed axis limit (%lld)\n", (long long)axis_cap);
         return false;
     }
-    if (cfg->pressure_max < 1 || cfg->pressure_max > 65535) {
-        fprintf(stderr, "uhid_touch: pressure-max must be in 1..65535\n");
+    int max_sensor = mode_is_uinput(cfg->mode) ? 1000000 : 65535;
+    if (cfg->pressure_max < 1 || cfg->pressure_max > max_sensor) {
+        fprintf(stderr, "uhid_touch: pressure-max must be in 1..%d\n", max_sensor);
         return false;
     }
-    if (cfg->size_max < 1 || cfg->size_max > 65535) {
-        fprintf(stderr, "uhid_touch: size-max must be in 1..65535\n");
+    if (cfg->size_max < 1 || cfg->size_max > max_sensor) {
+        fprintf(stderr, "uhid_touch: size-max must be in 1..%d\n", max_sensor);
         return false;
     }
     if (cfg->name[0] == '\0') {
@@ -588,17 +866,21 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
     return true;
 }
 
-static void destroy_uhid(int fd, const config_t *cfg, bool *is_down, double last_x, double last_y) {
+static void destroy_device(int fd, const config_t *cfg, last_report_t *last_rep, bool *is_down, double last_x, double last_y) {
     if (fd < 0) return;
     if (is_down && *is_down) {
-        emit_touch_report(fd, cfg, false, last_x, last_y, 0.0, 0.0);
+        emit_touch_report(fd, cfg, last_rep, false, last_x, last_y, 0.0, 0.0, false, 0.0, 0.0);
         *is_down = false;
     }
-    struct uhid_event ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.type = UHID_DESTROY;
-    /* Ignore errors during teardown */
-    (void)write(fd, &ev, sizeof(ev));
+    if (mode_is_uinput(cfg->mode)) {
+        (void)ioctl(fd, UI_DEV_DESTROY);
+    } else {
+        struct uhid_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = UHID_DESTROY;
+        /* Ignore errors during teardown */
+        (void)write(fd, &ev, sizeof(ev));
+    }
     close(fd);
 }
 
@@ -609,14 +891,25 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    bool is_uinput = mode_is_uinput(cfg.mode);
     uint8_t rdesc[256];
-    size_t rdesc_len = build_hid_descriptor(&cfg, rdesc, sizeof(rdesc));
-    if (rdesc_len == 0) {
-        fprintf(stderr, "uhid_touch: failed to build HID descriptor\n");
-        return 1;
+    size_t rdesc_len = 0;
+
+    if (!is_uinput) {
+        rdesc_len = build_hid_descriptor(&cfg, rdesc, sizeof(rdesc));
+        if (rdesc_len == 0) {
+            fprintf(stderr, "uhid_touch: failed to build HID descriptor\n");
+            return 1;
+        }
     }
 
     if (cfg.dump_desc) {
+        if (is_uinput) {
+            printf("mode=uinput name=%s bus=0x%04x max_x=%d max_y=%d pmax=%d smax=%d\n",
+                   cfg.name, cfg.bus, cfg.width * cfg.scale - 1, cfg.height * cfg.scale - 1,
+                   cfg.pressure_max, cfg.size_max);
+            return 0;
+        }
         printf("mode=%s len=%zu max_x=%d max_y=%d\n",
                mode_name(cfg.mode), rdesc_len,
                cfg.width * cfg.scale - 1, cfg.height * cfg.scale - 1);
@@ -628,53 +921,70 @@ int main(int argc, char **argv) {
 
     install_signal_handlers();
 
-    int uhid_fd = open("/dev/uhid", O_RDWR | O_CLOEXEC | O_NONBLOCK);
-    if (uhid_fd < 0) {
-        fprintf(stderr, "uhid_touch: open(/dev/uhid) failed: %s (errno=%d)\n",
-                strerror(errno), errno);
-        return 1;
-    }
-
-    struct uhid_event create_ev;
-    memset(&create_ev, 0, sizeof(create_ev));
-    create_ev.type = UHID_CREATE2;
-    snprintf((char *)create_ev.u.create2.name, sizeof(create_ev.u.create2.name), "%s", cfg.name);
-    snprintf((char *)create_ev.u.create2.phys, sizeof(create_ev.u.create2.phys),
-             "uhid-touch/%d", (int)getpid());
-    create_ev.u.create2.rd_size = (uint16_t)rdesc_len;
-    create_ev.u.create2.bus = cfg.bus;
-    create_ev.u.create2.vendor = cfg.vendor;
-    create_ev.u.create2.product = cfg.product;
-    create_ev.u.create2.version = cfg.version;
-    create_ev.u.create2.country = 0;
-    memcpy(create_ev.u.create2.rd_data, rdesc, rdesc_len);
-
-    if (uhid_write_event(uhid_fd, &create_ev) < 0) {
-        fprintf(stderr, "uhid_touch: UHID_CREATE2 failed: %s (errno=%d)\n",
-                strerror(errno), errno);
-        close(uhid_fd);
-        return 1;
-    }
-
-    /* Wait briefly for kernel UHID_START and EventHub UHID_OPEN so the device is live before first command. */
+    int dev_fd = -1;
     bool saw_start = false;
     bool saw_open = false;
-    if (cfg.wait_ms > 0) {
-        struct timespec deadline;
-        clock_gettime(CLOCK_MONOTONIC, &deadline);
-        ts_add_ns(&deadline, (int64_t)cfg.wait_ms * 1000000LL);
-        while (!g_stop && !(saw_start && saw_open)) {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            int64_t rem_ms = (deadline.tv_sec - now.tv_sec) * 1000LL
-                           + (deadline.tv_nsec - now.tv_nsec) / 1000000LL;
-            if (rem_ms <= 0) break;
-            struct pollfd pfd = { .fd = uhid_fd, .events = POLLIN };
-            int prc = poll(&pfd, 1, (int)rem_ms);
-            if (prc > 0 && (pfd.revents & POLLIN)) {
-                drain_uhid_events(uhid_fd, &saw_start, &saw_open);
-            } else if (prc <= 0) {
-                break;
+
+    if (is_uinput) {
+        dev_fd = create_uinput_device(&cfg);
+        if (dev_fd < 0) {
+            return 1;
+        }
+        saw_start = true;
+        saw_open = true;
+        if (cfg.wait_ms > 0) {
+            struct timespec deadline;
+            clock_gettime(CLOCK_MONOTONIC, &deadline);
+            ts_add_ns(&deadline, (int64_t)cfg.wait_ms * 1000000LL);
+            (void)sleep_until_monotonic(&deadline);
+        }
+    } else {
+        dev_fd = open("/dev/uhid", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+        if (dev_fd < 0) {
+            fprintf(stderr, "uhid_touch: open(/dev/uhid) failed: %s (errno=%d)\n",
+                    strerror(errno), errno);
+            return 1;
+        }
+
+        struct uhid_event create_ev;
+        memset(&create_ev, 0, sizeof(create_ev));
+        create_ev.type = UHID_CREATE2;
+        snprintf((char *)create_ev.u.create2.name, sizeof(create_ev.u.create2.name), "%s", cfg.name);
+        snprintf((char *)create_ev.u.create2.phys, sizeof(create_ev.u.create2.phys),
+                 "uhid-touch/%d", (int)getpid());
+        create_ev.u.create2.rd_size = (uint16_t)rdesc_len;
+        create_ev.u.create2.bus = cfg.bus;
+        create_ev.u.create2.vendor = cfg.vendor;
+        create_ev.u.create2.product = cfg.product;
+        create_ev.u.create2.version = cfg.version;
+        create_ev.u.create2.country = 0;
+        memcpy(create_ev.u.create2.rd_data, rdesc, rdesc_len);
+
+        if (uhid_write_event(dev_fd, &create_ev) < 0) {
+            fprintf(stderr, "uhid_touch: UHID_CREATE2 failed: %s (errno=%d)\n",
+                    strerror(errno), errno);
+            close(dev_fd);
+            return 1;
+        }
+
+        /* Wait briefly for kernel UHID_START and EventHub UHID_OPEN so the device is live before first command. */
+        if (cfg.wait_ms > 0) {
+            struct timespec deadline;
+            clock_gettime(CLOCK_MONOTONIC, &deadline);
+            ts_add_ns(&deadline, (int64_t)cfg.wait_ms * 1000000LL);
+            while (!g_stop && !(saw_start && saw_open)) {
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                int64_t rem_ms = (deadline.tv_sec - now.tv_sec) * 1000LL
+                               + (deadline.tv_nsec - now.tv_nsec) / 1000000LL;
+                if (rem_ms <= 0) break;
+                struct pollfd pfd = { .fd = dev_fd, .events = POLLIN };
+                int prc = poll(&pfd, 1, (int)rem_ms);
+                if (prc > 0 && (pfd.revents & POLLIN)) {
+                    drain_uhid_events(dev_fd, &saw_start, &saw_open);
+                } else if (prc <= 0) {
+                    break;
+                }
             }
         }
     }
@@ -687,13 +997,15 @@ int main(int argc, char **argv) {
 
     stdin_reader_t reader;
     memset(&reader, 0, sizeof(reader));
+    last_report_t last_rep;
+    memset(&last_rep, 0, sizeof(last_rep));
     char line[MAX_LINE_LEN];
     bool is_down = false;
     double last_x = 0.0;
     double last_y = 0.0;
 
     while (!g_stop) {
-        int rc = read_stdin_line(&reader, uhid_fd, line, sizeof(line));
+        int rc = read_stdin_line(&reader, dev_fd, is_uinput, line, sizeof(line));
         if (rc == 0) {
             break; /* EOF or stop signal */
         }
@@ -716,7 +1028,7 @@ int main(int argc, char **argv) {
             fflush(stdout);
             break;
         } else if (strcmp(p, "UP") == 0) {
-            if (emit_touch_report(uhid_fd, &cfg, false, last_x, last_y, 0.0, 0.0) < 0) {
+            if (emit_touch_report(dev_fd, &cfg, &last_rep, false, last_x, last_y, 0.0, 0.0, false, 0.0, 0.0) < 0) {
                 fprintf(stdout, "ERR uhid_write_failed\n");
             } else {
                 is_down = false;
@@ -724,14 +1036,16 @@ int main(int argc, char **argv) {
             }
             fflush(stdout);
         } else if (strncmp(p, "DOWN ", 5) == 0 || strncmp(p, "MOVE ", 5) == 0) {
-            double x = 0.0, y = 0.0, pressure = 0.5, size = 0.3;
-            int n = sscanf(p + 5, "%lf %lf %lf %lf", &x, &y, &pressure, &size);
+            double x = 0.0, y = 0.0, pressure = 0.5, size = 0.3, tmaj = 0.0, tmin = 0.0;
+            int n = sscanf(p + 5, "%lf %lf %lf %lf %lf %lf", &x, &y, &pressure, &size, &tmaj, &tmin);
             if (n < 2) {
                 fprintf(stdout, "ERR invalid_args\n");
             } else {
                 if (n < 3) pressure = 0.5;
                 if (n < 4) size = 0.3;
-                if (emit_touch_report(uhid_fd, &cfg, true, x, y, pressure, size) < 0) {
+                bool has_geom = (n >= 5 && isfinite(tmaj) && tmaj > 0.0);
+                if (n < 6 || !isfinite(tmin)) tmin = tmaj * 0.88;
+                if (emit_touch_report(dev_fd, &cfg, &last_rep, true, x, y, pressure, size, has_geom, tmaj, tmin) < 0) {
                     fprintf(stdout, "ERR uhid_write_failed\n");
                 } else {
                     is_down = true;
@@ -758,7 +1072,7 @@ int main(int argc, char **argv) {
 
             bool parse_ok = true;
             for (int i = 0; i < count; i++) {
-                int lrc = read_stdin_line(&reader, uhid_fd, line, sizeof(line));
+                int lrc = read_stdin_line(&reader, dev_fd, is_uinput, line, sizeof(line));
                 if (lrc <= 0) {
                     parse_ok = false;
                     break;
@@ -767,8 +1081,8 @@ int main(int argc, char **argv) {
                     /* Drain remaining sample lines so stdin stays synchronized */
                     continue;
                 }
-                double dt = 0.0, x = 0.0, y = 0.0, pressure = 0.5, size = 0.3;
-                int nf = sscanf(line, "%lf %lf %lf %lf %lf", &dt, &x, &y, &pressure, &size);
+                double dt = 0.0, x = 0.0, y = 0.0, pressure = 0.5, size = 0.3, tmaj = 0.0, tmin = 0.0;
+                int nf = sscanf(line, "%lf %lf %lf %lf %lf %lf %lf", &dt, &x, &y, &pressure, &size, &tmaj, &tmin);
                 if (nf < 3 || !isfinite(dt) || !isfinite(x) || !isfinite(y)) {
                     parse_ok = false;
                     continue;
@@ -782,6 +1096,9 @@ int main(int argc, char **argv) {
                 samples[i].y_px = y;
                 samples[i].pressure = pressure;
                 samples[i].size = size;
+                samples[i].has_geom = (nf >= 6 && isfinite(tmaj) && tmaj > 0.0);
+                samples[i].touch_major = tmaj;
+                samples[i].touch_minor = (nf >= 7 && isfinite(tmin) && tmin > 0.0) ? tmin : (tmaj * 0.88);
             }
 
             if (!parse_ok) {
@@ -794,7 +1111,7 @@ int main(int argc, char **argv) {
 
             /* Ensure any stray active touch from a previous DOWN is released first */
             if (is_down) {
-                emit_touch_report(uhid_fd, &cfg, false, last_x, last_y, 0.0, 0.0);
+                emit_touch_report(dev_fd, &cfg, &last_rep, false, last_x, last_y, 0.0, 0.0, false, 0.0, 0.0);
                 is_down = false;
             }
 
@@ -805,26 +1122,31 @@ int main(int argc, char **argv) {
             bool released = false;
 
             for (int i = 0; i < count && !g_stop; i++) {
-                if (samples[i].dt_ms > 0.0) {
-                    int64_t add_ns = llround(samples[i].dt_ms * 1000000.0);
+                bool is_explicit_release = (i == count - 1 && samples[i].pressure <= 0.0);
+                double wait_ms = samples[i].dt_ms;
+                if (!is_uinput && is_explicit_release && wait_ms < 1.5) {
+                    wait_ms = 1.5;
+                }
+                if (wait_ms > 0.0) {
+                    int64_t add_ns = llround(wait_ms * 1000000.0);
                     ts_add_ns(&t_sched, add_ns);
                     if (sleep_until_monotonic(&t_sched) < 0) {
                         break;
                     }
                 }
-                bool is_explicit_release = (i == count - 1 && samples[i].pressure <= 0.0);
                 if (is_explicit_release) {
-                    if (emit_touch_report(uhid_fd, &cfg, false,
-                                          samples[i].x_px, samples[i].y_px, 0.0, 0.0) < 0) {
+                    if (emit_touch_report(dev_fd, &cfg, &last_rep, false,
+                                          samples[i].x_px, samples[i].y_px, 0.0, 0.0, false, 0.0, 0.0) < 0) {
                         write_ok = false;
                         break;
                     }
                     is_down = false;
                     released = true;
                 } else {
-                    if (emit_touch_report(uhid_fd, &cfg, true,
+                    if (emit_touch_report(dev_fd, &cfg, &last_rep, true,
                                           samples[i].x_px, samples[i].y_px,
-                                          samples[i].pressure, samples[i].size) < 0) {
+                                          samples[i].pressure, samples[i].size,
+                                          samples[i].has_geom, samples[i].touch_major, samples[i].touch_minor) < 0) {
                         write_ok = false;
                         break;
                     }
@@ -835,7 +1157,7 @@ int main(int argc, char **argv) {
             }
 
             if (write_ok && !released) {
-                if (emit_touch_report(uhid_fd, &cfg, false, last_x, last_y, 0.0, 0.0) < 0) {
+                if (emit_touch_report(dev_fd, &cfg, &last_rep, false, last_x, last_y, 0.0, 0.0, false, 0.0, 0.0) < 0) {
                     write_ok = false;
                 } else {
                     is_down = false;
@@ -843,7 +1165,9 @@ int main(int argc, char **argv) {
             }
 
             free(samples);
-            drain_uhid_events(uhid_fd, NULL, NULL);
+            if (!is_uinput) {
+                drain_uhid_events(dev_fd, NULL, NULL);
+            }
 
             if (!g_stop) {
                 fprintf(stdout, "%s\n", write_ok ? "OK" : "ERR uhid_write_failed");
@@ -855,6 +1179,6 @@ int main(int argc, char **argv) {
         }
     }
 
-    destroy_uhid(uhid_fd, &cfg, &is_down, last_x, last_y);
+    destroy_device(dev_fd, &cfg, &last_rep, &is_down, last_x, last_y);
     return 0;
 }

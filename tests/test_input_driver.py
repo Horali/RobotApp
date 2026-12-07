@@ -80,9 +80,9 @@ def test_format_stroke_commands_emits_relative_dt_and_terminal_release() -> None
     lines = format_stroke_commands(stroke, include_geometry=False)
     assert lines[0] == "STROKE 4"
     assert len(lines) == 5
-    assert lines[1].startswith("0.00 500.25 1800.50 0.3200 0.1200")
-    assert lines[2].startswith("16.00 504.75 1620.00 0.5800 0.1800")
-    assert lines[4].startswith("8.00 510.10 1410.00 0.0000 0.0000")
+    assert lines[1].startswith("0.00 500.25 1800.50 0.320000 0.120000")
+    assert lines[2].startswith("16.00 504.75 1620.00 0.580000 0.180000")
+    assert lines[4].startswith("8.00 510.10 1410.00 0.000000 0.000000")
 
     geom_lines = format_stroke_commands(stroke, include_geometry=True)
     assert len(geom_lines[1].split()) == 7
@@ -98,7 +98,7 @@ def test_input_driver_uhid_lifecycle_and_stroke_execution() -> None:
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     def fake_popen(cmd, **kw):
-        p = _FakeProc(["PONG qwerty2", "OK", "OK", "OK"])
+        p = _FakeProc(["PONG mtk-tpd", "OK", "OK", "OK"])
         procs.append(p)
         return p
 
@@ -112,6 +112,8 @@ def test_input_driver_uhid_lifecycle_and_stroke_execution() -> None:
     )
     backend = drv.start()
     assert backend == "uhid"
+    assert "--mode uinput" in " ".join(drv._build_remote_cmd("uhid"))
+    assert "--name mtk-tpd" in " ".join(drv._build_remote_cmd("uhid"))
     assert any("uhid_touch_arm64" in " ".join(c) for c in pushed)
 
     tap_stroke = drv.tap(540, 1200)
@@ -157,3 +159,26 @@ def test_input_driver_falls_back_to_touch_inject_when_uhid_fails() -> None:
 def test_for_serial_skips_fake_serials() -> None:
     assert InputDriver.for_serial("fake:5555") is None
     assert InputDriver.for_serial("") is None
+
+
+def test_input_driver_supports_explicit_uhid_modes() -> None:
+    drv_tw = InputDriver(
+        Path("adb.exe"),
+        "192.168.1.52:38763",
+        guard=fake_guard(),
+        uhid_mode="toolwidth",
+        uhid_name="qwerty2",
+    )
+    cmd_tw = " ".join(drv_tw._build_remote_cmd("uhid"))
+    assert "--mode toolwidth" in cmd_tw
+    assert "--name qwerty2" in cmd_tw
+
+    drv_ui = InputDriver(
+        Path("adb.exe"),
+        "192.168.1.52:38763",
+        guard=fake_guard(),
+    )
+    cmd_ui = " ".join(drv_ui._build_remote_cmd("uhid"))
+    assert "--mode uinput" in cmd_ui
+    assert "--name mtk-tpd" in cmd_ui
+

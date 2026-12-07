@@ -5,13 +5,17 @@ Replaces synthetic `uiautomator2` JSON-RPC clicks/swipes (`deviceId=0`, constant
 touch events synthesized by `robotapp.touch_model.TouchSynthesizer`.
 
 On Infinix X6815D (Android 13, API 33, kernel 4.19.191+):
-- Primary backend (`uhid`): `/data/local/tmp/uhid_touch_arm64` opens `/dev/uhid` (UID 2000 `shell`
-  has GID `3011 uhid` + SELinux `uhid_device` rw) with `BUS_VIRTUAL`, delivering positive
-  `deviceId > 0`, `isVirtual() == false`, `isExternal() == false`, `TOOL_TYPE_FINGER`,
-  `flags == 0`, valid `verifyInputEvent()`, dynamic `pressure`, sub-pixel float coordinates,
-  and native Android VSYNC batching (`getHistorySize() > 0`).
+- Primary backend (`uhid` with default `--mode uinput`): `/data/local/tmp/uhid_touch_arm64` opens
+  `/dev/uinput` (labeled `u:object_r:uhid_device:s0` on Infinix, accessible to UID 2000 `shell`
+  with GID `3011 uhid`) and registers an internal Protocol B MultiTouch touchscreen (`INPUT_PROP_DIRECT`,
+  `name="mtk-tpd"`, `bus=0x0000`, `MultiTouchInputMapper`), delivering positive `deviceId > 0`,
+  `isVirtual() == false`, `isExternal() == false`, `TOOL_TYPE_FINGER`, `flags == 0`, valid
+  `verifyInputEvent()`, dynamic `pressure`, dynamic `size`, separate elliptical `touchMajor`/`touchMinor`,
+  sub-pixel float coordinates, and native Android VSYNC batching (`getHistorySize() > 0`).
+  Alternative `/dev/uhid` modes (`--mode toolwidth` and `--mode default`) remain supported for
+  non-uinput kernels.
 - Fallback backend (`inject`): `app_process / TouchInject` (`touch_tools.dex`) sharing the exact
-  same stdin/stdout wire protocol when `/dev/uhid` is unavailable on another device.
+  same stdin/stdout wire protocol when kernel input devices are unavailable on another device.
 """
 
 from __future__ import annotations
@@ -36,9 +40,9 @@ LOCAL_INJECT_DEX = TOOLS_DIR / "touch_tools.dex"
 REMOTE_UHID_BIN = "/data/local/tmp/uhid_touch_arm64"
 REMOTE_INJECT_DEX = "/data/local/tmp/touch_tools.dex"
 
-# Default verified Infinix X6815D UHID settings (may be overridden via kwargs/env).
-DEFAULT_UHID_MODE = "default"
-DEFAULT_UHID_NAME = "qwerty2"
+# Default verified Infinix X6815D virtual touchscreen settings (may be overridden via kwargs/env).
+DEFAULT_UHID_MODE = "uinput"
+DEFAULT_UHID_NAME = "mtk-tpd"
 DEFAULT_UHID_VENDOR = 0
 DEFAULT_UHID_PRODUCT = 0
 
@@ -80,9 +84,9 @@ def format_stroke_commands(stroke: TouchStroke, *, include_geometry: bool = Fals
         if include_geometry:
             tmaj = 0.0 if is_release else max(0.0, float(s.touch_major))
             tmin = 0.0 if is_release else max(0.0, float(s.touch_minor))
-            lines.append(f"{dt:.2f} {s.x:.2f} {s.y:.2f} {p_val:.4f} {s_val:.4f} {tmaj:.2f} {tmin:.2f}")
+            lines.append(f"{dt:.2f} {s.x:.2f} {s.y:.2f} {p_val:.6f} {s_val:.6f} {tmaj:.2f} {tmin:.2f}")
         else:
-            lines.append(f"{dt:.2f} {s.x:.2f} {s.y:.2f} {p_val:.4f} {s_val:.4f}")
+            lines.append(f"{dt:.2f} {s.x:.2f} {s.y:.2f} {p_val:.6f} {s_val:.6f}")
     return lines
 
 
@@ -103,7 +107,7 @@ class InputDriver:
         uhid_product: int = DEFAULT_UHID_PRODUCT,
         width: int = INFINIX_WIDTH,
         height: int = INFINIX_HEIGHT,
-        scale: int = 10,
+        scale: int | None = None,
         popen_factory: Callable[..., subprocess.Popen] | None = None,
         runner: Callable[..., subprocess.CompletedProcess] | None = None,
     ) -> None:
@@ -118,7 +122,7 @@ class InputDriver:
         self.uhid_product = uhid_product
         self.width = width
         self.height = height
-        self.scale = scale
+        self.scale = scale if scale is not None else (1000 if uhid_mode == "uinput" else 10)
         self._popen = popen_factory or subprocess.Popen
         self._run = runner or subprocess.run
         self._proc: subprocess.Popen | None = None
