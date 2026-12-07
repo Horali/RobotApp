@@ -51,8 +51,9 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Phone: Wi-Fi ADB (`192.168.1.52:38763` / mDNS), USB `0953925324001286`, User 0 (`stay_on=0`), `Asia/Jakarta`, `lock=free`.
 - Stealth & Platform-Split Overhaul (2026-12-07, pushed on `main` across 3 repos; spec in `docs/plans/stealth-overhaul-master-plan.md`, corpus in `docs/research/*-2026.md`):
   - Input & P0/Warmup: Infinix `mtk-tpd` 240 Hz `/dev/uinput` clone (`raw_kernel <= 0.498`); Phase 1 `RobotApp` `8efc0de` (`router_ssid` mode, anti-`http_proxy`, `stop-user` before TZ, `stay_on=0`, Android 13 `scan_volume` + FFmpeg SEI strip); Phase 2 `ClipMaker` `d7525f2` + `RobotApp` `2d735f6` (safe 5d/6d/7d/10d warmup presets, Tiered `4d/14d` recovery, `AccountPersona`, 4-regime dwell, Upload Sandwich, Like-Stick/FYP `>=60%`).
-  - Phase 3 (`RobotApp` `b24fcf6`): zero-`u2` `VisionScreen` (`ROBOTAPP_SCREEN_BACKEND=vision`), calibrated `SimejiIME` `mtk-tpd` typer, `clean-traces` (`u2`/`atx`/`AdbKeyboard` off); live Space 12 TT/IG/YT `--dry-run` passed. Follow-up: cap `InputDriver.tap` hold on stock-keyboard taps (stops occasional `SimejiIME` top-row digit long-presses like `u->7`).
-  - Phase 4 (`CustomBrowser` `f06ad34`, `ClipMaker` `d46c35f`): Chameleon WebRTC guard + SOCKS5 UDP + `pw_persistent` (`camoufox@0.5.9` deferred, 4 blockers in `launch_manager.ts`); YT Post-20 Data API v3 graduation (`<=1/day`, `private->30-60m->public`, 5-post auto-rollback), TikTok phone-only warmup, `2-3` TT brands/phone cap (shared Widevine DUID). Optional HW: OpenWrt router (`Cudy WR3000 v2.0` / `GL-MT3000 Beryl AX`, `>=256MB RAM`) for zero-`VpnService` TikTok `router_ssid`.
+  - Phase 3 (`RobotApp` `b24fcf6` + follow-ups): zero-`u2` `VisionScreen` (`ROBOTAPP_SCREEN_BACKEND=vision`; `u2` stays default until T4), calibrated `SimejiIME` `mtk-tpd` typer with `40-75 ms` bounded key-tap hold (stops `u->7`/`t->5` digit popups), `clean-traces`, neutral D1/T1 VPN notes (`vpn.py`/`doctor.py`); live Space 12 TT/IG/YT `--dry-run` passed.
+  - Phase 4 (`CustomBrowser` `f06ad34`, `ClipMaker` `d46c35f`/`9ad2529`/`0f67629`): Chameleon WebRTC guard + SOCKS5 UDP + `pw_persistent` (`camoufox@0.5.9` deferred); YT Post-20 Data API v3 graduation strictly opt-in (`youtube_api_post_20: true` + `state='graduated'`, held for T5); warmup presets aligned with balanced routine (`3-5m`/`2-4m`/`3-5m`) + YT Month 1 (`1/day`) + T1 VPN non-blocking.
+  - Test T2 (`docs/debate/08-test-T2.md`, 2026-12-07): Widevine L1 `deviceUniqueId` on Infinix X6815D is identical across User 0 & User 10 for the same APK (backs `2-3` TT brands/phone cap) and distinct across different APKs (`trill` vs `musically`). Optional OpenWrt router awaits Test T1.
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
@@ -60,7 +61,6 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Follow-up fixes for the 4-phase Stealth & Platform-Split Overhaul (Status: `waiting` on Queen Hora's fix list): `handoffs/stealth-overhaul-fixes.md` (touches ClipMaker, CustomBrowser).
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.

@@ -1,7 +1,7 @@
-Status: waiting
-Needs user: List of follow-up fixes Queen Hora wants from the 4-phase Stealth & Platform-Split Overhaul
-Updated: 2026-12-07 17:58
-Agent: T3 Code, gemini-4-neon, bd72cc69-d304-4f2d-b446-54718564a3fa
+Status: active
+Needs user: no (optional item 6 yes/no question after Fixes 1-5 land)
+Updated: 2026-12-07 18:25
+Agent: T3 Code, gemini-4-neon, 5aa30f98-4d15-4c1f-970c-f0c63f7b9bb2
 Touches: ClipMaker (../ClipMaker), CustomBrowser (../CustomBrowser/app)
 
 ## Goal and why
