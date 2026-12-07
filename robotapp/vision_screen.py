@@ -35,6 +35,8 @@ import numpy as np
 from .config import REPO_ROOT, Settings
 from .human import Humanizer, SwipePlan
 from .keyboard import (
+    KEY_TAP_MAX_MS,
+    KEY_TAP_MIN_MS,
     Bounds,
     KeyboardLayout,
     KeyboardTyper,
@@ -1304,8 +1306,28 @@ class VisionScreen:
         raise ScreenTimeout(f"waited {timeout_s:.1f}s for text {needle!r}")
 
     # -- touches routed through InputDriver (`mtk-tpd` /dev/uinput) --------------------------------
-    def _driver_tap(self, x: int, y: int, width: int, height: int) -> None:
+    def _driver_tap(
+        self,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        *,
+        duration_ms: float | None = None,
+    ) -> None:
         if self.input_driver is not None:
+            if duration_ms is not None:
+                try:
+                    self.input_driver.tap(
+                        x,
+                        y,
+                        width=width,
+                        height=height,
+                        duration_ms=duration_ms,
+                    )
+                    return
+                except TypeError:
+                    pass
             try:
                 self.input_driver.tap(x, y, width=width, height=height)
                 return
@@ -1407,6 +1429,7 @@ class VisionScreen:
                 self._driver_tap,
                 human=self.human,
                 phone=self.phone,
+                key_tap_duration_ms=(KEY_TAP_MIN_MS, KEY_TAP_MAX_MS),
             )
         return self._typer
 

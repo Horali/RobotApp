@@ -339,7 +339,12 @@ class InputDriver:
         height: int | None = None,
         duration_ms: float | None = None,
     ) -> TouchStroke:
-        """Execute a human tap with micro-drift and viscoelastic pressure/size pulse."""
+        """Execute a human tap with micro-drift and viscoelastic pressure/size pulse.
+
+        When `duration_ms` is given (for example short 40-75 ms stock-keyboard key taps),
+        scales the tap stroke hold duration to that exact millisecond target while leaving
+        normal (`duration_ms=None`) tap timing untouched.
+        """
         stroke = self.synth.tap(
             x,
             y,

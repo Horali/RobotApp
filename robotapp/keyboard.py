@@ -19,6 +19,7 @@ keyboard (`SimejiIME` / `Gboard`).
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import logging
 import re
@@ -34,6 +35,23 @@ log = logging.getLogger("robotapp")
 
 Bounds = tuple[int, int, int, int]
 OcrDetection = tuple[str, Bounds]
+
+# Short bounded hold duration (ms) for stock soft-keyboard key taps.
+# Kept well below Android / SimejiIME top-row digit long-press thresholds (~250-400 ms).
+KEY_TAP_MIN_MS = 40.0
+KEY_TAP_MAX_MS = 75.0
+
+
+def _accepts_duration_ms(fn: Callable) -> bool:
+    """Return True if `fn` accepts a `duration_ms` keyword argument."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "duration_ms":
+            return True
+    return False
 
 QWERTY_ROWS: tuple[str, str, str] = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
 SYMBOL_ROWS: tuple[str, str, str] = ("1234567890", "@#$&_-()+/", "*\"':;!?")
@@ -504,8 +522,12 @@ def calibrate_keyboard(
         sym_box = layout.layers["alpha"]["symbols"]
         sx = (sym_box[0] + sym_box[2]) // 2
         sy = (sym_box[1] + sym_box[3]) // 2
+        pass_dur = _accepts_duration_ms(tap_fn)
         try:
-            tap_fn(sx, sy, w, h)
+            if pass_dur:
+                tap_fn(sx, sy, w, h, duration_ms=55.0)  # type: ignore[call-arg]
+            else:
+                tap_fn(sx, sy, w, h)
             sleep(0.45)
             sym_frame = capture_fn()
             sym_hits = detect(sym_frame)
@@ -519,7 +541,11 @@ def calibrate_keyboard(
             )
             # Switch back to ABC layer cleanly.
             abc_box = layout.layers["symbols"].get("alpha", sym_box)
-            tap_fn((abc_box[0] + abc_box[2]) // 2, (abc_box[1] + abc_box[3]) // 2, w, h)
+            ax, ay = (abc_box[0] + abc_box[2]) // 2, (abc_box[1] + abc_box[3]) // 2
+            if pass_dur:
+                tap_fn(ax, ay, w, h, duration_ms=55.0)  # type: ignore[call-arg]
+            else:
+                tap_fn(ax, ay, w, h)
             sleep(0.25)
         except Exception as exc:  # noqa: BLE001 - alpha calibration alone is already usable
             log.debug("keyboard: symbols layer pass skipped (%s)", exc)
@@ -571,12 +597,13 @@ class KeyboardTyper:
     def __init__(
         self,
         layout: KeyboardLayout,
-        tap_fn: Callable[[int, int, int, int], None],
+        tap_fn: Callable[..., None],
         *,
         human: Humanizer | None = None,
         phone=None,
         clipboard_writer: Callable[[str], bool] | None = None,
         clipboard_threshold: int = 80,
+        key_tap_duration_ms: tuple[float, float] = (KEY_TAP_MIN_MS, KEY_TAP_MAX_MS),
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.layout = layout
@@ -585,6 +612,10 @@ class KeyboardTyper:
         self.phone = phone
         self.clipboard_writer = clipboard_writer
         self.clipboard_threshold = max(16, int(clipboard_threshold))
+        lo_ms, hi_ms = float(key_tap_duration_ms[0]), float(key_tap_duration_ms[1])
+        self.key_tap_min_ms = max(35.0, min(lo_ms, hi_ms))
+        self.key_tap_max_ms = max(self.key_tap_min_ms, max(lo_ms, hi_ms))
+        self._tap_accepts_duration = _accepts_duration_ms(tap_fn)
         self.sleep = sleep
         self.current_layer: str = "alpha"
 
@@ -607,9 +638,17 @@ class KeyboardTyper:
             return True
         return False
 
+    def _draw_key_tap_ms(self) -> float:
+        """Draw a short bounded press hold (40-75 ms) so SimejiIME never opens top-row digit popups."""
+        return round(self.human.rng.uniform(self.key_tap_min_ms, self.key_tap_max_ms), 2)
+
     def _tap_bounds(self, bounds: Bounds) -> tuple[int, int]:
         x, y = self.human.tap_point(bounds)
-        self.tap_fn(x, y, self.layout.width, self.layout.height)
+        dur_ms = self._draw_key_tap_ms()
+        if self._tap_accepts_duration:
+            self.tap_fn(x, y, self.layout.width, self.layout.height, duration_ms=dur_ms)
+        else:
+            self.tap_fn(x, y, self.layout.width, self.layout.height)
         return x, y
 
     def _tap_key(self, key: str, layer: str | None = None) -> bool:

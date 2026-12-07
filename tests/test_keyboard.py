@@ -8,14 +8,20 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from robotapp import cli
+from robotapp.fake import fake_guard
 from robotapp.human import Humanizer
+from robotapp.input_driver import InputDriver
 from robotapp.keyboard import (
+    KEY_TAP_MAX_MS,
+    KEY_TAP_MIN_MS,
     KeyboardLayout,
     KeyboardTyper,
     calibrate_keyboard,
     calibrate_keyboard_from_detections,
     default_qwerty_layout,
 )
+from robotapp.touch_model import TouchStroke, TouchSynthesizer
+from robotapp.vision_screen import VisionScreen
 
 
 def _synthetic_keyboard_image(width: int = 1080, height: int = 2460) -> tuple[np.ndarray, KeyboardLayout]:
@@ -177,3 +183,84 @@ def test_cli_fake_keyboard_calibrate_and_clean_traces(tmp_path: Path, monkeypatc
 
     rc2 = cli.main(["--fake", "clean-traces", "--user", "0"])
     assert rc2 == 0
+
+
+def test_keyboard_typer_caps_every_key_tap_duration_below_long_press_threshold() -> None:
+    layout = default_qwerty_layout(1080, 2460, model="Infinix X6815D")
+    durations: list[float | None] = []
+
+    def tap_with_duration(x: int, y: int, w: int, h: int, *, duration_ms: float | None = None) -> None:
+        durations.append(duration_ms)
+
+    typer = KeyboardTyper(
+        layout,
+        tap_with_duration,
+        human=Humanizer(seed=2026),
+        clipboard_writer=lambda _t: True,
+        sleep=lambda _s: None,
+    )
+    # Top-row letters ('u', 't', 'q', 'p') plus shift, digits, symbols, backspace, enter, and clipboard pill.
+    typer.type_text("qwertyuiop TUTU uuttuu #2026!", allow_typos=False, allow_thinking=False)
+    typer.press_backspace(3)
+    typer.press_enter()
+    typer.type_via_clipboard_pill("emoji 🔥")
+
+    assert len(durations) >= 35
+    assert all(d is not None for d in durations)
+    assert all(KEY_TAP_MIN_MS <= float(d) <= KEY_TAP_MAX_MS for d in durations if d is not None)
+    # Well below SimejiIME's top-row digit long-press threshold (~250-400 ms).
+    assert max(float(d) for d in durations if d is not None) <= 75.0
+
+
+def test_vision_screen_typer_bounds_infinix_mtk_strokes_without_changing_normal_taps() -> None:
+    """End-to-end check: keyboard taps stay 40-75 ms on real Infinix templates; normal tap_xy stays uncapped."""
+    strokes: list[TouchStroke] = []
+    passed_durations: list[float | None] = []
+
+    drv = InputDriver(
+        Path("adb"),
+        "fake-serial",
+        guard=fake_guard(),
+        synthesizer=TouchSynthesizer(seed=7, hardware_profile="infinix_mtk"),
+        uhid_mode="uinput",
+    )
+    orig_tap = drv.tap
+
+    def spy_tap(
+        x: float,
+        y: float,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+        duration_ms: float | None = None,
+    ) -> TouchStroke:
+        passed_durations.append(duration_ms)
+        return orig_tap(x, y, width=width, height=height, duration_ms=duration_ms)
+
+    drv.execute_stroke = lambda stroke: strokes.append(stroke)  # type: ignore[method-assign]
+    drv.tap = spy_tap  # type: ignore[method-assign]
+
+    layout = default_qwerty_layout(1080, 2460, model="Infinix X6815D")
+    screen = VisionScreen(
+        guard=fake_guard(),
+        input_driver=drv,
+        human=Humanizer(seed=13),
+        keyboard_layout=layout,
+    )
+    typer = screen.typer()
+    typer.sleep = lambda _s: None
+
+    # Type 120 top-row characters to exercise every template in infinix_templates.json.gz (including 250-374 ms ones).
+    typer.type_text("qwertyuiop" * 12, allow_typos=False, allow_thinking=False)
+    assert len(strokes) == 120
+    assert all(d is not None and KEY_TAP_MIN_MS <= d <= KEY_TAP_MAX_MS for d in passed_durations)
+    assert all(KEY_TAP_MIN_MS <= s.duration_ms <= KEY_TAP_MAX_MS for s in strokes), (
+        f"keystroke hold escaped cap: max={max(s.duration_ms for s in strokes):.1f}ms"
+    )
+
+    # Normal non-keyboard tap behavior remains completely unchanged (duration_ms=None).
+    passed_durations.clear()
+    strokes.clear()
+    screen._driver_tap(540, 1200, 1080, 2460)
+    assert passed_durations == [None]
+    assert len(strokes) == 1
