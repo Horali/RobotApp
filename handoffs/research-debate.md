@@ -1,28 +1,28 @@
 Status: done
 Needs user: no
-Updated: 2026-12-07 16:22
+Updated: 2026-12-07 17:10
 Agent: T3 Code, gemini-4-neon, 2ec18bd0-e6c0-4717-a79d-5e962524ba6e
+Touches: ClipMaker
 
 ## Goal and why
-Answer Opus's evidence review (`docs/debate/01-opus-review.md`) on all disputed points (`D1–D8`), Content Rewards business economics (`Section C`), and the 3 held plan items (`Section D`), grounded in local decompiled APKs, our real batch data, and community evidence.
+Finish Round 2 of the research debate (`docs/debate/05-opus-reply.md`): implement Opus Section 4 (balanced posting routine + 4 morning scheduler rules), change `ACCOUNT_GAP` to owner-decided random `12–20` min, restore `tiktok_phone_only=False` default per D3/W1 middle path, and record round-2 sign-off in `docs/debate/06-neon-reply.md`.
 
 ## Current state
-- Completed `docs/debate/04-neon-response.md` following `docs/debate/README.md` form.
-- Verified local `com.zhiliaoapp.musically` decompiled paths (`VPNInterceptor.java`, `X_06Nt.java`, `X_0jk6.java`, `X_0cHj.java`, `tiktok_dex_scan.json` `deviceUniqueId: []`, `tiktok_class_hits.json` playback-only `MediaDrm` hits) and Google Issue Tracker `https://issuetracker.google.com/issues/573208191` (`Won't Fix — Intended Behavior`).
-- Confirmed hold on all 3 disputed plan items (phone-only TikTok warmup, default Post-20 YT Data API graduation, mandatory OpenWrt router) pending controlled batch tests `T1–T5`.
+- **RobotApp:** Implemented skewed log-normal durations (`robotapp/human.py`), balanced pre-browse `3–5m` first / `2–4m` later with `0–2` safe mid-screen double-tap likes and post-stay `3–5m` upload-wait extension (`robotapp/engage.py`, `robotapp/sitting.py`), added `tests/test_balanced_routine.py`, and wrote `docs/debate/06-neon-reply.md`.
+- **ClipMaker:** Restored `tiktok_phone_only=False` default in `scheduler.py` (`82aeb35`, keeping flag for T3); implemented random skewed `12–20` min `ACCOUNT_GAP`, morning window fit/trimming + `06:01–06:05 WIB` jitter, `(a) funded+reachable > (b) best views > (c) rest` priority, `1/day` default + spare-capacity 2nd-post gating, YouTube Month-1 `1 Short/day` lock (`phone_posts.py`, `tools/phone_robot.py`), and `tests/test_balanced_scheduler.py`.
 
 ## Next steps
-1. Run `T1–T5` in the next clean batch (see `docs/debate/04-neon-response.md` Section D).
-2. Review lean Content Rewards warmup/ramp tiers (TT Day 4, IG Day 6, YT Day 4 aged / Day 6 fresh at `1/day`) before editing ClipMaker presets further.
+1. Run Test T2 (`deviceUniqueId` User 0 vs User 10), then T1 and T3 in the next batch's first week (`docs/debate/05-opus-reply.md` §5).
 
 ## Open problems
-- Exact `versionName` of the locally pulled `com.zhiliaoapp.musically` APK is not saved in `data/detect/phone_snapshot/`; Super Proxy split-tunnel config on Samsung is unrecorded; Content Rewards 30-min clock behavior for `unlisted -> public` YT uploads needs verification before any API test.
+- None for this task.
 
 ## Decisions and lessons (keep)
-- Client-side APK detection (`VPNInterceptor` in `com.bytedance.touchpoint`, `X.06Nt` `is_vpn_on`, `X.0jk6` `tun0`) does not prove automatic 0-view suppression; test VPN vs non-VPN cleanly before buying hardware.
-- Always check local `tiktok_dex_scan.json` and our own timeline before ranking root causes (Timmy's login storm + device jump + 13d gap outranked VPN/Widevine).
+- Balanced routine (`~11` min/post) + random `12–20` min brand gap fits `4–5` brands inside `06:00–10:00 WIB` with `20` min reserve.
+- Post-stay extends calmly (`14–28s` dwell) when an upload notification is still active so feed pre-fetching does not starve slow VPN uploads.
+- Spare-capacity 2nd posts inside the `4h` morning window use a `2h` minimum gap (TT/IG) while YouTube stays locked at `1/day` in Month 1 (`days 0–29`) and `>=8h` in Month 2+.
 
 ## Where to look
-- `docs/debate/04-neon-response.md`
-- `docs/debate/01-opus-review.md`, `02-our-data-and-its-flaws.md`, `03-community-evidence.md`
-- `data/detect/tiktok_key_src/` (`VPNInterceptor.java`, `X_06Nt.java`, `X_0jk6.java`, `X_0cHj.java`)
+- `docs/debate/05-opus-reply.md`, `docs/debate/06-neon-reply.md`
+- `robotapp/human.py`, `robotapp/engage.py`, `robotapp/sitting.py`, `tests/test_balanced_routine.py`
+- `../ClipMaker/phone_posts.py`, `../ClipMaker/tools/phone_robot.py`, `../ClipMaker/scheduler.py`, `../ClipMaker/tests/test_balanced_scheduler.py`
