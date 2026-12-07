@@ -62,7 +62,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.
-- Morning run self-healing fixes (2026-12-07 failures, Status: `waiting`): `handoffs/morning-run-fixes.md` (touches ClipMaker).
+- Batch readiness: posting self-healing, warmup and detection fixes from the 2026-12-07 findings (Status: `waiting`): `handoffs/morning-run-fixes.md` (touches ClipMaker).
 
 ## Where to look
 - `../ClipMaker/docs/account-trust-lessons.md` — why accounts got 0 views; MUST rules for the next serious batch (read before new brands).
