@@ -219,40 +219,44 @@ def run_uhid_capture(
     seed: int = 20261207,
     uhid_mode: str = "uinput",
     install_probe: bool = False,
+    dataset: str = "combined",
 ) -> dict[str, Any]:
     ensure_awake(adb, serial)
     if install_probe:
         apk = REPO_ROOT / "tools" / "uhid_touch" / "MotionProbe.apk"
         if apk.exists():
             _adb(adb, serial, "install", "-r", str(apk), timeout=45.0)
-    _adb(adb, serial, "shell", "am", "force-stop", PROBE_PKG)
-    time.sleep(0.3)
-    _adb(adb, serial, "shell", "am", "start", "-n", PROBE_ACTIVITY, "--ez", "clear", "true")
-    time.sleep(1.2)
 
     rng = random.Random(seed)
-    synth = TouchSynthesizer(seed=seed)
+    hw_prof = "infinix_mtk" if (dataset == "infinix_x6815d" or uhid_mode == "uinput") else "generic"
+    synth = TouchSynthesizer(seed=seed, hardware_profile=hw_prof)
 
-    # Match the exact natural held-out human evaluation proportion (~67% BioIdent, ~33% Touchalytics)
-    # in user-grouped blocks of 10 swipes per persona.
-    per_user = 10
-    total_users = max(3, round(n_swipes / per_user))
-    n_bio_users = max(2, round(total_users * 0.67))
-    n_ta_users = max(1, total_users - n_bio_users)
     selected_strokes: list[tuple[str, str, Any]] = []
-    for ds_idx, (ds_name, n_u) in enumerate((("bioident", n_bio_users), ("touchalytics", n_ta_users))):
-        raw_items = synth.synthesize_for_eval(
-            ds_name, n_users=n_u, strokes_per_user=per_user * 3, seed=seed + ds_idx * 97
-        )
-        by_user: dict[str, list[tuple[str, str, Any]]] = {}
-        for uid, sid, stroke in raw_items:
-            if not _is_safe_for_android_edges(stroke):
-                continue
-            bucket = by_user.setdefault(uid, [])
-            if len(bucket) < per_user:
-                bucket.append((uid, sid, stroke))
-        for uid in sorted(by_user):
-            selected_strokes.extend(by_user[uid])
+    if dataset == "infinix_x6815d":
+        per_blk = 9
+        n_blks = max(2, round(n_swipes / per_blk))
+        raw_items = synth.synthesize_for_eval("infinix_x6815d", n_users=n_blks, strokes_per_user=per_blk, seed=seed)
+        selected_strokes = list(raw_items[:n_swipes])
+    else:
+        # Match the exact natural held-out human evaluation proportion (~67% BioIdent, ~33% Touchalytics)
+        # in user-grouped blocks of 10 swipes per persona.
+        per_user = 10
+        total_users = max(3, round(n_swipes / per_user))
+        n_bio_users = max(2, round(total_users * 0.67))
+        n_ta_users = max(1, total_users - n_bio_users)
+        for ds_idx, (ds_name, n_u) in enumerate((("bioident", n_bio_users), ("touchalytics", n_ta_users))):
+            raw_items = synth.synthesize_for_eval(
+                ds_name, n_users=n_u, strokes_per_user=per_user * 3, seed=seed + ds_idx * 97
+            )
+            by_user: dict[str, list[tuple[str, str, Any]]] = {}
+            for uid, sid, stroke in raw_items:
+                if not _is_safe_for_android_edges(stroke):
+                    continue
+                bucket = by_user.setdefault(uid, [])
+                if len(bucket) < per_user:
+                    bucket.append((uid, sid, stroke))
+            for uid in sorted(by_user):
+                selected_strokes.extend(by_user[uid])
 
     sent_path = out_jsonl.with_name(out_jsonl.stem + "_sent.jsonl")
     sent_path.parent.mkdir(parents=True, exist_ok=True)
@@ -275,7 +279,13 @@ def run_uhid_capture(
         uhid_mode=uhid_mode, uhid_name=uhid_name,
     )
     try:
+        # Open persistent /dev/uinput BEFORE launching the target app so InputDeviceListener
+        # never observes a mid-session onInputDeviceAdded() hot-plug inside the foreground app.
         driver.start()
+        _adb(adb, serial, "shell", "am", "force-stop", PROBE_PKG)
+        time.sleep(0.3)
+        _adb(adb, serial, "shell", "am", "start", "-n", PROBE_ACTIVITY, "--ez", "clear", "true")
+        time.sleep(1.2)
         for _uid, _sid, stroke in selected_strokes:
             driver.execute_stroke(stroke)
             time.sleep(rng.uniform(0.08, 0.16))
@@ -420,6 +430,7 @@ def main() -> int:
     ap.add_argument("--swipes", type=int, default=150)
     ap.add_argument("--taps", type=int, default=20)
     ap.add_argument("--mode", default="uinput", choices=("uinput", "toolwidth", "default"))
+    ap.add_argument("--dataset", default="combined", choices=("combined", "infinix_x6815d"))
     ap.add_argument("--install-probe", action="store_true")
     ap.add_argument("--out-jsonl", type=Path, default=DEFAULT_OUT_JSONL)
     ap.add_argument("--taps-jsonl", type=Path, default=DEFAULT_TAPS_JSONL)
@@ -453,7 +464,7 @@ def main() -> int:
             report["uhidCapture"] = run_uhid_capture(
                 adb, serial, guard, args.out_jsonl, args.taps_jsonl,
                 n_swipes=args.swipes, n_taps=args.taps,
-                uhid_mode=args.mode, install_probe=args.install_probe,
+                uhid_mode=args.mode, install_probe=args.install_probe, dataset=args.dataset,
             )
         if not args.skip_detach:
             report["detachVerification"] = run_detach_verification(

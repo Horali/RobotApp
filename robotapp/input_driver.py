@@ -114,7 +114,9 @@ class InputDriver:
         self.adb = Path(adb)
         self.serial = serial
         self.guard = guard or WindowGuard()
-        self.synth = synthesizer or TouchSynthesizer()
+        self.synth = synthesizer or TouchSynthesizer(
+            hardware_profile="infinix_mtk" if uhid_mode == "uinput" else "generic"
+        )
         self.backend = backend
         self.uhid_mode = uhid_mode
         self.uhid_name = uhid_name
@@ -122,7 +124,7 @@ class InputDriver:
         self.uhid_product = uhid_product
         self.width = width
         self.height = height
-        self.scale = scale if scale is not None else (1000 if uhid_mode == "uinput" else 10)
+        self.scale = scale if scale is not None else (1 if uhid_mode == "uinput" else 10)
         self._popen = popen_factory or subprocess.Popen
         self._run = runner or subprocess.run
         self._proc: subprocess.Popen | None = None

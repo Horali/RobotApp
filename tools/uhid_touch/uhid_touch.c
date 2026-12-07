@@ -423,6 +423,12 @@ static int create_uinput_device(const config_t *cfg) {
         close(fd);
         return -1;
     }
+    /* Mirror hardware mtk-tpd's non-alphabetic wake key bit (< BTN_MISC) so Android EventHub
+     * classifies Sources=0x00001103 (TOUCHSCREEN | KEYBOARD) and KeyboardType=NON_ALPHABETIC (1)
+     * without hiding the on-screen soft IME (only ALPHABETIC hides soft keyboards). */
+    if (cfg->scale == 1 && cfg->size_max <= 100) {
+        (void)ioctl(fd, UI_SET_KEYBIT, KEY_WAKEUP);
+    }
 
     struct uinput_user_dev uidev;
     memset(&uidev, 0, sizeof(uidev));
@@ -435,7 +441,7 @@ static int create_uinput_device(const config_t *cfg) {
     uidev.absmin[ABS_MT_SLOT] = 0;
     uidev.absmax[ABS_MT_SLOT] = 9;
     uidev.absmin[ABS_MT_TRACKING_ID] = 0;
-    uidev.absmax[ABS_MT_TRACKING_ID] = 65535;
+    uidev.absmax[ABS_MT_TRACKING_ID] = (cfg->scale == 1 && cfg->size_max <= 100) ? 10 : 65535;
     uidev.absmin[ABS_MT_POSITION_X] = 0;
     uidev.absmax[ABS_MT_POSITION_X] = max_x;
     uidev.absmin[ABS_MT_POSITION_Y] = 0;
@@ -464,6 +470,7 @@ static int create_uinput_device(const config_t *cfg) {
 }
 
 static int emit_uinput_report(int fd,
+                              int32_t max_tid,
                               last_report_t *last_rep,
                               bool touching,
                               int32_t raw_x, int32_t raw_y,
@@ -472,7 +479,7 @@ static int emit_uinput_report(int fd,
     if (touching) {
         if (!was_active) {
             int32_t tid = last_rep ? (last_rep->tracking_id + 1) : 1;
-            if (tid <= 0 || tid > 65535) tid = 1;
+            if (tid <= 0 || tid > max_tid) tid = 1;
             if (last_rep) last_rep->tracking_id = tid;
             if (uinput_write_ev(fd, EV_ABS, ABS_MT_SLOT, 0) < 0) return -1;
             if (uinput_write_ev(fd, EV_ABS, ABS_MT_TRACKING_ID, tid) < 0) return -1;
@@ -524,8 +531,14 @@ static int emit_touch_report(int fd, const config_t *cfg,
         if (touching) {
             if (has_geom && touch_major_px > 0.0) {
                 raw_maj = clamp_i32_round(touch_major_px * (double)cfg->scale, 1, cfg->size_max);
-                double tmin_use = (touch_minor_px > 0.0) ? touch_minor_px : (touch_major_px * 0.88);
+                double tmin_use = (touch_minor_px > 0.0) ? touch_minor_px : touch_major_px;
                 raw_min = clamp_i32_round(tmin_use * (double)cfg->scale, 1, raw_maj);
+            } else if (cfg->size_max <= 100) {
+                /* Exact Infinix X6815D hardware mtk-tpd mode: TouchMajor == TouchMinor in 1..size_max
+                 * (SizeScale = 0.010, GeometricScale = 1.000 -> size = 0.01..0.15, touchMajor == touchMinor). */
+                int32_t raw_s = clamp_i32_round(size_0_1 * (double)cfg->size_max, 1, cfg->size_max);
+                raw_maj = raw_s;
+                raw_min = raw_s;
             } else {
                 /* Symmetric integer pair (raw_s + delta, raw_s - delta) guarantees Android's
                  * cooked size == (raw_maj + raw_min)/2 * SizeScale == raw_s / size_max EXACTLY
@@ -538,7 +551,8 @@ static int emit_touch_report(int fd, const config_t *cfg,
                 raw_min = raw_s - delta;
             }
         }
-        return emit_uinput_report(fd, last_rep, touching, raw_x, raw_y, raw_p, raw_maj, raw_min);
+        int32_t max_tid = (cfg->scale == 1 && cfg->size_max <= 100) ? 10 : 65535;
+        return emit_uinput_report(fd, max_tid, last_rep, touching, raw_x, raw_y, raw_p, raw_maj, raw_min);
     }
 
     int max_x = cfg->width * cfg->scale - 1;
@@ -615,6 +629,12 @@ static int emit_touch_report(int fd, const config_t *cfg,
         last_rep->raw_w = raw_w;
     }
     return rc;
+}
+
+static int ts_cmp(const struct timespec *a, const struct timespec *b) {
+    if (a->tv_sec != b->tv_sec) return (a->tv_sec < b->tv_sec) ? -1 : 1;
+    if (a->tv_nsec != b->tv_nsec) return (a->tv_nsec < b->tv_nsec) ? -1 : 1;
+    return 0;
 }
 
 static void ts_add_ns(struct timespec *ts, int64_t add_ns) {
@@ -767,7 +787,7 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
     cfg->dump_desc = false;
     snprintf(cfg->name, sizeof(cfg->name), "%s", DEFAULT_NAME);
 
-    bool bus_set = false, vendor_set = false, product_set = false, size_max_set = false, name_set = false;
+    bool bus_set = false, vendor_set = false, product_set = false, version_set = false, size_max_set = false, name_set = false;
     bool scale_set = false, pmax_set = false;
 
     for (int i = 1; i < argc; i++) {
@@ -802,6 +822,7 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
             product_set = true;
         } else if (strcmp(argv[i], "--version") == 0 && i + 1 < argc) {
             cfg->version = (uint32_t)strtoul(argv[++i], NULL, 0);
+            version_set = true;
         } else if (strcmp(argv[i], "--bus") == 0 && i + 1 < argc) {
             cfg->bus = (uint16_t)strtoul(argv[++i], NULL, 0);
             bus_set = true;
@@ -835,11 +856,15 @@ static bool parse_args(int argc, char **argv, config_t *cfg) {
         if (!product_set)  cfg->product = 0x075c;    /* USB_DEVICE_ID_SAITEK_X52 -> HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE */
         if (!size_max_set) cfg->size_max = 1000;     /* SizeScale = 0.001, GeometricScale = 0.100 */
     } else if (cfg->mode == MODE_UINPUT) {
-        if (!bus_set)      cfg->bus = 0x0000;        /* Internal bus (matches hardware mtk-tpd -> IsExternal: false) */
+        /* Clone real Infinix X6815D hardware Device 3 (mtk-tpd) axes & scales bit-for-bit:
+         * X: 0..1079, Y: 0..2459 (xPrecision=1, GeometricScale=1.0), Pressure: 0..1000,
+         * TouchMajor/Minor: 0..100 (SizeScale=0.010), TrackingId: 0..10, bus=0x0000, version=0x0000. */
+        if (!bus_set)      cfg->bus = 0x0000;
+        if (!version_set)  cfg->version = 0x0000;
         if (!name_set)     snprintf(cfg->name, sizeof(cfg->name), "mtk-tpd");
-        if (!scale_set)    cfg->scale = 1000;        /* 32-bit int32 uinput axis -> 0.001 px precision, GeometricScale=0.001 */
-        if (!pmax_set)     cfg->pressure_max = 100000; /* 0.00001 pressure resolution (preserves exact hardware steps) */
-        if (!size_max_set) cfg->size_max = 100000;   /* 0.00001 size resolution + touchMajor = size*100 px */
+        if (!scale_set)    cfg->scale = 1;
+        if (!pmax_set)     cfg->pressure_max = 1000;
+        if (!size_max_set) cfg->size_max = 100;
     }
 
     if (cfg->width <= 0 || cfg->height <= 0 || cfg->scale <= 0) {
@@ -1128,8 +1153,20 @@ int main(int argc, char **argv) {
                     wait_ms = 1.5;
                 }
                 if (wait_ms > 0.0) {
+                    struct timespec now_ts;
+                    clock_gettime(CLOCK_MONOTONIC, &now_ts);
                     int64_t add_ns = llround(wait_ms * 1000000.0);
                     ts_add_ns(&t_sched, add_ns);
+                    /* Prevent OS scheduler stalls from compressing the next 240 Hz sample to <=1 ms
+                     * (which would inject artificial acceleration/jerk spikes into raw_kernel). */
+                    if (is_uinput && wait_ms >= 2.5) {
+                        int64_t min_gap_ns = llround(wait_ms * 0.75 * 1000000.0);
+                        struct timespec floor_ts = now_ts;
+                        ts_add_ns(&floor_ts, min_gap_ns);
+                        if (ts_cmp(&t_sched, &floor_ts) < 0) {
+                            t_sched = floor_ts;
+                        }
+                    }
                     if (sleep_until_monotonic(&t_sched) < 0) {
                         break;
                     }

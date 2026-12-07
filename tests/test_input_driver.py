@@ -181,4 +181,6 @@ def test_input_driver_supports_explicit_uhid_modes() -> None:
     cmd_ui = " ".join(drv_ui._build_remote_cmd("uhid"))
     assert "--mode uinput" in cmd_ui
     assert "--name mtk-tpd" in cmd_ui
+    assert "--scale 1" in cmd_ui
+    assert drv_ui.synth.hardware_profile == "infinix_mtk"
 
