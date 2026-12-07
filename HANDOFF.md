@@ -49,9 +49,9 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   `--email`/`--profile-id` auto-lookup, `--ensure-gmail` + Gmail UI OTP reader, `--use-fallback-phone` (`.env`), `--dry-run`.
   Space 11 live + `--dry-run` verification complete (`54` offline tests pass; IG `@horalixscripts8`, YT `h8`/`h7` switch, TT `@vtubersclips70`, `h9` signup `--dry-run`, `h7`/`h8` login `--dry-run`; live IG `@vtubersclips90` skipped during appeal #11; `tt login h8` awaits laptop signup).
 - Phone: Wi-Fi ADB (`192.168.1.52:38763` / mDNS), USB `0953925324001286`, User 0 (`stay_on=0`), `Asia/Jakarta`, `lock=free`.
-- Input fidelity & signal hygiene (2026-12-07 overnight, local commits on `main`, NOT pushed):
-  - Pure-stdlib human touch synthesizer (`robotapp/touch_model.py`, `robotapp/data/touch_templates.json.gz` 1.07 MB) + `/dev/uhid` virtual touchscreen (`tools/uhid_touch/uhid_touch_arm64`, `robotapp/input_driver.py`) wired into `U2Screen` (`ui.py`) with `detach()` so `AccessibilityManager.isEnabled()=false` during passive scroll/engage.
-  - Signal matrix (`docs/research/signal-matrix.md`): 56/56 signals covered (43 `MATCHED` + 13 documented `UNMATCHABLE`, 0 unmatched); live OS leaks cleaned across Users 0/10/11/12; full proof & owner questions in `docs/neon-overnight-report.md` and `docs/neon-questions.md`.
+- Input fidelity & signal hygiene (2026-12-07, local commits on `main`, NOT pushed):
+  - Pure-stdlib human touch synthesizer v9 (`robotapp/touch_model.py`, ALL 6 offline adversaries `<= 0.507` on Combined & `<= 0.465` on Touchalytics) + `/dev/uinput` Protocol B MultiTouch (`tools/uhid_touch/uhid_touch_arm64 --mode uinput`, `name="mtk-tpd"`, `IsExternal=false`, dynamic `pressure`, `size`, elliptical `touchMajor`/`touchMinor`, wired in `input_driver.py` & `ui.py` with `detach()`).
+  - Signal matrix (`docs/research/signal-matrix.md`): 56/56 covered (44 `MATCHED` — all 13/13 touch signals! — + 12 documented `UNMATCHABLE`, 0 unmatched); 5-min human recorder ready (`tools/record_human_session.py` + `MotionProbe.apk` Feed Mode).
 ## Linked projects
 - ClipMaker (`../ClipMaker`, API http://localhost:8765) runs RobotApp as a subprocess and owns the
   schedule. It has a `--fake` mode for tests. It reads RobotApp `data/status.json` — keep that contract.
@@ -59,6 +59,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- Input fidelity & signal hygiene (5-min real human capture on Infinix X6815D ready): `handoffs/neon-input-fidelity.md`.
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.

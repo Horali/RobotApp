@@ -6,8 +6,8 @@
 
 Verified from `data/detect/phone_snapshot/`:
 
-- **`/dev/uhid` access:** `crw-rw---- uhid:uhid`; `shell` (UID 2000) holds supplementary GID `3011(uhid)` and SELinux policy `allow shell uhid_device:chr_file rw_file_perms`.
-- **Kernel HID options:** `CONFIG_UHID=y`, `CONFIG_HID_GENERIC=y`, `# CONFIG_HID_MULTITOUCH is not set`.
+- **`/dev/uinput` AND `/dev/uhid` access:** On Infinix X6815D (Transsion Android 13), **both** `/dev/uinput` and `/dev/uhid` are labeled `u:object_r:uhid_device:s0` (`crw-rw---- uhid:uhid`). Because `shell` (UID 2000) holds supplementary GID `3011(uhid)` and SELinux `allow shell uhid_device:chr_file rw_file_perms` (which includes `ioctl`), `shell` can open `/dev/uinput` and register a full **Protocol B MultiTouch** virtual touchscreen (`--mode uinput`, `INPUT_PROP_DIRECT`, `name="mtk-tpd"`, `IsExternal: false`, `MultiTouchInputMapper`, dynamic `pressure`, dynamic `size`, separate elliptical `touchMajor`/`touchMinor`, zero `.idc` or `qwerty2` dependency) without root!
+- **Kernel HID options (fallback `/dev/uhid` path):** `CONFIG_UHID=y`, `CONFIG_HID_GENERIC=y`, `# CONFIG_HID_MULTITOUCH is not set` (Linux 4.19.191 also compiles `HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE` for Saitek X52 `0x06a3:0x075c`, used by `--mode toolwidth`).
 - **Hardware panel (`mtk-tpd`, `/dev/input/event2`):**
   - Display geometry: `1080x2460` (`ABS_MT_POSITION_X: 0..1079`, `ABS_MT_POSITION_Y: 0..2459`).
   - Pressure: `ABS_MT_PRESSURE: 0..1000` (`touch.pressure.calibration: physical`, `PressureScale: 0.001`).
@@ -35,14 +35,18 @@ Verified against `android-4.19-stable` `drivers/hid/hid-core.c` and `drivers/hid
    - `X` (`0x01/0x30`) and `Y` (`0x01/0x31`) use 16-bit unsigned report fields with 4-byte HID `Logical Maximum` items (`0x27`) so maxima `>= 32768` never sign-extend negative.
    - Default `1080x2460` at `--scale 10` declares `X: 0..10799` and `Y: 0..24599`. Android computes `getRawWidth() = max - min + 1 = 10800` -> `mXScale = 1080 / 10800 = 0.1` (`mXPrecision = 10.0`), delivering continuous `0.1 px` float coordinates.
 
-### Descriptor Modes (`--mode`)
+### Device Modes (`--mode`)
 
-| Mode | App Usage | Physical Usage | Report Layout (bytes) | Linux `evdev` Mapping (4.19 `hid-generic`) |
-| --- | --- | --- | --- | --- |
-| `default` | `0x04` Touch Screen | `0x22` Finger | 7B: `[Tip\|InRange\|pad6] X(u16) Y(u16) Pressure(u16)` | `BTN_TOUCH`, `BTN_TOOL_FINGER`, `ABS_X`, `ABS_Y`, `ABS_PRESSURE` |
-| `width` | `0x04` Touch Screen | `0x22` Finger | 9B: `default` + `Width(u16, 0x0D/0x48)` | `default` + `ABS_MISC` (or `ABS_TOOL_WIDTH` if vendor-patched) |
-| `compat` | `0x04` Touch Screen | `0x22` Finger | 5B: `[Tip\|pad7] X(u16) Y(u16)` | `BTN_TOUCH`, `ABS_X`, `ABS_Y` only (minimal fallback) |
-| `pen_direct` | `0x02` Pen | `0x22` Finger | 7B: same as `default` | Sets `INPUT_PROP_DIRECT` on 5.x/backported `hid-input.c`, while `InRange` still maps to `BTN_TOOL_FINGER` |
+| Mode | Kernel Device | Bus / Props / Layout | Linux `evdev` & Android Mapper |
+| --- | --- | --- | --- |
+| **`uinput` (default)** | **`/dev/uinput`** | `bus=0x0000`, `name="mtk-tpd"`, `INPUT_PROP_DIRECT`, Protocol B MT (`SLOT`, `TRACKING_ID`, `X`, `Y`, `PRESSURE`, `TOUCH_MAJOR`, `TOUCH_MINOR`) | **`MultiTouchInputMapper`**, `DeviceType: TOUCH_SCREEN`, `IsExternal: false`, `isVirtual: false`, `Viewport INTERNAL`, dynamic `pressure` + `size` + separate elliptical `touchMajor`/`touchMinor`, zero `.idc` / `qwerty2` leak |
+| `toolwidth` | `/dev/uhid` | `BUS_USB` (`0x06a3:0x075c` Saitek X52 `HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE`), 26B report (`17` dummy `0..0` `Simulation/Brake` + 18th 16-bit `0..1000` -> `ABS_TOOL_WIDTH`) | `SingleTouchInputMapper` (needs `qwerty2.idc`), `IsExternal: true`, `Viewport INTERNAL`, dynamic `pressure` + `size` + `touchMajor` (`GEOMETRIC` calibration) |
+| `default` | `/dev/uhid` | `BUS_VIRTUAL`, 7B: `[Tip\|InRange\|pad6] X(u16) Y(u16) Pressure(u16)` | `SingleTouchInputMapper` (`qwerty2.idc`), `IsExternal: false`, dynamic `pressure`, `size=0` on 4.19 |
+| `width` | `/dev/uhid` | 9B: `default` + `Width(u16, 0x0D/0x48)` | `default` + `ABS_MISC` (diagnostic mode) |
+| `compat` | `/dev/uhid` | 5B: `[Tip\|pad7] X(u16) Y(u16)` | `BTN_TOUCH`, `ABS_X`, `ABS_Y` only (minimal fallback) |
+| `pen_direct` | `/dev/uhid` | `App Usage 0x02` Pen + `Physical 0x22` Finger, 7B | Sets `INPUT_PROP_DIRECT` on 5.x/GKI `hid-input.c`, while `InRange` still maps to `BTN_TOOL_FINGER` |
+
+> **Linux `evdev` duplicate-packet anti-suppression:** Both `/dev/uinput` and `/dev/uhid` track the last emitted raw tuple `(raw_x, raw_y, raw_p, raw_maj, raw_min)` and nudge `raw_p` by `±1` (`0.001`) if an active human `ACTION_MOVE` frame repeats identical raw coordinates and pressure. This prevents Linux `input_handle_abs_event()` from silently dropping stationary human dwell frames (`zero_move_frac` and terminal `up_same_xy` stay faithful without moving `(x, y)`). Also enforces `>= 1.5 ms` separation before explicit release so Android's `InputReader` never coalesces the last `MOVE` into `ACTION_UP`.
 
 ## 3. AOSP Android 13 `EventHub` and `SingleTouchInputMapper` Behavior
 
@@ -105,10 +109,16 @@ CLASSPATH=/data/local/tmp/touch_tools.dex app_process / TouchInject [--display 0
 
 Package: `com.robotapp.motionprobe` (`minSdk 26`, `targetSdk 33`, debug-signed).
 
-- Launch (optionally truncating prior log):
+- Launch (optionally truncating prior log, or in interactive 5-minute Human Feed Mode for recording real human touches):
   ```sh
+  # Blank automated verification canvas
   adb shell am start -n com.robotapp.motionprobe/.MotionProbeActivity --ez clear true
+  # Interactive 5-minute Human Feed Mode (vertical cards, Like/Save/Comment, countdown, accel/gyro)
+  adb shell am start -n com.robotapp.motionprobe/.MotionProbeActivity --ez feed_mode true --ez clear true --ei duration_sec 300
   ```
+  Or run `python tools/record_human_session.py --duration 300` from Windows to acquire `PhoneLock`, launch Feed Mode, wait until DONE/00:00, pull `data/detect/human_infinix_5min.jsonl`, and print hardware/stroke stats.
+- Edge gesture exclusion (`setSystemGestureExclusionRects` on API >= 29) prevents Android back-edge gestures from intercepting near-edge test swipes.
+- Record types additionally include `"type": "sensor"` (touch-gated 50 Hz accel/gyro in Feed Mode) and `"type": "session_end"` (when DONE or countdown finishes); touches on the top HUD bar are tagged `"hudTouch": true` and ignored by `from_live_motion_probe()`.
 - Output sinks (identical JSONL records, flushed immediately):
   1. `/sdcard/Android/data/com.robotapp.motionprobe/files/events.jsonl` (app-external directory, no storage permissions required).
   2. Logcat tag `MotionProbe` (`adb logcat -d -s MotionProbe:I`).

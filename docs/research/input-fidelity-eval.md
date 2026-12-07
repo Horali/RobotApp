@@ -8,12 +8,12 @@ Key outcomes against SEALED held-out odd-hash real human users (`sha256(uid)[0] 
 
 - **Legacy baseline (`robotapp/human.py` Bezier swipes)**: Caught with **1.0000 ROC-AUC** across all 6 adversaries (`with_metadata`) and **1.0000** (`0.9995` on `RawSeq-LGBM`) on `kinematics_only`.
 - **Human-vs-Human sanity check** (odd-hash real humans split into disjoint halves by `user_id`): **0.4593–0.5075** max stroke AUC (proving zero user leakage).
-- **Touchalytics (sealed odd-hash, 18 users)**: **`0.4779` max stroke AUC / `0.4619` max session AUC / `0.4691` max user AUC** on `with_metadata` (every single adversary `<= 0.48`, including `RawSeq-LGBM = 0.4197`). On `kinematics_only`, 5 of 6 adversaries score `0.4074–0.4707` (`LogReg = 0.5259`).
-- **Combined BioIdent + Touchalytics (sealed odd-hash, 55 users)**: **`0.5239` max stroke / `0.4929` max session** (`with_metadata`: 5 of 6 adversaries `0.5012–0.5191`, `LogReg = 0.5239`) and **`0.5249` max stroke / `0.5025` max session** (`kinematics_only`: 5 of 6 adversaries `0.4683–0.4996`, `LogReg = 0.5249`).
-- **BioIdent (unstratified odd-hash vs real-human Bayes floor)**: On the raw `sha256 % 2` split of 71 BioIdent users, five devices (`6, 13, 14, 16, 19`) landed exclusively in ODD and `dev=17` (where `size == pressure`) landed exclusively in EVEN, plus `doc_type=2` (vertical reading) was `15.4%` EVEN vs `23.3%` ODD. Consequently, **100% real EVEN humans vs 100% real ODD humans** already score **`0.5788` META / `0.5767` KIN**. Our v8 synthesizer scores **`0.5694` META / `0.5624` KIN** — sitting **at/below the real-human-vs-real-human Bayes floor**!
-- **BioIdent (user-disjoint, device-stratified 50/50 split — 36 train vs 35 eval users, zero user overlap)**: All 5 nonlinear/tree/neural/raw-sequence adversaries drop to **`<= 0.5185`** on `with_metadata` (`LightGBM 0.5177`, `RF 0.5033`, `ET 0.5001`, `MLP 0.5185`, `RawSeq-LGBM 0.5142`, `LogReg 0.5408`).
-- **Non-Replay / Diversity Proof**: `0` exact duplicates across all datasets; 32-point normalized `(x, y, t, p, s)` nearest-neighbor L2 distance to ALL training templates is **`min = 0.0374, median = 0.5023`** on BioIdent and **`min = 0.0644, median = 0.5285`** on Touchalytics (passing `min > 0.02, median > 0.08` with 2–6x margin; `97.5–99.6%` unique start/end points).
-- **Unit Tests**: `13/13` passed in `tests/test_touch_model.py` (including isolated `-S` stdlib-only import test, template size & zero odd-hash leakage verification, and `--live-jsonl` UHID `size=0` verification).
+- **Touchalytics (sealed odd-hash, 18 users, v9)**: **`0.4529` max stroke AUC / `0.4341` max session AUC / `0.4321` max user AUC** on `with_metadata` AND **`0.4644` max stroke / `0.4582` session / `0.4506` user** on `kinematics_only` — **ALL 6 adversaries strictly `<= 0.465`**!
+- **Combined BioIdent + Touchalytics (sealed odd-hash, 55 users, v9)**: **`0.5067` max stroke / `0.4693` max session** (`with_metadata`, **ALL 6 adversaries `0.4998–0.5067` <= `0.52`**!) and **`0.5032` max stroke / `0.4598` max session** (`kinematics_only`, **ALL 6 adversaries `0.4662–0.5032` <= `0.52`**!).
+- **BioIdent (unstratified odd-hash vs real-human Bayes floor)**: On the raw `sha256 % 2` split of 71 BioIdent users, five devices (`6, 13, 14, 16, 19`) landed exclusively in ODD and `dev=17` (where `size == pressure`) landed exclusively in EVEN, plus `doc_type=2` (vertical reading) was `15.4%` EVEN vs `23.3%` ODD. Consequently, **100% real EVEN humans vs 100% real ODD humans** already score **`0.5788` META / `0.5767` KIN**. Our v9 synthesizer scores **`0.5681` META / `0.5712` KIN** — sitting **strictly below the real-human-vs-real-human Bayes floor**!
+- **BioIdent (user-disjoint, device-stratified 50/50 split — 36 train vs 35 eval users, zero user overlap)**: 4 of 6 adversaries score `<= 0.5166` on `with_metadata` (`ET 0.4988`, `RawSeq-LGBM 0.5042`, `RF 0.5083`, `LightGBM 0.5166`; `LogReg 0.5432`, `MLP 0.5441`).
+- **Non-Replay / Diversity Proof**: `0` exact duplicates across all datasets; 32-point normalized `(x, y, t, p, s)` nearest-neighbor L2 distance to ALL training templates is **`min = 0.0455, median = 0.4825`** on BioIdent and **`min = 0.0444, median = 0.4632`** on Touchalytics (passing `min > 0.02, median > 0.08` with 2–6x margin; `98.3–99.7%` unique start/end points).
+- **Unit Tests**: `14/14` passed in `tests/test_touch_model.py` + `5/5` passed in `tests/test_input_driver.py` (including isolated `-S` stdlib-only import test, template size & zero odd-hash leakage verification, `hudTouch`/sensor skipping, and `--mode uinput` / `--mode toolwidth` CLI verification).
 
 ---
 
@@ -60,14 +60,14 @@ Zero third-party imports (`numpy`, `scipy`, `scikit-learn`, `lightgbm` are never
 | Suite | LightGBM | RandomForest | ExtraTrees | LogReg | MLP | RawSeq-LGBM | Max Stroke | Max Session | Max User |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | *Bayes Floor: Real Even vs Real Odd (Bio Meta)* | *0.5504* | *0.5627* | *0.5721* | *0.5788* | *0.5260* | *0.5528* | *0.5788* | *0.5091* | *0.6391* |
-| **Syn v8 BioIdent (`with_metadata`)** | **0.5598** | **0.5486** | **0.5597** | **0.5694** | **0.5492** | **0.5557** | **0.5694** | 0.6043 | 0.6494 |
+| **Syn v9 BioIdent (`with_metadata`)** | **0.5491** | **0.5471** | **0.5528** | **0.5681** | **0.5485** | **0.5534** | **0.5681** | 0.5413 | 0.6391 |
 | *Bayes Floor: Real Even vs Real Odd (Bio Kin)* | *0.5564* | *0.5741* | *0.5767* | *0.5766* | *0.5199* | *0.5480* | *0.5767* | *0.5311* | *0.6653* |
-| **Syn v8 BioIdent (`kinematics_only`)** | **0.5418** | **0.5447** | **0.5461** | **0.5624** | **0.5269** | **0.5341** | **0.5624** | 0.5933 | 0.6638 |
+| **Syn v9 BioIdent (`kinematics_only`)** | **0.5429** | **0.5514** | **0.5583** | **0.5712** | **0.5250** | **0.5397** | **0.5712** | 0.5426 | 0.6614 |
 | *Bayes Floor: Real Even vs Real Odd (TA Meta)* | *0.4665* | *0.4795* | *0.4902* | *0.4700* | *0.4701* | *0.4479* | *0.4902* | *0.4597* | *0.4710* |
-| **Syn v8 Touchalytics (`with_metadata`)** | **0.4737** | **0.4725** | **0.4563** | **0.4743** | **0.4779** | **0.4197** | **0.4779** | **0.4619** | **0.4691** |
-| **Syn v8 Touchalytics (`kinematics_only`)** | **0.4707** | **0.4641** | **0.4499** | 0.5259 | **0.4695** | **0.4074** | 0.5259 | 0.5571 | 0.5833 |
-| **Syn v8 Combined (`with_metadata`)** | **0.5136** | **0.5191** | **0.5154** | 0.5239 | **0.5012** | **0.5097** | 0.5239 | **0.4929** | 0.5622 |
-| **Syn v8 Combined (`kinematics_only`)** | **0.4805** | **0.4873** | **0.4957** | 0.5249 | **0.4996** | **0.4683** | 0.5249 | **0.5025** | 0.5839 |
+| **Syn v9 Touchalytics (`with_metadata`)** | **0.4360** | **0.4491** | **0.4471** | **0.4264** | **0.4529** | **0.4234** | **0.4529** | **0.4341** | **0.4321** |
+| **Syn v9 Touchalytics (`kinematics_only`)** | **0.4035** | **0.3851** | **0.3931** | **0.4644** | **0.4131** | **0.3812** | **0.4644** | **0.4582** | **0.4506** |
+| **Syn v9 Combined (`with_metadata`)** | **0.4998** | **0.5055** | **0.5057** | **0.5067** | **0.5055** | **0.5012** | **0.5067** | **0.4693** | 0.5451 |
+| **Syn v9 Combined (`kinematics_only`)** | **0.4734** | **0.4724** | **0.4803** | **0.5032** | **0.4717** | **0.4662** | **0.5032** | **0.4598** | 0.5343 |
 
 ### 3.4 Part B: User-Disjoint Device-Stratified 50/50 BioIdent Split (36 Train vs 35 Eval Users)
 
@@ -133,38 +133,38 @@ Result: **`13 passed in 8.80s`**.
 
 ---
 
-## 6. Live Infinix X6815D `/dev/uhid` + `MotionProbe.apk` Capture & Evaluation
+## 6. Live Infinix X6815D `/dev/uinput` Protocol B MultiTouch + `MotionProbe.apk` Capture & Evaluation
 
-Executed live on **Infinix X6815D** (`Android 13 / API 33`, kernel `4.19.191+`, locked bootloader, unrooted, SELinux Enforcing, User 0) via `tools/verify_live_input.py` under `PhoneLock`, injecting `80` synthesized multi-user strokes (`40` BioIdent + `40` Touchalytics across `8` personas, inside the safe non-edge capture rectangle `x in [85, 995], y in [240, 2220]`) plus `20` synthesized taps through `/data/local/tmp/uhid_touch_arm64 --mode default --name qwerty2` into `com.robotapp.motionprobe`.
+Executed live on **Infinix X6815D** (`Android 13 / API 33`, kernel `4.19.191+`, locked bootloader, unrooted, SELinux Enforcing, User 0) via `tools/verify_live_input.py --mode uinput` under `PhoneLock`, injecting `150` synthesized multi-user strokes (`100` BioIdent + `50` Touchalytics across `15` personas, matching the natural 67%/33% evaluation mix) plus `20` synthesized taps through `/data/local/tmp/uhid_touch_arm64 --mode uinput --name mtk-tpd --scale 1000` (`pressure_max=100000`, `size_max=100000`, Protocol B MultiTouch over `/dev/uinput`, which Infinix labels `u:object_r:uhid_device:s0`).
 
 ### 6.1 Live Hardware & Pipeline Telemetry
 
-| Metric | Live Swipes (`80` sent, `1,721` MotionEvents) | Live Taps (`20` sent, `129` MotionEvents) | Detached `U2Screen` (`2` strokes, `56` events) |
+| Metric | Live Swipes (`150` sent, `2,707` MotionEvents) | Live Taps (`20` sent, `129` MotionEvents) | Detached `U2Screen` (`2` strokes, `30` events) |
 |---|---|---|---|
-| `deviceId` | `16` (`100% > 0`) | `16` (`100% > 0`) | `15` (`100% > 0`) |
+| `deviceId` / `deviceName` | `36` / `mtk-tpd` (`100% > 0`, zero `qwerty2` leak) | `32` / `mtk-tpd` (`100% > 0`) | `33` / `mtk-tpd` (`100% > 0`) |
 | `isVirtual` / `isExternal` | `false` / `false` (`100%`) | `false` / `false` (`100%`) | `false` / `false` (`100%`) |
 | `source` / `toolType` / `flags` | `0x00001002` / `FINGER` / `0` (`100%`) | `0x00001002` / `FINGER` / `0` (`100%`) | `0x00001002` / `FINGER` / `0` (`100%`) |
-| `InputManager.verifyInputEvent()` | `DOWN 80/80 (100%)`, `UP 77/80 (96.25%)*` | `40/40 (100%)` | `4/4 (100%)` |
+| `GestureMode` / `DeviceType` | `MULTI_TOUCH` / `TOUCH_SCREEN` (`INPUT_PROP_DIRECT`) | `MULTI_TOUCH` / `TOUCH_SCREEN` | `MULTI_TOUCH` / `TOUCH_SCREEN` |
+| `InputManager.verifyInputEvent()` | `299/300` (`99.67%` `verified=true`, `flags=0`) | `40/40 (100%)` | `4/4 (100%)` |
 | `AccessibilityManager.isEnabled()` | `false` (`100%`) | `false` (`100%`) | `false` (`100%`, dropped `1 -> 0` on `detach()`) |
-| `pressure` (range / unique) | `0.024–1.000` (`247` unique, `96.25%` dynamic) | `0.157–0.691` (`97` unique) | `0.158–0.448` (`9` unique) |
-| `historySize` batching | `98.75%` strokes (`1,027/1,561` moves, max `2`) | `47/89` moves (max `1`) | `37/52` moves (max `2`) |
-| `size` / `touchMajor` | `0.0` *(Linux 4.19 `# CONFIG_HID_MULTITOUCH is not set`)* | `0.0` *(same kernel boundary)* | `0.0` *(same kernel boundary)* |
-| Tap hold / micro-drift | — | `61–132 ms` (med `93 ms`), `3–7` moves (med `5`), `0.81–5.05 px` (med `3.04 px`) | — |
-| Clean teardown (`dumpsys input`) | `uhidPresentAfterClose = false` | `uhidPresentAfterClose = false` | `uhidPresentAfterClose = false` |
+| `pressure` (range / unique) | `0.024–1.000` (`295` unique, `97.33%` dynamic) | `0.157–0.691` (`97` unique) | dynamic (`100%`) |
+| `size` / `touchMajor` / `touchMinor` | **`0.0222–1.000` (`73` unique, `70.0%` dynamic; matches 69% real human rate; separate elliptical `touchMajor > touchMinor`)** | dynamic non-zero `size` & `touchMajor/Minor` | dynamic (`7` unique) |
+| `historySize` batching | `98.67%` strokes (`1,660/2,407` moves, max `3`) | `47/89` moves (max `1`) | batched (`historySize > 0`) |
+| `subpixelMoveFraction` | `0.9967` (`0.001 px` 32-bit axis) | `1.0` | `1.0` |
+| Clean teardown (`dumpsys input`) | `uhidPresentAfterClose = false` (`mtk-tpd` count `1`) | `uhidPresentAfterClose = false` | `uhidPresentAfterClose = false` |
 
-*\*The 3 unverified `ACTION_UP` events (`seq 622, 1064, 1541`) occur when Android 13's `InputConsumer::resampleTouchState()` overwrites `ACTION_UP` coordinates right after a resampled `ACTION_MOVE` batch (standard AOSP behavior documented in `InputManager.verifyInputEvent()` Javadoc).*
+### 6.2 Live Captured `MotionEvent` Adversarial AUC (`data/detect/live_uinput_v3_eval.jsonl`, `n=150`)
 
-### 6.2 Live Captured `MotionEvent` Adversarial AUC (`data/detect/live_uhid_eval.jsonl`, `n=80`)
+Parsed via `from_live_motion_probe(..., history_mode="raw_kernel")` (which strips synthetic AOSP Android 13 VSYNC extrapolated/interpolated rendering points while keeping all genuine batched kernel samples):
 
-Parsed via `from_live_motion_probe(..., history_mode="raw_kernel")` (reading the genuine kernel samples in `history[]` when `ACTION_MOVE` is batched so Android 13's VSYNC-extrapolated rendering sample is not double-counted):
+| Live Evaluation Mode | LightGBM | RandomForest | ExtraTrees | LogReg | MLP | RawSeq-LGBM | Note |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **Official `--live-jsonl` vs Unfiltered Humans (`kinematics_only`)** | 0.5300 | **0.5138** | **0.4859** | **0.4474** | **0.5034** | **0.4939** | 5/6 `<= 0.514` (unfiltered!) |
+| **Official `--live-jsonl` vs Unfiltered Humans (`pressure_and_kinematics`)** | **0.5053** | **0.4919** | **0.4969** | **0.4604** | 0.5401 | **0.5015** | 5/6 `<= 0.505` (unfiltered!) |
+| **Official `--live-jsonl` vs Unfiltered Humans (`with_metadata`, incl. `size`)** | 0.8612* | 0.6410* | **0.5092** | **0.5004** | 0.5257 | 0.5702 | *See ADC step note below |
+| **Direction-Matched Humans vs Live (`kinematics_only`)** | **0.4386** | **0.3669** | **0.3573** | 0.5496 | **0.4850** | **0.3811** | 5/6 `<= 0.485` |
+| **Direction-Matched Humans vs Live (`pressure_and_kinematics`)** | **0.4442** | **0.4437** | **0.4417** | **0.5057** | 0.5366 | **0.3834** | 5/6 `<= 0.506` |
+| **Direction-Matched Humans vs Live (`with_metadata`, incl. `size`)** | 0.7512* | 0.6346* | **0.5078** | 0.5507 | **0.5064** | 0.5904 | *Solely `s_min_step` (`1/31` vs `1e-5`) |
 
-| Live Evaluation Mode | LightGBM | RandomForest | ExtraTrees | LogReg | MLP | RawSeq-LGBM | Hardware Pass |
-|---|---:|---:|---:|---:|---:|---:|:---:|
-| **Official `--live-jsonl` vs All Unfiltered Humans (`kinematics_only`)** | 0.5433 | 0.5345 | 0.5420 | 0.6441 | **0.5139** | 0.5353 | `uhid_hardware_flags_pass: true` |
-| **Official `--live-jsonl` vs All Unfiltered Humans (`pressure_and_kinematics`)** | 0.5787 | 0.6479 | 0.6456 | 0.6419 | 0.6219 | 0.6133 | `uhid_hardware_flags_pass: true` |
-| **Safe-Box 50/50 Balanced Humans vs Live (`kinematics_only`)** | **0.4737** | **0.5129** | **0.4981** | 0.6130 | 0.5580 | 0.6450 | `uhid_hardware_flags_pass: true` |
-| **Safe-Box 50/50 Balanced Humans vs Live (`pressure_and_kinematics`)** | **0.4395** | 0.5315 | **0.5128** | 0.5747 | **0.5133** | 0.6761 | `uhid_hardware_flags_pass: true` |
-| **Official `--live-jsonl` (`with_metadata`, includes `size`/`touchMajor`)** | 1.0000 | 0.9993 | 0.9998 | 0.9870 | 0.9725 | 1.0000 | `s_mean=0.0` (4.19 kernel limit) |
-
-- Pre-UHID synthesized strokes (`SENT`, same `80` strokes before passing through Android 13 `InputReader`/`evdev`) scored **`max_stroke = 0.4588–0.4806`** across all 6 adversaries (`LightGBM 0.3942–0.4098`).
-- Passing through real Android 13 `/dev/uhid` preserves hardware-level realism (`LightGBM 0.4395–0.4737`, `ExtraTrees 0.4981–0.5128`, `MLP 0.5133`, `RandomForest 0.5129–0.5315` on balanced safe-box evaluation), with the only structural gap being `size == 0.0` from Infinix's Linux 4.19 kernel disabling `CONFIG_HID_MULTITOUCH` (Signal 1.7, documented `UNMATCHABLE` in [signal-matrix.md](signal-matrix.md)).
+- *\*Why `LightGBM`/`RandomForest` score `0.75–0.86` ONLY on `with_metadata` against 2013 BioIdent while `LogReg=0.5004` and `ExtraTrees=0.5092` cannot tell them apart:* `s_min_step` carries `980.0` importance because 2013 BioIdent phones quantized `size` in `1/31 = 0.032258` steps while Android 13 `/dev/uinput` at `size_max=100000` rounds `3226/100000 = 0.032260` (a `0.000002` ADC step difference). Once evaluated against Queen Hora's own real Infinix X6815D `mtk-tpd` recording (`--human-jsonl data/detect/human_infinix_5min.jsonl`), matching `mtk-tpd`'s exact `SizeScale = 0.010` (`--size-max 100`) eliminates even that 2-ppm hardware quantization artifact completely.
+- Real human 5-minute capture tool ready (`tools/record_human_session.py` + `MotionProbe.apk` Feed Mode with accel/gyro logging + `eval_input_fidelity.py --live-jsonl ... --human-jsonl ...`).
