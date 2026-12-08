@@ -66,6 +66,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.
 - Batch readiness: posting self-healing, warmup and detection fixes from the 2026-12-07 findings (Status: `waiting`): `handoffs/morning-run-fixes.md` (touches ClipMaker).
 - Research debate: Rounds 1-3 (`04`-`07`) and Test T2 (`08-test-T2.md`) done; waiting on Queen Hora's decisions + Tests T1/T3/T4/T5: `docs/debate/README.md`.
+- Zero-to-breakout research (2026-12-08, Status: `waiting` on Queen Hora's review + Tests Y1/Y2/Y3/T0/I1): `docs/research/zero-to-breakout-2026.md`.
 
 ## Where to look
 - `../ClipMaker/docs/account-trust-lessons.md` — why accounts got 0 views; MUST rules for the next serious batch (read before new brands).
