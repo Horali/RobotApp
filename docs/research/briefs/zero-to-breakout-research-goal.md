@@ -4,7 +4,7 @@ Written 2026-12-08 by Opus (Claude) for Neon. Paste everything below the line in
 
 ---
 
-/goal Find out why our YouTube channels came back from weeks of 0-5 views with sudden ~1,100-1,600-view Shorts, while our TikTok accounts in VPN spaces never came back. Write what you find to `docs/research/zero-to-breakout-2026.md` in `C:\Users\child\PROJECTS\RobotApp`.
+Use the research-neon skill. Find out why our YouTube channels came back from weeks of 0-5 views with sudden ~1,100-1,600-view Shorts, while our TikTok accounts in VPN spaces never came back. Write what you find to `docs/research/zero-to-breakout-2026.md` in `C:\Users\child\PROJECTS\RobotApp`.
 
 ## How to work
 You have the Ultra plan and no deadline. Use as many subagents as you want. Plan the research your own way.
