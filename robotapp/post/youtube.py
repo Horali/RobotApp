@@ -40,7 +40,10 @@ from .base import (
     bring_app_to_front,
     detach_screen,
     detect_resumed_upload,
+    dismiss_keyboard_safely,
+    ensure_input_driver_started,
     heal_vpn_interval,
+    keyboard_visible,
 )
 
 # Words the details screen itself shows: recovery never taps a control carrying one (Stage 2a/2b).
@@ -133,6 +136,7 @@ class YouTubePoster:
         ensure_vpn=None,
         reconnect_screen=None,
         publish_latch: set[str] | None = None,
+        cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
     ) -> None:
@@ -148,6 +152,7 @@ class YouTubePoster:
         self.incidents_dir = incidents_dir
         self.ensure_vpn = ensure_vpn
         self.reconnect_screen = reconnect_screen
+        self.cool_down = cool_down
         self.channel: str | None = None
         self._publish_latch: set[str] = publish_latch if publish_latch is not None else set()
         self._maybe_published = False
@@ -238,6 +243,7 @@ class YouTubePoster:
             # Never a VPN on the owner user (G2G): user 0 has none on purpose.
             ensure_vpn=(self.ensure_vpn if self.user != 0 else None),
             reconnect_screen=self._reconnect_screen, restart_app=self._restart_from_open,
+            cool_down=self.cool_down,
             # This module's `time`, so a test that fakes it also fakes the engine's waits.
             sleep=lambda seconds: time.sleep(seconds), clock=lambda: time.monotonic(),
         )
@@ -252,7 +258,10 @@ class YouTubePoster:
                     expect_after=expect_after, budget=budget, keep_labels=keep,
                     allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
                     settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
-        return runner.run(step)
+        try:
+            return runner.run(step)
+        finally:
+            self.screen = runner.ctx.screen
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
@@ -502,6 +511,7 @@ class YouTubePoster:
     def _open(self) -> None:
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
+        ensure_input_driver_started(self.screen)
         time.sleep(1.0)
         self.phone.start_app(self.package, self.user)
         time.sleep(8.0)
@@ -881,7 +891,7 @@ class YouTubePoster:
                 edited = True
                 break
         if edited:
-            self.screen.hide_keyboard()
+            dismiss_keyboard_safely(self.screen, self.phone, stay_on_sig=DETAILS, sleep=time.sleep)
             after_els = self.screen.elements()
             done = find_exact(after_els, "Done") or find_exact(after_els, "Save")
             if done is not None:
@@ -1394,10 +1404,43 @@ class YouTubePoster:
             if pin is not None:
                 self.screen.tap(pin)
 
+    @staticmethod
+    def _on_channel_or_you_page(elements: list[Element]) -> bool:
+        """True on You / Channel / Your videos pages even though bottom nav carries Home/Shorts (Dec 6 bug)."""
+        words = " ".join(((e.text or "") + " " + (e.desc or "")) for e in elements).lower()
+        return any(
+            m in words
+            for m in ("view channel", "your videos", "manage videos", "switch account", "playlists", "watch history")
+        )
+
     def _back_to_feed(self) -> None:
+        """Return to the Shorts/Home feed so engage() never scrolls the brand's own You/Channel page."""
+        height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
+        tried_tab = False
         for _ in range(4):
-            if HOME.matches(self.screen.elements()):
+            els = self.screen.elements()
+            if HOME.matches(els) and not self._on_channel_or_you_page(els):
                 return
+            if self._on_channel_or_you_page(els) and not tried_tab:
+                for wanted in ("Shorts", "Home"):
+                    tab = next(
+                        (
+                            e for e in els
+                            if e.enabled
+                            and ((e.desc or "").strip() == wanted or (e.text or "").strip() == wanted)
+                            and (e.bounds == (0, 0, 0, 0) or e.bounds[1] > height * 0.80)
+                        ),
+                        None,
+                    )
+                    if tab is not None:
+                        tried_tab = True
+                        self.screen.tap(tab)
+                        time.sleep(1.2)
+                        break
+                else:
+                    self.screen.press_back()
+                    time.sleep(1.0)
+                continue
             self.screen.press_back()
             time.sleep(1.0)
 
@@ -1406,9 +1449,13 @@ class YouTubePoster:
         """Wait until an exact-label enabled button is on screen and return it."""
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            button = find_exact(self.screen.elements(), label)
+            elements = self.screen.elements()
+            button = find_exact(elements, label)
             if button is not None:
                 return button
+            if label == "Upload Short" and keyboard_visible(self.phone, elements):
+                dismiss_keyboard_safely(self.screen, self.phone, stay_on_sig=DETAILS, sleep=time.sleep)
+                continue
             time.sleep(1.0)
         raise RuntimeError(f"the '{label}' button is not on screen")
 

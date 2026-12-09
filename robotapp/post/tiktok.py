@@ -185,6 +185,7 @@ class TikTokPoster:
         ensure_vpn=None,
         reconnect_screen=None,
         publish_latch: set[str] | None = None,
+        cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
     ) -> None:
@@ -200,6 +201,7 @@ class TikTokPoster:
         self.incidents_dir = incidents_dir
         self.ensure_vpn = ensure_vpn
         self.reconnect_screen = reconnect_screen
+        self.cool_down = cool_down
         self.handle: str | None = None
         self.sound_added = False
         self._play_dismissals = 0
@@ -297,7 +299,7 @@ class TikTokPoster:
             # Never a VPN on the owner user (G2G): user 0 has none on purpose.
             ensure_vpn=(self.ensure_vpn if self.user != 0 else None),
             reconnect_screen=self._reconnect_screen, restart_app=self._restart_from_open,
-            leave_play=self._leave_play,
+            leave_play=self._leave_play, cool_down=self.cool_down,
             # This module's `time`, so a test that fakes it also fakes the engine's waits.
             sleep=lambda seconds: time.sleep(seconds), clock=lambda: time.monotonic(),
         )
@@ -312,7 +314,10 @@ class TikTokPoster:
                     expect_after=expect_after, budget=budget, keep_labels=keep,
                     allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
                     settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
-        return runner.run(step)
+        try:
+            return runner.run(step)
+        finally:
+            self.screen = runner.ctx.screen
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
@@ -539,11 +544,37 @@ class TikTokPoster:
             raise RuntimeError("the Post button is not visible on the post screen")
         return button
 
+    @staticmethod
+    def _on_profile_page(elements: list[Element]) -> bool:
+        """True on Profile even when bottom nav carries Home/Inbox labels (Dec 6 engage-on-profile bug)."""
+        if find(elements, "For You") is not None:
+            return False
+        words = " ".join(((e.text or "") + " " + (e.desc or "")) for e in elements).lower()
+        return any(m in words for m in ("edit profile", "share profile", "add bio", "followers"))
+
     def _back_to_feed(self) -> None:
-        """Engagement happens on the feed, not on the video page the link was read from."""
-        for _ in range(3):
-            if HOME.matches(self.screen.elements()):
+        """Engagement happens on the For You feed, never on the profile or video page."""
+        height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
+        tried_tab = False
+        for _ in range(4):
+            els = self.screen.elements()
+            if HOME.matches(els) and not self._on_profile_page(els):
                 return
+            if self._on_profile_page(els) and not tried_tab:
+                home_tab = next(
+                    (
+                        e for e in els
+                        if e.enabled
+                        and ((e.text or "").strip() == "Home" or (e.desc or "").strip() == "Home")
+                        and (e.bounds == (0, 0, 0, 0) or e.bounds[1] > height * 0.80)
+                    ),
+                    None,
+                )
+                if home_tab is not None:
+                    tried_tab = True
+                    self.screen.tap(home_tab)
+                    time.sleep(1.2)
+                    continue
             self.screen.press_back()
             time.sleep(1.0)
 

@@ -79,6 +79,44 @@ def ensure_input_driver_started(screen) -> bool:
         return False
 
 
+_KEYBOARD_LABELS = ("clear text", "switch ime", "adb keyboard")
+
+
+def keyboard_visible(phone, elements) -> bool:
+    """True while an IME is up: its own bar's labels, or Android's `mInputShown=true` state."""
+    if any((getattr(e, "text", "") or "").strip().lower() in _KEYBOARD_LABELS for e in (elements or ())):
+        return True
+    if phone is None:
+        return False
+    try:
+        out = phone.shell("dumpsys input_method | grep -m1 mInputShown", timeout=10)
+    except Exception:  # noqa: BLE001 - a phone that cannot answer is not proof of a keyboard
+        return False
+    return "mInputShown=true" in (out or "")
+
+
+def dismiss_keyboard_safely(screen, phone, *, stay_on_sig=None, sleep=time.sleep) -> bool:
+    """Hide the soft keyboard, falling back to Back ONLY while the keyboard is confirmed visible.
+
+    Returns True if the keyboard is confirmed gone (or never up), False if pressing Back caused us
+    to leave ``stay_on_sig``.
+    """
+    try:
+        screen.hide_keyboard()
+    except Exception:  # noqa: BLE001
+        pass
+    sleep(0.6)
+    for _ in range(2):
+        els = screen.elements()
+        if not keyboard_visible(phone, els):
+            return True
+        screen.press_back()
+        sleep(0.8)
+        if stay_on_sig is not None and not stay_on_sig.matches(screen.elements()):
+            return False
+    return not keyboard_visible(phone, screen.elements())
+
+
 def tap_xy(screen, phone, x: int, y: int) -> None:
     """Route coordinate taps through `screen.tap_xy` (InputDriver when on) instead of raw `adb shell input tap`."""
     fn = getattr(screen, "tap_xy", None)

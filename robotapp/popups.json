@@ -64,7 +64,7 @@
     },
     {
       "id": "play_additional_files",
-      "platforms": ["tiktok"],
+      "platforms": ["*"],
       "match_any": ["additional files", "download from play", "dismiss update dialog"],
       "action": "tap_label",
       "labels": ["Dismiss update dialog", "Dismiss", "Close", "Not now", "Cancel"],
@@ -74,11 +74,19 @@
       "sleep_s": 1.5
     },
     {
+      "id": "play_edits_install",
+      "platforms": ["*"],
+      "match_any": ["edits: video editor"],
+      "action": "back",
+      "after": "leave_play",
+      "sleep_s": 1.5
+    },
+    {
       "id": "tiktok_continue_editing",
       "platforms": ["tiktok"],
       "match_any": ["continue editing"],
       "action": "tap_label",
-      "labels": ["Save draft"],
+      "labels": ["Save draft", "Savedraft"],
       "sleep_s": 1.5
     },
     {

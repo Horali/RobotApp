@@ -40,7 +40,10 @@ from .base import (
     bring_app_to_front,
     detach_screen,
     detect_resumed_upload,
+    dismiss_keyboard_safely,
+    ensure_input_driver_started,
     heal_vpn_interval,
+    keyboard_visible,
 )
 
 log = logging.getLogger("robotapp")
@@ -110,6 +113,7 @@ class InstagramPoster:
         ensure_vpn=None,
         reconnect_screen=None,
         publish_latch: set[str] | None = None,
+        cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
     ) -> None:
@@ -125,6 +129,7 @@ class InstagramPoster:
         self.incidents_dir = incidents_dir
         self.ensure_vpn = ensure_vpn
         self.reconnect_screen = reconnect_screen
+        self.cool_down = cool_down
         self.handle: str | None = None
         self.sound_added = False
         self.auto_login = None
@@ -218,6 +223,7 @@ class InstagramPoster:
             # Never a VPN on the owner user (G2G): user 0 has none on purpose.
             ensure_vpn=(self.ensure_vpn if self.user != 0 else None),
             reconnect_screen=self._reconnect_screen, restart_app=self._restart_from_open,
+            cool_down=self.cool_down,
             # This module's `time`, so a test that fakes it also fakes the engine's waits.
             sleep=lambda seconds: time.sleep(seconds), clock=lambda: time.monotonic(),
         )
@@ -232,7 +238,10 @@ class InstagramPoster:
                     expect_after=expect_after, budget=budget, keep_labels=keep,
                     allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
                     settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
-        return runner.run(step)
+        try:
+            return runner.run(step)
+        finally:
+            self.screen = runner.ctx.screen
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
@@ -437,6 +446,7 @@ class InstagramPoster:
         # caption field instead. Tap Next until the field arrives, never past it, and tap away the
         # one-time sheets that cover these screens.
         missing_next = 0
+        repicks = 0
         for _ in range(8):
             elements = self._screen_past_sheets()
             if CAPTION.matches(elements):
@@ -449,6 +459,22 @@ class InstagramPoster:
                     time.sleep(2.0)
                     continue
                 if clear_blockers(self.screen, elements, _EDITOR_KEEP, platform="instagram"):
+                    continue
+                # Disabled Next on picker/gallery (parity with TikTok f1908ff & YouTube 25ec63a):
+                # re-select the video tile when the first tap landed while the gallery was settling.
+                has_disabled_next = any(
+                    ((e.text or "").strip().lower().startswith("next") or (e.desc or "").strip().lower().startswith("next"))
+                    and not e.enabled
+                    for e in elements
+                )
+                on_gallery = GALLERY.matches(elements) or any(
+                    (e.text or "").strip() in ("New post", "New reel", "Recents") for e in elements
+                )
+                if has_disabled_next and on_gallery and repicks < 2:
+                    repicks += 1
+                    log.info("instagram: Next is disabled on gallery; re-picking video (try %d)", repicks)
+                    self._pick_video(spec)
+                    time.sleep(1.5)
                     continue
                 # Instagram 457 can open a "Browse / Saved" templates sheet over the editor
                 # (2026-11-30): it has no Next, so close it and look again instead of giving up.
@@ -492,6 +518,7 @@ class InstagramPoster:
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
+        ensure_input_driver_started(self.screen)
         time.sleep(1.0)
         self.phone.start_app(self.package, self.user)
         time.sleep(6.0)
@@ -1207,10 +1234,36 @@ class InstagramPoster:
         log.warning("instagram link: no menu/share on screen: %s", texts)
         raise RuntimeError("the Reel's menu (...) is not on screen")
 
+    @staticmethod
+    def _on_profile_page(elements: list[Element]) -> bool:
+        """True on Profile even when bottom nav carries Home/Search/Create (Dec 6 engage-on-profile bug)."""
+        if find(elements, "Your story") is not None or find(elements, "For you") is not None:
+            return False
+        words = " ".join(((e.text or "") + " " + (e.desc or "")) for e in elements).lower()
+        return any(m in words for m in ("edit profile", "share profile", "followers", "following"))
+
     def _back_to_feed(self) -> None:
+        height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
+        tried_tab = False
         for _ in range(4):
-            if HOME.matches(self.screen.elements()):
+            els = self.screen.elements()
+            if HOME.matches(els) and not self._on_profile_page(els):
                 return
+            if self._on_profile_page(els) and not tried_tab:
+                feed_tab = next(
+                    (
+                        e for e in els
+                        if e.enabled
+                        and (((e.text or "").strip() in ("Home", "Reels")) or ((e.desc or "").strip() in ("Home", "Reels")))
+                        and (e.bounds == (0, 0, 0, 0) or e.bounds[1] > height * 0.80)
+                    ),
+                    None,
+                )
+                if feed_tab is not None:
+                    tried_tab = True
+                    self.screen.tap(feed_tab)
+                    time.sleep(1.2)
+                    continue
             self.screen.press_back()
             time.sleep(1.0)
 
@@ -1248,6 +1301,9 @@ class InstagramPoster:
         width, height = self.screen.size()
         while time.monotonic() < deadline:
             elements = self.screen.elements()
+            if keyboard_visible(self.phone, elements):
+                dismiss_keyboard_safely(self.screen, self.phone, stay_on_sig=CAPTION, sleep=time.sleep)
+                elements = self.screen.elements()
             # The "About Reels" panel (first post only) carries the real Share, at the bottom.
             share = find_exact(elements, "Share")
             if share is not None and share.bounds[1] > height * 0.7:

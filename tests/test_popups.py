@@ -506,3 +506,20 @@ def test_wake_screen_stealth_swipes_away_sticky_keyguard():
     assert "wm dismiss-keyguard" in phone.commands
     assert "input swipe 540 1900 540 600 250" in phone.commands
 
+
+def test_cross_platform_play_sheets_and_ocr_savedraft_variant():
+    # play_additional_files applies to Instagram and YouTube too, not only TikTok.
+    for plat in ("tiktok", "instagram", "youtube"):
+        seen = [el("Additional files"), el("Download from Play"), el("Dismiss")]
+        screen = FakeScreen(seen)
+        assert clear(screen, seen, platform=plat) == "play_additional_files: dismiss"
+    # OCR merged "Savedraft" works on TikTok continue editing sheet.
+    seen_draft = [el("Continue editing this post?"), el("Savedraft"), el("Discard")]
+    screen_d = FakeScreen(seen_draft)
+    assert clear(screen_d, seen_draft, platform="tiktok") == "tiktok_continue_editing: savedraft"
+    # Instagram Edits Play Store sheet closes with Back + leave_play.
+    seen_edits = [el("Edits: Video Editor"), el("Install")]
+    m = popups.match_known(seen_edits, platform="instagram")
+    assert m is not None and m.rule.id == "play_edits_install" and m.after == "leave_play"
+
+

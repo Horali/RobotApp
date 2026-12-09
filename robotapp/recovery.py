@@ -39,6 +39,7 @@ EXPECTED_OVERLAYS = (
     "com.google.android.permissioncontroller",
     "com.android.permissioncontroller",
     "com.android.systemui",
+    "com.hoffnung",
     "android",
 )
 
@@ -135,12 +136,14 @@ class RecoveryContext:
     reconnect_screen: Callable[[], Any] | None = None
     restart_app: Callable[[], Any] | None = None
     leave_play: Callable[[], Any] | None = None
+    cool_down: Callable[[], Any] | None = None
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
     min_battery: int = MIN_BATTERY
     max_temp_c: float = MAX_TEMP_C
     popup_counts: dict[str, int] = field(default_factory=dict)
     pre_post_restarts: int = 0
+    heat_cools: int = 0
 
     def pressed(self) -> bool:
         """The journal's answer, per upload. Without a journal there is nothing to press twice."""
@@ -192,8 +195,30 @@ class RecoveryEngine:
         if found is None:
             return
         scope, kind, why = found
-        self._note("guard0", kind, False)
         step = getattr(self, "step", None)
+        # Mid-post heat self-heal: before pressing Post/Share/Upload, allow one screen-off cool-down
+        # pass so a transient 46.5 C spike does not abort the whole morning sitting unnecessarily.
+        if (
+            kind == "heat"
+            and self.ctx.cool_down is not None
+            and self.ctx.heat_cools < 1
+            and not self.ctx.pressed()
+            and (step is None or step.phase == "pre_post")
+        ):
+            self.ctx.heat_cools += 1
+            try:
+                fresh = self.ctx.cool_down()
+                if fresh is not None:
+                    self.ctx.screen = fresh
+            except Exception:  # noqa: BLE001
+                pass
+            self._note("guard0", "heat cool_down", True)
+            recheck = detect_non_recoverable(self.ctx.phone, seen, self.ctx.platform,
+                                             min_battery=self.ctx.min_battery, max_temp_c=self.ctx.max_temp_c)
+            if recheck is None:
+                return
+            scope, kind, why = recheck
+        self._note("guard0", kind, False)
         bundle = self._save(step, "needs_human", why, trigger=kind, elements=seen) if step is not None else None
         raise NonRecoverableStop(why, scope=scope, kind=kind, incident_dir=str(bundle) if bundle else None)
 
@@ -219,7 +244,9 @@ class RecoveryEngine:
             self._note("0.5", "adb reconnect", False)
         if ctx.reconnect_screen is not None:
             try:
-                ctx.reconnect_screen()
+                fresh = ctx.reconnect_screen()
+                if fresh is not None:
+                    ctx.screen = fresh
             except Exception:  # noqa: BLE001
                 pass
         self._wake()

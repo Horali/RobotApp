@@ -309,3 +309,97 @@ def test_a_clean_step_leaves_no_bundle(tmp_path):
     step = Step("editor", action, expect_before=EDITOR, expect_after=Signature("done", any_of=("done",)))
     assert StepRunner(_ctx(tmp_path, screen=screen)).run(step) == "ok"
     assert _bundles(tmp_path) == []
+
+
+def test_guard_transport_assigns_fresh_reconnected_screen(tmp_path):
+    old_screen = FakeScreen([Element(text="stale")])
+    fresh_screen = FakeScreen([Element(text="Add sound", clickable=True)])
+    ctx = _ctx(tmp_path, screen=old_screen, reconnect_screen=lambda: fresh_screen)
+    engine = recovery.RecoveryEngine(ctx)
+    els = engine.guard_transport()
+    assert ctx.screen is fresh_screen
+    assert [e.text for e in els] == ["Add sound"]
+
+
+def test_guard0_heat_cools_once_in_pre_post_then_resumes(tmp_path):
+    phone = FakePhone(guard=fake_guard())
+    phone.battery_temp = 470
+    cooled = []
+
+    def cool():
+        cooled.append(1)
+        phone.battery_temp = 390
+
+    step = Step("editor", lambda: "ok", expect_before=EDITOR)
+    ctx = _ctx(tmp_path, phone=phone, cool_down=cool)
+    assert StepRunner(ctx).run(step) == "ok"
+    assert cooled == [1]
+    assert ctx.heat_cools == 1
+
+
+def test_back_to_feed_leaves_profile_or_channel_on_all_three_platforms(tmp_path, monkeypatch):
+    from robotapp.post.instagram import InstagramPoster
+    from robotapp.post.tiktok import TikTokPoster
+    from robotapp.post.youtube import YouTubePoster
+
+    for mod in ("robotapp.post.youtube", "robotapp.post.instagram", "robotapp.post.tiktok"):
+        monkeypatch.setattr(f"{mod}.time.sleep", lambda _s: None)
+
+    j = Journal(tmp_path / "robot.db")
+
+    # YouTube: You/Channel page still shows Home/Shorts bottom bar -> must tap Shorts tab.
+    yt_screen = FakeScreen([
+        Element(text="Your videos", bounds=(100, 500, 400, 560)),
+        Element(text="View channel", bounds=(100, 300, 400, 360)),
+        Element(desc="Home", bounds=(0, 2200, 216, 2340), clickable=True),
+        Element(desc="Shorts", bounds=(216, 2200, 432, 2340), clickable=True),
+        Element(desc="You", bounds=(864, 2200, 1080, 2340), clickable=True),
+    ])
+    orig_yt_tap = yt_screen.tap
+
+    def yt_tap(e):
+        orig_yt_tap(e)
+        if (e.desc or e.text) == "Shorts":
+            yt_screen.show([Element(desc="Home", bounds=(0, 2200, 216, 2340)), Element(desc="Shorts", bounds=(216, 2200, 432, 2340))])
+
+    yt_screen.tap = yt_tap
+    YouTubePoster(FakePhone(guard=fake_guard()), yt_screen, j, "j1")._back_to_feed()
+    assert "Shorts" in yt_screen.taps
+
+    # Instagram: Profile page still shows Home bottom bar -> must tap Home tab.
+    ig_screen = FakeScreen([
+        Element(text="Edit profile", bounds=(100, 500, 400, 560)),
+        Element(text="Followers", bounds=(500, 300, 700, 360)),
+        Element(desc="Home", bounds=(0, 2200, 216, 2340), clickable=True),
+        Element(desc="Profile", bounds=(864, 2200, 1080, 2340), clickable=True),
+    ])
+    orig_ig_tap = ig_screen.tap
+
+    def ig_tap(e):
+        orig_ig_tap(e)
+        if (e.desc or e.text) == "Home":
+            ig_screen.show([Element(text="For you"), Element(text="Your story"), Element(desc="Home", bounds=(0, 2200, 216, 2340))])
+
+    ig_screen.tap = ig_tap
+    InstagramPoster(FakePhone(guard=fake_guard()), ig_screen, j, "j1")._back_to_feed()
+    assert "Home" in ig_screen.taps
+
+    # TikTok: Profile page still shows Home/Inbox bottom bar -> must tap Home tab.
+    tt_screen = FakeScreen([
+        Element(text="Edit profile", bounds=(100, 500, 400, 560)),
+        Element(text="Followers", bounds=(500, 300, 700, 360)),
+        Element(text="Home", bounds=(0, 2200, 216, 2340), clickable=True),
+        Element(text="Inbox", bounds=(648, 2200, 864, 2340), clickable=True),
+    ])
+    orig_tt_tap = tt_screen.tap
+
+    def tt_tap(e):
+        orig_tt_tap(e)
+        if (e.text or e.desc) == "Home":
+            tt_screen.show([Element(text="For You"), Element(text="Home", bounds=(0, 2200, 216, 2340))])
+
+    tt_screen.tap = tt_tap
+    TikTokPoster(FakePhone(guard=fake_guard()), tt_screen, j, "j1")._back_to_feed()
+    assert "Home" in tt_screen.taps
+    j.close()
+

@@ -315,7 +315,7 @@ def _run_posts(
             poster = TikTokPoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
-                publish_latch=publish_latch, must_finish_by=sitting.must_finish_by,
+                publish_latch=publish_latch, cool_down=cool_space, must_finish_by=sitting.must_finish_by,
                 max_upload_wait_s=max_upload_wait_s,
             )
         elif spec.platform == "instagram":
@@ -323,7 +323,7 @@ def _run_posts(
             poster = InstagramPoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
-                publish_latch=publish_latch, must_finish_by=sitting.must_finish_by,
+                publish_latch=publish_latch, cool_down=cool_space, must_finish_by=sitting.must_finish_by,
                 max_upload_wait_s=max_upload_wait_s,
             )
             if chameleon is not None and spec.profile_id and hasattr(poster, "auto_login"):
@@ -399,7 +399,7 @@ def _run_posts(
             poster = YouTubePoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
-                publish_latch=publish_latch, must_finish_by=sitting.must_finish_by,
+                publish_latch=publish_latch, cool_down=cool_space, must_finish_by=sitting.must_finish_by,
                 max_upload_wait_s=max_upload_wait_s,
             )
         else:
