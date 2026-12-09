@@ -1,6 +1,6 @@
 Status: waiting
-Needs user: Sign up `horalixscripts8@gmail.com` on TikTok in Chameleon on laptop, then run live Space 11 TikTok login; check `@vtubersclips90` IG appeal (flag #11).
-Updated: 2026-12-07 03:45
+Needs user: Sign up `horalixscripts8@gmail.com` on TikTok in Chameleon on laptop, then run live Space 11 TikTok login. (IG appeal #11 for `@vtubersclips90` was ACCEPTED, owner 2026-12-09.)
+Updated: 2026-12-09 11:00
 Agent: T3 Code (Antigravity, thread b4a11f5b)
 
 ## Goal and why
@@ -16,14 +16,15 @@ Complete Space 11 live and `--dry-run` verification for `robot account` (`login`
 ## Next steps
 1. Sign up `horalixscripts8@gmail.com` on TikTok in Chameleon on laptop.
 2. Run live `robot account login --app tiktok --user 11 --email horalixscripts8@gmail.com` during `10:00-23:30 WIB`.
-3. Once confirmed (and `@vtubersclips90` appeal resolves), remove this task file and its `HANDOFF.md` line.
+3. Once confirmed, remove this task file and its `HANDOFF.md` line. (The `@vtubersclips90` IG appeal is resolved: accepted 2026-12-09.)
 
 ## Open problems
+- Space 11 proxy: Virginia `208.214.162.185` (`7d8a1a48`) expires 2026-12-09 and was NOT renewed (owner choice). Give Space 11 the US proxy `dbe4201d` (`65.195.107.138`, paid to 2027-01-08) or a new one before any live Space 11 run.
 - Native Android `tiktok signup` hits `mssdk` phone-number wall on SIM-less phone; laptop Chameleon signup avoids it.
 
 ## Decisions and lessons (keep)
 - Bounded `_within(ACTION_TIMEOUT=30s)`, off-screen `ViewPager` `EditText` filtering, strict `_is_email_login_form`, button-level waits + 10 retries in `_tap_any`, and Play Store dismissal/retry in `_type_into_field` keep all Space 11 flows reliable.
-- Never live-login `@vtubersclips90` while appeal #11 is pending; never touch Users 0/10/12, Samsung S25, or GTA 6 Clips.
+- IG appeal #11 for `@vtubersclips90` was accepted (owner, 2026-12-09): a live `ig switch h7` / login may run again. Never touch Users 0/10/12, Samsung S25, or GTA 6 Clips.
 
 ## Where to look
 - `docs/android-account-ui.md`, `data/live_runs_summary.json`, `robotapp/ui.py`, `robotapp/login/{tiktok,instagram,youtube,google,common}.py`, `tests/test_account_flows.py`
