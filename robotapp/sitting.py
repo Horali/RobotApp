@@ -444,6 +444,9 @@ def _run_posts(
                     index == 1,
                 )
                 try:
+                    from .post.permissions import grant_all
+
+                    grant_all(phone, package, user)
                     phone.start_app(package, user)
                     if isinstance(phone, AdbPhone):
                         time.sleep(4.0)

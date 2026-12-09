@@ -42,6 +42,7 @@ SPACE_PERMISSIONS = (
     "android.permission.READ_MEDIA_IMAGES",
     "android.permission.CAMERA",
     "android.permission.RECORD_AUDIO",
+    "android.permission.POST_NOTIFICATIONS",
 )
 # OEM background bloatware that spins CPU in secondary spaces; never touched in User 0.
 # Meta companion packages (com.facebook.services, com.facebook.appmanager) are intentionally NOT here:

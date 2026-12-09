@@ -143,6 +143,9 @@ class TikTokLogin:
         self.handle: str | None = None
 
     def login(self, profile_id: str, email: str, package: str, platform: str = "tiktok") -> LoginResult:
+        from ..post.permissions import grant_all
+
+        grant_all(self.phone, package, self.user)
         self.phone.force_stop(package, self.user)
         self.phone.start_app(package, self.user)
         self._birthday()
@@ -1836,6 +1839,9 @@ class TikTokLogin:
             return None
 
     def _clean_launch(self, package: str) -> None:
+        from ..post.permissions import grant_all
+
+        grant_all(self.phone, package, self.user)
         for stale in ("com.android.settings", "com.android.vending", "com.google.android.gm", package):
             try:
                 self.phone.force_stop(stale, self.user)

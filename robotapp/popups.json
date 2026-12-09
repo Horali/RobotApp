@@ -48,7 +48,7 @@
       "platforms": ["*"],
       "match_all": ["allow "],
       "match_any": ["while using the app", "don't allow"],
-      "exclude_if": ["notification"],
+      "exclude_if": ["send you notifications", "allow notifications", "turn on notifications", "enable notifications"],
       "action": "tap_label",
       "labels": ["While using the app"],
       "sleep_s": 1.2
@@ -56,10 +56,36 @@
     {
       "id": "android_perm_notif",
       "platforms": ["*"],
-      "match_all": ["notification"],
-      "match_any": ["don't allow", "send you notifications"],
+      "match_any": [
+        "send you notifications",
+        "allow notifications",
+        "turn on notifications",
+        "enable notifications",
+        "get notifications",
+        "notify you"
+      ],
+      "exclude_if": [
+        "upload short",
+        "add description",
+        "write a caption",
+        "verify you are human",
+        "drag the slider",
+        "enter your password",
+        "verification code"
+      ],
       "action": "tap_label",
-      "labels": ["Don't allow"],
+      "labels": [
+        "Don't allow",
+        "DENIED",
+        "Deny",
+        "Not now",
+        "No thanks",
+        "No, thanks",
+        "Maybe later",
+        "Later",
+        "Cancel",
+        "Skip"
+      ],
       "sleep_s": 1.2
     },
     {

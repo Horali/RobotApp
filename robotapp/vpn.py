@@ -388,6 +388,10 @@ def reset_sfa(phone: Phone, user: int) -> None:
     except Exception:  # noqa: BLE001 - best effort before clearing
         pass
     phone.shell(f"pm clear --user {user} {SFA_PACKAGE}")
+    try:
+        phone.grant(SFA_PACKAGE, "android.permission.POST_NOTIFICATIONS", user)
+    except Exception:  # noqa: BLE001 - best effort (Android < 13 has no runtime POST_NOTIFICATIONS)
+        pass
     for op in ("RUN_ANY_IN_BACKGROUND", "SYSTEM_ALERT_WINDOW"):
         try:
             phone.appops(SFA_PACKAGE, op, "allow", user)

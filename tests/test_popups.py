@@ -419,11 +419,48 @@ def test_auto_dismiss_system_popup_never_touches_normal_or_post_screens():
     for seen in (
         [el("Post"), el("Drafts"), el("Next")],
         [el("Verify to continue"), el("Drag the slider"), el("Close")],
-        [el("Not now"), el("Allow notifications")],
+        [el("Notifications, 9+"), el("Home"), el("Shorts"), el("Cancel")],
+        [el("Allow notifications")],  # no safe dismiss button on screen -> never guesses Back
     ):
         screen = FakeScreen(seen)
         assert popups.auto_dismiss_system_popup(screen, seen, sleep=lambda _s: None) is None
         assert screen.taps == []
+
+
+def test_auto_dismiss_system_popup_clears_notification_and_media_prompts_even_with_statusbar():
+    from robotapp.fake import FakePhone, fake_guard
+
+    statusbar = ui.Element(
+        text="sing-box notification: 127.0.0.1:50744",
+        desc="",
+        resource_id="com.android.systemui:id/notification_icon",
+        bounds=(0, 0, 100, 60),
+        clickable=False,
+        enabled=True,
+    )
+    # 1. Android system notification permission prompt uses direct adb input tap when phone attached.
+    phone = FakePhone(guard=fake_guard())
+    sys_notif = [
+        statusbar,
+        ui.Element("Allow TikTok to send you notifications?", "", "", (80, 1700, 1000, 1900), False, True),
+        ui.Element("Allow", "", "", (80, 1920, 1000, 2020), True, True),
+        ui.Element("Don't allow", "", "", (80, 2040, 1000, 2140), True, True),
+    ]
+    sc1 = FakeScreen(sys_notif)
+    assert popups.auto_dismiss_system_popup(sc1, sys_notif, sleep=lambda _s: None, phone=phone) == "android_perm_notif: don't allow"
+    assert "input tap 540 2090" in phone.commands
+
+    # 2. In-app "Allow notifications" / "Turn on notifications" with "Not now" is also auto-healed.
+    inapp = [statusbar, el("Allow notifications"), el("Allow"), el("Not now")]
+    sc2 = FakeScreen(inapp)
+    assert popups.auto_dismiss_system_popup(sc2, inapp, sleep=lambda _s: None) == "android_perm_notif: not now"
+    assert sc2.taps == ["Not now"]
+
+    # 3. Media permission dialog is NOT poisoned by SystemUI status bar "notification:" text!
+    media = [statusbar, el("Allow TikTok to take pictures and record video?"), el("While using the app"), el("Don't allow")]
+    sc3 = FakeScreen(media)
+    assert popups.auto_dismiss_system_popup(sc3, media, sleep=lambda _s: None) == "android_perm_media: while using the app"
+    assert sc3.taps == ["While using the app"]
 
 
 def test_u2screen_elements_auto_heals_xos_anr_and_returns_clean_screen(monkeypatch):

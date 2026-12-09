@@ -509,6 +509,9 @@ class YouTubePoster:
 
     # -- steps -------------------------------------------------------------------------------------
     def _open(self) -> None:
+        from .permissions import grant_all
+
+        grant_all(self.phone, self.package, self.user)
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
         ensure_input_driver_started(self.screen)

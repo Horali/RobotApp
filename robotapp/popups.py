@@ -28,7 +28,17 @@ if TYPE_CHECKING:  # ui imports this module back at the bottom of its own file
 
 RULES_PATH = Path(__file__).resolve().with_name("popups.json")
 SYSTEM_AUTO_HEAL_RULE_IDS: frozenset[str] = frozenset(
-    {"android_xos_anr", "android_app_crash", "android_anr", "tiktok_lockscreen_overlay"}
+    {
+        "android_xos_anr",
+        "android_app_crash",
+        "android_anr",
+        "tiktok_lockscreen_overlay",
+        "android_perm_notif",
+        "android_perm_media",
+    }
+)
+_DIRECT_ADB_TAP_RULE_IDS: frozenset[str] = frozenset(
+    {"tiktok_lockscreen_overlay", "android_perm_notif", "android_perm_media"}
 )
 
 # Ordered: the first label found on screen wins (2026-12-04, self-healing Stage 2b).
@@ -85,8 +95,8 @@ def element_labels(e: "Element") -> tuple[str, ...]:
 
 
 def screen_text(seen: Iterable["Element"]) -> str:
-    """Everything readable on screen, normalized and joined: what the trigger substrings match."""
-    return " ".join(" ".join(element_labels(e)) for e in seen if e.text or e.desc)
+    """Everything readable on screen, normalized and joined (excluding SystemUI status bar entries)."""
+    return " ".join(" ".join(element_labels(e)) for e in seen if (e.text or e.desc) and not is_system_ui(e))
 
 
 def is_system_ui(e: "Element") -> bool:
@@ -320,11 +330,12 @@ def execute_known(screen: "Screen", match: PopupMatch, *, counts: Optional[dict[
     if counts is not None:
         counts[match.rule.id] = counts.get(match.rule.id, 0) + 1
     if match.action in ("tap", "open_and_back") and match.element is not None:
-        # 2026-12-10: XOS `com.hoffnung` lock-screen overlay dialogs reject virtual u2 touches
-        # (`rejectTime`), while plain `adb shell input tap` clears them immediately.
+        # 2026-12-10: XOS `com.hoffnung` lock-screen overlay dialogs and Android PermissionController
+        # dialogs can reject virtual u2 touches (`rejectTime`), while plain `adb shell input tap`
+        # clears them immediately.
         target_phone = phone if phone is not None else getattr(screen, "phone", None)
         if (
-            match.rule.id == "tiktok_lockscreen_overlay"
+            match.rule.id in _DIRECT_ADB_TAP_RULE_IDS
             and target_phone is not None
             and match.element.bounds != (0, 0, 0, 0)
         ):

@@ -670,7 +670,13 @@ class InstagramPoster:
 
     def _clear_dialog_if_permission(self, elements: list[Element]) -> bool:
         """The system permission dialog sits over Instagram (so it is not "in front"): close it first."""
-        if not any("send you notifications" in (e.text or "") for e in elements):
+        if not any(
+            any(
+                phrase in (e.text or "").lower()
+                for phrase in ("send you notifications", "allow notifications", "turn on notifications", "while using the app")
+            )
+            for e in elements
+        ):
             return False
         return self._clear_dialog(elements)
 

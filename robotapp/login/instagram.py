@@ -114,6 +114,9 @@ class InstagramLogin:
         self.handle: str | None = None
 
     def login(self, profile_id: str, username: str, package: str) -> LoginResult:
+        from ..post.permissions import grant_all
+
+        grant_all(self.phone, package, self.user)
         self.phone.force_stop(package, self.user)
         time.sleep(1.0)
         self.phone.start_app(package, self.user)
@@ -1032,6 +1035,9 @@ class InstagramLogin:
             return None
 
     def _clean_launch(self, package: str) -> None:
+        from ..post.permissions import grant_all
+
+        grant_all(self.phone, package, self.user)
         for stale in ("com.android.settings", "com.android.vending", "com.google.android.gms", package):
             try:
                 self.phone.force_stop(stale, self.user)
