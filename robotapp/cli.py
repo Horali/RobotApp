@@ -121,7 +121,16 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post"):
         phone = FakePhone(guard=guard)
         return phone, None
     serial = resolve_serial(settings, emit_event=not getattr(args, "json", False))
-    return AdbPhone(settings.adb, serial, guard=WindowGuard(mode=mode)), serial
+    return (
+        AdbPhone(
+            settings.adb,
+            serial,
+            guard=WindowGuard(mode=mode),
+            usb_serial=settings.usb_serial,
+            configured_serial=settings.serial,
+        ),
+        serial,
+    )
 
 
 def screen_for(phone, settings: Settings, *, input_driver=None, platform: str = ""):
@@ -143,7 +152,12 @@ def screen_for(phone, settings: Settings, *, input_driver=None, platform: str = 
             adb=settings.adb,
             platform=platform,
         )
-    return U2Screen.connect(phone.serial, guard=getattr(phone, "guard", None), input_driver=input_driver)
+    return U2Screen.connect(
+        phone.serial,
+        guard=getattr(phone, "guard", None),
+        input_driver=input_driver,
+        phone=phone,
+    )
 
 
 def _close_popups(phone) -> None:

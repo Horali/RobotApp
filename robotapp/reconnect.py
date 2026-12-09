@@ -21,6 +21,17 @@ import subprocess
 from dataclasses import dataclass
 
 CONNECT_SERVICE = "_adb-tls-connect._tcp"
+TCP_SERVICE = "_adb._tcp"
+
+
+def _tcp_5555_candidate(serial: str) -> str:
+    """When `serial` is `<host>:<ephemeral_port>`, return `<host>:5555` (standard adb tcpip port)."""
+    if not serial or ":" not in serial:
+        return ""
+    host, _, port = serial.rpartition(":")
+    if not host or port == "5555":
+        return ""
+    return f"{host}:5555"
 
 
 @dataclass
@@ -114,16 +125,29 @@ class Reconnector:
         reachable, plug the cable in".
         """
         connected: list[str] = []
-        if self.state_of(configured_serial) == "device":
-            connected.append(configured_serial)
-            return connected
-        if self.connect(configured_serial):
-            connected.append(configured_serial)
+        if configured_serial:
+            if self.state_of(configured_serial) == "device":
+                connected.append(configured_serial)
+                return connected
+            if self.connect(configured_serial):
+                connected.append(configured_serial)
+                return connected
+
+        # 2026-12-09/10: an ephemeral Wireless Debugging port (e.g. :38763) in .env often dies
+        # while the phone's own IP is already listening on adb tcpip :5555.
+        tcp5555 = _tcp_5555_candidate(configured_serial)
+        if tcp5555:
+            if self.state_of(tcp5555) == "device" or self.connect(tcp5555):
+                connected.append(tcp5555)
+                return connected
 
         self.ensure_server()
-        for service in self.mdns_services():
-            if service.kind != CONNECT_SERVICE:
-                continue
+        services = self.mdns_services()
+        # Prefer TLS Wireless Debugging first, then plain _adb._tcp (e.g. :5555).
+        ordered = [s for s in services if s.kind == CONNECT_SERVICE] + [
+            s for s in services if s.kind == TCP_SERVICE
+        ]
+        for service in ordered:
             if usb_serial and usb_serial not in service.name:
                 continue
             if service.address in connected:
@@ -144,6 +168,7 @@ class Reconnector:
         if connected:
             return connected[0]
         if cable_fallback and self.tcpip_from_cable(configured_serial, usb_serial=usb_serial):
-            if self.connect(configured_serial):
-                return configured_serial
+            for candidate in (configured_serial, _tcp_5555_candidate(configured_serial)):
+                if candidate and self.connect(candidate):
+                    return candidate
         return ""

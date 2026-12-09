@@ -108,16 +108,32 @@ class Phone(Protocol):
 def _link_lost(text: str) -> bool:
     """adb's own words for "the phone is not there" (nothing was sent to it)."""
     t = text.lower()
-    return "device offline" in t or ("device '" in t and "not found" in t)
+    return (
+        "device offline" in t
+        or ("device '" in t and "not found" in t)
+        or "error: closed" in t
+        or "no devices/emulators found" in t
+        or "device unauthorized" in t
+    )
 
 
 class AdbPhone:
     """The real phone. `serial` is `host:port` for Wi-Fi adb or a USB serial."""
 
-    def __init__(self, adb: Path, serial: str, guard: WindowGuard | None = None) -> None:
+    def __init__(
+        self,
+        adb: Path,
+        serial: str,
+        guard: WindowGuard | None = None,
+        *,
+        usb_serial: str = "",
+        configured_serial: str = "",
+    ) -> None:
         self.adb = Path(adb)
         self.serial = serial
         self.guard = guard or WindowGuard()
+        self.usb_serial = usb_serial
+        self.configured_serial = configured_serial
 
     # -- plumbing ----------------------------------------------------------------------------------
     def _run(self, args: list[str], timeout: int = ADB_TIMEOUT, binary_path: Path | None = None) -> str:
@@ -125,15 +141,23 @@ class AdbPhone:
         if binary_path is not None:  # screencap: write the bytes straight to the file
             with binary_path.open("wb") as fh:
                 done = subprocess.run(command, stdout=fh, stderr=subprocess.PIPE, timeout=timeout)
+            err_text = done.stderr.decode("utf-8", "replace")
+            if done.returncode != 0 and _link_lost(err_text) and self._relink():
+                command = [str(self.adb), "-s", self.serial, *args]
+                with binary_path.open("wb") as fh:
+                    done = subprocess.run(command, stdout=fh, stderr=subprocess.PIPE, timeout=timeout)
+                err_text = done.stderr.decode("utf-8", "replace")
             if done.returncode != 0:
-                raise AdbError(command, done.returncode, done.stderr.decode("utf-8", "replace"))
+                raise AdbError(command, done.returncode, err_text)
             return ""
         done = subprocess.run(command, capture_output=True, timeout=timeout)
         out = done.stdout.decode("utf-8", "replace")
         err = done.stderr.decode("utf-8", "replace")
         if done.returncode != 0 and _link_lost(out + err) and self._relink():
-            # "device offline" means the command never reached the phone, so one retry cannot
-            # repeat an action. 2026-12-01: the Wi-Fi link dropped mid-sitting and stayed offline.
+            # "device offline" / "not found" / "closed" means the command never reached the phone,
+            # so one retry cannot repeat an action. Rebuild `command` in case `_relink` switched
+            # `self.serial` (e.g. dead Wi-Fi port -> :5555, mDNS, or USB).
+            command = [str(self.adb), "-s", self.serial, *args]
             done = subprocess.run(command, capture_output=True, timeout=timeout)
             out = done.stdout.decode("utf-8", "replace")
             err = done.stderr.decode("utf-8", "replace")
@@ -142,22 +166,50 @@ class AdbPhone:
         return out
 
     def _relink(self, wait_s: float = 15.0) -> bool:
-        """A Wi-Fi serial gone offline: disconnect and connect it again. True when it is back."""
-        if ":" not in self.serial:
+        """Recover a dropped adb link: reconnect the same Wi-Fi serial, else fall back across USB/:5555/mDNS."""
+        has_wifi = ":" in self.serial
+        fallback_target = self.configured_serial or (self.serial if has_wifi else "")
+        has_fallback = bool(
+            (self.usb_serial and self.usb_serial != self.serial)
+            or (fallback_target and fallback_target != self.serial)
+            or has_wifi
+        )
+        if not has_fallback:
             return False
         log.warning("adb link to %s lost: reconnecting", self.serial)
-        try:
-            subprocess.run([str(self.adb), "disconnect", self.serial], capture_output=True, timeout=15)
-            subprocess.run([str(self.adb), "connect", self.serial], capture_output=True, timeout=20)
-            until = time.monotonic() + wait_s
-            while time.monotonic() < until:
-                state = subprocess.run([str(self.adb), "-s", self.serial, "get-state"], capture_output=True, timeout=10)
-                if state.stdout.decode("utf-8", "replace").strip() == "device":
-                    log.info("adb link to %s is back", self.serial)
+        if has_wifi:
+            try:
+                subprocess.run([str(self.adb), "disconnect", self.serial], capture_output=True, timeout=15)
+                subprocess.run([str(self.adb), "connect", self.serial], capture_output=True, timeout=20)
+                until = time.monotonic() + min(wait_s, 6.0)
+                while time.monotonic() < until:
+                    state = subprocess.run([str(self.adb), "-s", self.serial, "get-state"], capture_output=True, timeout=10)
+                    if state.stdout.decode("utf-8", "replace").strip() == "device":
+                        log.info("adb link to %s is back", self.serial)
+                        return True
+                    time.sleep(1.5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        # 2026-12-09/10: USB can drop while Wi-Fi :5555 is live, or an ephemeral Wi-Fi port
+        # (:38763) can die while USB, :5555, or mDNS is live. Try Reconnector pinned to usb_serial.
+        if self.usb_serial or self.configured_serial:
+            try:
+                from .reconnect import Reconnector
+
+                found = Reconnector(self.adb).reconnect(
+                    fallback_target or self.serial,
+                    cable_fallback=bool(self.usb_serial),
+                    usb_serial=self.usb_serial,
+                )
+                if found:
+                    if found != self.serial:
+                        log.warning("adb link switched from %s to %s", self.serial, found)
+                        self.serial = found
+                    else:
+                        log.info("adb link to %s is back", self.serial)
                     return True
-                time.sleep(1.5)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("adb fallback reconnect failed: %s", exc)
         log.warning("adb link to %s did not come back", self.serial)
         return False
 

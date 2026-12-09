@@ -1174,12 +1174,36 @@ class VisionScreen:
                     pass
 
     # -- capture & perception ----------------------------------------------------------------------
+    def _sync_serial(self) -> str:
+        """Follow `self.phone.serial` if `AdbPhone._relink()` switched between USB and Wi-Fi."""
+        live = str(getattr(self.phone, "serial", "") or "")
+        if live and live != self.serial:
+            self.serial = live
+            if self.input_driver is not None and getattr(self.input_driver, "serial", None) != live:
+                try:
+                    self.input_driver.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.input_driver.serial = live
+        return self.serial
+
     def capture_frame(self) -> np.ndarray:
         self.guard.check("read the screen")
         if self._capture_fn is not None:
             frame, cap_ms, method = self._capture_fn()
         else:
-            frame, cap_ms, method = capture_frame_adb(self.adb, self.serial)
+            active_serial = self._sync_serial()
+            try:
+                frame, cap_ms, method = capture_frame_adb(self.adb, active_serial)
+            except Exception as exc:
+                from .adb import _link_lost
+
+                relink = getattr(self.phone, "_relink", None)
+                if callable(relink) and _link_lost(str(exc)) and relink():
+                    active_serial = self._sync_serial()
+                    frame, cap_ms, method = capture_frame_adb(self.adb, active_serial)
+                else:
+                    raise
         self.last_frame = frame
         self.last_capture_ms = cap_ms
         self.last_capture_method = method

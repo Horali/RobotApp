@@ -147,13 +147,15 @@ def _attach(u2, serial: str):
     return device
 
 
-def _close_popups_adb(serial: str) -> None:
+def _close_popups_adb(serial: str, *, guard: WindowGuard | None = None, phone=None) -> None:
     """Close system pop-ups with plain adb (works when uiautomator2 is stuck behind them)."""
     try:
-        from .adb import AdbPhone
-        from .config import Settings
+        if phone is None:
+            from .adb import AdbPhone
+            from .config import Settings
 
-        AdbPhone(Settings.load().adb, serial).close_system_dialogs()
+            phone = AdbPhone(Settings.load().adb, serial, guard=guard)
+        phone.close_system_dialogs()
     except Exception:  # noqa: BLE001 - best effort; the next attach tells whether it helped
         pass
 
@@ -226,16 +228,38 @@ def load_xml_fixture(path: str | Path) -> list[Element]:
 class U2Screen:
     """The real screen, through uiautomator2 for reads and an optional /dev/uhid InputDriver for touches."""
 
-    def __init__(self, device, guard: WindowGuard | None = None, *, serial: str = "", input_driver=None) -> None:
+    def __init__(
+        self,
+        device,
+        guard: WindowGuard | None = None,
+        *,
+        serial: str = "",
+        input_driver=None,
+        phone=None,
+    ) -> None:
         self.device = device
         self.guard = guard or WindowGuard()
-        self.serial = serial
+        self.serial = serial or str(getattr(phone, "serial", "") or "")
+        self.phone = phone
         self.input_driver = input_driver
         self.last_xml = ""   # the last dump, so an incident bundle needs no second read
         self.human = Humanizer()
         self._attached = True
         self._cached_size: tuple[int, int] | None = None
         self._in_anr_heal = False
+
+    def _sync_serial(self) -> str:
+        """Keep `self.serial` and `input_driver.serial` in sync if `self.phone._relink()` switched transport."""
+        live = str(getattr(self.phone, "serial", "") or "")
+        if live and live != self.serial:
+            self.serial = live
+            if self.input_driver is not None and getattr(self.input_driver, "serial", None) != live:
+                try:
+                    self.input_driver.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.input_driver.serial = live
+        return self.serial
 
     @classmethod
     def connect(
@@ -246,20 +270,28 @@ class U2Screen:
         *,
         input_driver=None,
         use_uhid: bool = True,
+        phone=None,
     ) -> "U2Screen":
         """Attach uiautomator2, retrying the first start, and optionally bind a /dev/uhid InputDriver."""
         import uiautomator2 as u2  # imported here so tests and the FakePhone never need it
 
         last: Exception | None = None
+        active_serial = serial
         for attempt in range(attempts):
             try:
                 # 2026-11-30: with a USB chooser / launcher ANR box in front, this attach hung 10+ min
                 # with no error. A hard limit turns the hang into a retry (after closing pop-ups).
-                device = _within(ATTACH_TIMEOUT, lambda: _attach(u2, serial), "uiautomator2 attach")
+                device = _within(ATTACH_TIMEOUT, lambda s=active_serial: _attach(u2, s), "uiautomator2 attach")
                 drv = input_driver
+                if drv is not None and active_serial and getattr(drv, "serial", None) != active_serial:
+                    try:
+                        drv.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    drv.serial = active_serial
                 if drv is None and use_uhid:
-                    drv = _maybe_create_input_driver(serial, guard)
-                screen = cls(device, guard, serial=serial, input_driver=drv)
+                    drv = _maybe_create_input_driver(active_serial, guard)
+                screen = cls(device, guard, serial=active_serial, input_driver=drv, phone=phone)
                 try:
                     screen._cached_size = screen.size()
                 except Exception:  # noqa: BLE001
@@ -268,9 +300,15 @@ class U2Screen:
             except Exception as exc:  # noqa: BLE001 - retried, then raised
                 last = exc
                 if attempt + 1 < attempts:
-                    _close_popups_adb(serial)
+                    if phone is not None and hasattr(phone, "_relink"):
+                        try:
+                            if phone._relink():
+                                active_serial = phone.serial
+                        except Exception:  # noqa: BLE001
+                            pass
+                    _close_popups_adb(active_serial, guard=guard, phone=phone)
                     time.sleep(3.0)
-        raise RuntimeError(f"uiautomator2 did not attach to {serial}: {last}")
+        raise RuntimeError(f"uiautomator2 did not attach to {active_serial}: {last}")
 
     def _ensure_attached(self) -> None:
         """Lazily restart uiautomator2 after a detach() when a screen read or text action needs UI access."""
@@ -363,13 +401,16 @@ class U2Screen:
         self.guard.check("tap the screen")
         time.sleep(self.human.pre_tap_pause_s(x, y, target_w))
         if self.input_driver is not None:
+            self._sync_serial()
             w, h = self.size()
             try:
                 self.input_driver.tap(x, y, width=w, height=h)
                 time.sleep(self.human.post_tap_pause_s())
                 return
-            except Exception:  # noqa: BLE001 - fall back to u2 click so morning runs never stall
-                pass
+            except Exception as exc:  # noqa: BLE001 - fall back to u2 click so morning runs never stall
+                import logging
+
+                logging.getLogger("robotapp").warning("ui.tap_xy: InputDriver failed (%s); falling back to u2", exc)
         self._ensure_attached()
         press_ms = self.human.tap_press_ms()
         jsonrpc = getattr(self.device, "jsonrpc", None)
@@ -403,13 +444,16 @@ class U2Screen:
         self.guard.check("long-press the screen")
         x, y = self.human.tap_point(element.bounds)
         if self.input_driver is not None:
+            self._sync_serial()
             w, h = self.size()
             try:
                 self.input_driver.long_press(x, y, width=w, height=h)
                 jitter(400, 900)
                 return
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                import logging
+
+                logging.getLogger("robotapp").warning("ui.long_press: InputDriver failed (%s); falling back to u2", exc)
         self._ensure_attached()
         _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press")
         jitter(400, 900)
@@ -626,14 +670,17 @@ class U2Screen:
         if not plan.points:
             return
         if self.input_driver is not None:
+            self._sync_serial()
             w, h = self.size()
             try:
                 x0, y0 = plan.points[0]
                 x1, y1 = plan.points[-1]
                 self.input_driver.swipe((x0, y0), (x1, y1), width=w, height=h, duration_s=plan.duration_s)
                 return
-            except Exception:  # noqa: BLE001 - fall back to u2 swipePoints
-                pass
+            except Exception as exc:  # noqa: BLE001 - fall back to u2 swipePoints
+                import logging
+
+                logging.getLogger("robotapp").warning("ui.swipe_curve: InputDriver failed (%s); falling back to u2", exc)
         self._ensure_attached()
         jsonrpc = getattr(self.device, "jsonrpc", None)
         if jsonrpc is not None and hasattr(jsonrpc, "swipePoints"):
@@ -652,12 +699,15 @@ class U2Screen:
     def swipe_up(self) -> None:
         width, height = self.size()
         if self.input_driver is not None:
+            self._sync_serial()
             try:
                 self.input_driver.feed_swipe(width=width, height=height)
                 jitter(900, 2600)
                 return
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                import logging
+
+                logging.getLogger("robotapp").warning("ui.swipe_up: InputDriver failed (%s); falling back to u2", exc)
         self.swipe_curve(self.human.feed_swipe(width, height))
         jitter(900, 2600)
 
@@ -667,12 +717,15 @@ class U2Screen:
         width, height = self.size()
         dur = max(0.25, steps / 10.0) * self.human.rng.uniform(0.88, 1.15)
         if self.input_driver is not None:
+            self._sync_serial()
             try:
                 self.input_driver.swipe((x1, y1), (x2, y2), width=width, height=height, duration_s=dur)
                 jitter(400, 900)
                 return
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                import logging
+
+                logging.getLogger("robotapp").warning("ui.drag: InputDriver failed (%s); falling back to u2", exc)
         plan = self.human.curve_swipe(
             (x1, y1),
             (x2, y2),

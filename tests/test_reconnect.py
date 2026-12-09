@@ -157,3 +157,35 @@ def test_mdns_ignores_other_phone_when_robot_absent(fake_adb) -> None:
     )
     assert r.reconnect("192.168.1.8:5555", usb_serial="0953925324001286") == ""
     assert not any("192.168.1.6:39059" in call for call in fake.calls)
+
+
+def test_dead_ephemeral_port_falls_back_to_same_host_5555(fake_adb) -> None:
+    fake, r = fake_adb(
+        {
+            "devices": [],
+            "connect": {"192.168.1.52:38763": False, "192.168.1.52:5555": True},
+            "mdns": "List of discovered mdns services\n",
+        }
+    )
+    assert r.reconnect("192.168.1.52:38763", usb_serial="0953925324001286") == "192.168.1.52:5555"
+
+
+def test_mdns_tcp_5555_service_matches_usb_serial(fake_adb) -> None:
+    mdns_tcp = (
+        "List of discovered mdns services\n"
+        "adb-RRCY1032Y6F-Wj1Car\t_adb._tcp\t192.168.1.6:5555\n"
+        "adb-0953925324001286-5g4Eab\t_adb._tcp\t192.168.1.52:5555\n"
+    )
+    fake, r = fake_adb(
+        {
+            "devices": [],
+            "connect": {
+                "192.168.1.8:5555": False,
+                "192.168.1.6:5555": True,
+                "192.168.1.52:5555": True,
+            },
+            "mdns": mdns_tcp,
+        }
+    )
+    assert r.reconnect("192.168.1.8:5555", usb_serial="0953925324001286") == "192.168.1.52:5555"
+    assert not any("192.168.1.6:5555" in call for call in fake.calls)
