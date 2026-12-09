@@ -398,21 +398,31 @@ def reset_sfa(phone: Phone, user: int) -> None:
 
 def sfa_alive(phone: Phone, user: int, package: str = SFA_PACKAGE) -> bool | None:
     """Whether ``package`` has a live process owned by ``user`` (None when process list is unavailable)."""
-    try:
-        out = phone.shell("ps -A -o UID,ARGS", timeout=10)
-    except Exception:  # noqa: BLE001
+    out = ""
+    for cmd in ("ps -A -o UID,ARGS", "ps -A -o USER,ARGS"):
+        try:
+            raw = phone.shell(cmd, timeout=10) or ""
+        except Exception:  # noqa: BLE001
+            continue
+        lines = [l.strip() for l in raw.splitlines() if l.strip()]
+        if lines and (lines[0].startswith("UID") or lines[0].startswith("USER")):
+            out = raw
+            break
+    if not out:
         return None
-    lines = [l.strip() for l in (out or "").splitlines() if l.strip()]
-    if not lines or not lines[0].startswith("UID"):
-        return None
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
     for line in lines[1:]:
         parts = line.split()
-        if not parts or not parts[0].isdigit():
+        if not parts or package not in line:
             continue
-        if package not in line:
+        owner = parts[0]
+        if owner.isdigit():
+            uid = int(owner)
+            if (user == 0 and uid < 100_000) or (user != 0 and user * 100_000 <= uid < (user + 1) * 100_000):
+                return True
             continue
-        uid = int(parts[0])
-        if (user == 0 and uid < 100_000) or (user != 0 and user * 100_000 <= uid < (user + 1) * 100_000):
+        m = re.match(r"^u(\d+)_", owner)
+        if m and int(m.group(1)) == user:
             return True
     return False
 

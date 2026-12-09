@@ -313,14 +313,25 @@ def classify_unknown(seen: list["Element"], *, keep_labels: tuple[str, ...] = ()
 
 
 def execute_known(screen: "Screen", match: PopupMatch, *, counts: Optional[dict[str, int]] = None,
-                  sleep: Callable[[float], None] = time.sleep) -> Optional[str]:
+                  sleep: Callable[[float], None] = time.sleep, phone=None) -> Optional[str]:
     """Do the matched rule's action. Returns what was done (for the log), or None when it hit its cap."""
     if match.limit_reached:
         return None
     if counts is not None:
         counts[match.rule.id] = counts.get(match.rule.id, 0) + 1
     if match.action in ("tap", "open_and_back") and match.element is not None:
-        screen.tap(match.element)
+        # 2026-12-10: XOS `com.hoffnung` lock-screen overlay dialogs reject virtual u2 touches
+        # (`rejectTime`), while plain `adb shell input tap` clears them immediately.
+        target_phone = phone if phone is not None else getattr(screen, "phone", None)
+        if (
+            match.rule.id == "tiktok_lockscreen_overlay"
+            and target_phone is not None
+            and match.element.bounds != (0, 0, 0, 0)
+        ):
+            cx, cy = match.element.center
+            target_phone.shell(f"input tap {cx} {cy}", timeout=10)
+        else:
+            screen.tap(match.element)
         sleep(match.rule.sleep_s)
         if match.action == "open_and_back":
             screen.press_back()
@@ -352,6 +363,7 @@ def auto_dismiss_system_popup(
     seen: list["Element"],
     *,
     sleep: Callable[[float], None] = time.sleep,
+    phone=None,
 ) -> Optional[str]:
     """Auto-heal unmistakable OS crash/ANR/lockscreen-overlay popups on any screen read.
 
@@ -366,7 +378,7 @@ def auto_dismiss_system_popup(
     match = match_known(seen, platform=None, keep_labels=(), rules=sys_rules)
     if match is None:
         return None
-    done = execute_known(screen, match, sleep=sleep)
+    done = execute_known(screen, match, sleep=sleep, phone=phone)
     if done:
         log.warning("self-heal: dismissed system popup (%s)", done)
     return done

@@ -93,3 +93,63 @@ def test_vpn_check_reports_down_after_its_wait(monkeypatch):
         def start_user(self, user): pass
     monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: dict(DOWN))
     assert cli.vpn_check(Phone(), 10, wait_s=6, sleep=lambda s: None)["ready"] is False
+
+
+def test_sfa_alive_handles_username_format():
+    from robotapp.fake import FakePhone, fake_guard
+
+    phone = FakePhone(guard=fake_guard())
+    orig_shell = phone.shell
+
+    def custom_shell(cmd, timeout=60):
+        if "ps -A -o UID,ARGS" in cmd:
+            return "UID ARGS\nu11_a192 io.nekohasekai.sfa\n"
+        return orig_shell(cmd, timeout)
+
+    phone.shell = custom_shell
+    assert vpn.sfa_alive(phone, 11) is True
+    assert vpn.sfa_alive(phone, 10) is False
+
+
+def test_tap_start_if_present_handles_overlay_and_refocuses_sfa():
+    from robotapp.fake import FakePhone, fake_guard
+    from robotapp.ui import Element
+
+    phone = FakePhone(guard=fake_guard())
+    events = []
+
+    class OverlayScreen:
+        def __init__(self):
+            self.taps = []
+
+        def elements(self):
+            return [
+                Element("sing-box requests to display an overlay on the lock screen. Allow?", "", "", (0, 1800, 1080, 2000), False, True),
+                Element("DENIED", "", "", (100, 2060, 420, 2152), True, True),
+                Element("ALLOW", "", "", (600, 2060, 944, 2152), True, True),
+            ]
+
+        def tap(self, e):
+            self.taps.append(e.text)
+
+    sc = OverlayScreen()
+    cli._tap_start_if_present(sc, events.append, phone=phone, user=11)
+    assert "input tap 260 2106" in phone.commands
+    assert sc.taps == []
+
+    # Focus drifted to XOS Launcher: should bring SFA back to front.
+    phone2 = FakePhone(guard=fake_guard())
+    phone2.fore_app = lambda: "com.transsion.XOSLauncher"
+    started = []
+    phone2.start_app = lambda pkg, u=0: started.append((pkg, u))
+
+    class HomeScreen:
+        def elements(self):
+            return [Element("Home", "", "", (0, 0, 100, 100), True, True)]
+
+        def tap(self, e):
+            pass
+
+    cli._tap_start_if_present(HomeScreen(), events.append, phone=phone2, user=11)
+    assert started == [(vpn.SFA_PACKAGE, 11)]
+

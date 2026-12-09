@@ -1257,7 +1257,7 @@ class VisionScreen:
             self._in_anr_heal = True
             try:
                 for _ in range(2):
-                    healed = popups.auto_dismiss_system_popup(self, combined)
+                    healed = popups.auto_dismiss_system_popup(self, combined, phone=self.phone)
                     if not healed:
                         break
                     if healed.startswith("android_xos_anr"):

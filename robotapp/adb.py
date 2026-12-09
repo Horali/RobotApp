@@ -29,7 +29,7 @@ ADB_TIMEOUT = 60
 # System windows that sit on top of a space and block uiautomator2 (seen on the Infinix, 2026-11-30).
 SYSTEM_POPUP = re.compile(
     r"UsbModeChooser|UsbResolver|usb.*Chooser|Application Not Responding|Application Error|NotificationShade"
-    r"|StatusBar/.*Expanded|ChooserActivity|ResolverActivity",
+    r"|StatusBar/.*Expanded|ChooserActivity|ResolverActivity|com\.hoffnung",
     re.I,
 )
 XOS_LAUNCHER_PACKAGE = "com.transsion.XOSLauncher"

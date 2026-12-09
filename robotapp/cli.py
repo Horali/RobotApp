@@ -45,7 +45,7 @@ from .media import find_media_uri, push_video, video_length
 from .post.base import FAILED, PostResult, PostSpec, split_caption
 from .post.tiktok import TikTokPoster, tiktok_package
 from .secrets import Chameleon, ChameleonError
-from .spaces import SPACE_PACKAGES, Spaces, restore_stock_ime, silence_bloatware
+from .spaces import SPACE_PACKAGES, Spaces, restore_stock_ime, silence_bloatware, wake_screen_stealth
 from .ui import U2Screen
 from .vpn import Proxy, always_on, build_config, import_profile, serve_once, vpn_state
 from .window import (
@@ -219,6 +219,7 @@ def enter_space(phone, user: int) -> None:
     """The screen only shows one user at a time: to read a space's screen, that space must be in front."""
     if phone.current_user() == user:
         if user != 0:
+            _wake_screen(phone)
             silence_bloatware(phone, user)
         return
     if user != 0:
@@ -231,6 +232,7 @@ def enter_space(phone, user: int) -> None:
         time.sleep(1.0)
         if phone.current_user() == user:
             time.sleep(2.0)  # let the launcher settle before uiautomator2 reads it
+            _wake_screen(phone)
             _close_popups(phone)
             if user != 0:
                 silence_bloatware(phone, user)
@@ -240,11 +242,7 @@ def enter_space(phone, user: int) -> None:
 
 def _wake_screen(phone) -> None:
     """Wake the display WITHOUT `svc power stayon true` (keeps `stay_on_while_plugged_in=0`)."""
-    for command in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
-        try:
-            phone.shell(command, timeout=10)
-        except Exception as exc:  # noqa: BLE001 - best effort; Guard 0.5 retries if still asleep
-            log.warning("could not wake the screen (%s): %s", command, exc)
+    wake_screen_stealth(phone)
 
 
 def _phone_cleanup(phone):
@@ -634,7 +632,7 @@ def setup_vpn(
         if state["up"]:
             break
         if screen is not None and i >= 2 and i % 5 == 2:
-            _tap_start_if_present(screen, emit)
+            _tap_start_if_present(screen, emit, phone=phone, user=user)
         time.sleep(1.0)
     if not state.get("up"):
         emit({"t": "info", "name": "vpn not up", "detail": state.get("detail")})
@@ -645,12 +643,26 @@ def setup_vpn(
     return state
 
 
-def _tap_start_if_present(screen, emit) -> None:
+def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None) -> None:
     """SFA's big button is the only tap the robot needs on this app; names differ between versions."""
     from .ui import find_exact
+    from .vpn import SFA_PACKAGE
 
     elements = screen.elements()
     text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
+    if "overlay on the lock screen" in text or "display an overlay" in text or "requests to display an overlay" in text:
+        target_phone = phone if phone is not None else getattr(screen, "phone", None)
+        for label in ("DENIED", "Deny", "Don't allow", "Cancel", "ALLOW", "Allow"):
+            btn = find_exact(elements, label)
+            if btn is not None:
+                if target_phone is not None and btn.bounds != (0, 0, 0, 0):
+                    cx, cy = btn.center
+                    target_phone.shell(f"input tap {cx} {cy}", timeout=10)
+                else:
+                    screen.tap(btn)
+                emit({"t": "info", "name": "tapped", "label": f"{label} (overlay dialog)"})
+                return
+        return
     if "are you sure to import" in text:
         cancel = find_exact(elements, "Cancel")
         if cancel is not None:
@@ -681,6 +693,20 @@ def _tap_start_if_present(screen, emit) -> None:
     if dash is not None:
         screen.tap(dash)
         emit({"t": "info", "name": "tapped", "label": "Dashboard"})
+        return
+    if phone is not None and user is not None:
+        try:
+            fore = (phone.fore_app() or "").lower()
+        except Exception:  # noqa: BLE001
+            fore = ""
+        if fore and SFA_PACKAGE not in fore and not any(
+            k in fore for k in ("vpndialogs", "permissioncontroller", "hoffnung", "packageinstaller")
+        ):
+            try:
+                phone.start_app(SFA_PACKAGE, user)
+                emit({"t": "info", "name": "refocused", "package": SFA_PACKAGE, "from": fore})
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
@@ -1384,7 +1410,7 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
             emit({"t": "info", "name": "vpn wake", "user": user, "up": True})
             return
         if screen is not None:
-            _tap_start_if_present(screen, emit)
+            _tap_start_if_present(screen, emit, phone=phone, user=user)
         time.sleep(2.0)
     raise RobotError(f"VPN for user {user} did not wake up under lockdown")
 
@@ -1610,14 +1636,14 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
                 emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
             whitelist_doze(phone, SFA_PACKAGE)
         waited = 0.0
-        tapped = False
+        polls = 0
         while waited < wait_s and not ready(state):
             sleep(2.5)
             waited += 2.5
-            if not tapped and screen is not None:
-                tapped = True
+            polls += 1
+            if screen is not None and (polls == 1 or polls % 2 == 1):
                 try:
-                    _tap_start_if_present(screen, emit)
+                    _tap_start_if_present(screen, emit, phone=phone, user=user)
                 except Exception:  # noqa: BLE001
                     pass
             state = vpn_state(phone, user)

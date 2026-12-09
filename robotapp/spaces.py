@@ -113,6 +113,30 @@ def clean_automation_traces(
     return _clean(phone, user_id=user_id, uninstall_packages=uninstall_packages)
 
 
+def _keyguard_showing(phone: Phone) -> bool:
+    """True when Android's lock screen / keyguard is still covering the display."""
+    try:
+        focus = (phone.focused_window() or "").lower()
+    except Exception:  # noqa: BLE001
+        focus = ""
+    if any(marker in focus for marker in ("keyguard", "notificationshade", "lockscreen", "bouncer")):
+        return True
+    try:
+        policy = phone.shell("dumpsys window policy", timeout=10) or ""
+    except Exception:  # noqa: BLE001
+        return False
+    low = policy.lower()
+    return any(
+        marker in low
+        for marker in (
+            "isstatusbarkeyguard=true",
+            "mshowinglockscreen=true",
+            "mdreaminglockscreen=true",
+            "showing=true",
+        )
+    )
+
+
 def wake_screen_stealth(
     phone: Phone,
     user_id: int = 0,
@@ -122,7 +146,9 @@ def wake_screen_stealth(
     """Wake the display WITHOUT `svc power stayon true` (keeps `stay_on_while_plugged_in=0` always).
 
     Optionally extends `screen_off_timeout` for the sitting and returns the previous timeout value so
-    the caller can restore it in `finally` via `restore_screen_timeout`.
+    the caller can restore it in `finally` via `restore_screen_timeout`. Also checks if a secondary
+    space's keyguard stayed up after `wm dismiss-keyguard` and swipes it away so apps do not launch
+    behind a lock screen (preventing XOS `com.hoffnung` lock-screen overlay dialogs).
     """
     previous_timeout: str | None = None
     if extend_timeout_ms is not None and extend_timeout_ms > 0:
@@ -138,6 +164,12 @@ def wake_screen_stealth(
             phone.shell(command, timeout=10)
         except Exception as exc:  # noqa: BLE001 - best effort
             log.warning("could not wake the screen (%s): %s", command, exc)
+    if _keyguard_showing(phone):
+        for command in ("input swipe 540 1900 540 600 250", "wm dismiss-keyguard"):
+            try:
+                phone.shell(command, timeout=10)
+            except Exception as exc:  # noqa: BLE001 - best effort
+                log.warning("could not dismiss keyguard (%s): %s", command, exc)
     return previous_timeout
 
 

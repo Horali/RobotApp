@@ -382,11 +382,11 @@ class U2Screen:
             self._in_anr_heal = True
             try:
                 for _ in range(2):
-                    healed = popups.auto_dismiss_system_popup(self, els)
+                    healed = popups.auto_dismiss_system_popup(self, els, phone=self.phone)
                     if not healed:
                         break
-                    if healed.startswith("android_xos_anr") and self.serial:
-                        _force_stop_xos_launcher(self.serial, guard=self.guard)
+                    if healed.startswith("android_xos_anr") and (self.serial or self.phone is not None):
+                        _force_stop_xos_launcher(self.serial, guard=self.guard, phone=self.phone)
                     els = self._read_elements_once()
             finally:
                 self._in_anr_heal = False

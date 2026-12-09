@@ -477,3 +477,32 @@ def test_adb_close_system_dialogs_handles_application_error_and_stops_xos(monkey
     closed = phone.close_system_dialogs()
     assert "Application Error" in closed
     assert any(f"am force-stop --user 11 {XOS_LAUNCHER_PACKAGE}" in c for c in cmds)
+
+
+def test_lockscreen_overlay_uses_direct_adb_input_tap_when_phone_attached():
+    from robotapp.fake import FakePhone, fake_guard
+
+    phone = FakePhone(guard=fake_guard())
+    seen = [
+        ui.Element("sing-box requests to display an overlay on the lock screen. Allow?", "", "", (60, 1800, 1020, 2000), False, True),
+        ui.Element("DENIED", "", "", (100, 2060, 420, 2152), True, True),
+        ui.Element("ALLOW", "", "", (600, 2060, 944, 2152), True, True),
+    ]
+    screen = FakeScreen(seen)
+    done = popups.auto_dismiss_system_popup(screen, seen, sleep=lambda _s: None, phone=phone)
+    assert done == "tiktok_lockscreen_overlay: denied"
+    assert screen.taps == []
+    assert "input tap 260 2106" in phone.commands
+
+
+def test_wake_screen_stealth_swipes_away_sticky_keyguard():
+    from robotapp.fake import FakePhone, fake_guard
+    from robotapp.spaces import wake_screen_stealth
+
+    phone = FakePhone(guard=fake_guard())
+    phone.focused_window = lambda: "mCurrentFocus=Window{abc u11 NotificationShade}"
+    wake_screen_stealth(phone)
+    assert "input keyevent KEYCODE_WAKEUP" in phone.commands
+    assert "wm dismiss-keyguard" in phone.commands
+    assert "input swipe 540 1900 540 600 250" in phone.commands
+
