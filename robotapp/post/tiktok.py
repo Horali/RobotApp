@@ -27,6 +27,7 @@ from ..upload_watch import (
     UploadProgressTracker,
     UploadStatus,
     beat_fields,
+    compute_upload_deadlines,
     hard_timeout_s,
     read_upload_notifications,
     upload_timeout_s,
@@ -186,6 +187,8 @@ class TikTokPoster:
         ensure_vpn=None,
         reconnect_screen=None,
         publish_latch: set[str] | None = None,
+        must_finish_by: datetime | None = None,
+        max_upload_wait_s: float | None = None,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -205,6 +208,8 @@ class TikTokPoster:
         self._publish_latch: set[str] = publish_latch if publish_latch is not None else set()
         self._maybe_published = False
         self._baseline_notif: UploadStatus | None = None
+        self.must_finish_by = must_finish_by
+        self.max_upload_wait_s = max_upload_wait_s
 
     def _is_publish_latched(self) -> bool:
         return self._maybe_published or (self.package in self._publish_latch)
@@ -438,7 +443,9 @@ class TikTokPoster:
 
         try:
             self._step(10, "wait for upload")
-            self._run(runner, "wait for upload", wait_uploaded, phase="post_press", budget=1,
+            # budget=0: _wait_uploaded already runs its own bounded polling loop; retrying a timed-out wait
+            # from 0 doubled a 36-min wait on 2026-12-08.
+            self._run(runner, "wait for upload", wait_uploaded, phase="post_press", budget=0,
                       unknown_dismiss=False)
             result.outcome = POSTED
         except NeedsHuman:
@@ -1158,15 +1165,20 @@ class TikTokPoster:
     def _wait_uploaded(self, video: Path | None = None) -> None:
         """Wait for upload completion (UI bar + Android notification) before engage or app switch.
 
-        Timeout scales to video file size and extends while bytes or percentage advance (P1 + P4).
+        Timeout scales to video file size and extends while bytes or percentage advance (P1 + P4),
+        strictly bounded by `max_upload_wait_s` (HOLD_MINUTES) and `must_finish_by`.
         """
         pressed_at = time.monotonic()
         last_vpn = pressed_at
         last_beat = pressed_at
         last_probe = pressed_at - 10.0
-        base_timeout = upload_timeout_s(video, base_s=300.0)
-        hard_max = hard_timeout_s(video, base_s=300.0)
-        deadline = pressed_at + base_timeout
+        deadline, hard_deadline = compute_upload_deadlines(
+            video,
+            started_at=pressed_at,
+            base_s=300.0,
+            max_wait_s=self.max_upload_wait_s,
+            must_finish_by=self.must_finish_by,
+        )
         tracker = UploadProgressTracker()
         snap: dict[str, object] = {}
         quiet = 0
@@ -1177,16 +1189,31 @@ class TikTokPoster:
             ui_done = self._upload_done_banner(elements) and not ui_active
             ui_text = self._own_elements_text(elements)
             home_or_profile = HOME.matches(elements) or PROFILE.matches(elements)
-            should_probe = (now - last_probe >= 5.0) or ui_done or (home_or_profile and not ui_active) or (now >= deadline)
+            should_probe = (
+                (now - last_probe >= 5.0)
+                or ui_done
+                or (home_or_profile and not ui_active)
+                or (now >= deadline)
+                or (now >= hard_deadline)
+            )
             if should_probe:
                 last_probe = now
                 snap = tracker.sample(
                     self.phone, (self.package,), self.user,
                     now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
                 )
-            active = bool(ui_active or snap.get("notif_active"))
-            done = bool((ui_done or snap.get("done")) and not active)
+            sticky_done = bool(snap.get("sticky_100_done"))
+            active = False if sticky_done else bool(ui_active or snap.get("notif_active"))
+            done = True if sticky_done else bool((ui_done or snap.get("done")) and not active)
             if done:
+                if sticky_done:
+                    log.info(
+                        "tiktok: upload stayed at 100%% for %.0fs without upload traffic; treating upload as done (%ds)",
+                        tracker.stuck_100_s,
+                        round(now - pressed_at),
+                    )
+                else:
+                    log.info("tiktok: upload confirmed finished after %ds", round(now - pressed_at))
                 return
             if active:
                 quiet = 0
@@ -1204,6 +1231,7 @@ class TikTokPoster:
             elif home_or_profile:
                 quiet += 1
                 if quiet >= 3:
+                    log.info("tiktok: upload wait quiet on home/profile after %ds", round(now - pressed_at))
                     return
             else:
                 quiet = 0
@@ -1213,15 +1241,41 @@ class TikTokPoster:
                     continue
             if now - last_beat >= 30.0:
                 last_beat = now
-                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at),
+                waited_s = round(now - pressed_at)
+                cap_s = round(max(0.0, hard_deadline - pressed_at))
+                log.info(
+                    "tiktok: waiting for upload (%ds/%ds, active=%s, pct=%s, tx=+%.1fKB/%.1fKB%s)",
+                    waited_s,
+                    cap_s,
+                    active,
+                    snap.get("progress_pct"),
+                    float(snap.get("tx_kb_delta") or 0.0),
+                    float(snap.get("tx_kb_total") or 0.0),
+                    f", detail={snap.get('detail')!r}" if snap.get("detail") else "",
+                )
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": waited_s,
                            **beat_fields(snap)})
+            past_wall_deadline = self.must_finish_by is not None and datetime.now(WIB) >= self.must_finish_by
+            if now >= hard_deadline or past_wall_deadline:
+                waited_s = round(now - pressed_at)
+                log.warning("tiktok: upload wait hit hard cap after %ds; stopping", waited_s)
+                raise RuntimeError(f"the upload wait hit its hard cap after {waited_s}s")
             if now >= deadline:
                 if (active or tracker.saw_active) and (snap.get("moving") or tracker.recently_moving(now)) \
-                        and (now - pressed_at) < hard_max:
-                    deadline = min(pressed_at + hard_max, now + 120.0)
-                    self.emit({"t": "info", "name": "upload wait extended", "waited_s": round(now - pressed_at),
+                        and now < hard_deadline:
+                    deadline = min(hard_deadline, now + 120.0)
+                    waited_s = round(now - pressed_at)
+                    log.info(
+                        "tiktok: upload wait extended at %ds (cap %ds, pct=%s, tx=+%.1fKB)",
+                        waited_s,
+                        round(max(0.0, hard_deadline - pressed_at)),
+                        snap.get("progress_pct"),
+                        float(snap.get("tx_kb_delta") or 0.0),
+                    )
+                    self.emit({"t": "info", "name": "upload wait extended", "waited_s": waited_s,
                                **beat_fields(snap)})
                 else:
+                    log.warning("tiktok: upload wait timed out after %ds (not moving)", round(now - pressed_at))
                     raise RuntimeError("the upload overlay did not finish")
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(1.5)

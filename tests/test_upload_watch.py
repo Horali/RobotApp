@@ -260,3 +260,210 @@ def test_sitting_hold_extends_while_bytes_move_and_reports_progress(tmp_path: Pa
     assert any(e.get("name") == "hold extended" for e in events)
     holding_beats = [e for e in events if e.get("name") == "holding" and "tx_kb_total" in e]
     assert holding_beats and holding_beats[-1]["tx_kb_total"] > 0
+
+
+def test_tiktok_wait_uploaded_exits_on_sticky_100_percent_despite_feed_acks(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """2026-12-08 regression: sticky 'Uploading... 100%' + small feed ACKs must finish in ~60s, not 36 min."""
+    import logging
+    from robotapp.post import tiktok as tt_mod
+
+    now, clock = _fake_clock()
+    monkeypatch.setattr(tt_mod, "time", clock)
+
+    class _StickyPhone(FakePhone):
+        def __init__(self):
+            super().__init__(guard=fake_guard())
+            self.tx = 500_000
+
+        def shell(self, command: str, timeout: int = 60) -> str:
+            if "dumpsys notification" in command:
+                return (
+                    "NotificationRecord(0x1 pkg=com.zhiliaoapp.musically user=UserHandle{10} id=9)\n"
+                    "  android.title=String (TikTok)\n"
+                    "  android.text=String (Uploading... 100%)\n"
+                    "  android.progress=Integer (100)\n"
+                    "  android.progressMax=Integer (100)\n"
+                )
+            if "/proc/net/dev" in command:
+                # 32 KB feed ACKs per sample (above old 16 KB threshold, below 256 KB real-upload burst).
+                self.tx += 32 * 1024
+                return f"  tun0: 1000 10 0 0 0 0 0 0 {self.tx} 10 0 0 0 0 0 0\n"
+            return super().shell(command, timeout=timeout)
+
+    class _StickyScreen:
+        def elements(self):
+            return [
+                _el("For You"),
+                _el("Following"),
+                _el("Profile"),
+                Element(
+                    text="",
+                    desc="TikTok notification: Uploading... 100%",
+                    bounds=(0, 0, 1080, 100),
+                    resource_id="com.android.systemui:id/notification_icon",
+                ),
+            ]
+
+        def press_back(self):
+            pass
+
+    big = tmp_path / "clip.mp4"
+    big.write_bytes(b"\x00" * (24 * 1024 * 1024))
+    j = Journal(tmp_path / "robot.db")
+    j.start_job("j-sticky", "post")
+    events: list[dict] = []
+    with caplog.at_level(logging.INFO, logger="robotapp"):
+        poster = TikTokPoster(_StickyPhone(), _StickyScreen(), j, "j-sticky", package=TIKTOK_US, user=10, emit=events.append)
+        poster._wait_uploaded(big)
+    j.close()
+
+    assert 55.0 <= now[0] <= 90.0
+    assert any("stayed at 100%" in rec.message for rec in caplog.records)
+    assert any("waiting for upload" in rec.message for rec in caplog.records)
+
+
+def test_tiktok_wait_uploaded_enforces_hold_cap_and_must_finish_by_and_logs(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """Upload wait strictly stops at max_upload_wait_s (HOLD_MINUTES) and must_finish_by, logging beats."""
+    import logging
+    from datetime import datetime, timedelta
+    import pytest
+    from robotapp.post import tiktok as tt_mod
+    from robotapp.window import WIB
+
+    now, clock = _fake_clock()
+    monkeypatch.setattr(tt_mod, "time", clock)
+    base_dt = datetime(2026, 12, 8, 9, 50, 0, tzinfo=WIB)
+    fake_dt = SimpleNamespace(now=lambda tz=None: base_dt + timedelta(seconds=now[0]))
+    monkeypatch.setattr(tt_mod, "datetime", fake_dt)
+    monkeypatch.setattr(uw, "datetime", fake_dt)
+
+    class _SlowUploadPhone(FakePhone):
+        def __init__(self):
+            super().__init__(guard=fake_guard())
+            self.tx = 100_000
+
+        def shell(self, command: str, timeout: int = 60) -> str:
+            if "dumpsys notification" in command:
+                return (
+                    "NotificationRecord(0x1 pkg=com.zhiliaoapp.musically user=UserHandle{10} id=9)\n"
+                    "  android.title=String (TikTok)\n"
+                    "  android.text=String (Uploading 42%)\n"
+                )
+            if "/proc/net/dev" in command:
+                self.tx += 128 * 1024
+                return f"  tun0: 1000 10 0 0 0 0 0 0 {self.tx} 10 0 0 0 0 0 0\n"
+            return super().shell(command, timeout=timeout)
+
+    class _HomeScreen:
+        def elements(self):
+            return [_el("For You"), _el("Following"), _el("Profile")]
+
+        def press_back(self):
+            pass
+
+    big = tmp_path / "big.mp4"
+    big.write_bytes(b"\x00" * (24 * 1024 * 1024))
+    j = Journal(tmp_path / "robot.db")
+    j.start_job("j-cap", "post")
+
+    # Cap 1: max_upload_wait_s (HOLD_MINUTES) = 120s
+    with caplog.at_level(logging.INFO, logger="robotapp"):
+        poster = TikTokPoster(
+            _SlowUploadPhone(), _HomeScreen(), j, "j-cap", package=TIKTOK_US, user=10,
+            max_upload_wait_s=120.0,
+        )
+        with pytest.raises(RuntimeError, match="hard cap"):
+            poster._wait_uploaded(big)
+    assert 120.0 <= now[0] <= 125.0
+    assert any("tiktok: waiting for upload" in rec.message for rec in caplog.records)
+    assert any("hit hard cap" in rec.message for rec in caplog.records)
+
+    # Cap 2: must_finish_by 75s ahead beats a larger max_upload_wait_s
+    now[0] = 0.0
+    poster2 = TikTokPoster(
+        _SlowUploadPhone(), _HomeScreen(), j, "j-cap", package=TIKTOK_US, user=10,
+        max_upload_wait_s=600.0,
+        must_finish_by=base_dt + timedelta(seconds=75),
+    )
+    with pytest.raises(RuntimeError, match="hard cap"):
+        poster2._wait_uploaded(big)
+    j.close()
+    assert 75.0 <= now[0] <= 80.0
+
+
+def test_tiktok_post_never_retries_wait_uploaded_on_timeout(tmp_path: Path, monkeypatch) -> None:
+    """2026-12-08 regression: budget=0 on wait for upload so a timed-out wait never doubles to 72 min."""
+    from robotapp.fake import FakeScreen
+
+    j = Journal(tmp_path / "robot.db")
+    j.start_job("j-noretry", "post")
+    phone = FakePhone(guard=fake_guard())
+    screen = FakeScreen()
+    home_els = [_el("For You"), _el("Following"), _el("Profile"), _el("Create", clickable=True)]
+    editor_els = [_el("Edit"), _el("Next", clickable=True)]
+    post_els = [_el("Add description"), _el("Post", clickable=True)]
+    screen.current = home_els
+    poster = TikTokPoster(phone, screen, j, "j-noretry", package=TIKTOK_US, user=10)
+
+    monkeypatch.setattr(poster, "_open", lambda: setattr(screen, "current", home_els))
+    monkeypatch.setattr(poster, "_check_and_verify_handle", lambda s: "")
+    monkeypatch.setattr(poster, "_pick_to_editor", lambda s: setattr(screen, "current", editor_els))
+    monkeypatch.setattr(poster, "_editor_to_post", lambda s: setattr(screen, "current", post_els))
+    monkeypatch.setattr(poster, "_write_caption", lambda s: None)
+    monkeypatch.setattr(poster, "_ensure_public", lambda: None)
+    monkeypatch.setattr(poster, "_find_post", lambda: None)
+    monkeypatch.setattr(poster, "_guard_no_prior_publish", lambda *a, **k: None)
+    monkeypatch.setattr(poster, "_tap_exact", lambda label: None)
+
+    wait_calls = [0]
+
+    def _fail_wait(video=None):
+        wait_calls[0] += 1
+        raise RuntimeError("the upload wait hit its hard cap after 1200s")
+
+    monkeypatch.setattr(poster, "_wait_uploaded", _fail_wait)
+
+    spec = PostSpec(upload_id="u-noretry", platform="tiktok", video=tmp_path / "v.mp4", caption="hi")
+    res = poster.post(spec)
+    j.close()
+
+    assert wait_calls[0] == 1
+    assert res.outcome == "unsure_after_post"
+    assert "hard cap" in (res.reason or "")
+
+
+def test_hold_stops_at_must_finish_by_before_hold_minutes(tmp_path: Path, monkeypatch) -> None:
+    """hold() stops immediately at must_finish_by even when hold_minutes has not elapsed."""
+    from datetime import datetime, timedelta
+    from robotapp.window import WIB
+
+    now, clock = _fake_clock()
+    base_dt = datetime(2026, 12, 8, 9, 54, 0, tzinfo=WIB)
+    monkeypatch.setattr(
+        sm,
+        "datetime",
+        SimpleNamespace(
+            now=lambda tz=None: base_dt + timedelta(seconds=now[0]),
+            fromisoformat=datetime.fromisoformat,
+        ),
+    )
+
+    s = Sitting.from_json({
+        "proto": 1,
+        "job_id": "j-deadline",
+        "brand": "Speed",
+        "user": 10,
+        "must_finish_by": (base_dt + timedelta(seconds=45)).isoformat(),
+        "posts": [{"upload_id": "u1", "platform": "tiktok", "video": str(tmp_path / "v.mp4")}],
+        "hold": {"release_file": str(tmp_path / "release"), "max_minutes": 20},
+    })
+    events: list[dict] = []
+    out = sm.hold(s, events.append, clock=clock.monotonic, sleep=clock.sleep, beat_s=30.0)
+    assert out == "timeout"
+    assert 45.0 <= now[0] <= 46.0
+    assert events[-1]["name"] == "hold timeout"
+    assert events[-1].get("reason") == "must_finish_by"

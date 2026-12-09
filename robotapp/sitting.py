@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .adb import Phone
+from .adb import AdbPhone, Phone
 from .engage import engage
 from .errors import NeedsHuman, NonRecoverableStop, RobotError
 from .incidents import save_incident
@@ -30,7 +30,14 @@ from .recovery import detect_non_recoverable
 from .secrets import Chameleon
 from .spaces import restore_screen_timeout, wake_screen_stealth
 from .ui import Screen
-from .upload_watch import UploadProgressTracker, beat_fields, read_upload_notifications
+from .upload_watch import (
+    AT_100_REAL_TX_BYTES,
+    STUCK_100_DONE_S,
+    UploadProgressTracker,
+    beat_fields,
+    read_tx_bytes,
+    read_upload_notifications,
+)
 from .vpn import NETWORK_MODE_TUN, check_network_mode_for_platforms
 from .window import WIB, build_mode, post_allowed
 
@@ -302,18 +309,21 @@ def _run_posts(
                 emit({"t": "info", "name": "video pushed", "remote": remote, "media_uri": last_media_uri})
             spec.media_uri = last_media_uri
 
+        max_upload_wait_s = sitting.hold_minutes * 60.0 if sitting.hold_minutes > 0 else None
         if spec.platform == "tiktok":
             package = sitting.tiktok_package or tiktok_package(user)
             poster = TikTokPoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
-                publish_latch=publish_latch,
+                publish_latch=publish_latch, must_finish_by=sitting.must_finish_by,
+                max_upload_wait_s=max_upload_wait_s,
             )
         elif spec.platform == "instagram":
             package = INSTAGRAM_PACKAGE
             poster = InstagramPoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
+                must_finish_by=sitting.must_finish_by, max_upload_wait_s=max_upload_wait_s,
             )
             if chameleon is not None and spec.profile_id and hasattr(poster, "auto_login"):
                 def _auto_login_instagram(pid: str = spec.profile_id, pkg: str = package) -> bool:
@@ -388,6 +398,7 @@ def _run_posts(
             poster = YouTubePoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
+                must_finish_by=sitting.must_finish_by, max_upload_wait_s=max_upload_wait_s,
             )
         else:
             result = PostResult(
@@ -422,8 +433,18 @@ def _run_posts(
                     "minutes": list(bounded_pre),
                     "first_app": index == 1,
                 })
+                log.info(
+                    "sitting: pre_browse start for %s %s (%.2f-%.2f min, first_app=%s)",
+                    sitting.brand,
+                    spec.platform,
+                    bounded_pre[0],
+                    bounded_pre[1],
+                    index == 1,
+                )
                 try:
                     phone.start_app(package, user)
+                    if isinstance(phone, AdbPhone):
+                        time.sleep(4.0)
                     pre_kw: dict[str, object] = {
                         "stop_at": sitting.must_finish_by,
                         "screen": screen,
@@ -434,8 +455,22 @@ def _run_posts(
                         pre_kw["max_likes"] = sitting.pre_browse_max_likes
                         pre_kw["allow_comment_drawer"] = False
                     engage(phone, bounded_pre, **pre_kw)
+                    log.info("sitting: pre_browse done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - pre-browse failure must not block the post
                     log.warning("sitting: pre_browse skipped (%s)", exc)
+            else:
+                log.info(
+                    "sitting: pre_browse skipped for %s %s (no time left before window/deadline)",
+                    sitting.brand,
+                    spec.platform,
+                )
+        elif not dry_run:
+            log.info(
+                "sitting: pre_browse disabled for %s %s (minutes=%s)",
+                sitting.brand,
+                spec.platform,
+                list(raw_pre),
+            )
 
         try:
             result = poster.post(spec, dry_run=dry_run)
@@ -486,6 +521,16 @@ def _run_posts(
                     "minutes": list(bounded_post),
                     "wait_upload": bool(sitting.post_stay_wait_upload),
                 })
+                cap_min = sitting.hold_minutes if sitting.hold_minutes > 0 else 20.0
+                log.info(
+                    "sitting: post_stay start for %s %s (%.2f-%.2f min, wait_upload=%s, cap=%.1f min)",
+                    sitting.brand,
+                    spec.platform,
+                    bounded_post[0],
+                    bounded_post[1],
+                    bool(sitting.post_stay_wait_upload),
+                    cap_min,
+                )
                 try:
                     bring_app_to_front(phone, package, user)
                     post_kw: dict[str, object] = {
@@ -499,16 +544,42 @@ def _run_posts(
                             if (sitting.release_file and index == len(sitting.posts))
                             else None
                         )
+                        at_100_since: list[float | None] = [None]
+                        last_tx: list[int | None] = [None]
 
                         def _upload_done(pkg: str = package, rp: Path | None = rel_path) -> bool:
                             if rp is not None and rp.exists():
                                 return True
-                            return not read_upload_notifications(phone, pkg, user).active
+                            st = read_upload_notifications(phone, pkg, user)
+                            if not st.active:
+                                at_100_since[0] = None
+                                return True
+                            if st.progress_pct is not None and st.progress_pct >= 100.0:
+                                now_m = time.monotonic()
+                                tx_now = read_tx_bytes(phone, user=user)
+                                delta = 0
+                                if tx_now is not None:
+                                    if last_tx[0] is not None and tx_now >= last_tx[0]:
+                                        delta = tx_now - last_tx[0]
+                                    last_tx[0] = tx_now
+                                if at_100_since[0] is None or delta >= AT_100_REAL_TX_BYTES:
+                                    at_100_since[0] = now_m
+                                elif (now_m - at_100_since[0]) >= STUCK_100_DONE_S:
+                                    log.info(
+                                        "sitting: post_stay treating sticky 100%% upload notification on %s as done after %.0fs",
+                                        pkg,
+                                        now_m - at_100_since[0],
+                                    )
+                                    return True
+                            else:
+                                at_100_since[0] = None
+                            return False
 
                         post_kw["allow_comment_drawer"] = False
                         post_kw["upload_done_fn"] = _upload_done
-                        post_kw["max_wait_minutes"] = sitting.hold_minutes if sitting.hold_minutes > 0 else 20.0
+                        post_kw["max_wait_minutes"] = cap_min
                     engage(phone, bounded_post, **post_kw)
+                    log.info("sitting: post_stay done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - post-stay failure must not erase a posted result
                     log.warning("sitting: post_stay ended early (%s)", exc)
         if (
@@ -612,9 +683,12 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
     hard_limit = max(limit, extend_min * 60.0)
     snap: dict[str, object] = {}
     emit({"t": "step", "job": sitting.job_id, "name": "holding", "max_minutes": sitting.hold_minutes})
+    log.info("hold: started for %s (max %.1f min)", sitting.brand or sitting.job_id, sitting.hold_minutes)
     while True:
         if release.exists():
-            emit({"t": "info", "name": "hold released", "waited_s": round(clock() - started), **beat_fields(snap)})
+            waited = round(clock() - started)
+            emit({"t": "info", "name": "hold released", "waited_s": waited, **beat_fields(snap)})
+            log.info("hold: released after %ds", waited)
             return "released"
         if progress is not None:
             try:
@@ -624,29 +698,90 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
             if snap.get("moving"):
                 last_moved = clock()
         waited = clock() - started
+        past_deadline = sitting.must_finish_by is not None and datetime.now(WIB) >= sitting.must_finish_by
+        if past_deadline:
+            emit({"t": "warning", "name": "hold timeout", "reason": "must_finish_by", "waited_s": round(waited), **beat_fields(snap)})
+            log.warning("hold: stopped at must_finish_by after %.0fs", waited)
+            return "timeout"
         if waited >= limit:
             still_moving = bool(
                 snap.get("moving")
                 or (last_moved is not None and (clock() - last_moved) <= stall_grace_s)
             )
-            past_deadline = sitting.must_finish_by is not None and datetime.now(WIB) >= sitting.must_finish_by
-            if still_moving and waited < hard_limit and not past_deadline:
+            if still_moving and waited < hard_limit:
                 limit = min(hard_limit, waited + max(beat_s * 2.0, 120.0))
                 emit({"t": "info", "name": "hold extended", "waited_s": round(waited), **beat_fields(snap)})
+                log.info("hold: extended at %.0fs (next limit %.0fs)", waited, limit)
             else:
                 emit({"t": "warning", "name": "hold timeout", "waited_s": round(waited), **beat_fields(snap)})
+                log.warning("hold: timeout after %.0fs", waited)
                 return "timeout"
         if vpn_ok is not None and clock() - last_vpn >= vpn_every_s:
             last_vpn = clock()
             if not vpn_ok():
                 emit({"t": "warning", "name": "vpn down while holding", "user": sitting.user})
+                log.warning("hold: vpn down in user %s", sitting.user)
             if restore_app is not None:
                 try:
                     restore_app()
                 except Exception as exc:  # noqa: BLE001
                     emit({"t": "warning", "name": "app restore while holding", "reason": str(exc)[:120]})
-        sleep(beat_s)
-        emit({"t": "step", "job": sitting.job_id, "name": "holding", "waited_s": round(clock() - started), **beat_fields(snap)})
+        sleep_s = beat_s
+        if sitting.must_finish_by is not None:
+            rem_s = (sitting.must_finish_by - datetime.now(WIB)).total_seconds()
+            if rem_s <= 0:
+                emit({"t": "warning", "name": "hold timeout", "reason": "must_finish_by", "waited_s": round(clock() - started), **beat_fields(snap)})
+                log.warning("hold: stopped at must_finish_by after %.0fs", clock() - started)
+                return "timeout"
+            sleep_s = min(sleep_s, rem_s)
+        sleep(sleep_s)
+        waited_after = round(clock() - started)
+        emit({"t": "step", "job": sitting.job_id, "name": "holding", "waited_s": waited_after, **beat_fields(snap)})
+        log.info(
+            "hold: waiting %ds (tx_total=%.1fKB, pct=%s)",
+            waited_after,
+            float(snap.get("tx_kb_total") or 0.0),
+            snap.get("progress_pct"),
+        )
+
+
+DEFAULT_LIVE_FIRST_PRE_BROWSE = (3.0, 5.0)
+DEFAULT_LIVE_PRE_BROWSE = (2.0, 4.0)
+DEFAULT_LIVE_POST_STAY = (3.0, 5.0)
+
+
+def ensure_live_upload_sandwich(sitting: Sitting, body: dict) -> bool:
+    """Apply balanced pre-browse/post-stay defaults for live sittings if the caller omitted upload_sandwich.
+
+    2026-12-08: an older ClipMaker background process sent sitting JSON without `upload_sandwich`,
+    causing pre-browse to be silently skipped on the first app. Explicit opt-out (`"upload_sandwich": false`,
+    `{"enabled": false}`, or explicit `pre_browse_minutes`) is still respected.
+    """
+    sandwich_raw = body.get("upload_sandwich")
+    if sandwich_raw is False:
+        return False
+    if isinstance(sandwich_raw, dict) and sandwich_raw.get("enabled") is False:
+        return False
+    has_explicit = any(
+        k in body
+        for k in ("upload_sandwich", "pre_browse_minutes", "first_pre_browse_minutes", "post_stay_minutes")
+    )
+    if has_explicit:
+        return False
+    sitting.first_pre_browse_minutes = DEFAULT_LIVE_FIRST_PRE_BROWSE
+    sitting.pre_browse_minutes = DEFAULT_LIVE_PRE_BROWSE
+    sitting.post_stay_minutes = DEFAULT_LIVE_POST_STAY
+    sitting.pre_browse_max_likes = 2
+    sitting.post_stay_wait_upload = True
+    log.warning(
+        "sitting: caller omitted upload_sandwich on live job %s; applying balanced defaults "
+        "(first_pre_browse=%s, pre_browse=%s, post_stay=%s)",
+        sitting.job_id,
+        list(DEFAULT_LIVE_FIRST_PRE_BROWSE),
+        list(DEFAULT_LIVE_PRE_BROWSE),
+        list(DEFAULT_LIVE_POST_STAY),
+    )
+    return True
 
 
 def bounded_sandwich_minutes(

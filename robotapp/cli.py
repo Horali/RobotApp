@@ -1602,10 +1602,12 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     A sitting with ``"user": 0`` is G2G's: the owner user, no VPN ever, DND during the sitting.
     """
     from .g2g import G2GSitting
-    from .sitting import Sitting, run as run_sitting
+    from .sitting import Sitting, ensure_live_upload_sandwich, run as run_sitting
 
     body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
     sitting = Sitting.from_json(body)
+    if not getattr(args, "fake", False) and not getattr(args, "dry_run", False):
+        ensure_live_upload_sandwich(sitting, body)
     if sitting.user is None:
         # Never guess the space. Without it the sitting runs in whichever user is in front - the
         # owner user, i.e. the user's own accounts (found on the phone, 2026-11-20: a throwaway's

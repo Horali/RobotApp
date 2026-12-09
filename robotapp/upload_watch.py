@@ -11,14 +11,19 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable
+
+from .window import WIB
 
 DEFAULT_BASE_TIMEOUT_S = 300.0
 DEFAULT_FLOOR_KBPS = 25.0
 DEFAULT_MAX_TIMEOUT_S = 1200.0
 DEFAULT_HARD_MAX_S = 2400.0
 MIN_MOVING_BYTES = 16 * 1024  # 16 KB delta between samples counts as active upload progress
+AT_100_REAL_TX_BYTES = 256 * 1024  # 256 KB burst distinguishes real upload data from feed ACKs at 100%
+STUCK_100_DONE_S = 60.0  # sticky "Uploading... 100%" with no real TX burst for 60 s = done
 
 _DONE_PHRASES = (
     "upload complete",
@@ -96,6 +101,31 @@ def hard_timeout_s(
     """Hard ceiling when extending an upload wait while bytes or progress are still moving."""
     soft = upload_timeout_s(video, base_s=base_s, floor_kbps=floor_kbps)
     return min(max_s, max(soft * 2.0, 900.0))
+
+
+def compute_upload_deadlines(
+    video: Path | None,
+    *,
+    started_at: float,
+    base_s: float = DEFAULT_BASE_TIMEOUT_S,
+    max_wait_s: float | None = None,
+    must_finish_by: datetime | None = None,
+    now_dt: datetime | None = None,
+) -> tuple[float, float]:
+    """Return `(soft_deadline, hard_deadline)` on the monotonic clock, bounded by `max_wait_s` and `must_finish_by`."""
+    soft_s = upload_timeout_s(video, base_s=base_s)
+    hard_s = hard_timeout_s(video, base_s=base_s)
+    if max_wait_s is not None and max_wait_s > 0:
+        hard_s = min(hard_s, float(max_wait_s))
+        soft_s = min(soft_s, hard_s)
+    if must_finish_by is not None:
+        ref = now_dt or datetime.now(WIB)
+        local_ref = ref.astimezone(WIB) if ref.tzinfo else ref.replace(tzinfo=WIB)
+        mfb = must_finish_by.astimezone(WIB) if must_finish_by.tzinfo else must_finish_by.replace(tzinfo=WIB)
+        rem_s = max(0.0, (mfb - local_ref).total_seconds())
+        hard_s = min(hard_s, rem_s)
+        soft_s = min(soft_s, hard_s)
+    return started_at + soft_s, started_at + hard_s
 
 
 def parse_progress_pct(text: str) -> float | None:
@@ -284,12 +314,19 @@ def read_tx_bytes(phone, user: int = 0) -> int | None:
 class UploadProgressTracker:
     """Tracks upload notifications, UI upload text, percentage, and TX bytes over time."""
 
-    def __init__(self, *, min_moving_bytes: int = MIN_MOVING_BYTES) -> None:
+    def __init__(
+        self,
+        *,
+        min_moving_bytes: int = MIN_MOVING_BYTES,
+        stuck_100_s: float = STUCK_100_DONE_S,
+    ) -> None:
         self.min_moving_bytes = int(min_moving_bytes)
+        self.stuck_100_s = max(0.0, float(stuck_100_s))
         self.last_tx: int | None = None
         self.total_tx_delta: int = 0
         self.last_pct: float | None = None
         self.last_moved_at: float | None = None
+        self.at_100_since: float | None = None
         self.saw_active: bool = False
 
     def sample(
@@ -349,8 +386,27 @@ class UploadProgressTracker:
 
         active = bool(ui_active or notif_active)
         done = bool((ui_done or notif_done) and not active)
-        bytes_moving = delta_bytes >= self.min_moving_bytes
-        moving = bool(bytes_moving or pct_advanced)
+        at_100 = pct is not None and pct >= 100.0
+        sticky_100_done = False
+
+        # 2026-12-08: TikTok can leave a sticky "Uploading... 100%" notification in the shade after
+        # the video is already live, while For You feed playback causes small (16-55 KB) TX ACKs.
+        # At 100%, require a real upload burst (>= 256 KB) to count as moving; if stuck at 100% for
+        # `stuck_100_s` with no burst, treat the sticky notification as done.
+        if active and at_100:
+            if self.at_100_since is None or delta_bytes >= AT_100_REAL_TX_BYTES:
+                self.at_100_since = t
+            elif self.stuck_100_s > 0 and (t - self.at_100_since) >= self.stuck_100_s:
+                sticky_100_done = True
+                active = False
+                notif_active = False
+                done = True
+        else:
+            self.at_100_since = None
+
+        bytes_threshold = AT_100_REAL_TX_BYTES if at_100 else self.min_moving_bytes
+        bytes_moving = delta_bytes >= bytes_threshold
+        moving = False if sticky_100_done else bool(bytes_moving or pct_advanced)
 
         if active:
             self.saw_active = True
@@ -361,6 +417,7 @@ class UploadProgressTracker:
             "active": active,
             "notif_active": notif_active,
             "done": done,
+            "sticky_100_done": sticky_100_done,
             "moving": moving,
             "progress_pct": pct,
             "tx_kb_delta": round(delta_bytes / 1024.0, 1),

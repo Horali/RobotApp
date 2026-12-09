@@ -23,7 +23,13 @@ from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
-from ..upload_watch import UploadProgressTracker, beat_fields, hard_timeout_s, upload_timeout_s
+from ..upload_watch import (
+    UploadProgressTracker,
+    beat_fields,
+    compute_upload_deadlines,
+    hard_timeout_s,
+    upload_timeout_s,
+)
 from ..window import WIB
 from .base import PostResult, PostSpec, bring_app_to_front, detach_screen, heal_vpn_interval
 
@@ -116,6 +122,8 @@ class YouTubePoster:
         incidents_dir: Path | None = None,
         ensure_vpn=None,
         reconnect_screen=None,
+        must_finish_by: datetime | None = None,
+        max_upload_wait_s: float | None = None,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -130,6 +138,8 @@ class YouTubePoster:
         self.ensure_vpn = ensure_vpn
         self.reconnect_screen = reconnect_screen
         self.channel: str | None = None
+        self.must_finish_by = must_finish_by
+        self.max_upload_wait_s = max_upload_wait_s
 
     # -- the step engine ---------------------------------------------------------------------------
     def _incidents_dir(self) -> Path:
@@ -254,7 +264,7 @@ class YouTubePoster:
 
         try:
             self._step(9, "wait for upload")
-            self._run(runner, "wait for upload", wait_uploaded, phase="post_press", budget=1,
+            self._run(runner, "wait for upload", wait_uploaded, phase="post_press", budget=0,
                       unknown_dismiss=False)
             result.outcome = POSTED
         except NeedsHuman:
@@ -898,15 +908,20 @@ class YouTubePoster:
     def _wait_uploaded(self, video: Path | None = None) -> None:
         """Upload + processing; keep YouTube foregrounded until UI and notification both finish.
 
-        Timeout scales to video file size and extends while bytes or percentage advance (P1 + P4).
+        Timeout scales to video file size and extends while bytes or percentage advance (P1 + P4),
+        strictly bounded by `max_upload_wait_s` and `must_finish_by`.
         """
         pressed_at = time.monotonic()
         last_vpn = pressed_at
         last_beat = pressed_at
         last_probe = pressed_at - 10.0
-        base_timeout = upload_timeout_s(video, base_s=300.0)
-        hard_max = hard_timeout_s(video, base_s=300.0)
-        deadline = pressed_at + base_timeout
+        deadline, hard_deadline = compute_upload_deadlines(
+            video,
+            started_at=pressed_at,
+            base_s=300.0,
+            max_wait_s=self.max_upload_wait_s,
+            must_finish_by=self.must_finish_by,
+        )
         tracker = UploadProgressTracker()
         snap: dict[str, object] = {}
         saw_uploading = False
@@ -918,16 +933,25 @@ class YouTubePoster:
             ui_active = (not ui_done) and self._still_uploading(elements)
             ui_text = self._own_elements_text(elements)
             on_home = HOME.matches(elements)
-            should_probe = (now - last_probe >= 5.0) or ui_done or (on_home and not ui_active) or (now >= deadline)
+            should_probe = (
+                (now - last_probe >= 5.0)
+                or ui_done
+                or (on_home and not ui_active)
+                or (now >= deadline)
+                or (now >= hard_deadline)
+            )
             if should_probe:
                 last_probe = now
                 snap = tracker.sample(
                     self.phone, (self.package,), self.user,
                     now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
                 )
-            active = bool(ui_active or snap.get("notif_active"))
-            done = bool((ui_done or snap.get("done")) and not snap.get("notif_active"))
+            sticky_done = bool(snap.get("sticky_100_done"))
+            active = False if sticky_done else bool(ui_active or snap.get("notif_active"))
+            done = True if sticky_done else bool((ui_done or snap.get("done")) and not snap.get("notif_active"))
             if done:
+                log.info("youtube: upload confirmed finished after %ds%s", round(now - pressed_at),
+                         " (sticky 100%)" if sticky_done else "")
                 return
             if active:
                 saw_uploading = True
@@ -950,18 +974,42 @@ class YouTubePoster:
                 if saw_uploading or now - pressed_at >= 6.0:
                     quiet += 1
                     if quiet >= 3:
+                        log.info("youtube: upload wait quiet on home after %ds", round(now - pressed_at))
                         return
             else:
                 quiet = 0
+                if clear_blockers(self.screen, elements, ("Upload Short",), platform="youtube",
+                                  allow_unknown_dismiss=False) is not None:
+                    time.sleep(1.0)
+                    continue
             if now - last_beat >= 30.0:
                 last_beat = now
-                self.emit({"t": "info", "name": "waiting for upload", "waited_s": round(now - pressed_at),
+                waited_s = round(now - pressed_at)
+                cap_s = round(max(0.0, hard_deadline - pressed_at))
+                log.info(
+                    "youtube: waiting for upload (%ds/%ds, active=%s, pct=%s, tx=+%.1fKB/%.1fKB)",
+                    waited_s,
+                    cap_s,
+                    active,
+                    snap.get("progress_pct"),
+                    float(snap.get("tx_kb_delta") or 0.0),
+                    float(snap.get("tx_kb_total") or 0.0),
+                )
+                self.emit({"t": "info", "name": "waiting for upload", "waited_s": waited_s,
                            **beat_fields(snap)})
+            past_wall_deadline = self.must_finish_by is not None and datetime.now(WIB) >= self.must_finish_by
+            if now >= hard_deadline or past_wall_deadline:
+                waited_s = round(now - pressed_at)
+                log.warning("youtube: upload wait hit hard cap after %ds; stopping", waited_s)
+                raise RuntimeError(f"the upload wait hit its hard cap after {waited_s}s")
             if now >= deadline:
                 if (active or saw_uploading) and (snap.get("moving") or tracker.recently_moving(now)) \
-                        and (now - pressed_at) < hard_max:
-                    deadline = min(pressed_at + hard_max, now + 120.0)
-                    self.emit({"t": "info", "name": "upload wait extended", "waited_s": round(now - pressed_at),
+                        and now < hard_deadline:
+                    deadline = min(hard_deadline, now + 120.0)
+                    waited_s = round(now - pressed_at)
+                    log.info("youtube: upload wait extended at %ds (cap %ds)", waited_s,
+                             round(max(0.0, hard_deadline - pressed_at)))
+                    self.emit({"t": "info", "name": "upload wait extended", "waited_s": waited_s,
                                **beat_fields(snap)})
                 else:
                     raise RuntimeError("the upload did not finish")
