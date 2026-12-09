@@ -213,6 +213,7 @@ def _run_posts(
     last_media_uri: str | None = None
     last_posted_pkg: str | None = None
     unsure_pkgs: list[str] = []
+    publish_latch: set[str] = set()
     seen_urls: set[str] = set()
     pruned = False
     for index, spec in enumerate(sitting.posts, start=1):
@@ -306,6 +307,7 @@ def _run_posts(
             poster = TikTokPoster(
                 phone, screen, journal, sitting.job_id, package=package, user=user, emit=emit, shots_dir=shots_dir,
                 incidents_dir=inc_dir, ensure_vpn=(vpn_ok if user != 0 else None), reconnect_screen=reconnect_screen,
+                publish_latch=publish_latch,
             )
         elif spec.platform == "instagram":
             package = INSTAGRAM_PACKAGE
@@ -463,6 +465,8 @@ def _run_posts(
                 seen_urls.add(clean_url)
         if result.outcome in (POSTED, UNSURE):
             last_posted_pkg = package
+            if package:
+                publish_latch.add(package)
         if result.outcome == UNSURE and package and package not in unsure_pkgs:
             unsure_pkgs.append(package)
         if not dry_run and result.outcome in (POSTED, UNSURE) and sitting.post_stay_minutes[1] > 0:

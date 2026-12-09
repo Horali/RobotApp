@@ -23,7 +23,14 @@ from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, is_system_nav, wait_for
-from ..upload_watch import UploadProgressTracker, beat_fields, hard_timeout_s, upload_timeout_s
+from ..upload_watch import (
+    UploadProgressTracker,
+    UploadStatus,
+    beat_fields,
+    hard_timeout_s,
+    read_upload_notifications,
+    upload_timeout_s,
+)
 from ..window import WIB
 from .base import (
     PostResult,
@@ -54,6 +61,10 @@ _PLAY_SHEET_WORDS = ("additional files", "download from play", "dismiss update d
 
 class NotPublished(AbortPost):
     """The Profile is up and holds no video: the press published nothing (not a failed link read)."""
+
+
+class PossiblePublish(AbortPost):
+    """A resumed upload, upload notice, or unexpected post-screen exit may have published: never tap Post again."""
 
 
 def _says_play_sheet(elements: list[Element]) -> bool:
@@ -174,6 +185,7 @@ class TikTokPoster:
         incidents_dir: Path | None = None,
         ensure_vpn=None,
         reconnect_screen=None,
+        publish_latch: set[str] | None = None,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -190,6 +202,73 @@ class TikTokPoster:
         self.handle: str | None = None
         self.sound_added = False
         self._play_dismissals = 0
+        self._publish_latch: set[str] = publish_latch if publish_latch is not None else set()
+        self._maybe_published = False
+        self._baseline_notif: UploadStatus | None = None
+
+    def _is_publish_latched(self) -> bool:
+        return self._maybe_published or (self.package in self._publish_latch)
+
+    def _latch_publish(self) -> None:
+        self._maybe_published = True
+        self._publish_latch.add(self.package)
+
+    def _detect_existing_or_resumed_upload(
+        self, elements: list[Element] | None = None
+    ) -> tuple[bool, bool, str]:
+        """Check notifications and on-screen banners for a resumed or already-triggered TikTok upload.
+
+        2026-12-08: a stuck Dec 7 upload in Space 10 auto-resumed the moment TikTok opened with VPN
+        up and went live at 06:03:08 WIB (before step 3 Create); the robot never checked and pressed
+        Post again at 06:06:29, publishing a duplicate copy.
+        """
+        st = read_upload_notifications(self.phone, self.package, self.user)
+        if st.active:
+            return True, False, f"active TikTok upload notification ({st.detail or 'uploading'})"
+        if st.done:
+            base = self._baseline_notif
+            is_stale_same = base is not None and base.done and base.detail == st.detail
+            if not is_stale_same:
+                return False, True, f"TikTok upload-complete notification ({st.detail or 'done'})"
+        if elements:
+            if self._still_uploading(elements):
+                return True, False, "active TikTok upload banner on screen"
+            if self._upload_done_banner(elements):
+                return False, True, "TikTok upload-complete banner on screen"
+        return False, False, ""
+
+    def _guard_no_prior_publish(
+        self,
+        stage: str,
+        elements: list[Element] | None = None,
+        *,
+        video: Path | None = None,
+        wait_if_active: bool = True,
+    ) -> None:
+        """Stop before tapping Create/Post if a publish already happened or is in flight in this sitting."""
+        if self._is_publish_latched():
+            raise PossiblePublish(
+                f"a TikTok publish was already attempted or detected in this sitting ({stage}); refusing to tap Post again"
+            )
+        is_active, is_done, why = self._detect_existing_or_resumed_upload(elements)
+        if not (is_active or is_done):
+            return
+        self._latch_publish()
+        if is_active:
+            log.warning("tiktok: %s during %s; waiting for resumed upload and refusing to tap Post", why, stage)
+            if wait_if_active:
+                try:
+                    self._wait_uploaded(video)
+                except TypeError:
+                    try:
+                        self._wait_uploaded()
+                    except Exception as exc:  # noqa: BLE001 - still stop as UNSURE, never proceed to Post
+                        log.warning("tiktok: resumed upload wait stopped (%s)", exc)
+                except Exception as exc:  # noqa: BLE001 - still stop as UNSURE, never proceed to Post
+                    log.warning("tiktok: resumed upload wait stopped (%s)", exc)
+            raise PossiblePublish(f"{why} during {stage}; refused second publish")
+        log.warning("tiktok: %s during %s; refusing to tap Post", why, stage)
+        raise PossiblePublish(f"{why} during {stage}; refused second publish")
 
     # -- the step engine ---------------------------------------------------------------------------
     def _incidents_dir(self) -> Path:
@@ -240,10 +319,19 @@ class TikTokPoster:
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
         result = PostResult(spec.upload_id, spec.platform, FAILED)
+        if self._is_publish_latched():
+            result.outcome = UNSURE
+            result.reason = "a TikTok publish was already attempted or detected in this sitting; refusing to tap Post again"
+            log.warning("tiktok: %s", result.reason)
+            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
+            return result
+        self._baseline_notif = read_upload_notifications(self.phone, self.package, self.user)
         runner = self._runner(spec)
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
+            self._guard_no_prior_publish("after open app", elements=self.screen.elements(), video=spec.video,
+                                         wait_if_active=not dry_run)
             self._step(2, "check handle")
             self.handle = self._run(
                 runner,
@@ -255,6 +343,8 @@ class TikTokPoster:
                 restart_from_home=self._open,
             )
             result.handle = self.handle
+            self._guard_no_prior_publish("after check handle", elements=self.screen.elements(), video=spec.video,
+                                         wait_if_active=not dry_run)
             self._step(3, "pick video")
             self._run(
                 runner,
@@ -287,6 +377,14 @@ class TikTokPoster:
                       keep=_POST_KEEP, unknown_dismiss=False)
         except NeedsHuman:
             raise
+        except PossiblePublish as exc:
+            self._latch_publish()
+            result.outcome = UNSURE
+            result.reason = str(exc)
+            self._shot("tiktok-possible-publish")
+            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
+            log.warning("tiktok: %s", result.reason)
+            return result
         except Exception as exc:  # noqa: BLE001 - anything here is before the press
             result.reason = str(exc)
             self._shot("tiktok-before-post")
@@ -308,10 +406,13 @@ class TikTokPoster:
         refused: list[str] = []
 
         def claim_and_press() -> None:
+            self._guard_no_prior_publish("before press post", elements=self.screen.elements(),
+                                         video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)
                 raise AbortPost(why_not)
+            self._latch_publish()
             self._tap_exact("Post")
 
         try:
@@ -410,9 +511,16 @@ class TikTokPoster:
         for attempt in range(3):
             self._tap_exact("Next")
             try:
-                wait_for(self.screen, POST_SCREEN, 20)
+                wait_for(self.screen, POST_SCREEN, 20, platform="tiktok")
                 return
             except ScreenTimeout:
+                after = self.screen.elements()
+                self._guard_no_prior_publish("editor next", elements=after, video=spec.video)
+                if HOME.matches(after) or UPLOADED.matches(after):
+                    self._latch_publish()
+                    raise PossiblePublish(
+                        "TikTok left the editor to feed/uploading before the post screen; refusing to tap Post"
+                    )
                 if attempt == 2:
                     raise
 
@@ -423,6 +531,7 @@ class TikTokPoster:
         # while the IME is up: say so before the press instead of guessing after it.
         self._dismiss_keyboard()
         post_elements = self.screen.elements()
+        self._guard_no_prior_publish("find post", elements=post_elements, wait_if_active=False)
         if self._keyboard_visible(post_elements):
             raise AbortPost("keyboard is still covering the Post button")
         button = find_exact(post_elements, "Post")
@@ -983,7 +1092,13 @@ class TikTokPoster:
             log.info("tiktok: the keyboard is still up; pressing Back")
             self.screen.press_back()
             time.sleep(1.0)
-            if not POST_SCREEN.matches(self.screen.elements()):
+            after = self.screen.elements()
+            if not POST_SCREEN.matches(after):
+                is_active, is_done, why = self._detect_existing_or_resumed_upload(after)
+                if is_active or is_done or HOME.matches(after) or PROFILE.matches(after) or UPLOADED.matches(after):
+                    self._latch_publish()
+                    detail = why or "left post screen for feed/profile after keyboard Back"
+                    raise PossiblePublish(f"{detail}; refusing to tap Post again")
                 return
 
     def _hashtag_suggestion(self, tag: str) -> Element | None:
