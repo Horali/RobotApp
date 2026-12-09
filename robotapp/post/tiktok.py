@@ -34,10 +34,12 @@ from ..upload_watch import (
 )
 from ..window import WIB
 from .base import (
+    PossiblePublish,
     PostResult,
     PostSpec,
     bring_app_to_front,
     detach_screen,
+    detect_resumed_upload,
     ensure_input_driver_started,
     heal_vpn_interval,
     tap_xy,
@@ -62,10 +64,6 @@ _PLAY_SHEET_WORDS = ("additional files", "download from play", "dismiss update d
 
 class NotPublished(AbortPost):
     """The Profile is up and holds no video: the press published nothing (not a failed link read)."""
-
-
-class PossiblePublish(AbortPost):
-    """A resumed upload, upload notice, or unexpected post-screen exit may have published: never tap Post again."""
 
 
 def _says_play_sheet(elements: list[Element]) -> bool:
@@ -227,20 +225,15 @@ class TikTokPoster:
         up and went live at 06:03:08 WIB (before step 3 Create); the robot never checked and pressed
         Post again at 06:06:29, publishing a duplicate copy.
         """
-        st = read_upload_notifications(self.phone, self.package, self.user)
-        if st.active:
-            return True, False, f"active TikTok upload notification ({st.detail or 'uploading'})"
-        if st.done:
-            base = self._baseline_notif
-            is_stale_same = base is not None and base.done and base.detail == st.detail
-            if not is_stale_same:
-                return False, True, f"TikTok upload-complete notification ({st.detail or 'done'})"
-        if elements:
-            if self._still_uploading(elements):
-                return True, False, "active TikTok upload banner on screen"
-            if self._upload_done_banner(elements):
-                return False, True, "TikTok upload-complete banner on screen"
-        return False, False, ""
+        return detect_resumed_upload(
+            self.phone,
+            self.package,
+            self.user,
+            self._baseline_notif,
+            active_banner=bool(elements and self._still_uploading(elements)),
+            done_banner=bool(elements and self._upload_done_banner(elements)),
+            platform_label="TikTok",
+        )
 
     def _guard_no_prior_publish(
         self,

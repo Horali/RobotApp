@@ -12,9 +12,48 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..errors import AbortPost
+from ..upload_watch import UploadStatus, read_upload_notifications
+
 POSTED = "posted"
 UNSURE = "unsure_after_post"
 FAILED = "failed_before_post"
+
+
+class PossiblePublish(AbortPost):
+    """A resumed upload, upload notice, or unexpected post-screen exit may have published: never publish twice."""
+
+
+def detect_resumed_upload(
+    phone,
+    package: str,
+    user: int,
+    baseline: UploadStatus | None = None,
+    *,
+    active_banner: bool = False,
+    done_banner: bool = False,
+    platform_label: str = "upload",
+) -> tuple[bool, bool, str]:
+    """Check Android upload notifications + on-screen banners for an already-in-flight or resumed upload.
+
+    Returns ``(is_active, is_done, reason)``. Ignores a stale ``done`` notification that was already
+    present with the exact same detail before the poster opened the app.
+    """
+    try:
+        st = read_upload_notifications(phone, package, user)
+    except Exception:  # noqa: BLE001 - synthetic test phones without shell support
+        st = UploadStatus()
+    if st.active:
+        return True, False, f"active {platform_label} upload notification ({st.detail or 'uploading'})"
+    if st.done:
+        is_stale_same = baseline is not None and baseline.done and baseline.detail == st.detail
+        if not is_stale_same:
+            return False, True, f"{platform_label} upload-complete notification ({st.detail or 'done'})"
+    if active_banner:
+        return True, False, f"active {platform_label} upload banner on screen"
+    if done_banner:
+        return False, True, f"{platform_label} upload-complete banner on screen"
+    return False, False, ""
 
 
 def detach_screen(screen) -> None:

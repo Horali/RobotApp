@@ -25,13 +25,23 @@ from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..upload_watch import (
     UploadProgressTracker,
+    UploadStatus,
     beat_fields,
     compute_upload_deadlines,
     hard_timeout_s,
+    read_upload_notifications,
     upload_timeout_s,
 )
 from ..window import WIB
-from .base import PostResult, PostSpec, bring_app_to_front, detach_screen, heal_vpn_interval
+from .base import (
+    PossiblePublish,
+    PostResult,
+    PostSpec,
+    bring_app_to_front,
+    detach_screen,
+    detect_resumed_upload,
+    heal_vpn_interval,
+)
 
 # Words the details screen itself shows: recovery never taps a control carrying one (Stage 2a/2b).
 _DETAILS_KEEP = ("Caption your Short", "Upload Short", "Save draft", "Add a title", "Describe your Short",
@@ -122,6 +132,7 @@ class YouTubePoster:
         incidents_dir: Path | None = None,
         ensure_vpn=None,
         reconnect_screen=None,
+        publish_latch: set[str] | None = None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
     ) -> None:
@@ -138,8 +149,65 @@ class YouTubePoster:
         self.ensure_vpn = ensure_vpn
         self.reconnect_screen = reconnect_screen
         self.channel: str | None = None
+        self._publish_latch: set[str] = publish_latch if publish_latch is not None else set()
+        self._maybe_published = False
+        self._baseline_notif: UploadStatus | None = None
         self.must_finish_by = must_finish_by
         self.max_upload_wait_s = max_upload_wait_s
+
+    def _is_publish_latched(self) -> bool:
+        return self._maybe_published or (self.package in self._publish_latch)
+
+    def _latch_publish(self) -> None:
+        self._maybe_published = True
+        self._publish_latch.add(self.package)
+
+    def _detect_existing_or_resumed_upload(
+        self, elements: list[Element] | None = None
+    ) -> tuple[bool, bool, str]:
+        """Check notifications and on-screen banners for a resumed or already-triggered YouTube upload."""
+        return detect_resumed_upload(
+            self.phone,
+            self.package,
+            self.user,
+            self._baseline_notif,
+            active_banner=bool(elements and self._still_uploading(elements)),
+            done_banner=bool(elements and self._upload_done_banner(elements)),
+            platform_label="YouTube",
+        )
+
+    def _guard_no_prior_publish(
+        self,
+        stage: str,
+        elements: list[Element] | None = None,
+        *,
+        video: Path | None = None,
+        wait_if_active: bool = True,
+    ) -> None:
+        """Stop before tapping Create/Upload if a publish already happened or is in flight in this sitting."""
+        if self._is_publish_latched():
+            raise PossiblePublish(
+                f"a YouTube publish was already attempted or detected in this sitting ({stage}); refusing to tap Upload again"
+            )
+        is_active, is_done, why = self._detect_existing_or_resumed_upload(elements)
+        if not (is_active or is_done):
+            return
+        self._latch_publish()
+        if is_active:
+            log.warning("youtube: %s during %s; waiting for resumed upload and refusing to tap Upload", why, stage)
+            if wait_if_active:
+                try:
+                    self._wait_uploaded(video)
+                except TypeError:
+                    try:
+                        self._wait_uploaded()
+                    except Exception as exc:  # noqa: BLE001 - still stop as UNSURE, never proceed to Upload
+                        log.warning("youtube: resumed upload wait stopped (%s)", exc)
+                except Exception as exc:  # noqa: BLE001 - still stop as UNSURE, never proceed to Upload
+                    log.warning("youtube: resumed upload wait stopped (%s)", exc)
+            raise PossiblePublish(f"{why} during {stage}; refused second publish")
+        log.warning("youtube: %s during %s; refusing to tap Upload", why, stage)
+        raise PossiblePublish(f"{why} during {stage}; refused second publish")
 
     # -- the step engine ---------------------------------------------------------------------------
     def _incidents_dir(self) -> Path:
@@ -189,14 +257,28 @@ class YouTubePoster:
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
         result = PostResult(spec.upload_id, spec.platform, FAILED)
+        if self._is_publish_latched():
+            result.outcome = UNSURE
+            result.reason = "a YouTube publish was already attempted or detected in this sitting; refusing to tap Upload again"
+            log.warning("youtube: %s", result.reason)
+            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
+            return result
+        try:
+            self._baseline_notif = read_upload_notifications(self.phone, self.package, self.user)
+        except Exception:  # noqa: BLE001
+            self._baseline_notif = UploadStatus()
         runner = self._runner(spec)
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2)
+            self._guard_no_prior_publish("after open app", elements=self.screen.elements(), video=spec.video,
+                                         wait_if_active=not dry_run)
             self._step(2, "check channel")
             self.channel = self._run(runner, "check channel", self._check_channel, expect_before=HOME,
                                      budget=1, restart_from_home=self._open)
             result.handle = self.channel
+            self._guard_no_prior_publish("after check channel", elements=self.screen.elements(), video=spec.video,
+                                         wait_if_active=not dry_run)
             self._step(3, "create")
             self._run(runner, "create", self._create, expect_before=HOME, budget=2, restart_from_home=self._open)
             self._step(4, "pick video")
@@ -215,6 +297,14 @@ class YouTubePoster:
                                    expect_before=DETAILS, budget=1, keep=_DETAILS_KEEP)
         except NeedsHuman:
             raise
+        except PossiblePublish as exc:
+            self._latch_publish()
+            result.outcome = UNSURE
+            result.reason = str(exc)
+            self._shot("youtube-possible-publish")
+            self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
+            log.warning("youtube: %s", result.reason)
+            return result
         except Exception as exc:  # noqa: BLE001 - anything here is before the press
             result.reason = str(exc)
             self._shot("youtube-before-upload")
@@ -235,10 +325,13 @@ class YouTubePoster:
         refused: list[str] = []
 
         def claim_and_press() -> None:
+            self._guard_no_prior_publish("before press upload", elements=self.screen.elements(),
+                                         video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)
                 raise AbortPost(why_not)
+            self._latch_publish()
             self.screen.tap(upload_btn)
 
         try:
