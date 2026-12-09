@@ -1,7 +1,7 @@
 Status: waiting
-Needs user: Sign up `horalixscripts8@gmail.com` on TikTok in Chameleon on laptop, then run live Space 11 TikTok login. (IG appeal #11 for `@vtubersclips90` was ACCEPTED, owner 2026-12-09.)
-Updated: 2026-12-09 11:00
-Agent: T3 Code (Antigravity, thread b4a11f5b)
+Needs user: No (scheduled for 2026-12-10 10:10 WIB after morning posts; owner updated plan 2026-12-10).
+Updated: 2026-12-10 02:48
+Agent: T3 Code (Antigravity, thread 7a218ea5)
 
 ## Goal and why
 Complete Space 11 live and `--dry-run` verification for `robot account` (`login`, `signup`, `logout`, `switch`, `google-add`), fix live UI edge cases, and hand the phone back cleanly on `User 0` for `06:00 WIB` morning posts.
@@ -14,9 +14,10 @@ Complete Space 11 live and `--dry-run` verification for `robot account` (`login`
 - Phone state verified: online (`0953925324001286` USB + `192.168.1.52:38763` Wi-Fi), `User 0`, `Asia/Jakarta`, `stay_on=0`, `PhoneLock=None`. `54` offline tests pass (`test_account_flows.py`, `test_journal.py`, `test_login_flow.py`).
 
 ## Next steps
-1. Sign up `horalixscripts8@gmail.com` on TikTok in Chameleon on laptop.
-2. Run live `robot account login --app tiktok --user 11 --email horalixscripts8@gmail.com` during `10:00-23:30 WIB`.
-3. Once confirmed, remove this task file and its `HANDOFF.md` line. (The `@vtubersclips90` IG appeal is resolved: accepted 2026-12-09.)
+1. Skip `horalixscripts8@gmail.com` TikTok signup (owner 2026-12-10). Wait until after `10:00 WIB` (`PhoneLock` free).
+2. Switch `vtubers` (`a3fbbea9b9fb493bb1473577aa94ad95`) and Space 11 VPN to US proxy `dbe4201d-8721-48e2-8488-e1c09ab59f3a` (`65.195.107.138`): update `ClipMaker/data/phone_robot.json` + `ClipMaker/data/warmup.db` (vtubers only, never GTA 6 Clips), run `robot vpn --user 11 --proxy-id dbe4201d-8721-48e2-8488-e1c09ab59f3a`, and confirm IP with `robot leak --user 11 --expected-ip 65.195.107.138` (`ROBOTAPP_BUILD_MODE=1` for vpn/leak only, then unset).
+3. Run live `robot account login --app tiktok --user 11 --email horalixscripts7@gmail.com --expected-handle @vtubersclips70` (one try only, stop on any CAPTCHA, never log in Speed/Timmy/G2G in Space 11).
+4. Leave phone on `User 0`, `Asia/Jakarta`, `stay_on=0`, `PhoneLock=None`. Once confirmed, retire this task file and its `HANDOFF.md` line. (IG appeal #11 for `@vtubersclips90` was accepted 2026-12-09.)
 
 ## Open problems
 - Space 11 proxy: Virginia `208.214.162.185` (`7d8a1a48`) expires 2026-12-09 and was NOT renewed (owner choice). Give Space 11 the US proxy `dbe4201d` (`65.195.107.138`, paid to 2027-01-08) or a new one before any live Space 11 run.
