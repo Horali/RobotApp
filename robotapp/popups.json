@@ -2,11 +2,31 @@
   "version": 1,
   "rules": [
     {
+      "id": "android_xos_anr",
+      "platforms": ["*"],
+      "match_all": ["xos launcher"],
+      "match_any": ["isn't responding", "not responding", "keeps stopping", "has stopped"],
+      "action": "tap_label",
+      "labels": ["Close app", "Wait", "OK"],
+      "fallback_back": true,
+      "sleep_s": 1.5
+    },
+    {
+      "id": "android_app_crash",
+      "platforms": ["*"],
+      "match_any": ["keeps stopping", "has stopped"],
+      "action": "tap_label",
+      "labels": ["Close app", "OK"],
+      "fallback_back": true,
+      "sleep_s": 1.5
+    },
+    {
       "id": "android_anr",
       "platforms": ["*"],
-      "match_any": ["isn't responding"],
+      "match_any": ["isn't responding", "not responding"],
       "action": "tap_label",
-      "labels": ["Wait"],
+      "labels": ["Wait", "Close app"],
+      "fallback_back": true,
       "sleep_s": 2.0
     },
     {
@@ -98,7 +118,12 @@
     {
       "id": "tiktok_lockscreen_overlay",
       "platforms": ["*"],
-      "match_any": ["overlay on the lock screen", "display an overlay", "display over other apps"],
+      "match_any": [
+        "overlay on the lock screen",
+        "requests to display an overlay",
+        "display an overlay",
+        "display over other apps"
+      ],
       "action": "tap_label",
       "labels": ["DENIED", "Deny", "Don't allow", "Cancel", "Not now"],
       "fallback_back": true,

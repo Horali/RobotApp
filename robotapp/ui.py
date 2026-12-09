@@ -158,6 +158,24 @@ def _close_popups_adb(serial: str) -> None:
         pass
 
 
+def _force_stop_xos_launcher(serial: str, *, guard: WindowGuard | None = None, phone=None) -> None:
+    """Best-effort force-stop of Infinix XOS Launcher in the active user so ANR dialogs stop looping."""
+    try:
+        if phone is None:
+            if not serial or serial.startswith("fake"):
+                return
+            from .adb import AdbPhone, XOS_LAUNCHER_PACKAGE
+            from .config import Settings
+
+            phone = AdbPhone(Settings.load().adb, serial, guard=guard)
+        else:
+            from .adb import XOS_LAUNCHER_PACKAGE
+        cur_user = phone.current_user()
+        phone.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=10)
+    except Exception:  # noqa: BLE001 - best effort only
+        pass
+
+
 _BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 
 
@@ -217,6 +235,7 @@ class U2Screen:
         self.human = Humanizer()
         self._attached = True
         self._cached_size: tuple[int, int] | None = None
+        self._in_anr_heal = False
 
     @classmethod
     def connect(
@@ -297,7 +316,7 @@ class U2Screen:
             except Exception:  # noqa: BLE001
                 pass
 
-    def elements(self) -> list[Element]:
+    def _read_elements_once(self) -> list[Element]:
         self.guard.check("read the screen")
         self._ensure_attached()
         import xml.etree.ElementTree as ET
@@ -318,6 +337,22 @@ class U2Screen:
             return parse_hierarchy_xml(self.last_xml)
         except ET.ParseError:
             return []
+
+    def elements(self) -> list[Element]:
+        els = self._read_elements_once()
+        if els and not self._in_anr_heal:
+            self._in_anr_heal = True
+            try:
+                for _ in range(2):
+                    healed = popups.auto_dismiss_system_popup(self, els)
+                    if not healed:
+                        break
+                    if healed.startswith("android_xos_anr") and self.serial:
+                        _force_stop_xos_launcher(self.serial, guard=self.guard)
+                    els = self._read_elements_once()
+            finally:
+                self._in_anr_heal = False
+        return els
 
     def dump_xml(self) -> str:
         """The last hierarchy dump, exactly as the phone printed it."""

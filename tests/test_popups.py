@@ -384,3 +384,96 @@ def test_wait_for_clears_a_pop_up_then_sees_the_screen(monkeypatch):
 def test_the_old_discard_tap_is_gone_from_the_source():
     source = Path(ui.__file__).read_text(encoding="utf-8")
     assert not re.search(r'"discard"\s*,\s*"start over"', source)
+
+
+# ------------------------------------------------------------------------------- global system ANR/crash/overlay self-heal
+def test_xos_launcher_anr_prefers_close_app_over_wait():
+    seen = [el("XOS Launcher isn't responding"), el("Close app"), el("Wait")]
+    screen = FakeScreen(seen)
+    assert clear(screen, seen) == "android_xos_anr: close app"
+    assert screen.taps == ["Close app"]
+
+
+def test_xos_launcher_keeps_stopping_closes_app():
+    seen = [el("XOS Launcher keeps stopping"), el("App info"), el("Close app")]
+    screen = FakeScreen(seen)
+    assert clear(screen, seen) == "android_xos_anr: close app"
+    assert screen.taps == ["Close app"]
+
+
+def test_generic_app_keeps_stopping_closes_app():
+    seen = [el("Settings keeps stopping"), el("Close app")]
+    screen = FakeScreen(seen)
+    assert clear(screen, seen) == "android_app_crash: close app"
+    assert screen.taps == ["Close app"]
+
+
+def test_singbox_lockscreen_overlay_taps_denied():
+    seen = [el("sing-box requests to display an overlay on the lock screen. Allow?"), el("DENIED"), el("ALLOW")]
+    screen = FakeScreen(seen)
+    assert popups.auto_dismiss_system_popup(screen, seen, sleep=lambda _s: None) == "tiktok_lockscreen_overlay: denied"
+    assert screen.taps == ["DENIED"]
+
+
+def test_auto_dismiss_system_popup_never_touches_normal_or_post_screens():
+    for seen in (
+        [el("Post"), el("Drafts"), el("Next")],
+        [el("Verify to continue"), el("Drag the slider"), el("Close")],
+        [el("Not now"), el("Allow notifications")],
+    ):
+        screen = FakeScreen(seen)
+        assert popups.auto_dismiss_system_popup(screen, seen, sleep=lambda _s: None) is None
+        assert screen.taps == []
+
+
+def test_u2screen_elements_auto_heals_xos_anr_and_returns_clean_screen(monkeypatch):
+    from robotapp.fake import fake_guard
+
+    anr_xml = (
+        '<hierarchy>'
+        '<node text="XOS Launcher isn\'t responding" content-desc="" resource-id="" bounds="[10,10][500,80]" enabled="true" clickable="false" />'
+        '<node text="Close app" content-desc="" resource-id="" bounds="[10,100][200,160]" enabled="true" clickable="true" />'
+        '<node text="Wait" content-desc="" resource-id="" bounds="[210,100][400,160]" enabled="true" clickable="true" />'
+        '</hierarchy>'
+    )
+    clean_xml = (
+        '<hierarchy>'
+        '<node text="Start" content-desc="" resource-id="" bounds="[100,500][300,600]" enabled="true" clickable="true" />'
+        '</hierarchy>'
+    )
+    dumps = [anr_xml, clean_xml]
+    tapped: list[str] = []
+    force_stopped: list[str] = []
+
+    class DummyDevice:
+        def dump_hierarchy(self):
+            return dumps.pop(0) if dumps else clean_xml
+
+    monkeypatch.setattr(popups.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(ui, "_force_stop_xos_launcher", lambda serial, **kw: force_stopped.append(serial))
+
+    screen = ui.U2Screen(DummyDevice(), guard=fake_guard(), serial="0953925324001286")
+    monkeypatch.setattr(screen, "tap", lambda e: tapped.append(e.text))
+
+    els = screen.elements()
+    assert [e.text for e in els] == ["Start"]
+    assert tapped == ["Close app"]
+    assert force_stopped == ["0953925324001286"]
+
+
+def test_adb_close_system_dialogs_handles_application_error_and_stops_xos(monkeypatch):
+    from robotapp.adb import AdbPhone, XOS_LAUNCHER_PACKAGE
+    from robotapp.fake import fake_guard
+
+    phone = AdbPhone(Path("adb"), "0953925324001286", guard=fake_guard())
+    focuses = ["mCurrentFocus=Window{123 u11 Application Error: com.transsion.XOSLauncher}", "mCurrentFocus=Window{456 u11 io.nekohasekai.sfa/MainActivity}"]
+    cmds: list[str] = []
+
+    monkeypatch.setattr(phone, "focused_window", lambda: focuses.pop(0))
+    monkeypatch.setattr(phone, "current_user", lambda: 11)
+    monkeypatch.setattr(phone, "shell", lambda cmd, timeout=60: cmds.append(cmd) or "")
+    monkeypatch.setattr("robotapp.adb.time.sleep", lambda _s: None)
+
+    closed = phone.close_system_dialogs()
+    assert "Application Error" in closed
+    assert any(f"am force-stop --user 11 {XOS_LAUNCHER_PACKAGE}" in c for c in cmds)

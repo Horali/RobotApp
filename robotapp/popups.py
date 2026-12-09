@@ -14,16 +14,22 @@ what to do with a screen: tap a known safe control, press Back, or refuse.  Two 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
+log = logging.getLogger("robotapp")
+
 if TYPE_CHECKING:  # ui imports this module back at the bottom of its own file
     from .ui import Element, Screen
 
 RULES_PATH = Path(__file__).resolve().with_name("popups.json")
+SYSTEM_AUTO_HEAL_RULE_IDS: frozenset[str] = frozenset(
+    {"android_xos_anr", "android_app_crash", "android_anr", "tiktok_lockscreen_overlay"}
+)
 
 # Ordered: the first label found on screen wins (2026-12-04, self-healing Stage 2b).
 SAFE_DISMISS: tuple[str, ...] = (
@@ -338,6 +344,31 @@ def execute_unknown(screen: "Screen", decision: UnknownDecision, *, sleep: Calla
         done = "unknown dialog: back"
     if on_unknown is not None:
         on_unknown(decision)
+    return done
+
+
+def auto_dismiss_system_popup(
+    screen: "Screen",
+    seen: list["Element"],
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Optional[str]:
+    """Auto-heal unmistakable OS crash/ANR/lockscreen-overlay popups on any screen read.
+
+    Only rules in ``SYSTEM_AUTO_HEAL_RULE_IDS`` are evaluated, so normal app screens, login forms,
+    CAPTCHAs, and publishing buttons are never touched.
+    """
+    if not seen:
+        return None
+    sys_rules = tuple(r for r in load_rules() if r.id in SYSTEM_AUTO_HEAL_RULE_IDS)
+    if not sys_rules:
+        return None
+    match = match_known(seen, platform=None, keep_labels=(), rules=sys_rules)
+    if match is None:
+        return None
+    done = execute_known(screen, match, sleep=sleep)
+    if done:
+        log.warning("self-heal: dismissed system popup (%s)", done)
     return done
 
 

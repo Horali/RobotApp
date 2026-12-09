@@ -28,10 +28,11 @@ ADB_TIMEOUT = 60
 
 # System windows that sit on top of a space and block uiautomator2 (seen on the Infinix, 2026-11-30).
 SYSTEM_POPUP = re.compile(
-    r"UsbModeChooser|UsbResolver|usb.*Chooser|Application Not Responding|NotificationShade"
+    r"UsbModeChooser|UsbResolver|usb.*Chooser|Application Not Responding|Application Error|NotificationShade"
     r"|StatusBar/.*Expanded|ChooserActivity|ResolverActivity",
     re.I,
 )
+XOS_LAUNCHER_PACKAGE = "com.transsion.XOSLauncher"
 
 
 class AdbError(RuntimeError):
@@ -307,6 +308,12 @@ class AdbPhone:
             if not SYSTEM_POPUP.search(focus):
                 break
             closed.append(focus[:120])
+            if "xoslauncher" in focus.lower():
+                try:
+                    cur_user = self.current_user()
+                    self.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=15)
+                except Exception:  # noqa: BLE001 - best effort; still send dialog dismiss below
+                    pass
             self.shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS", timeout=20)
             self.shell("input keyevent KEYCODE_BACK", timeout=20)
             time.sleep(1.0)

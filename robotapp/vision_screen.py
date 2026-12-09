@@ -533,6 +533,13 @@ _OCR_PHRASE_RESTORE: tuple[tuple[str, str], ...] = (
     ("yourstory", "Your story"),
     ("isn'tresponding", "isn't responding"),
     ("isntresponding", "isn't responding"),
+    ("notresponding", "not responding"),
+    ("keepsstopping", "keeps stopping"),
+    ("hasstopped", "has stopped"),
+    ("xoslauncher", "XOS Launcher"),
+    ("closeapp", "Close app"),
+    ("displayanoverlay", "display an overlay"),
+    ("overlayonthelockscreen", "overlay on the lock screen"),
     ("addtodesktop", "add to desktop"),
     ("addtohomescreen", "add to home screen"),
 )
@@ -1104,6 +1111,7 @@ class VisionScreen:
         self._last_typed: str = ""
         self._keyboard_layout: KeyboardLayout | None = keyboard_layout
         self._typer: KeyboardTyper | None = None
+        self._in_anr_heal: bool = False
 
     @classmethod
     def connect(
@@ -1181,7 +1189,7 @@ class VisionScreen:
         self.last_stall = self.stall_detector.observe(self.last_dhash)
         return frame
 
-    def elements(self, *, force_ocr: bool = False) -> list[Element]:
+    def _read_elements_once(self, *, force_ocr: bool = False) -> list[Element]:
         frame = self.capture_frame()
         h, w = frame.shape[:2]
         now = time.monotonic()
@@ -1214,6 +1222,26 @@ class VisionScreen:
             combined.extend(anchors)
         self.last_elements = combined
         self.last_xml = _elements_to_xml(combined, w, h)
+        return combined
+
+    def elements(self, *, force_ocr: bool = False) -> list[Element]:
+        combined = self._read_elements_once(force_ocr=force_ocr)
+        if combined and not self._in_anr_heal:
+            from . import popups
+            from .ui import _force_stop_xos_launcher
+
+            self._in_anr_heal = True
+            try:
+                for _ in range(2):
+                    healed = popups.auto_dismiss_system_popup(self, combined)
+                    if not healed:
+                        break
+                    if healed.startswith("android_xos_anr"):
+                        _force_stop_xos_launcher(self.serial, guard=self.guard, phone=self.phone)
+                    self._ocr_cache_dhash = None
+                    combined = self._read_elements_once(force_ocr=True)
+            finally:
+                self._in_anr_heal = False
         return combined
 
     def resolve_with_vlm(self, hint: str = "") -> list[Element]:

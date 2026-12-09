@@ -246,13 +246,24 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
         if "decode config" in low or "parse config" in low:
             raise RuntimeError(f"sing-box refused the profile: {text.strip()[:300]}")
 
-        # Android ANR or Infinix USB charging popups can cover SFA right after a user switch.
-        if "isn't responding" in low:
-            wait_btn = find_exact(elements, "Wait")
-            if wait_btn is not None:
-                screen.tap(wait_btn)
-                time.sleep(1.5)
-                continue
+        # Android ANR, crash, or Infinix overlay/USB popups can cover SFA right after a user switch.
+        if any(p in low for p in ("isn't responding", "not responding", "keeps stopping", "has stopped")):
+            order = ("Close app", "Wait", "OK") if ("xos launcher" in low or "keeps stopping" in low or "has stopped" in low) else ("Wait", "Close app", "OK")
+            btn = next((find_exact(elements, lbl) for lbl in order if find_exact(elements, lbl) is not None), None)
+            if btn is not None:
+                screen.tap(btn)
+            else:
+                screen.press_back()
+            time.sleep(1.5)
+            continue
+        if "overlay on the lock screen" in low or "requests to display an overlay" in low:
+            deny_btn = next((find_exact(elements, lbl) for lbl in ("DENIED", "Deny", "Don't allow", "Cancel") if find_exact(elements, lbl) is not None), None)
+            if deny_btn is not None:
+                screen.tap(deny_btn)
+            else:
+                screen.press_back()
+            time.sleep(1.2)
+            continue
         usb_cancel = next(
             (e for e in elements if (e.text or "").startswith("Cancel(") or e.resource_id == "com.android.settings:id/btn_negative"),
             None,
@@ -377,10 +388,11 @@ def reset_sfa(phone: Phone, user: int) -> None:
     except Exception:  # noqa: BLE001 - best effort before clearing
         pass
     phone.shell(f"pm clear --user {user} {SFA_PACKAGE}")
-    try:
-        phone.appops(SFA_PACKAGE, "RUN_ANY_IN_BACKGROUND", "allow", user)
-    except Exception:  # noqa: BLE001 - best effort
-        pass
+    for op in ("RUN_ANY_IN_BACKGROUND", "SYSTEM_ALERT_WINDOW"):
+        try:
+            phone.appops(SFA_PACKAGE, op, "allow", user)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
     whitelist_doze(phone, SFA_PACKAGE)
 
 
