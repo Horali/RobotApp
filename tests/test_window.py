@@ -158,3 +158,21 @@ def test_account_guard_allows_window_and_blocks_post(monkeypatch) -> None:
         assert "10:00-23:30" in str(caught.value)
     assert "inside the account window" in describe_account(at(14, 0))
     assert "outside the 10:00-23:30 account window" in describe_account(at(9, 0))
+
+
+def test_cleanup_allows_teardown_outside_window_but_still_blocks_post(monkeypatch) -> None:
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    for mode, moment in (("post", at(10, 5)), ("warmup", at(5, 5)), ("account", at(9, 0))):
+        guard = WindowGuard(clock=lambda m=moment: m, allow_outside=False, mode=mode)
+        with pytest.raises(OutsideWindow):
+            guard.check("switch user")
+        with guard.cleanup():
+            guard.check("switch user 0")
+            with guard.cleanup():
+                guard.check("stop secondary user")
+            guard.check("restore timezone")
+            with pytest.raises(OutsideWindow):
+                guard.check_post("press Post")
+        with pytest.raises(OutsideWindow):
+            guard.check("after cleanup")
+

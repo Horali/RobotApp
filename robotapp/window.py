@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta, timezone as dt_timezone
 from pathlib import Path
@@ -204,11 +205,27 @@ class WindowGuard:
         self._clock = clock
         self._allow_outside = allow_outside
         self.mode = mode
+        self._cleanup_depth = 0
 
     def _outside_ok(self) -> bool:
         return self._allow_outside if self._allow_outside is not None else build_mode()
 
+    @contextmanager
+    def cleanup(self):
+        """Allow safe teardown (leave_space, restore Jakarta TZ, stayon=0) even past window end.
+
+        Never relaxes `check_post()`: posting stays strictly blocked outside the post window and
+        in non-post modes.
+        """
+        self._cleanup_depth += 1
+        try:
+            yield
+        finally:
+            self._cleanup_depth -= 1
+
     def check(self, action: str = "touch the phone") -> None:
+        if self._cleanup_depth > 0:
+            return
         moment = self._clock()
         if self.mode == "warmup":
             if in_warmup_window(moment):

@@ -23,6 +23,7 @@ import re
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import date, datetime
 from pathlib import Path
 
@@ -246,23 +247,77 @@ def _wake_screen(phone) -> None:
             log.warning("could not wake the screen (%s): %s", command, exc)
 
 
+def _phone_cleanup(phone):
+    """Return a context manager that allows teardown ADB calls even if the window just closed."""
+    guard = getattr(phone, "guard", None)
+    cleanup = getattr(guard, "cleanup", None)
+    return cleanup() if callable(cleanup) else nullcontext()
+
+
 def leave_space(phone) -> None:
     """Leave the phone the way other scripts expect it ( section 9): the owner user in front, no space running."""
-    try:
-        if phone.current_user() != 0:
-            phone.switch_user(0)
-            time.sleep(2.0)
-    except Exception as exc:  # noqa: BLE001 - never mask the job's own result
-        log.warning("could not switch back to the owner user: %s", exc)
-    try:
-        for u in phone.users():
-            if not u.owner and u.running:
+    with _phone_cleanup(phone):
+        try:
+            if phone.current_user() != 0:
+                phone.switch_user(0)
+                time.sleep(2.0)
+        except Exception as exc:  # noqa: BLE001 - never mask the job's own result
+            log.warning("could not switch back to the owner user: %s", exc)
+        try:
+            for u in phone.users():
+                if not u.owner and u.running:
+                    try:
+                        phone.stop_user(u.id)
+                    except Exception as exc:  # noqa: BLE001 - already stopped or busy is fine
+                        log.warning("could not stop secondary user %s: %s", u.id, exc)
+        except Exception as exc:  # noqa: BLE001 - never mask the job's own result
+            log.warning("could not list/stop secondary users: %s", exc)
+
+
+def _cleanup_space(
+    phone,
+    *,
+    screen=None,
+    restore_tz: bool = False,
+    stop_packages: tuple[str, ...] = (),
+    user: int = 0,
+    reset_stayon: bool = True,
+) -> None:
+    """Safe teardown in strict order: detach screen -> stop apps -> stayon=0 -> leave_space -> Jakarta TZ.
+
+    Switching back to User 0 and stopping secondary spaces BEFORE restoring Asia/Jakarta ensures no
+    running US social app ever observes a sudden 12-hour timezone jump. Runs under `_phone_cleanup`
+    so a run finishing past 10:00 / 05:00 / 23:30 never strands the phone in a secondary space.
+    """
+    if screen is not None:
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:  # noqa: BLE001
+                pass
+    with _phone_cleanup(phone):
+        if user != 0:
+            for pkg in stop_packages:
+                if not pkg:
+                    continue
                 try:
-                    phone.stop_user(u.id)
-                except Exception as exc:  # noqa: BLE001 - already stopped or busy is fine
-                    log.warning("could not stop secondary user %s: %s", u.id, exc)
-    except Exception as exc:  # noqa: BLE001 - never mask the job's own result
-        log.warning("could not list/stop secondary users: %s", exc)
+                    phone.force_stop(pkg, user)
+                except Exception:  # noqa: BLE001
+                    pass
+        if reset_stayon:
+            for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
+                try:
+                    phone.shell(cmd, timeout=10)
+                except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
+                    pass
+        leave_space(phone)
+        if restore_tz:
+            try:
+                if phone.timezone() != timezone.JAKARTA:
+                    timezone.to_jakarta(phone)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _cool_secondary_space(
@@ -648,11 +703,7 @@ def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
             protocol=getattr(args, "protocol", None) or None,
         )
     finally:
-        try:
-            phone.shell("svc power stayon false", timeout=10)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
-        leave_space(phone)
+        _cleanup_space(phone)
     emit({"t": "vpn", **state})
     return EXIT_OK if state.get("up") else EXIT_ERROR
 
@@ -1301,15 +1352,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "error", "job": current_job_id, "app": current_app, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise
     finally:
-        try:
-            timezone.to_jakarta(phone)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            phone.shell("svc power stayon false", timeout=10)
-        except Exception:  # noqa: BLE001
-            pass
-        leave_space(phone)
+        _cleanup_space(phone, restore_tz=True)
 
 
 def _resolve_signup_dob(args: argparse.Namespace, *, rng: random.Random | None = None) -> tuple[int, int, int]:
@@ -1602,10 +1645,11 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
 
 
 def cmd_leave_space(args: argparse.Namespace, settings: Settings) -> int:
-    """Switch back to owner user 0 and stop secondary spaces."""
+    """Switch back to owner user 0, stop secondary spaces, and restore Jakarta TZ / stayon=0."""
     phone, _ = build(args, settings)
-    leave_space(phone)
-    user = phone.current_user()
+    _cleanup_space(phone, restore_tz=True)
+    with _phone_cleanup(phone):
+        user = phone.current_user()
     emit({"t": "leave_space", "current_user": user})
     return EXIT_OK if user == 0 else EXIT_ERROR
 
@@ -1749,23 +1793,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             emit(stop.as_event())
         return EXIT_NEEDS
     finally:
-        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
-        if callable(closer):
-            try:
-                closer()
-            except Exception:  # noqa: BLE001
-                pass
-        if sitting.user != 0:
-            try:
-                if phone.timezone() != timezone.JAKARTA:
-                    timezone.to_jakarta(phone)
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            phone.shell("svc power stayon false", timeout=10)
-        except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
-            pass
-        leave_space(phone)
+        _cleanup_space(phone, screen=screen, restore_tz=sitting.user != 0)
     return EXIT_OK if all(r.ok or r.outcome == "dry_run" for r in results) else EXIT_ERROR
 
 
@@ -1846,23 +1874,7 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "flush_space", "user": user, "packages": packages, "outcome": outcome})
         return EXIT_OK
     finally:
-        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
-        if callable(closer):
-            try:
-                closer()
-            except Exception:  # noqa: BLE001
-                pass
-        if user != 0:
-            try:
-                if phone.timezone() != timezone.JAKARTA:
-                    timezone.to_jakarta(phone)
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            phone.shell("svc power stayon false", timeout=10)
-        except Exception:  # noqa: BLE001
-            pass
-        leave_space(phone)
+        _cleanup_space(phone, screen=screen, restore_tz=user != 0)
 
 
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
@@ -1956,29 +1968,13 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
     finally:
-        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
-        if callable(closer):
-            try:
-                closer()
-            except Exception:  # noqa: BLE001
-                pass
-        if package and spec.user != 0:
-            # Stop the US app cleanly before restoring Asia/Jakarta so it never sees the 12-hour TZ jump.
-            try:
-                phone.force_stop(package, spec.user)
-            except Exception:  # noqa: BLE001
-                pass
-        for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
-            try:
-                phone.shell(cmd, timeout=10)
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            if phone.timezone() != "Asia/Jakarta":
-                timezone.to_jakarta(phone)
-        except Exception:  # noqa: BLE001
-            pass
-        leave_space(phone)
+        _cleanup_space(
+            phone,
+            screen=screen,
+            restore_tz=True,
+            stop_packages=(package,) if package else (),
+            user=spec.user,
+        )
 
 
 def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
@@ -2004,23 +2000,7 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
                 return EXIT_ERROR
         views = read_views(phone, screen, args.platform, args.user)
     finally:
-        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
-        if callable(closer):
-            try:
-                closer()
-            except Exception:  # noqa: BLE001
-                pass
-        if args.user != 0:
-            try:
-                if phone.timezone() != timezone.JAKARTA:
-                    timezone.to_jakarta(phone)
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            phone.shell("svc power stayon false", timeout=10)
-        except Exception:  # noqa: BLE001
-            pass
-        leave_space(phone)
+        _cleanup_space(phone, screen=screen, restore_tz=args.user != 0)
     if views is None:
         emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": "could not read the number"})
         return EXIT_ERROR

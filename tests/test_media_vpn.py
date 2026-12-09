@@ -690,6 +690,32 @@ def test_cmd_leave_space_works_outside_window(monkeypatch, capsys) -> None:
     assert '"current_user": 0' in out
 
 
+def test_cmd_leave_space_works_with_strict_outside_window_guard_and_stops_space_before_tz(monkeypatch, capsys) -> None:
+    """Real regression from 2026-12-10 03:21 WIB & 75+ robot_watch alerts: strict WindowGuard must not strand user 11."""
+    from datetime import datetime
+    import robotapp.cli as cli
+    from robotapp.window import WIB, WindowGuard
+
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    strict_guard = WindowGuard(clock=lambda: datetime(2026, 12, 10, 10, 5, tzinfo=WIB), allow_outside=False)
+    phone = FakePhone(guard=strict_guard)
+    phone.current = 11
+    phone.zone = "America/New_York"
+    phone.user_rows = ["Users:", "\tUserInfo{0:Owner:c13} running", "\tUserInfo{11:US 1:410} running"]
+    monkeypatch.setattr(cli, "build", lambda args, settings: (phone, settings))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    rc = cli.main(["leave-space"])
+    assert rc == 0
+    assert phone.current == 0
+    assert phone.zone == "Asia/Jakarta"
+    switch_idx = phone.commands.index("am switch-user 0")
+    stop_idx = phone.commands.index("am stop-user -f 11")
+    tz_idx = next(i for i, c in enumerate(phone.commands) if "Asia/Jakarta" in c)
+    assert switch_idx < stop_idx < tz_idx
+    assert '"current_user": 0' in capsys.readouterr().out
+
+
 def test_push_image_owner_and_secondary_space(tmp_path) -> None:
     from robotapp.media import push_image
 
