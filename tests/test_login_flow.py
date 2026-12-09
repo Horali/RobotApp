@@ -571,3 +571,58 @@ def test_tiktok_handles_verify_its_really_you_password_choice(monkeypatch) -> No
     assert "Password" in screen.taps
     assert "Next" in screen.taps
     assert any(t.startswith("secret:0:") for t in screen.typed)
+
+
+def test_tiktok_nudge_blank_launch_relaunches_when_stuck_on_xos_launcher(monkeypatch) -> None:
+    """2026-12-10 03:20 WIB Space 11 bug: XOSLauncher home screen has readable icon text, so old nudge never fired."""
+    monkeypatch.setattr("robotapp.login.tiktok.time.sleep", lambda _s: None)
+    phone = FakePhone(guard=fake_guard())
+    phone.current = 11
+    phone._fore = "com.transsion.XOSLauncher"
+    started = []
+    phone.start_app = lambda pkg, u=0: started.append((pkg, u))
+    login = TikTokLogin(phone, LoginScreen(), FakeChameleon(), user=11)
+    launcher_els = [el("TikTok"), el("Chrome"), el("YouTube")]
+    assert login._nudge_blank_launch(launcher_els, package="com.zhiliaoapp.musically", elapsed_s=9.0, nudged=False) is True
+    assert started == [("com.zhiliaoapp.musically", 11)]
+
+
+def test_instagram_wait_launch_relaunches_when_stuck_on_xos_launcher(monkeypatch) -> None:
+    from robotapp.login.instagram import INSTAGRAM, InstagramLogin
+
+    monkeypatch.setattr("robotapp.login.instagram.time.sleep", lambda _s: None)
+    phone = FakePhone(guard=fake_guard())
+    phone.current = 11
+    phone._fore = "com.transsion.XOSLauncher"
+    started = []
+
+    def fake_start(pkg, u=0):
+        started.append((pkg, u))
+        phone._fore = INSTAGRAM
+
+    phone.start_app = fake_start
+
+    class _ReadyIGScreen:
+        def elements(self):
+            return [el("Log in with Facebook"), el("Create new account")]
+
+        def tap(self, e):
+            pass
+
+        def press_back(self):
+            pass
+
+    login = InstagramLogin(phone, _ReadyIGScreen(), FakeChameleon(), user=11)
+    monkeypatch.setattr(login, "_dismiss_gms_and_terms", lambda *a, **k: None)
+    els = login._wait_launch(INSTAGRAM, timeout_s=15.0, step="login_launch")
+    assert started == [(INSTAGRAM, 11)]
+    assert any(e.text == "Create new account" for e in els)
+
+
+def test_conftest_isolates_default_prod_incidents_dir(tmp_path: Path) -> None:
+    from robotapp import incidents
+    from robotapp.config import REPO_ROOT
+
+    out = incidents.save_incident(Path("data/incidents"), platform="tiktok", step="unit_test_check", reason="test")
+    assert out.resolve().parent.parent.parent != (REPO_ROOT / "data" / "incidents").resolve()
+

@@ -231,8 +231,42 @@ class TikTokLogin:
         elapsed_s: float,
         nudged: bool,
     ) -> bool:
-        """Nudge a cold-boot splash that renders no app text/desc after 20s."""
-        if nudged or elapsed_s < 20.0:
+        """Re-launch TikTok if launch dropped back to the launcher/wrong user (>=8s) or stuck blank (>=20s)."""
+        if nudged:
+            return nudged
+        if elapsed_s >= 8.0:
+            try:
+                cur_user = self.phone.current_user()
+            except Exception:  # noqa: BLE001
+                cur_user = self.user
+            if cur_user != self.user:
+                try:
+                    self.phone.switch_user(self.user)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    self.phone.start_app(package, self.user)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(2.0)
+                return True
+            try:
+                raw_fore = self.phone.fore_app()
+                fore = (raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")).lower()
+            except Exception:  # noqa: BLE001
+                fore = ""
+            if fore and package.lower() not in fore and (
+                "launcher" in fore
+                or not any(k in fore for k in ("gms", "vending", "permissioncontroller", "hoffnung", "packageinstaller"))
+            ):
+                log.warning("tiktok login: foreground is %r after %.1fs; relaunching %s", fore, elapsed_s, package)
+                try:
+                    self.phone.start_app(package, self.user)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(2.0)
+                return True
+        if elapsed_s < 20.0:
             return nudged
         has_readable = any(
             (e.text or "").strip() or (e.desc or "").strip()

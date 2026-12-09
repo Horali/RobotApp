@@ -1120,9 +1120,24 @@ class InstagramLogin:
         job_id: str = "",
     ) -> list[Element]:
         deadline = time.monotonic() + timeout_s
+        relaunches = 0
         while time.monotonic() < deadline:
             if not self._in_front(package):
                 self._dismiss_gms_and_terms(package, timeout_s=4.0)
+                if not self._in_front(package) and relaunches < 3:
+                    try:
+                        raw_fore = self.phone.fore_app()
+                        fore = (raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")).lower()
+                    except Exception:  # noqa: BLE001
+                        fore = ""
+                    if fore and not any(k in fore for k in ("gms", "vending", "permissioncontroller", "hoffnung")):
+                        relaunches += 1
+                        log.warning("instagram login: foreground is %r; relaunching %s (try %d)", fore, package, relaunches)
+                        try:
+                            self.phone.start_app(package, self.user)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        time.sleep(2.0)
                 continue
             self._dismiss_terms_once()
             els = self.screen.elements()
