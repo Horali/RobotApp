@@ -21,6 +21,25 @@
       "sleep_s": 1.5
     },
     {
+      "id": "android_bg_anr",
+      "platforms": ["*"],
+      "match_any": ["isn't responding", "not responding"],
+      "exclude_match_line": [
+        "tiktok",
+        "instagram",
+        "youtube",
+        "sing-box",
+        "sfa",
+        "system ui",
+        "systemui",
+        "process system"
+      ],
+      "action": "tap_label",
+      "labels": ["Close app", "Wait", "OK"],
+      "fallback_back": true,
+      "sleep_s": 1.5
+    },
+    {
       "id": "android_anr",
       "platforms": ["*"],
       "match_any": ["isn't responding", "not responding"],

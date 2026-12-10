@@ -78,6 +78,22 @@ class ScreenTimeout(RuntimeError):
     pass
 
 
+class FocusLostError(RuntimeError):
+    """Raised when a text input loses focus (e.g. stolen by an ANR popup) and needs field re-tap."""
+
+
+def _is_focus_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return (
+        isinstance(exc, FocusLostError)
+        or "uiobjectnotfound" in name
+        or "focused=true" in msg
+        or "no focused" in msg
+        or "selector [focused" in msg
+    )
+
+
 class Screen(Protocol):
     def elements(self) -> list[Element]: ...
     def tap(self, element: Element) -> None: ...
@@ -507,6 +523,76 @@ class U2Screen:
         except Exception:  # noqa: BLE001 - fakes without .count/.info fall through to selector lookup
             return None
 
+    def _find_editable_without_fallback(self, index: int = 0):
+        """Return an existing visible EditText at `index`, or None (never a blind focused=True proxy)."""
+        visible_field = self._pick_visible_editable(index)
+        if visible_field is not None:
+            return visible_field
+        if index == 0:
+            try:
+                focused_edit = self.device(className="android.widget.EditText", focused=True)
+                if _within(ACTION_TIMEOUT, lambda: bool(getattr(focused_edit, "exists", False)), "check focused text field"):
+                    return focused_edit
+            except Exception:  # noqa: BLE001 - some builds have no such proxy
+                pass
+        try:
+            field = self.device(className="android.widget.EditText", instance=index)
+            if _within(ACTION_TIMEOUT, lambda: bool(getattr(field, "exists", False)), "check text field"):
+                return field
+        except Exception:  # noqa: BLE001 - some builds have no such proxy
+            pass
+        return None
+
+    def _has_focused_node(self) -> bool:
+        """True when Android currently reports an active [focused=True] accessibility node."""
+        try:
+            focused = self.device(focused=True)
+            return bool(_within(ACTION_TIMEOUT, lambda: bool(getattr(focused, "exists", False)), "check focused node"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _tap_u2_field(self, field) -> bool:
+        """Tap an EditText proxy to restore input focus (via InputDriver/u2 tap_xy, else field.click)."""
+        try:
+            info = _within(ACTION_TIMEOUT, lambda: getattr(field, "info", None), "read text field bounds") or {}
+            if isinstance(info, dict):
+                b = info.get("visibleBounds") or info.get("bounds") or {}
+                left = int(b.get("left", 0))
+                top = int(b.get("top", 0))
+                right = int(b.get("right", 0))
+                bottom = int(b.get("bottom", 0))
+                if right > left and bottom > top:
+                    self.tap_xy((left + right) // 2, (top + bottom) // 2, target_w=float(right - left))
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        click_fn = getattr(field, "click", None)
+        if callable(click_fn):
+            try:
+                _within(ACTION_TIMEOUT, click_fn, "focus text field")
+                return True
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+    def _recover_text_focus(self, index: int = 0):
+        """Self-heal lost input focus: auto-dismiss ANR/system popups via elements(), then re-tap visible EditText."""
+        import logging
+
+        try:
+            self.elements()
+        except Exception:  # noqa: BLE001
+            pass
+        field = self._find_editable_without_fallback(index)
+        if field is not None:
+            if self._tap_u2_field(field):
+                time.sleep(0.35)
+                logging.getLogger("robotapp").info("self-heal: restored text focus on EditText[%d]", index)
+            return self._find_editable_without_fallback(index) or field
+        if self._has_focused_node():
+            return self.device(focused=True)
+        return None
+
     def _editable(self, index: int = 0):
         """The text field to type into: on-screen visible EditText, focused EditText (index=0), then index.
 
@@ -514,22 +600,9 @@ class U2Screen:
         alive with focused=True and focusing it snaps the pager back to the wrong tab. Filtering out
         off-screen bounds avoids that while keeping index=1 password fields and unfocused forms intact.
         """
-        visible_field = self._pick_visible_editable(index)
-        if visible_field is not None:
-            return visible_field
-        if index == 0:
-            try:
-                focused_edit = self.device(className="android.widget.EditText", focused=True)
-                if _within(ACTION_TIMEOUT, lambda: focused_edit.exists, "check focused text field"):
-                    return focused_edit
-            except Exception:  # noqa: BLE001 - some builds have no such proxy
-                pass
-        try:
-            field = self.device(className="android.widget.EditText", instance=index)
-            if _within(ACTION_TIMEOUT, lambda: field.exists, "check text field"):
-                return field
-        except Exception:  # noqa: BLE001 - some builds have no such proxy
-            pass
+        found = self._find_editable_without_fallback(index)
+        if found is not None:
+            return found
         return self.device(focused=True)
 
     def _stream_keystrokes(self, field, steps: list[KeystrokeStep]) -> None:
@@ -552,37 +625,81 @@ class U2Screen:
             _within(ACTION_TIMEOUT, lambda b=step.buffer: field.set_text(b), "type text")
             time.sleep(max(0.0, step.delay_s - (time.monotonic() - t0)))
 
+    def _write_with_self_heal(
+        self,
+        text: str,
+        steps: list[KeystrokeStep],
+        *,
+        index: int = 0,
+        label: str = "text",
+        clear_before_send_keys: bool = True,
+    ) -> None:
+        """Stream keystrokes into EditText[index], self-healing stolen focus (e.g. ANR popup) before raising."""
+        field = self._editable(index)
+        try:
+            self._stream_keystrokes(field, steps)
+            return
+        except Exception:  # noqa: BLE001 - retry set_text / focus recovery before ADB send_keys
+            pass
+
+        direct_targets = []
+        existing = self._find_editable_without_fallback(index)
+        if existing is not None:
+            direct_targets.append(existing)
+        if self._has_focused_node():
+            direct_targets.append(self.device(focused=True))
+        for target_field in direct_targets:
+            try:
+                _within(ACTION_TIMEOUT, lambda tf=target_field: tf.set_text(text), f"set {label}")
+                return
+            except Exception:  # noqa: BLE001
+                pass
+
+        recovered = self._recover_text_focus(index)
+        if recovered is not None:
+            try:
+                self._stream_keystrokes(recovered, steps)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                _within(ACTION_TIMEOUT, lambda tf=recovered: tf.set_text(text), f"set {label}")
+                return
+            except Exception:  # noqa: BLE001
+                pass
+            if self._has_focused_node():
+                try:
+                    _within(ACTION_TIMEOUT, lambda: self.device(focused=True).set_text(text), f"set {label}")
+                    return
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if clear_before_send_keys and self._has_focused_node():
+            try:
+                _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), f"clear {label} field")
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), f"send {label} keys")
+        except Exception as exc:  # noqa: BLE001
+            if _is_focus_error(exc):
+                raise FocusLostError(f"text field lost focus while writing {label}: {exc}") from exc
+            raise
+        finally:
+            self._restore_ime_after_send_keys()
+
     def type_text(self, text: str, min_ms: int = 40, max_ms: int = 110, index: int = 0) -> None:
         """Gaussian per-character typing with digraph speedup into the EditText at `index`."""
         self.guard.check("type")
         if not text:
             return
         self._ensure_attached()
-        field = self._editable(index)
         mean_s = ((min_ms + max_ms) / 2.0) / 1000.0
         std_s = max(0.015, (max_ms - min_ms) / 4000.0)
         steps = self.human.plan_keystrokes(
             text, mean_s=mean_s, std_s=std_s, allow_typos=False, allow_thinking=False,
         )
-        try:
-            self._stream_keystrokes(field, steps)
-            return
-        except Exception:  # noqa: BLE001 - retry JSON-RPC setText before falling back to ADB send_keys
-            pass
-        for target_field in (self._editable(index), self.device(focused=True)):
-            try:
-                _within(ACTION_TIMEOUT, lambda tf=target_field: tf.set_text(text), "set text")
-                return
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear text field")
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
-        finally:
-            self._restore_ime_after_send_keys()
+        self._write_with_self_heal(text, steps, index=index, label="text", clear_before_send_keys=True)
 
     def type_secret(self, secret: Secret, index: int = 1) -> None:
         """Human-speed Gaussian typing for passwords; the secret is dropped immediately after."""
@@ -599,22 +716,7 @@ class U2Screen:
             steps = self.human.plan_keystrokes(
                 value, mean_s=0.175, std_s=0.050, allow_typos=False, allow_thinking=False,
             )
-            try:
-                self._stream_keystrokes(field, steps)
-            except Exception:  # noqa: BLE001 - retry JSON-RPC setText before falling back to ADB send_keys
-                wrote = False
-                for target_field in (self._editable(index), self.device(focused=True)):
-                    try:
-                        _within(ACTION_TIMEOUT, lambda tf=target_field: tf.set_text(value), "set password text")
-                        wrote = True
-                        break
-                    except Exception:  # noqa: BLE001
-                        pass
-                if not wrote:
-                    try:
-                        _within(ACTION_TIMEOUT, lambda: self.device.send_keys(value), "send password keys")
-                    finally:
-                        self._restore_ime_after_send_keys()
+            self._write_with_self_heal(value, steps, index=index, label="password", clear_before_send_keys=False)
         finally:
             del steps
             del value
@@ -625,30 +727,36 @@ class U2Screen:
         if not text:
             return
         self._ensure_attached()
-        field = self._editable(0)
         steps = self.human.plan_keystrokes(text, allow_typos=True, allow_thinking=True)
-        try:
-            self._stream_keystrokes(field, steps)
-            jitter(220, 520)
-            return
-        except Exception:  # noqa: BLE001 - fall back so captions never fail to write
-            pass
-        try:
-            _within(ACTION_TIMEOUT, lambda: self.device(focused=True).set_text(text), "set text")
-        except Exception:  # noqa: BLE001 - some fields refuse setText; the IME still works
-            try:
-                _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear text field")
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), "send keys")
-            finally:
-                self._restore_ime_after_send_keys()
-        jitter(300, 700)
+        self._write_with_self_heal(text, steps, index=0, label="text", clear_before_send_keys=True)
+        jitter(220, 520)
 
-    def clear_field(self) -> None:
+    def clear_field(self, index: int = 0) -> None:
+        """Clear the active or visible EditText, self-healing stolen focus instead of crashing on [focused=True]."""
         self._ensure_attached()
-        _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), "clear field")
+        candidates = []
+        if self._has_focused_node():
+            candidates.append(self.device(focused=True))
+        existing = self._find_editable_without_fallback(index)
+        if existing is not None:
+            candidates.append(existing)
+        last_exc: Exception | None = None
+        for target in candidates:
+            try:
+                _within(ACTION_TIMEOUT, target.clear_text, "clear field")
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        recovered = self._recover_text_focus(index)
+        if recovered is not None:
+            try:
+                _within(ACTION_TIMEOUT, recovered.clear_text, "clear field")
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        if last_exc is not None and not _is_focus_error(last_exc):
+            raise last_exc
+        raise FocusLostError(f"no focused or visible text field to clear ({last_exc or 'missing focus'})")
 
     def press_back(self) -> None:
         self._ensure_attached()

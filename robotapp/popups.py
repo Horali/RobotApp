@@ -31,6 +31,7 @@ SYSTEM_AUTO_HEAL_RULE_IDS: frozenset[str] = frozenset(
     {
         "android_xos_anr",
         "android_app_crash",
+        "android_bg_anr",
         "android_anr",
         "tiktok_lockscreen_overlay",
         "android_perm_notif",
@@ -139,6 +140,7 @@ class PopupRule:
     match_all: tuple[str, ...] = ()
     match_all_labels: tuple[str, ...] = ()
     exclude_if: tuple[str, ...] = ()
+    exclude_match_line: tuple[str, ...] = ()
     require_platform: bool = False
     action: str = "tap_label"
     labels: tuple[str, ...] = ()
@@ -193,6 +195,7 @@ def _rule_from_dict(body: dict) -> PopupRule:
         match_all=tuple(normalize(x) for x in body.get("match_all") or ()),
         match_all_labels=tuple(normalize(x) for x in body.get("match_all_labels") or ()),
         exclude_if=tuple(normalize(x) for x in body.get("exclude_if") or ()),
+        exclude_match_line=tuple(normalize(x) for x in body.get("exclude_match_line") or ()),
         require_platform=bool(body.get("require_platform", False)),
         action=action,
         labels=tuple(body.get("labels") or ()),
@@ -227,14 +230,35 @@ def load_rules(path: Optional[Path] = None) -> tuple[PopupRule, ...]:
     return _CACHE[target]
 
 
-def _triggered(rule: PopupRule, words: str, labels: set[str]) -> bool:
+def _triggered(rule: PopupRule, words: str, labels: set[str], seen: Optional[list["Element"]] = None) -> bool:
     if any(x in words for x in rule.exclude_if):
         return False
     if not all(x in words for x in rule.match_all):
         return False
     if rule.match_any and not any(x in words for x in rule.match_any):
         return False
-    return all(x in labels for x in rule.match_all_labels)
+    if not all(x in labels for x in rule.match_all_labels):
+        return False
+    if rule.exclude_match_line:
+        matched_lines: list[str] = []
+        if seen and rule.match_any:
+            for elem in seen:
+                if is_system_ui(elem):
+                    continue
+                for lbl in element_labels(elem):
+                    if any(phrase in lbl for phrase in rule.match_any):
+                        matched_lines.append(lbl)
+        # Only scope exclusion to the ANR title line when the line itself names an app
+        # (e.g. "Google Play services isn't responding"). If a layout splits the app name
+        # from "isn't responding", stay conservative and check the whole screen text.
+        named_lines = [
+            line for line in matched_lines
+            if any(line.replace(phrase, "").strip() for phrase in rule.match_any if phrase in line)
+        ]
+        check_target = " ".join(named_lines) if named_lines else words
+        if any(x in check_target for x in rule.exclude_match_line):
+            return False
+    return True
 
 
 def _tappable(e: "Element", keep_labels: tuple[str, ...]) -> bool:
@@ -250,7 +274,7 @@ def match_known(seen: list["Element"], *, platform: Optional[str] = None, keep_l
     words = screen_text(seen)
     labels = {label for e in seen if e.enabled for label in element_labels(e)}
     for rule in load_rules() if rules is None else rules:
-        if not rule.applies_to(platform) or not _triggered(rule, words, labels):
+        if not rule.applies_to(platform) or not _triggered(rule, words, labels, seen=seen):
             continue
         if rule.max_per_post is not None and counts is not None and counts.get(rule.id, 0) >= rule.max_per_post:
             return PopupMatch(rule, "limit_reached", None, "", rule.after, limit_reached=True)
@@ -391,7 +415,8 @@ def auto_dismiss_system_popup(
         return None
     done = execute_known(screen, match, sleep=sleep, phone=phone)
     if done:
-        log.warning("self-heal: dismissed system popup (%s)", done)
+        snippet = screen_text(seen)[:160]
+        log.warning("self-heal: dismissed system popup (%s) [screen=%r]", done, snippet)
     return done
 
 
