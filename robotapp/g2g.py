@@ -84,20 +84,34 @@ class G2GSitting:
         finally:
             self._dnd_restore(before_dnd)
             # Leave the owner user in front with finished apps stopped, but NEVER force-stop an
-            # app whose post ended UNSURE (an upload may still be in flight).
-            unsure_pkgs = {
-                ("com.ss.android.ugc.trill" if r.platform == "tiktok" else "com.google.android.youtube")
-                for r in results
-                if r.outcome == "unsure_after_post"
-            }
-            for package in G2G_APPS:
-                if package in unsure_pkgs:
-                    log.warning("g2g: keeping %s open on user 0 because its outcome is unsure_after_post", package)
-                    continue
-                try:
-                    self.phone.force_stop(package, user=0)
-                except Exception:  # noqa: BLE001
-                    pass
+            # app whose post ended UNSURE or already pressed in the journal (upload may be in flight),
+            # and skip hammering a dead ADB link after 2-minute link loss.
+            if getattr(self.phone, "link_dead_exceeded", lambda: False)():
+                log.warning("g2g: ADB link lost past limit; skipping force-stop of owner apps")
+            else:
+                unsure_pkgs = {
+                    ("com.ss.android.ugc.trill" if r.platform == "tiktok" else "com.google.android.youtube")
+                    for r in results
+                    if r.outcome == "unsure_after_post"
+                }
+                for spec in sitting.posts:
+                    try:
+                        if self.journal is not None and self.journal.pressed(sitting.job_id, spec.upload_id):
+                            # Keep pressed app alive unless its result explicitly confirmed POSTED.
+                            matched = next((r for r in results if r.upload_id == spec.upload_id), None)
+                            if matched is None or matched.outcome != "posted":
+                                pkg = "com.ss.android.ugc.trill" if spec.platform == "tiktok" else "com.google.android.youtube"
+                                unsure_pkgs.add(pkg)
+                    except Exception:  # noqa: BLE001
+                        pass
+                for package in G2G_APPS:
+                    if package in unsure_pkgs:
+                        log.warning("g2g: keeping %s open on user 0 because upload may still be in flight", package)
+                        continue
+                    try:
+                        self.phone.force_stop(package, user=0)
+                    except Exception:  # noqa: BLE001
+                        pass
 
     # -- Do Not Disturb --------------------------------------------------------------------------
     def _dnd_on(self) -> str:

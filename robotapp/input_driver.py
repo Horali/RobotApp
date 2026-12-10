@@ -110,9 +110,11 @@ class InputDriver:
         scale: int | None = None,
         popen_factory: Callable[..., subprocess.Popen] | None = None,
         runner: Callable[..., subprocess.CompletedProcess] | None = None,
+        phone=None,
     ) -> None:
         self.adb = Path(adb)
         self.serial = serial
+        self.phone = phone
         self.guard = guard or WindowGuard()
         self.synth = synthesizer or TouchSynthesizer(
             hardware_profile="infinix_mtk" if uhid_mode == "uinput" else "generic"
@@ -141,6 +143,7 @@ class InputDriver:
         guard: WindowGuard | None = None,
         adb: Path | None = None,
         backend: str = "uhid",
+        phone=None,
     ) -> "InputDriver | None":
         """Create an `InputDriver` if local binaries exist and ADB path is configured."""
         if not serial or serial.startswith("fake"):
@@ -151,7 +154,7 @@ class InputDriver:
         chosen = backend if (backend == "uhid" and LOCAL_UHID_BIN.exists()) else "inject"
         if chosen == "inject" and not LOCAL_INJECT_DEX.exists():
             return None
-        return cls(adb_path, serial, guard=guard, backend=chosen)
+        return cls(adb_path, serial, guard=guard, backend=chosen, phone=phone)
 
     # -- lifecycle ---------------------------------------------------------------------------------
     def _ensure_pushed(self, which: str) -> None:
@@ -225,10 +228,17 @@ class InputDriver:
             self._stop_locked()
             raise
 
+    def _sync_serial_locked(self) -> None:
+        live = str(getattr(self.phone, "serial", "") or "")
+        if live and live != self.serial:
+            self._stop_locked()
+            self.serial = live
+
     def start(self) -> str:
         """Start the persistent daemon (primary `uhid`, falling back to `inject` if needed)."""
         self.guard.check("start input driver")
         with self._lock:
+            self._sync_serial_locked()
             if self._proc is not None and self._proc.poll() is None:
                 return self._active_backend or self.backend
             order = [self.backend] + (["inject"] if self.backend == "uhid" and LOCAL_INJECT_DEX.exists() else [])
@@ -315,7 +325,15 @@ class InputDriver:
         if not stroke.samples:
             return
         for attempt in (0, 1):
-            self.start()
+            try:
+                self.start()
+            except Exception:
+                if attempt:
+                    raise
+                relink = getattr(self.phone, "_relink", None)
+                if callable(relink) and relink():
+                    continue
+                raise
             with self._lock:
                 include_geom = self._active_backend == "inject"
                 lines = format_stroke_commands(stroke, include_geometry=include_geom)
@@ -329,6 +347,12 @@ class InputDriver:
                     self._stop_locked()
                     if attempt:
                         raise
+            relink = getattr(self.phone, "_relink", None)
+            if callable(relink):
+                try:
+                    relink()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def tap(
         self,

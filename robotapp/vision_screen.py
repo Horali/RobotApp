@@ -1132,7 +1132,7 @@ class VisionScreen:
         drv = input_driver
         if drv is None and use_uhid and serial and not serial.startswith("fake"):
             try:
-                drv = InputDriver.for_serial(serial, guard=guard, adb=adb)
+                drv = InputDriver.for_serial(serial, guard=guard, adb=adb, phone=phone)
                 if drv is not None:
                     drv.start()
             except Exception as exc:  # noqa: BLE001
@@ -1368,6 +1368,7 @@ class VisionScreen:
         duration_ms: float | None = None,
     ) -> None:
         if self.input_driver is not None:
+            self._sync_serial()
             if duration_ms is not None:
                 try:
                     self.input_driver.tap(
@@ -1413,6 +1414,7 @@ class VisionScreen:
         w, h = self.size()
         if self.input_driver is None:
             raise RuntimeError("VisionScreen has no active InputDriver for long_press")
+        self._sync_serial()
         self.input_driver.long_press(x, y, width=w, height=h)
         self._ocr_cache_dhash = None
         jitter(400, 900)
@@ -1423,6 +1425,7 @@ class VisionScreen:
             return
         if self.input_driver is None:
             raise RuntimeError("VisionScreen has no active InputDriver for swipe_curve")
+        self._sync_serial()
         w, h = self.size()
         x0, y0 = plan.points[0]
         x1, y1 = plan.points[-1]
@@ -1434,6 +1437,7 @@ class VisionScreen:
         w, h = self.size()
         if self.input_driver is None:
             raise RuntimeError("VisionScreen has no active InputDriver for swipe_up")
+        self._sync_serial()
         self.input_driver.feed_swipe(width=w, height=h)
         self._ocr_cache_dhash = None
         jitter(900, 2600)
@@ -1442,6 +1446,7 @@ class VisionScreen:
         self.guard.check("drag the screen")
         if self.input_driver is None:
             raise RuntimeError("VisionScreen has no active InputDriver for drag")
+        self._sync_serial()
         w, h = self.size()
         dur = max(0.25, steps / 10.0) * self.human.rng.uniform(0.88, 1.15)
         self.input_driver.swipe((x1, y1), (x2, y2), width=w, height=h, duration_s=dur)

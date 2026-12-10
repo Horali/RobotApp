@@ -85,32 +85,47 @@ def emit(event: dict) -> None:
         log.warning("stdout unavailable while emitting %s: %s", event.get("t") or event.get("name"), exc)
 
 
-def resolve_serial(settings: Settings, emit_event: bool = True) -> str:
-    """The serial to talk to: the configured one, the robot phone on USB, or whatever mDNS found.
+def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str, list[str]]:
+    """Resolve the active ADB serial AND the full pool of working/candidate transports for this phone.
 
-    Order: the configured serial (works at home), then the robot phone's USB serial (works on any
-    network - the cable needs no Wi-Fi), then mDNS (Wireless debugging after a reboot), then the
-    cable fallback. Transport only, never a phone shell command, so this may run before 06:00.
+    Order: already-online configured serial, already-online USB serial, else fast reconnect across
+    USB / Wi-Fi `:5555` / mDNS. Transport only (never a phone shell command), so safe before 06:00.
     """
     from .reconnect import Reconnector
 
     reconnector = Reconnector(settings.adb)
-    if reconnector.state_of(settings.serial) == "device":
-        return settings.serial
+    pool = reconnector.discover_transports(settings.serial, usb_serial=settings.usb_serial)
+    devs = reconnector.devices()
+    if devs.get(settings.serial) == "device":
+        return settings.serial, pool
     # The robot phone on the cable: independent of whatever network this laptop is on.
-    if settings.usb_serial and reconnector.state_of(settings.usb_serial) == "device":
+    if settings.usb_serial and devs.get(settings.usb_serial) == "device":
         if emit_event:
-            emit({"t": "info", "name": "serial", "configured": settings.serial, "using": settings.usb_serial})
-        return settings.usb_serial
-    serial = reconnector.reconnect(settings.serial, usb_serial=settings.usb_serial)
+            emit({"t": "info", "name": "serial", "configured": settings.serial, "using": settings.usb_serial, "transports": pool})
+        return settings.usb_serial, pool
+    # Any already-online transport from our discovered pool (e.g. phone's new DHCP IP on :5555).
+    for cand in pool:
+        if devs.get(cand) == "device":
+            if cand != settings.serial and emit_event:
+                emit({"t": "info", "name": "serial", "configured": settings.serial, "using": cand, "transports": pool})
+            return cand, pool
+    serial = reconnector.reconnect(settings.serial, usb_serial=settings.usb_serial, known=pool)
     if not serial:
-        return settings.serial  # let the command itself report the phone as unreachable
+        return settings.serial, pool  # let the command itself report the phone as unreachable
+    if serial not in pool:
+        pool.insert(0, serial)
     if serial != settings.serial and emit_event:
-        emit({"t": "info", "name": "serial", "configured": settings.serial, "using": serial})
+        emit({"t": "info", "name": "serial", "configured": settings.serial, "using": serial, "transports": pool})
+    return serial, pool
+
+
+def resolve_serial(settings: Settings, emit_event: bool = True) -> str:
+    """The serial to talk to: the configured one, the robot phone on USB, or whatever mDNS found."""
+    serial, _ = resolve_transports(settings, emit_event=emit_event)
     return serial
 
 
-def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post"):
+def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post", sync_wifi: bool = True):
     """The phone and the screen for this run: the real ones, or the fakes with `--fake`."""
     if args.fake:
         if mode == "warmup":
@@ -121,17 +136,18 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post"):
             guard = fake_guard()
         phone = FakePhone(guard=guard)
         return phone, None
-    serial = resolve_serial(settings, emit_event=not getattr(args, "json", False))
-    return (
-        AdbPhone(
-            settings.adb,
-            serial,
-            guard=WindowGuard(mode=mode),
-            usb_serial=settings.usb_serial,
-            configured_serial=settings.serial,
-        ),
+    serial, pool = resolve_transports(settings, emit_event=not getattr(args, "json", False))
+    phone = AdbPhone(
+        settings.adb,
         serial,
+        guard=WindowGuard(mode=mode),
+        usb_serial=settings.usb_serial,
+        configured_serial=settings.serial,
+        transports=pool,
     )
+    if sync_wifi:
+        phone.sync_wifi_if_needed()
+    return phone, phone.serial
 
 
 def screen_for(phone, settings: Settings, *, input_driver=None, platform: str = ""):
@@ -332,6 +348,9 @@ def _cleanup_space(
                 closer()
             except Exception:  # noqa: BLE001
                 pass
+    if getattr(phone, "link_dead_exceeded", lambda: False)():
+        log.warning("cleanup_space: ADB link dead past limit; skipping teardown commands so no in-flight upload is killed")
+        return
     with _phone_cleanup(phone):
         if user != 0:
             for pkg in stop_packages:
@@ -483,16 +502,24 @@ def cmd_connect(args: argparse.Namespace, settings: Settings) -> int:
     from .reconnect import Reconnector
 
     reconnector = Reconnector(settings.adb)
-    serial = reconnector.reconnect(settings.serial, cable_fallback=not args.no_cable, usb_serial=settings.usb_serial)
+    pool = reconnector.discover_transports(settings.serial, usb_serial=settings.usb_serial)
+    serial = reconnector.reconnect(
+        settings.serial,
+        cable_fallback=not args.no_cable,
+        usb_serial=settings.usb_serial,
+        known=pool,
+    )
     if serial:
-        emit({"t": "connected", "serial": serial, "state": reconnector.state_of(serial)})
+        if serial not in pool:
+            pool.insert(0, serial)
+        emit({"t": "connected", "serial": serial, "state": reconnector.state_of(serial), "transports": pool})
         if args.json:
             pass
         else:
             print(f"connected: {serial}")
         return EXIT_OK
     services = reconnector.mdns_services()
-    emit({"t": "offline", "configured": settings.serial, "mdns": [vars(s) for s in services]})
+    emit({"t": "offline", "configured": settings.serial, "transports": pool, "mdns": [vars(s) for s in services]})
     print("the phone is not reachable; plug the USB cable in and run this again")
     return EXIT_ERROR
 
@@ -1742,7 +1769,10 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "error", "reason": "the sitting does not say which user (space) to post in: refusing to guess"})
         return EXIT_ERROR
     started = time.monotonic()
-    phone, _ = build(args, settings)
+    if sitting.network_mode == "router_ssid":
+        phone, _ = build(args, settings, sync_wifi=False)
+    else:
+        phone, _ = build(args, settings)
     log.info("sitting start: phone found (%.1fs)", time.monotonic() - started)
     _wake_screen(phone)
     screen = screen_for(phone, settings)
@@ -1939,9 +1969,14 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
             vpn_every_s=30.0,
             restore_app=_restore,
             progress=_progress,
+            phone=phone,
         )
         emit({"t": "flush_space", "user": user, "packages": packages, "outcome": outcome})
         return EXIT_OK
+    except NeedsHuman as stop:
+        if not getattr(stop, "_emitted", False):
+            emit(stop.as_event())
+        return EXIT_NEEDS
     finally:
         _cleanup_space(phone, screen=screen, restore_tz=user != 0)
 

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Literal, TypeVar
 
 from . import incidents, popups
-from .adb import ABORT_TEMP_C
+from .adb import ABORT_TEMP_C, AdbLinkLostError
 from .errors import AbortPost, NonRecoverableStop, StepFailed
 from .ui import Element, Signature
 
@@ -68,14 +68,23 @@ def _has(words: str, needles: tuple[str, ...]) -> bool:
 
 def detect_non_recoverable(phone: Any, seen: list[Element], platform: str | None = None, *,
                            min_battery: int = MIN_BATTERY, max_temp_c: float = MAX_TEMP_C) -> tuple[str, str, str] | None:
-    """(scope, kind, why) for a state recovery must not touch, or None. Battery and heat first.
+    """(scope, kind, why) for a state recovery must not touch, or None. Link-loss, battery and heat first.
 
     The phone is asked before the screen: heat and a flat battery stop every brand, and asking costs one
-    `dumpsys battery`. An unreadable phone is not a stop: Guard 0.5 reconnects it.
+    `dumpsys battery`. A transient unreadable phone is not a stop (Guard 0.5 reconnects it), but once
+    all transports stay offline past 2 minutes (`link_dead_exceeded()`), stop the sitting cleanly.
     """
+    if getattr(phone, "link_dead_exceeded", lambda: False)():
+        dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
+        return "phone", "adb_lost", f"no ADB link worked for {int(dead_s)} s across all transports"
     try:
         battery = phone.battery()
-    except Exception:  # noqa: BLE001 - a dead adb link is Guard 0.5's job
+    except AdbLinkLostError as exc:
+        return "phone", "adb_lost", f"no ADB link worked for {int(exc.dead_s)} s across all transports"
+    except Exception:  # noqa: BLE001 - a transient dead adb link is Guard 0.5's job
+        if getattr(phone, "link_dead_exceeded", lambda: False)():
+            dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
+            return "phone", "adb_lost", f"no ADB link worked for {int(dead_s)} s across all transports"
         battery = None
     if battery is not None:
         if battery.level < min_battery:
@@ -232,16 +241,22 @@ class RecoveryEngine:
             online = False
         if not online:
             relink = getattr(phone, "_relink", None)
+            recovered_link = False
             if callable(relink):
                 try:
-                    relink()
+                    recovered_link = bool(relink())
                 except Exception:  # noqa: BLE001
-                    pass
+                    recovered_link = False
+            if not recovered_link and getattr(phone, "link_dead_exceeded", lambda: False)():
+                dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
+                why = f"no ADB link worked for {int(dead_s)} s across all transports"
+                self._note("0.5", "adb_lost", False)
+                raise NonRecoverableStop(why, scope="phone", kind="adb_lost")
             try:
                 phone.close_system_dialogs()
             except Exception:  # noqa: BLE001
                 pass
-            self._note("0.5", "adb reconnect", False)
+            self._note("0.5", "adb reconnect", recovered_link)
         if ctx.reconnect_screen is not None:
             try:
                 fresh = ctx.reconnect_screen()
@@ -466,7 +481,16 @@ class StepRunner(Generic[T]):
                 break
             except (NonRecoverableStop, StepFailed, AbortPost):
                 raise
+            except AdbLinkLostError as exc:
+                why = f"no ADB link worked for {int(exc.dead_s)} s across all transports"
+                engine._note("guard0", "adb_lost", False)
+                raise NonRecoverableStop(why, scope="phone", kind="adb_lost") from exc
             except Exception as exc:  # noqa: BLE001 - a recoverable step error is retried, never a press
+                if getattr(self.ctx.phone, "link_dead_exceeded", lambda: False)():
+                    dead_s = float(getattr(self.ctx.phone, "link_dead_seconds", lambda: 120.0)())
+                    why = f"no ADB link worked for {int(dead_s)} s across all transports"
+                    engine._note("guard0", "adb_lost", False)
+                    raise NonRecoverableStop(why, scope="phone", kind="adb_lost") from exc
                 pressed = self.ctx.pressed()
                 # A post_press step (wait for upload, read link) may recover after the press; it never
                 # runs Create or the press action, so recovery here cannot post twice (§4 rule 4).

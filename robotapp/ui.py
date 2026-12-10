@@ -170,7 +170,14 @@ def _close_popups_adb(serial: str, *, guard: WindowGuard | None = None, phone=No
             from .adb import AdbPhone
             from .config import Settings
 
-            phone = AdbPhone(Settings.load().adb, serial, guard=guard)
+            settings = Settings.load()
+            phone = AdbPhone(
+                settings.adb,
+                serial,
+                guard=guard,
+                usb_serial=settings.usb_serial,
+                configured_serial=settings.serial,
+            )
         phone.close_system_dialogs()
     except Exception:  # noqa: BLE001 - best effort; the next attach tells whether it helped
         pass
@@ -185,7 +192,14 @@ def _force_stop_xos_launcher(serial: str, *, guard: WindowGuard | None = None, p
             from .adb import AdbPhone, XOS_LAUNCHER_PACKAGE
             from .config import Settings
 
-            phone = AdbPhone(Settings.load().adb, serial, guard=guard)
+            settings = Settings.load()
+            phone = AdbPhone(
+                settings.adb,
+                serial,
+                guard=guard,
+                usb_serial=settings.usb_serial,
+                configured_serial=settings.serial,
+            )
         else:
             from .adb import XOS_LAUNCHER_PACKAGE
         cur_user = phone.current_user()
@@ -223,12 +237,12 @@ def parse_hierarchy_xml(xml: str) -> list[Element]:
     return out
 
 
-def _maybe_create_input_driver(serial: str, guard: WindowGuard | None):
+def _maybe_create_input_driver(serial: str, guard: WindowGuard | None, *, phone=None):
     """Best-effort creation of the /dev/uhid InputDriver; returns None if unavailable on this host/phone."""
     try:
         from .input_driver import InputDriver
 
-        return InputDriver.for_serial(serial, guard=guard)
+        return InputDriver.for_serial(serial, guard=guard, phone=phone)
     except Exception:  # noqa: BLE001 - graceful fallback to u2 if binary/uhid unavailable
         return None
 
@@ -265,9 +279,10 @@ class U2Screen:
         self._in_anr_heal = False
 
     def _sync_serial(self) -> str:
-        """Keep `self.serial` and `input_driver.serial` in sync if `self.phone._relink()` switched transport."""
+        """Keep `self.serial`, `self.device`, and `input_driver.serial` in sync if `phone._relink()` switched transport."""
         live = str(getattr(self.phone, "serial", "") or "")
         if live and live != self.serial:
+            old = self.serial
             self.serial = live
             if self.input_driver is not None and getattr(self.input_driver, "serial", None) != live:
                 try:
@@ -275,6 +290,21 @@ class U2Screen:
                 except Exception:  # noqa: BLE001
                     pass
                 self.input_driver.serial = live
+            # Rebind real uiautomator2 Device so screen reads/taps do not stay pinned to the dead transport.
+            dev_mod = getattr(type(self.device), "__module__", "")
+            if dev_mod.startswith("uiautomator2"):
+                try:
+                    import uiautomator2 as u2
+
+                    self.device = _within(ATTACH_TIMEOUT, lambda s=live: _attach(u2, s), "uiautomator2 rebind")
+                    self._attached = True
+                    import logging
+
+                    logging.getLogger("robotapp").info("u2 screen rebound from %s to %s", old, live)
+                except Exception as exc:  # noqa: BLE001
+                    import logging
+
+                    logging.getLogger("robotapp").warning("u2 screen rebind to %s failed: %s", live, exc)
         return self.serial
 
     @classmethod
@@ -306,7 +336,7 @@ class U2Screen:
                         pass
                     drv.serial = active_serial
                 if drv is None and use_uhid:
-                    drv = _maybe_create_input_driver(active_serial, guard)
+                    drv = _maybe_create_input_driver(active_serial, guard, phone=phone)
                 screen = cls(device, guard, serial=active_serial, input_driver=drv, phone=phone)
                 try:
                     screen._cached_size = screen.size()
@@ -328,6 +358,7 @@ class U2Screen:
 
     def _ensure_attached(self) -> None:
         """Lazily restart uiautomator2 after a detach() when a screen read or text action needs UI access."""
+        self._sync_serial()
         if self._attached:
             return
         starter = getattr(self.device, "start_uiautomator", None)
@@ -378,13 +409,21 @@ class U2Screen:
         xml = ""
         for attempt in (0, 1):
             try:
+                self._sync_serial()
                 xml = _within(DUMP_TIMEOUT, self.device.dump_hierarchy, "screen read")
                 break
             except ET.ParseError:
                 return []
-            except Exception:  # noqa: BLE001 - the server can drop between two reads; one retry is cheap
+            except Exception:  # noqa: BLE001 - the server or adb link can drop; relink & retry once
                 if attempt:
                     raise
+                relink = getattr(self.phone, "_relink", None)
+                if callable(relink):
+                    try:
+                        if relink():
+                            self._sync_serial()
+                    except Exception:  # noqa: BLE001
+                        pass
                 time.sleep(2.0)
         self.last_xml = xml or ""
         try:

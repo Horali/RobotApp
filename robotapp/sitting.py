@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .adb import AdbPhone, Phone
+from .adb import LINK_DEAD_LIMIT_S, AdbError, AdbLinkLostError, AdbPhone, Phone
 from .engage import engage
 from .errors import NeedsHuman, NonRecoverableStop, RobotError
 from .incidents import save_incident
@@ -353,10 +353,25 @@ def _run_posts(
                 log.info("pushing %s (%.1f MB) to the phone", spec.video.name, size_mb)
                 emit({"t": "info", "name": "pushing video", "mb": round(size_mb, 1)})
                 began = time.monotonic()
-                remote = push_video(phone, spec.video, user)
-                last_video = video_key
-                last_remote = remote
-                last_media_uri = find_media_uri(phone, user, remote)
+                try:
+                    remote = push_video(phone, spec.video, user)
+                    last_video = video_key
+                    last_remote = remote
+                    last_media_uri = find_media_uri(phone, user, remote)
+                except AdbError as exc:
+                    if isinstance(exc, AdbLinkLostError) or getattr(phone, "link_dead_exceeded", lambda: False)():
+                        dead_s = getattr(exc, "dead_s", 0.0) or float(getattr(phone, "link_dead_seconds", lambda: LINK_DEAD_LIMIT_S)())
+                        stop = NonRecoverableStop(
+                            f"phone ADB link lost for {int(dead_s)} s across all transports: stopping sitting cleanly",
+                            scope="phone",
+                            kind="adb_lost",
+                        )
+                        _stop_sitting(
+                            sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
+                            restore_app=lambda: bring_app_to_front(phone, last_posted_pkg, user),
+                        )
+                        raise stop from exc
+                    raise
                 if user != 0:
                     try:
                         phone.force_stop("com.android.chrome", user)
@@ -560,8 +575,22 @@ def _run_posts(
                 restore_app=lambda pkg=(last_posted_pkg or package): bring_app_to_front(phone, pkg, user),
             )
             raise
+        except AdbError as exc:
+            if isinstance(exc, AdbLinkLostError) or getattr(phone, "link_dead_exceeded", lambda: False)():
+                dead_s = getattr(exc, "dead_s", 0.0) or float(getattr(phone, "link_dead_seconds", lambda: LINK_DEAD_LIMIT_S)())
+                stop = NonRecoverableStop(
+                    f"phone ADB link lost for {int(dead_s)} s across all transports: stopping sitting cleanly",
+                    scope="phone",
+                    kind="adb_lost",
+                )
+                _stop_sitting(
+                    sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
+                    restore_app=lambda pkg=(last_posted_pkg or package): bring_app_to_front(phone, pkg, user),
+                )
+                raise stop from exc
+            raise
         finally:
-            if dry_run:
+            if dry_run and not getattr(phone, "link_dead_exceeded", lambda: False)():
                 try:
                     phone.force_stop(package, user)
                 except Exception:  # noqa: BLE001 - best effort heat trim between dry-run posts
@@ -745,10 +774,13 @@ def _run_posts(
         hold_outcome = hold(
             sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0,
             restore_app=_restore_hold_app, progress=_hold_progress,
+            phone=phone,
         )
         for pkg in posted_pkgs:
             if pkg in unsure_pkgs or pkg in stopped_pkgs:
                 continue
+            if getattr(phone, "link_dead_exceeded", lambda: False)():
+                break
             if _safe_force_stop(
                 phone,
                 pkg,
@@ -828,7 +860,8 @@ def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: J
 
 def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,
          vpn_every_s: float = 60.0, restore_app=None, progress=None, max_extend_minutes: float | None = None,
-         stall_grace_s: float = 120.0, stall_exit_s: float = STALLED_PROGRESS_S) -> str:
+         stall_grace_s: float = 120.0, stall_exit_s: float = STALLED_PROGRESS_S,
+         phone: Phone | None = None, link_dead_limit_s: float = LINK_DEAD_LIMIT_S) -> str:
     """Keep the space in front until ClipMaker says every post is live, or the hold time ends.
 
     A space put in the background pauses its uploads (Android stops background users). The VPN is
@@ -836,6 +869,8 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
     upload bytes or percentage keep advancing, the hold extends up to `max_extend_minutes` (P4).
     When `progress` reports a stalled upload (frozen pct + zero real app TX) or sustained inactivity
     with no active upload for `stall_exit_s`, exits early instead of burning 20+ minutes.
+    If all ADB transports stay unreachable for `link_dead_limit_s` (2 minutes), stops cleanly with
+    `NonRecoverableStop(scope="phone", kind="adb_lost")` without force-stopping any app.
     Returns "released", "timeout" or "off" (no hold asked for). Emits a step every ``beat_s`` with
     upload progress/bytes so a watcher sees the robot is alive.
     """
@@ -846,6 +881,7 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
     last_vpn = started
     last_moved: float | None = None
     inactive_since: float | None = None
+    link_dead_since: float | None = None
     limit = sitting.hold_minutes * 60.0
     extend_min = max_extend_minutes if max_extend_minutes is not None else max(sitting.hold_minutes * 2.0, sitting.hold_minutes + 20.0)
     hard_limit = max(limit, extend_min * 60.0)
@@ -860,6 +896,30 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
             return "released"
         now_t = clock()
         waited = now_t - started
+        if phone is not None and hasattr(phone, "online"):
+            try:
+                is_online = bool(phone.online())
+            except Exception:  # noqa: BLE001
+                is_online = False
+            if is_online:
+                link_dead_since = None
+            else:
+                if link_dead_since is None:
+                    link_dead_since = now_t
+                dead_s = max(
+                    now_t - link_dead_since,
+                    float(getattr(phone, "link_dead_seconds", lambda: 0.0)()),
+                )
+                if dead_s >= link_dead_limit_s or getattr(phone, "link_dead_exceeded", lambda: False)():
+                    why = (
+                        f"phone ADB link lost for {int(dead_s)} s while holding: "
+                        "stopping sitting cleanly without force-stopping any app"
+                    )
+                    log.error("hold: %s", why)
+                    stop = NonRecoverableStop(why, scope="phone", kind="adb_lost")
+                    emit({**stop.as_event(), "brand": sitting.brand})
+                    stop._emitted = True
+                    raise stop
         if progress is not None:
             try:
                 snap = progress() or {}
