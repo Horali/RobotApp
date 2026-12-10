@@ -75,6 +75,8 @@ class Sitting:
     # or hold_minutes pass. 2026-12-01: uploads froze when the robot left the space (Android stops it).
     release_file: str = ""
     hold_minutes: float = 0.0
+    budget_minutes: float | None = None
+    budget_info: dict = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, body: dict) -> "Sitting":
@@ -115,6 +117,10 @@ class Sitting:
         deadline = datetime.fromisoformat(finish.replace("Z", "+00:00")) if finish else None
         if deadline is not None and deadline.tzinfo is None:
             deadline = deadline.replace(tzinfo=WIB)
+        raw_budget = body.get("budget_minutes")
+        budget_minutes = float(raw_budget) if isinstance(raw_budget, (int, float)) and raw_budget > 0 else None
+        raw_budget_info = body.get("budget_info")
+        budget_info = dict(raw_budget_info) if isinstance(raw_budget_info, dict) else {}
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
@@ -138,6 +144,8 @@ class Sitting:
             tiktok_package=str(body.get("tiktok_package") or ""),
             release_file=str((body.get("hold") or {}).get("release_file") or ""),
             hold_minutes=float((body.get("hold") or {}).get("max_minutes") or 0),
+            budget_minutes=budget_minutes,
+            budget_info=budget_info,
         )
 
 
@@ -169,6 +177,41 @@ def run(
     results: list[PostResult] = []
     inc_dir = incidents_dir or ((shots_dir.parent / "incidents") if shots_dir else Path("data") / "incidents")
     user = sitting.user if sitting.user is not None else _user_of(phone)
+
+    now_wib = datetime.now(WIB)
+    if sitting.budget_minutes is not None and sitting.budget_minutes > 0:
+        budget_deadline = now_wib + timedelta(minutes=float(sitting.budget_minutes))
+        if sitting.must_finish_by is None or budget_deadline < sitting.must_finish_by:
+            sitting.must_finish_by = budget_deadline
+    eff_budget_min: float | None = sitting.budget_minutes
+    if eff_budget_min is None and sitting.must_finish_by is not None:
+        eff_budget_min = max(0.0, (sitting.must_finish_by - now_wib).total_seconds() / 60.0)
+    finish_label = (
+        sitting.must_finish_by.astimezone(WIB).strftime("%H:%M WIB")
+        if sitting.must_finish_by is not None
+        else "none"
+    )
+    log.info(
+        "sitting budget: brand=%s user=%s posts=%d budget=%s min (finish_by=%s, hold_max=%.1f min)",
+        sitting.brand or sitting.job_id,
+        user,
+        len(sitting.posts),
+        f"{eff_budget_min:.1f}" if eff_budget_min is not None else "unbounded",
+        finish_label,
+        sitting.hold_minutes,
+    )
+    emit({
+        "t": "info",
+        "name": "sitting_budget",
+        "job": sitting.job_id,
+        "brand": sitting.brand,
+        "user": user,
+        "posts": len(sitting.posts),
+        "budget_minutes": round(eff_budget_min, 1) if eff_budget_min is not None else None,
+        "must_finish_by": sitting.must_finish_by.isoformat() if sitting.must_finish_by else None,
+        "hold_minutes": sitting.hold_minutes,
+        **({k: v for k, v in sitting.budget_info.items()} if sitting.budget_info else {}),
+    })
 
     # Wake the display cleanly WITHOUT `svc power stayon true` (Overt/freeRASP flags stay_on_while_plugged_in != 0).
     # Extend `screen_off_timeout` during the sitting and restore it in `finally`.
@@ -237,11 +280,19 @@ def _run_posts(
             emit(result.as_event())
             results.append(result)
             continue
-        if sitting.must_finish_by and datetime.now(WIB) >= sitting.must_finish_by:
-            result = PostResult(spec.upload_id, spec.platform, FAILED, reason="the sitting's deadline has passed")
-            emit(result.as_event())
-            results.append(result)
-            continue
+        if sitting.must_finish_by is not None:
+            rem_budget_s = (sitting.must_finish_by - datetime.now(WIB)).total_seconds()
+            if rem_budget_s <= 0 or (index > 1 and rem_budget_s < 120.0):
+                reason = (
+                    "the sitting's deadline has passed"
+                    if rem_budget_s <= 0
+                    else f"sitting time budget reached ({int(max(0.0, rem_budget_s))}s left: deferred to next turn)"
+                )
+                log.info("sitting: skipping %s (%s) — %s", spec.platform, spec.upload_id, reason)
+                result = PostResult(spec.upload_id, spec.platform, FAILED, reason=reason)
+                emit(result.as_event())
+                results.append(result)
+                continue
 
         try:
             bat = phone.battery()

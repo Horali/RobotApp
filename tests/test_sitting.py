@@ -73,3 +73,47 @@ def test_a_sitting_without_a_user_is_refused(tmp_path, capsys) -> None:
     assert cmd_sitting(args, settings) == EXIT_ERROR
     out = capsys.readouterr().out
     assert "refusing to guess" in out
+
+
+def test_sitting_emits_budget_and_defers_posts_when_budget_expires(monkeypatch, tmp_path) -> None:
+    """Section 5: sitting logs/emits its budget at start and stops starting new posts once the budget ends."""
+    from datetime import datetime, timedelta
+
+    from robotapp import sitting as sitting_mod
+    from robotapp.fake import FakePhone, FakeScreen, fake_guard
+    from robotapp.journal import Journal
+    from robotapp.post.base import FAILED, PostSpec
+    from robotapp.sitting import Sitting, run
+    from robotapp.window import WIB
+
+    monkeypatch.setattr(sitting_mod, "post_allowed", lambda: True)
+    # Already-expired deadline simulates a sitting that has used up its allocated budget before post 1/2.
+    past = datetime.now(WIB) - timedelta(seconds=5)
+    sitting = Sitting(
+        job_id="job-budget",
+        brand="G2GChannel Clips",
+        user=0,
+        posts=[
+            PostSpec(upload_id="u1", platform="youtube", video=tmp_path / "missing1.mp4"),
+            PostSpec(upload_id="u2", platform="tiktok", video=tmp_path / "missing2.mp4"),
+        ],
+        must_finish_by=past,
+        budget_minutes=45.0,
+        budget_info={"brands_due": 2, "gap_reserve_min": 16.0},
+    )
+    events: list[dict] = []
+    phone = FakePhone(guard=fake_guard())
+    screen = FakeScreen()
+    journal = Journal(tmp_path / "robot.db")
+    try:
+        results = run(sitting, phone, screen, journal, chameleon=None, emit=events.append, dry_run=True)  # type: ignore[arg-type]
+    finally:
+        journal.close()
+
+    budget_events = [e for e in events if e.get("t") == "info" and e.get("name") == "sitting_budget"]
+    assert len(budget_events) == 1
+    assert budget_events[0]["budget_minutes"] == 45.0
+    assert budget_events[0]["brands_due"] == 2
+    assert len(results) == 2
+    assert all(r.outcome == FAILED for r in results)
+    assert all("deadline" in (r.reason or "") or "budget" in (r.reason or "") for r in results)
