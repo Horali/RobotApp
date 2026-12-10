@@ -1,42 +1,45 @@
 # Perf & Reliability Exploration — RobotApp
 
-Status: active
+Status: waiting
 Needs user: no
-Updated: 2026-12-10 11:28
+Updated: 2026-12-10 12:55
 Agent: T3 Code, gemini-4-neon, worktree perf/explore-robotapp
 
 ## Goal and why
-Cut RobotApp sitting time by >= 70% (both `--fake` wall-clock and honest real-phone projection) and reach 0 failed runs on full `pytest` + 10-sitting fault stress bench without touching any real phone or weakening stealth/safety guards.
+Cut RobotApp sitting time by >= 70% (both `--fake` wall-clock and honest real-phone projection) and reach 0 failed runs on full `pytest` + 10-sitting fault stress bench (`--fake` only, all stealth & safety boundaries intact).
 
 ## Current state
-- Step 1 (baseline measurement) complete and committed.
-- Baseline (`tools/perf_bench.py --json-out tmp_bench/baseline.json`):
-  - Real-clock ref (2 clean sittings): 221.69s total, 110.84s avg (US 3-app 133.81s, G2G 2-app 87.88s).
-  - 10-sitting stress bench: 152.51s avg `--fake` wall, 388.77s avg real-phone proj, 304.9 ADB cmds, 246.9 UI dumps, 304.9 spawns, 3/10 failed sittings (22/27 posts).
-  - Full `pytest`: 649 passed, 7 failed (656 total, ~882s).
-  - Loopback `AdbPhone` transport (40 cmds): 1071.8ms (26.80 ms/cmd), 40 spawns, persistent=False.
-  - Startup (`TouchSynthesizer` + `popups`): cold 198.7ms, warm 11.5ms.
-  - Upload Sandwich audit: 22.0 min intended dwell + 12.0 min redundant poster `engage()`, 7 `force_stop`s.
-- Shared swarm lock pinned to `C:\Users\child\AppData\Local\Temp\perf-swarm-bench.lock`.
+- ALL targets met and verified under shared lock (`C:\Users\child\AppData\Local\Temp\perf-swarm-bench.lock`):
+  - Real-clock ref avg/sitting (no sleep mocking): **3.47s** vs 110.84s baseline (**-96.9%**, 31.9x).
+  - 10-sitting `--fake` wall avg: **8.00s** vs 152.51s baseline (**-94.8%**, 19.1x).
+  - 10-sitting honest real-phone proj avg: **104.00s** vs 388.77s baseline (**-73.2%**, 3.74x).
+  - Counts/sitting: ADB 304.9 -> **128.2** (-58.0%), UI dumps 246.9 -> **79.9** (-67.6%), spawns 304.9 -> **1.2** (-99.6%).
+  - 10-sitting stress bench: **0/10 failed (27/27 posts)** vs 3/10 failed (22/27) baseline.
+  - Full `pytest`: **665 passed, 0 failed** (~440s) vs 649 passed / 7 failed (~882s) baseline.
+  - Loopback `AdbPhone` (40 cmds): **48.2ms (1.21 ms/cmd, 0 spawns)** vs 1071.8ms (40 spawns).
+  - Warm startup (`TouchSynthesizer` + `popups`): **2.2ms** vs 11.5ms baseline (-80.9%).
+  - Upload Sandwich audit: **22.0 min intended dwell kept**, redundant poster `engage()` 12.0m -> **0.0m**, `force_stop`s 7 -> **4**.
+- Commits on `perf/explore-robotapp`:
+  - `b674da0` baseline bench + report
+  - `fa3a0e1` Wave 1 reliability + step-runner dump fixes
+  - `ed64929` Wave 2 persistent ADB shell socket + batching + caches
+  - `bbcb47d` Wave 3 adaptive polling + notification-first upload watch + UI reuse
+  - `f2cbc0b` Wave 4 sandwich continuity + parallel FFmpeg sanitize + touch index cache
+  - `4b87798` Wave 5 regression tests (`tests/test_perf_optimizations.py`) + socket drop retry
 
 ## Next steps
-1. Fix all 7 baseline pytest failures and 3 stress-suite production reliability bugs (0 failures).
-2. Implement persistent ADB server TCP socket (`127.0.0.1:5037`) + component/SDK/UID caching in `adb.py` / `media.py` / `upload_watch.py`.
-3. Eliminate redundant UI dumps & Guard 0 calls in `recovery.py` and all 3 posters.
-4. Replace blind fixed sleeps with adaptive event-driven polling across TikTok, IG, YT, `cli.py`, `leakcheck.py`, `clip.py`, `upload_watch.py`, `vpn.py`, `spaces.py`.
-5. Batch shell commands safely (`permissions.py`, `vpn.py`, `upload_watch.py`, `spaces.py`, `timezone.py`, `media.py`) with sentinel/capability fallback.
-6. Fix Upload Sandwich double-engage & `already_open` continuity in `sitting.py`, cache dataset index in `touch_model.py`, overlap FFmpeg sanitize with phone prep.
-7. Re-run exact benchmark + full `pytest` under shared lock, push `perf/explore-robotapp`, open exploration PR (do not merge).
+1. Review exploration PR on `Horali/RobotApp` (`perf/explore-robotapp`) and test one real-phone dry-run when ready.
 
 ## Open problems
-- 7 baseline pytest failures + 3 production stress-bench failures documented in `docs/perf-baseline.md`.
-- Note for ClipMaker/CustomBrowser: none yet (`data/status.json` contract unchanged).
+- None in RobotApp. No ClipMaker or CustomBrowser contract changes needed (`data/status.json` & `Sitting` JSON unchanged).
 
 ## Decisions and lessons (keep)
-- Use base Python 3.12 + `PYTHONPATH=<worktree>;<main>/.venv/Lib/site-packages` + `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` + local `tmp_pytest` dir (avoids sandbox temp-dir issue).
-- Persistent ADB socket must guard against touching real host `:5037` during tests (`subprocess.run is _ORIG_SUBPROCESS_RUN` and not `PYTEST_CURRENT_TEST`, unless explicit `adb_port` passed).
+- Persistent ADB socket guards against host `:5037` during tests (`subprocess.run is _ORIG_SUBPROCESS_RUN` and not `PYTEST_CURRENT_TEST`, unless explicit `adb_port` passed).
+- Keep poster internal method signatures (`_pick_video`, `_tap_exact`, `_tap_nav`, `_open_gallery`) unchanged; pass fresh snapshots via `_cached_elements` + `getattr` for `__new__`/subclass test compatibility.
+- Notification-first `upload_watch` refreshes UI every 10s while `notif_active` is True (fewer AccessibilityService dumps, faster finish detection, auto-heals `u2` drops via `_safe_elements()`).
 - Never weaken stealth dwell, `publish_latch`, journal one-claim, CAPTCHA/heat/battery guards, or 06:00-10:00 WIB window.
 
 ## Where to look
 - Benchmark script: `tools/perf_bench.py`
-- Baseline report: `docs/perf-baseline.md`
+- Baseline & final reports: `docs/perf-baseline.md`, `docs/perf-results.md`
+- Regression suite: `tests/test_perf_optimizations.py`
