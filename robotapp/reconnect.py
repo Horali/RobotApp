@@ -16,17 +16,22 @@ fallback (`adb tcpip 5555` from a USB-connected phone).
 
 from __future__ import annotations
 
+import concurrent.futures
+import json
 import logging
 import re
+import socket
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable
 
 log = logging.getLogger("robotapp")
 
 CONNECT_SERVICE = "_adb-tls-connect._tcp"
 TCP_SERVICE = "_adb._tcp"
+_IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
 
 
 def is_wifi_serial(serial: str) -> bool:
@@ -57,6 +62,129 @@ def parse_devices(output: str) -> dict[str, str]:
     return found
 
 
+def parse_devices_long(output: str) -> dict[str, dict[str, str]]:
+    """Parse `adb devices -l` into `{serial: {'state': ..., 'model': ..., 'device': ..., 'product': ...}}`."""
+    found: dict[str, dict[str, str]] = {}
+    for line in (output or "").splitlines()[1:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("List of") or stripped.startswith("*"):
+            continue
+        parts = stripped.split()
+        if len(parts) < 2:
+            continue
+        meta: dict[str, str] = {"state": parts[1]}
+        for tok in parts[2:]:
+            if ":" in tok:
+                k, _, v = tok.partition(":")
+                meta[k.strip()] = v.strip()
+        found[parts[0]] = meta
+    return found
+
+
+def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
+    """Read `(cached_transports, cached_device_model)` from `data/transports.json`."""
+    if path is None or not path.is_file():
+        return [], ""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return [], ""
+    if not isinstance(raw, dict):
+        return [], ""
+    transports = [str(x).strip() for x in (raw.get("transports") or []) if str(x).strip()]
+    model = str(raw.get("device_model") or "").strip()
+    return _dedupe(transports), model
+
+
+def save_transport_cache(
+    path: Path | None,
+    transports: Iterable[str],
+    *,
+    device_model: str = "",
+    max_entries: int = 8,
+) -> None:
+    """Persist verified working transports (most recent first) and device model to `data/transports.json`."""
+    if path is None:
+        return
+    try:
+        existing, old_model = load_transport_cache(path)
+        merged = _dedupe([*transports, *existing])[:max_entries]
+        model = (device_model or "").strip() or old_model
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"transports": merged, "device_model": model}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except Exception:  # noqa: BLE001 - cache write failure must never block ADB
+        pass
+
+
+def _is_private_ipv4(ip: str) -> bool:
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        a, b, c, d = (int(p) for p in parts)
+    except ValueError:
+        return False
+    if not all(0 <= x <= 255 for x in (a, b, c, d)) or d in (0, 255):
+        return False
+    return a == 10 or (a == 192 and b == 168) or (a == 172 and 16 <= b <= 31 and b != 19)
+
+
+def _subnet_prefix(serial_or_ip: str) -> str:
+    host = (serial_or_ip or "").split(":")[0].strip()
+    if _is_private_ipv4(host):
+        return ".".join(host.split(".")[:3]) + "."
+    return ""
+
+
+def _arp_lan_hosts(prefix: str = "") -> list[str]:
+    """Read local LAN neighbor IPs from `arp -a` (fast, <50 ms)."""
+    try:
+        done = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=3.0)
+    except Exception:  # noqa: BLE001
+        return []
+    if done.returncode != 0:
+        return []
+    hosts: list[str] = []
+    for line in (done.stdout or "").splitlines():
+        if "dynamic" not in line.lower() and "static" not in line.lower():
+            continue
+        m = _IPV4_RE.search(line)
+        if not m:
+            continue
+        ip = m.group(1)
+        if not _is_private_ipv4(ip):
+            continue
+        if prefix and not ip.startswith(prefix):
+            continue
+        if ip not in hosts:
+            hosts.append(ip)
+    return hosts
+
+
+def _probe_tcp_5555(ips: Iterable[str], *, timeout: float = 0.35, max_workers: int = 48) -> list[str]:
+    """Fast parallel TCP connect probe on port 5555 for local LAN IPs."""
+    unique_ips = _dedupe(ips)
+    if not unique_ips:
+        return []
+
+    def _check(ip: str) -> str:
+        try:
+            with socket.create_connection((ip, 5555), timeout=timeout):
+                return f"{ip}:5555"
+        except OSError:
+            return ""
+
+    open_addrs: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(unique_ips))) as pool:
+        for res in pool.map(_check, unique_ips):
+            if res:
+                open_addrs.append(res)
+    return open_addrs
+
+
 def _dedupe(items: Iterable[str]) -> list[str]:
     out: list[str] = []
     for item in items:
@@ -84,10 +212,24 @@ def parse_mdns(output: str) -> list[Service]:
 
 
 class Reconnector:
-    def __init__(self, adb_path, timeout: float = 10.0, *, clock=time.monotonic) -> None:
+    def __init__(
+        self,
+        adb_path,
+        timeout: float = 10.0,
+        *,
+        clock=time.monotonic,
+        cache_path: Path | None = None,
+        lan_scan: bool = False,
+        expected_model: str = "",
+        allow_shell_verify: bool = False,
+    ) -> None:
         self.adb_path = str(adb_path)
         self.timeout = timeout
         self._clock = clock
+        self.cache_path = cache_path
+        self.lan_scan = bool(lan_scan)
+        self.expected_model = (expected_model or "").strip()
+        self.allow_shell_verify = bool(allow_shell_verify)
 
     def _adb(self, *args: str, timeout: float | None = None) -> tuple[int, str]:
         try:
@@ -106,6 +248,110 @@ class Reconnector:
         """Current `{serial: state}` map from `adb devices` (short timeout so dead hosts never stall)."""
         code, out = self._adb("devices", timeout=min(self.timeout, 4.0))
         return parse_devices(out) if code == 0 else {}
+
+    def devices_long(self) -> dict[str, dict[str, str]]:
+        """Transport-only metadata (`state`, `model`, `device`, `product`) from `adb devices -l`."""
+        code, out = self._adb("devices", "-l", timeout=min(self.timeout, 4.0))
+        return parse_devices_long(out) if code == 0 else {}
+
+    def _matches_this_phone(self, serial: str, usb_serial: str = "", expected_model: str = "") -> tuple[bool, str]:
+        """Verify a LAN-discovered `<ip>:5555` transport belongs to THIS robot phone, never another phone."""
+        meta = self.devices_long().get(serial) or {}
+        if meta.get("state") != "device":
+            return False, ""
+        model = str(meta.get("model") or "").strip()
+        exp = (expected_model or self.expected_model or "").strip()
+        if exp:
+            if model and model.lower() == exp.lower():
+                return True, model
+            if model:
+                return False, model
+        if self.allow_shell_verify and usb_serial:
+            code, out = self._adb("-s", serial, "shell", "getprop", "ro.serialno", timeout=4.0)
+            if code == 0 and out.strip():
+                return out.strip() == usb_serial, model
+        # Without cached model or shell verification, reject obvious Samsung/other-device models when pinned.
+        if usb_serial and model:
+            low = model.lower()
+            if low.startswith("sm_") or "samsung" in low or "galaxy" in low:
+                return False, model
+            if "infinix" in low or "x6815" in low:
+                return True, model
+            # Unknown model and cannot verify serialno -> fail safe (refuse to touch unknown phone).
+            return False, model
+        return not bool(usb_serial), model
+
+    def remember(self, serials: Iterable[str], *, device_model: str = "") -> None:
+        """Persist verified working transport(s) and model to `cache_path`."""
+        if self.cache_path is None:
+            return
+        model = device_model
+        if not model:
+            long_map = self.devices_long()
+            for s in serials:
+                m = (long_map.get(s) or {}).get("model", "")
+                if m:
+                    model = m
+                    break
+        save_transport_cache(self.cache_path, [s for s in serials if is_wifi_serial(s)], device_model=model)
+
+    def find_on_lan_5555(
+        self,
+        configured_serial: str,
+        usb_serial: str = "",
+        *,
+        exclude: Iterable[str] = (),
+        budget_s: float = 4.0,
+        arp_hosts_fn=_arp_lan_hosts,
+        probe_fn=_probe_tcp_5555,
+    ) -> list[str]:
+        """Fallback when mDNS is asleep: probe local LAN `:5555` hosts and verify identity before keeping."""
+        deadline = self._clock() + max(1.5, float(budget_s))
+        prefix = _subnet_prefix(configured_serial)
+        if not prefix:
+            try:
+                from .vpn import lan_ip
+
+                prefix = _subnet_prefix(lan_ip())
+            except Exception:  # noqa: BLE001
+                prefix = ""
+        if not prefix:
+            return []
+
+        cached_serials, cached_model = load_transport_cache(self.cache_path)
+        exp_model = self.expected_model or cached_model
+
+        # Skip IPs known from mDNS to belong to OTHER phones (e.g. user's personal Samsung S25+).
+        other_phone_ips: set[str] = set()
+        if usb_serial:
+            for svc in self.mdns_services():
+                if usb_serial not in svc.name:
+                    other_phone_ips.add(svc.address.split(":")[0])
+
+        excluded_addrs = set(exclude)
+        arp_ips = [ip for ip in arp_hosts_fn(prefix) if ip not in other_phone_ips]
+        open_addrs = [a for a in probe_fn(arp_ips, timeout=0.35) if a not in excluded_addrs]
+        if not open_addrs and self._clock() < deadline:
+            # ARP table may not hold the phone's new DHCP IP yet: fast parallel /24 probe (~1 s).
+            tried = set(arp_ips) | other_phone_ips
+            rest = [f"{prefix}{i}" for i in range(1, 255) if f"{prefix}{i}" not in tried]
+            open_addrs = [a for a in probe_fn(rest, timeout=0.35) if a not in excluded_addrs]
+
+        matched: list[str] = []
+        for addr in open_addrs:
+            if self._clock() >= deadline:
+                break
+            if not self.connect(addr, timeout=min(2.5, max(1.0, deadline - self._clock()))):
+                continue
+            ok, model = self._matches_this_phone(addr, usb_serial=usb_serial, expected_model=exp_model)
+            if ok:
+                log.info("adb lan scan: verified %s (model=%s)", addr, model or "?")
+                matched.append(addr)
+                self.remember([addr, *cached_serials], device_model=model)
+                break
+            log.debug("adb lan scan: disconnecting non-matching device %s (model=%s)", addr, model or "?")
+            self.disconnect(addr)
+        return matched
 
     def state_of(self, serial: str) -> str:
         """'device', 'offline', 'unauthorized' or '' (not listed)."""
@@ -188,15 +434,18 @@ class Reconnector:
     ) -> list[str]:
         """Build the pool of known working/candidate transports for THIS phone.
 
-        Already-online transports come first (zero wait), followed by any mDNS entries matching
-        `usb_serial` and configured `:5555` fallbacks. Transport-only: safe before 06:00.
+        Already-online transports come first (zero wait), followed by persisted transports from
+        `data/transports.json`, any mDNS entries matching `usb_serial`, and configured `:5555`
+        fallbacks. Transport-only: safe before 06:00.
         """
         devs = self.devices()
+        cached, _ = load_transport_cache(self.cache_path)
         online: list[str] = []
         known_wifi = _dedupe(
             [
                 configured_serial,
                 _tcp_5555_candidate(configured_serial),
+                *cached,
                 *(s for s in known if is_wifi_serial(s)),
             ]
         )
@@ -229,11 +478,13 @@ class Reconnector:
         excluded = set(exclude)
         connected: list[str] = []
         devs = self.devices()
+        cached, _ = load_transport_cache(self.cache_path)
 
         direct_candidates = _dedupe(
             [
                 configured_serial,
                 _tcp_5555_candidate(configured_serial),
+                *cached,
                 *(s for s in known if is_wifi_serial(s)),
             ]
         )
@@ -242,12 +493,14 @@ class Reconnector:
                 continue
             if devs.get(cand) == "device":
                 connected.append(cand)
+                self.remember(connected)
                 return connected
         for cand in direct_candidates:
             if cand in excluded:
                 continue
             if self.connect(cand):
                 connected.append(cand)
+                self.remember(connected)
                 return connected
 
         self.ensure_server()
@@ -256,6 +509,13 @@ class Reconnector:
                 continue
             if devs.get(addr) == "device" or self.connect(addr):
                 connected.append(addr)
+        if connected:
+            self.remember(connected)
+            return connected
+        if self.lan_scan:
+            lan_found = self.find_on_lan_5555(configured_serial, usb_serial=usb_serial, exclude=excluded)
+            if lan_found:
+                return lan_found
         return connected
 
     def switch_transport(
@@ -277,10 +537,12 @@ class Reconnector:
         Returns `(chosen_serial_or_empty, updated_pool)`.
         """
         deadline = self._clock() + max(2.0, float(budget_s))
+        cached, _ = load_transport_cache(self.cache_path)
         ordered_pool = _dedupe(
             [
                 usb_serial,
                 *pool,
+                *cached,
                 configured_serial,
                 _tcp_5555_candidate(configured_serial),
                 failed_serial,
@@ -292,6 +554,7 @@ class Reconnector:
         devs = self.devices()
         for cand in other_candidates:
             if devs.get(cand) == "device":
+                self.remember([cand])
                 return cand, _dedupe([cand, *ordered_pool])
 
         # 2. If any known transport (or failed_serial) is "offline", poke adb once and re-check.
@@ -300,6 +563,7 @@ class Reconnector:
             devs = self.devices()
             for cand in other_candidates:
                 if devs.get(cand) == "device":
+                    self.remember([cand])
                     return cand, _dedupe([cand, *ordered_pool])
 
         # 3. Fast connect on known Wi-Fi alternatives (excluding the one that just died).
@@ -310,6 +574,7 @@ class Reconnector:
                 continue
             rem = max(1.0, min(2.5, deadline - self._clock()))
             if self.connect(cand, timeout=rem):
+                self.remember([cand])
                 return cand, _dedupe([cand, *ordered_pool])
 
         # 4. mDNS discovery for this phone (catches DHCP IP shifts + TLS port changes + `:5555`).
@@ -321,6 +586,7 @@ class Reconnector:
                 if addr == failed_serial:
                     continue
                 if devs.get(addr) == "device":
+                    self.remember([addr])
                     return addr, _dedupe([addr, *ordered_pool])
             for addr in mdns_addrs:
                 if self._clock() >= deadline:
@@ -329,13 +595,26 @@ class Reconnector:
                     continue
                 rem = max(1.0, min(2.5, deadline - self._clock()))
                 if self.connect(addr, timeout=rem):
+                    self.remember([addr])
                     return addr, _dedupe([addr, *ordered_pool])
+
+        # 4b. Fast LAN `:5555` fallback if mDNS slept and DHCP moved the phone's IP.
+        if self.lan_scan and self._clock() < deadline:
+            lan_found = self.find_on_lan_5555(
+                configured_serial or failed_serial,
+                usb_serial=usb_serial,
+                exclude={failed_serial},
+                budget_s=max(1.5, deadline - self._clock()),
+            )
+            if lan_found:
+                return lan_found[0], _dedupe([lan_found[0], *ordered_pool])
 
         # 5. Last resort within budget: quick bounce of failed Wi-Fi serial, or re-check USB/cable.
         if self._clock() < deadline and is_wifi_serial(failed_serial):
             self.disconnect(failed_serial)
             rem = max(1.0, min(2.5, deadline - self._clock()))
             if self.connect(failed_serial, timeout=rem):
+                self.remember([failed_serial])
                 return failed_serial, _dedupe([failed_serial, *ordered_pool])
 
         if self._clock() < deadline and cable_fallback:
@@ -347,6 +626,7 @@ class Reconnector:
                     if self._clock() >= deadline:
                         break
                     if is_wifi_serial(cand) and self.connect(cand, timeout=max(1.0, min(2.5, deadline - self._clock()))):
+                        self.remember([cand])
                         return cand, _dedupe([cand, *ordered_pool])
 
         return "", ordered_pool

@@ -429,3 +429,77 @@ def test_cli_build_applies_transport_pool_and_wifi_sync(monkeypatch, tmp_path) -
     assert "0953925324001286" in phone.transports
     assert "192.168.1.8:5555" in phone.transports
     assert synced == [True]
+
+
+def test_lan_scan_finds_dhcp_shifted_infinix_skips_samsung_and_persists_cache(tmp_path, monkeypatch) -> None:
+    """When mDNS sleeps (only Samsung S25+ advertises), LAN :5555 scan finds Infinix & caches it."""
+    connected: set[str] = set()
+    disconnected: list[str] = []
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=None, **kw):
+        args = cmd[1:]
+        if args == ["devices"]:
+            lines = ["List of devices attached"] + [f"{s}\tdevice" for s in sorted(connected)]
+            return SimpleNamespace(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
+        if args == ["devices", "-l"]:
+            lines = ["List of devices attached"]
+            for s in sorted(connected):
+                if s.startswith("192.168.1.8:"):
+                    lines.append(f"{s} device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D")
+                elif s.startswith("192.168.1.99:"):
+                    lines.append(f"{s} device product:e3q model:SM_S936B device:e3q")
+            return SimpleNamespace(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
+        if args == ["mdns", "services"]:
+            out = (
+                "List of discovered mdns services\n"
+                "adb-RRCY1032Y6F-Wj1Car\t_adb-tls-connect._tcp\t192.168.1.17:41739\n"
+            )
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        if args[:1] == ["connect"]:
+            target = args[1]
+            if target in ("192.168.1.8:5555", "192.168.1.99:5555"):
+                connected.add(target)
+                return SimpleNamespace(returncode=0, stdout=f"connected to {target}", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr=f"cannot connect to {target}")
+        if args[:1] == ["disconnect"]:
+            target = args[1]
+            connected.discard(target)
+            disconnected.append(target)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("robotapp.reconnect.subprocess.run", fake_run)
+    cache = tmp_path / "transports.json"
+    rec = Reconnector(Path("adb"), cache_path=cache, lan_scan=True)
+    found = rec.find_on_lan_5555(
+        "192.168.1.52:5555",
+        usb_serial="0953925324001286",
+        arp_hosts_fn=lambda prefix: ["192.168.1.17", "192.168.1.99", "192.168.1.8"],
+        probe_fn=lambda ips, timeout=0.35: [f"{ip}:5555" for ip in ips if ip in ("192.168.1.99", "192.168.1.8")],
+    )
+    assert found == ["192.168.1.8:5555"]
+    assert "192.168.1.99:5555" in disconnected  # Samsung rejected & disconnected
+    assert "192.168.1.17:5555" not in connected  # S25+ IP from mDNS never even probed
+    from robotapp.reconnect import load_transport_cache
+
+    cached_serials, cached_model = load_transport_cache(cache)
+    assert "192.168.1.8:5555" in cached_serials
+    assert cached_model == "Infinix_X6815D"
+
+
+def test_sync_wifi_if_needed_returns_phone_offline_without_spurious_wifi_checks(monkeypatch) -> None:
+    phone = AdbPhone(
+        Path("adb"),
+        "192.168.1.52:5555",
+        guard=SimpleNamespace(check=lambda _: None),
+        usb_serial="0953925324001286",
+        configured_serial="192.168.1.52:5555",
+    )
+    monkeypatch.setattr(phone, "online", lambda: False)
+    shell_called: list[str] = []
+    monkeypatch.setattr(phone, "shell", lambda cmd, timeout=60: shell_called.append(cmd) or "")
+    res = phone.sync_wifi_if_needed()
+    assert res["ok"] is False
+    assert res["action"] == "phone_offline"
+    assert shell_called == []
+

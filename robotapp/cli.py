@@ -88,15 +88,18 @@ def emit(event: dict) -> None:
 def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str, list[str]]:
     """Resolve the active ADB serial AND the full pool of working/candidate transports for this phone.
 
-    Order: already-online configured serial, already-online USB serial, else fast reconnect across
-    USB / Wi-Fi `:5555` / mDNS. Transport only (never a phone shell command), so safe before 06:00.
+    Order: already-online configured serial, already-online USB serial, cached working transports
+    (`data/transports.json`), mDNS, fast LAN `:5555` fallback (identity-verified via `devices -l`),
+    then cable fallback. Transport only (never a phone shell command), so safe before 06:00.
     """
     from .reconnect import Reconnector
 
-    reconnector = Reconnector(settings.adb)
+    cache_path = settings.data_dir / "transports.json"
+    reconnector = Reconnector(settings.adb, cache_path=cache_path, lan_scan=True)
     pool = reconnector.discover_transports(settings.serial, usb_serial=settings.usb_serial)
     devs = reconnector.devices()
     if devs.get(settings.serial) == "device":
+        reconnector.remember([settings.serial])
         return settings.serial, pool
     # The robot phone on the cable: independent of whatever network this laptop is on.
     if settings.usb_serial and devs.get(settings.usb_serial) == "device":
@@ -106,6 +109,7 @@ def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str
     # Any already-online transport from our discovered pool (e.g. phone's new DHCP IP on :5555).
     for cand in pool:
         if devs.get(cand) == "device":
+            reconnector.remember([cand])
             if cand != settings.serial and emit_event:
                 emit({"t": "info", "name": "serial", "configured": settings.serial, "using": cand, "transports": pool})
             return cand, pool
@@ -114,6 +118,7 @@ def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str
         return settings.serial, pool  # let the command itself report the phone as unreachable
     if serial not in pool:
         pool.insert(0, serial)
+    reconnector.remember([serial])
     if serial != settings.serial and emit_event:
         emit({"t": "info", "name": "serial", "configured": settings.serial, "using": serial, "transports": pool})
     return serial, pool
@@ -144,6 +149,7 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post", s
         usb_serial=settings.usb_serial,
         configured_serial=settings.serial,
         transports=pool,
+        transport_cache=settings.data_dir / "transports.json",
     )
     if sync_wifi:
         phone.sync_wifi_if_needed()
@@ -501,7 +507,11 @@ def cmd_connect(args: argparse.Namespace, settings: Settings) -> int:
     """
     from .reconnect import Reconnector
 
-    reconnector = Reconnector(settings.adb)
+    reconnector = Reconnector(
+        settings.adb,
+        cache_path=settings.data_dir / "transports.json",
+        lan_scan=True,
+    )
     pool = reconnector.discover_transports(settings.serial, usb_serial=settings.usb_serial)
     serial = reconnector.reconnect(
         settings.serial,
@@ -512,6 +522,7 @@ def cmd_connect(args: argparse.Namespace, settings: Settings) -> int:
     if serial:
         if serial not in pool:
             pool.insert(0, serial)
+        reconnector.remember([serial])
         emit({"t": "connected", "serial": serial, "state": reconnector.state_of(serial), "transports": pool})
         if args.json:
             pass

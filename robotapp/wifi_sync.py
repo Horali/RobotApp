@@ -264,6 +264,7 @@ def ensure_wifi_adb_transport(
     if reconnector.state_of(wifi_serial) == "device" or reconnector.connect(wifi_serial, timeout=3.0):
         if callable(reg):
             reg(wifi_serial)
+        reconnector.remember([wifi_serial])
         return wifi_serial
 
     usb_serial = str(getattr(phone, "usb_serial", "") or "")
@@ -273,6 +274,7 @@ def ensure_wifi_adb_transport(
             if reconnector.connect(wifi_serial, timeout=4.0):
                 if callable(reg):
                     reg(wifi_serial)
+                reconnector.remember([wifi_serial])
                 return wifi_serial
     return ""
 

@@ -140,6 +140,7 @@ class AdbPhone:
         usb_serial: str = "",
         configured_serial: str = "",
         transports: Iterable[str] = (),
+        transport_cache: Path | None = None,
         link_dead_limit_s: float = LINK_DEAD_LIMIT_S,
         clock=time.monotonic,
         sleep=time.sleep,
@@ -151,6 +152,7 @@ class AdbPhone:
         self.guard = guard or WindowGuard()
         self.usb_serial = usb_serial
         self.configured_serial = configured_serial
+        self.transport_cache = transport_cache
         self.link_dead_limit_s = max(1.0, float(link_dead_limit_s))
         self._clock = clock
         self._sleep = sleep
@@ -266,7 +268,12 @@ class AdbPhone:
         try:
             from . import reconnect as rec_mod
 
-            rec = Reconnector(self.adb, clock=self._clock)
+            rec = Reconnector(
+                self.adb,
+                clock=self._clock,
+                cache_path=self.transport_cache,
+                lan_scan=bool(self.transport_cache is not None),
+            )
             if rec_mod.Reconnector.reconnect is not rec_mod._DEFAULT_RECONNECT:
                 # Preserve tests that monkeypatch Reconnector.reconnect directly.
                 found = rec.reconnect(
@@ -290,6 +297,8 @@ class AdbPhone:
                 elapsed = max(0.0, float(self._clock()) - started)
                 self.serial = found
                 self._mark_link_ok()
+                if self.transport_cache is not None and is_wifi_serial(found):
+                    rec.remember([found])
                 if found != old_serial:
                     log.warning("adb link switched from %s to %s in %.1fs", old_serial, found, elapsed)
                 else:
@@ -323,6 +332,8 @@ class AdbPhone:
             self.guard.check("sync phone Wi-Fi with laptop")
         except OutsideWindow:
             return {"ok": True, "action": "outside_window"}
+        if not self.online():
+            return {"ok": False, "action": "phone_offline"}
         self._in_wifi_sync = True
         try:
             # Never launch Android Wi-Fi Settings UI on top of a secondary space.
@@ -332,10 +343,18 @@ class AdbPhone:
                     can_ui = self.current_user() == 0
                 except Exception:  # noqa: BLE001
                     can_ui = False
+            from .reconnect import Reconnector
             from .wifi_sync import sync_phone_wifi_to_laptop
 
+            rec = Reconnector(
+                self.adb,
+                clock=self._clock,
+                cache_path=self.transport_cache,
+                lan_scan=bool(self.transport_cache is not None),
+            )
             res = sync_phone_wifi_to_laptop(
                 self,
+                reconnector=rec,
                 allow_ui_switch=can_ui,
                 sleep=self._sleep,
                 clock=self._clock,
