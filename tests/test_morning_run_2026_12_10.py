@@ -101,6 +101,24 @@ def test_read_app_tx_bytes_uses_uid_stat_and_rejects_wifi_adb_wlan0() -> None:
     )
     wlan_and_tun = wlan_only + "  tun0: 1000 10 0 0 0 0 0 0 1234567 10 0 0 0 0 0 0\n"
 
+    # 0. Android 13 `dumpsys netstats` BPF `mAppUidStatsMap` (real Infinix X6815D format) ignores uid 2000 ADB TX.
+    netstats_phone = _phone_with_serial("192.168.1.52:5555")
+    netstats_phone.expect(
+        r"pm list packages -U --user 0",
+        "package:com.google.android.youtube uid:10149\npackage:com.ss.android.ugc.trill uid:10200\n",
+    )
+    netstats_phone.expect(
+        r"dumpsys netstats",
+        "  mAppUidStatsMap:\n"
+        "    uid rxBytes rxPackets txBytes txPackets\n"
+        "    2000 3718589766 4957129 10100069054 11136647\n"
+        "    10149 472660010 416170 131115433 257766\n"
+        "    10200 1533178945 1541828 698159702 1250781\n"
+        "  mStatsMapA:\n",
+    )
+    val0, src0 = read_app_tx_bytes(netstats_phone, [YOUTUBE, TIKTOK_TRILL], user=0)
+    assert val0 == 131_115_433 + 698_159_702 and src0 == "netstats"
+
     # 1. Wi-Fi ADB + User 0 + working per-UID counter -> reads per-UID counter, ignores wlan0.
     wifi_phone = _phone_with_serial("192.168.1.52:5555")
     wifi_phone.expect(r"pm list packages -U --user 0", "package:com.ss.android.ugc.trill uid:10312\n")

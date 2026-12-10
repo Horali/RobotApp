@@ -497,7 +497,7 @@ def parse_tx_bytes(proc_net_dev: str, *, prefer_vpn: bool = False, require_vpn: 
                 return counters[name]
         if require_vpn:
             return None
-    for name in ("wlan0", "eth0", "rmnet0"):
+    for name in ("wlan0", "wlan1", "eth0", "rmnet0"):
         if name in counters:
             return counters[name]
     return None
@@ -531,9 +531,10 @@ def read_app_tx_bytes(
     """Read real per-app TX bytes for `packages` in `user`, immune to Wi-Fi ADB `wlan0` noise.
 
     2026-12-10: Over Wi-Fi ADB (`192.168.1.52:5555`), polling traffic sends ~1,620 KB every 5-30 s
-    over `wlan0`, which broke User 0 (G2G) upload tracking and defeated `STUCK_100_DONE_S`.
-    Prefer per-UID kernel counters (`/proc/uid_stat`, `dumpsys connectivity trafficcontroller`,
-    `xt_qtaguid`), then `tun*` in VPN spaces, and NEVER trust device-wide `wlan0` over Wi-Fi ADB.
+    over `wlan0`/`wlan1`, which broke User 0 (G2G) upload tracking and defeated `STUCK_100_DONE_S`.
+    Prefer per-UID kernel counters (`dumpsys netstats` BPF `mAppUidStatsMap` on Android 13+,
+    `/proc/uid_stat`, `dumpsys connectivity trafficcontroller`, `xt_qtaguid`), then `tun*` in VPN
+    spaces, and NEVER trust device-wide `wlan*` over Wi-Fi ADB.
     """
     if phone is None:
         return None, "none"
@@ -542,13 +543,19 @@ def read_app_tx_bytes(
         uids = resolve_package_uids(phone, pkg_list, user=user, cache=uid_cache)
         if uids:
             hint = source_hint[0] if source_hint else None
-            order = ["uid_stat", "trafficcontroller", "qtaguid"]
+            order = ["netstats", "uid_stat", "trafficcontroller", "qtaguid"]
             if hint in order:
                 order.remove(hint)
                 order.insert(0, hint)
             for src in order:
                 val: int | None = None
-                if src == "uid_stat":
+                if src == "netstats":
+                    try:
+                        raw = phone.shell("dumpsys netstats | sed -n '/mAppUidStatsMap:/,/mStatsMap/p'", timeout=10) or ""
+                    except Exception:  # noqa: BLE001
+                        raw = ""
+                    val = parse_trafficcontroller_tx_bytes(raw, uids)
+                elif src == "uid_stat":
                     val = _probe_uid_stat(phone, uids)
                 elif src == "trafficcontroller":
                     try:
