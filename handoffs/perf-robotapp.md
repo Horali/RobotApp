@@ -1,43 +1,40 @@
 # Perf & Reliability Exploration — RobotApp
 
 Status: waiting
-Needs user: no
-Updated: 2026-12-10 16:17
-Agent: T3 Code, Gemini 4 Neon, worktree perf/pr-split-robotapp
+Needs user: fix clean-checkout sklearn guard in PR #2, review/merge #2-#9, run supervised real-phone dry-run checklist
+Updated: 2026-12-11 01:26
+Agent: T3 Code, Gemini 4 Neon, worktree perf/explore-robotapp
 
 ## Goal and why
-Cut RobotApp sitting time by >= 70% (both `--fake` wall-clock and honest real-phone projection) and reach 0 failed runs on full `pytest` + 10-sitting fault stress bench (`--fake` only, all stealth & safety boundaries intact), delivered as a clean reviewable PR stack (`#2`..`#9`).
+Cut RobotApp sitting time by >= 70% and reach 0 failed runs on `pytest` + 10-sitting fault stress bench (`--fake` only, all stealth & safety boundaries intact), delivered as PR stack `#2 -> #9`.
 
 ## Current state
-- Exploration PR `#1` is **closed** (conflicted with `main`; branch `perf/explore-robotapp` kept for reference).
-- Clean rebased stack on `origin/main` (`05afad6`) with all Part 1 review fixes landed and force-pushed (`#2 -> #9`, none merged):
-  - `#2` `perf/step-runner-reliability` (`d36f0f6`): StepRunner snapshot reuse, Guard 0.5 `u2` recovery, baseline test fixes (each proven failing on unmodified `origin/main`).
-  - `#3` `perf/adb-persistent-socket` (`e14b8a2`): `adb_persistent_socket` (default `False` / OFF, env `ROBOTAPP_ADB_PERSISTENT_SOCKET=1`), all test-detection hacks removed, 4 persistent-shell risks documented (ON only after supervised real-phone test).
-  - `#4` `perf/shell-batching-media-upload` (`3bc75d4`): Media staging/URI/UID batching & caches.
-  - `#5` `perf/shell-batching-system-guards` (`49c3b34`): System-guard `batch_shell()` across permissions, vpn, spaces, timezone, recovery.
-  - `#6` `perf/adaptive-polling-tiktok` (`9f092bc`): TikTok adaptive polling, notification-first upload watch, snapshot reuse.
-  - `#7` `perf/adaptive-polling-instagram` (`7c85713`): Instagram adaptive polling, notification-first share watch, snapshot reuse.
-  - `#8` `perf/adaptive-polling-youtube` (`28eb931`): YouTube adaptive polling + restored **4.5 s minimum** (`1.5 s` initial cadence) in `_wait_uploaded()`; `tests/test_youtube_flow.py` restored verbatim (0 diff vs `origin/main`).
-  - `#9` `perf/sandwich-continuity-sanitize` (`038e994`): Upload Sandwich flags `skip_poster_engage_with_post_stay` & `reuse_prebrowse_app` (both default `False` / OFF), `_ORIG_DETECT_NON_RECOVERABLE` removed via `detect_non_recoverable(..., battery=..., check_screen=False)`, parallel sanitize, touch index cache.
-- Dual full `pytest` verification on stack tip `#9` (`038e994`):
-  - All new settings **OFF**: **691 passed, 0 failed** (`516.42s`).
-  - All new settings **ON**: **691 passed, 0 failed** (`560.34s`).
-- Exploration `--fake` benchmark (branch `perf/explore-robotapp`): 10-sitting wall `-94.8%`, real-phone proj `-73.2%`, 0/10 failed (27/27 posts).
+- Exploration PR `#1` is **closed** (branch `perf/explore-robotapp` kept). Stack `#2 -> #9` on `origin/main` (`05afad6`) has all Part 1 fixes landed (0 test-detection paths in prod; YouTube `4.5 s` floor & `test_youtube_flow.py` restored verbatim; 3 opt-in flags default `False`; none merged).
+- **Part 2 independent dry run complete** (`audit-dry-run-robotapp-845fb5803bc1ffb6/dry_run_evidence/robotapp-dry-run-report.md`, 18 locked trials, `--fake` + `pytest` only, phone untouched):
+  - **`--fake` 3x (`main` -> `tip-defaults` OFF -> `tip-all-on` ON)**:
+    - Real-clock ref avg: `110.84 s` -> **`4.70 s` (-95.8%, 23.6x)** -> `4.72 s` (-95.7%).
+    - 10-sitting stress `--fake` wall: `152.48 s` -> **`9.56 s` (-93.7%)** -> `9.62 s`; failures **`3/10 -> 0/10` (27/27 posts)** on both OFF and ON.
+    - Modeled real-phone proj: `389.08 s` -> **`109.81 s` (-71.8%, 3.54x)** -> **`104.56 s` (-73.1%, 3.72x)**.
+    - Loopback `AdbPhone` (40 cmds): `1046.98 ms` (`40` spawns) -> `2271.49 ms` (`40` spawns, OFF) -> **`43.78 ms` (`0` spawns, 23.9x, ON)**.
+    - Upload Sandwich dup `engage()` / `force_stop`s: `12.0 m / 7` (`main` & OFF) -> **`0.0 m / 4` (ON)**, keeping `22.0 m` intended dwell.
+  - **Full `pytest` 3x clean checkout**: `main` `664 passed, 7 failed` (`873.75 s`) -> `tip-defaults` **`690 passed, 1 failed` (`408.07 s`, 2.14x)** -> `tip-all-on` **`690 passed, 1 failed` (`395.93 s`, 2.21x)**. Both `test_link_read_retries_after_engage_when_reel_still_uploading` and `test_wait_uploaded_waits_for_uploading_notification_to_clear` PASSED 3/3 OFF & ON.
+  - **Supervised real-phone dry-run checklist** written for Queen Hora (NOT executed).
 
 ## Next steps
-1. Review and merge `#2 -> #3 -> #4 -> #5 -> #6 -> #7 -> #8 -> #9` in order once approved.
-2. Run a supervised real-phone dry-run on Infinix X6815D before flipping `adb_persistent_socket`, `skip_poster_engage_with_post_stay`, or `reuse_prebrowse_app` ON in production.
+1. Wrap `from sklearn...` in `tools/eval_input_fidelity.py:80-86` (PR `#2`) with `try/except ModuleNotFoundError` so clean checkouts pass `691/691`.
+2. Review and merge `#2 -> #3 -> #4 -> #5 -> #6 -> #7 -> #8 -> #9` in order.
+3. Run the supervised real-phone dry-run checklist (Passes 1–3) before enabling any of the 3 opt-in flags permanently.
 
 ## Open problems
-- None in RobotApp. No ClipMaker or CustomBrowser contract changes needed (`data/status.json` & `Sitting` JSON unchanged).
+- **[CLEAN-CHECKOUT TEST DEFECT in PR #2]** `tests/test_touch_model.py::test_eval_live_jsonl_uhid_size_zero_schema` fails `3/3` in clean checkouts (`ModuleNotFoundError: No module named 'sklearn'` at `tools/eval_input_fidelity.py:80`) because `sklearn` lacks the `try/except` guard added for `lightgbm`.
+- Real-phone speedups are still modeled projections until Queen Hora runs the real-phone checklist (`--dry-run` skips `pre_browse`/`post_stay`, so Pass 3 verifies Upload Sandwich live).
 
 ## Decisions and lessons (keep)
-- Zero test-detection branches in production (`adb.py`, `sitting.py`): inject behavior through explicit config/params (`adb_persistent_socket`, `adb_port`, `battery`, `check_screen`, `SUPPORTS_SHELL_BATCH`).
-- `adb_persistent_socket` stays default OFF until real-phone check covers PTY `\r\n`, shell state carryover, mid-command timeout sentinel desync, and binary output.
-- `skip_poster_engage_with_post_stay` & `reuse_prebrowse_app` stay default OFF; IG/YT still run poster `engage()` when `not result.url` so post-engage link retry never breaks.
-- Keep `4.5 s` minimum (`1.5 s` initial cadence) in YouTube `_wait_uploaded()` until real-phone timing evidence exists.
-- Keep poster internal signatures unchanged; pass fresh snapshots via `_cached_elements` + `getattr`. Never weaken `publish_latch`, journal claims, CAPTCHA/heat/battery guards, or `06:00-10:00 WIB` window.
+- Zero test-detection branches in prod; inject via config/params (`adb_persistent_socket`, `SUPPORTS_SHELL_BATCH`, `battery`, `check_screen`).
+- All 3 new settings default `False` (`OFF`): `ROBOTAPP_ADB_PERSISTENT_SOCKET`, `ROBOTAPP_SKIP_POSTER_ENGAGE_WITH_POST_STAY`, `ROBOTAPP_REUSE_PREBROWSE_APP`.
+- YouTube `_wait_uploaded()` preserves the `4.5 s` floor (`[1.5, 1.5, 1.5]`); adds `+1.2–1.6 s` vs stale `4b87798` timings.
 
 ## Where to look
-- PR stack: `#2`..`#9` on `Horali/RobotApp` (worktree `perf-pr-split-robotapp-23b1a445ec8015ed`)
-- Benchmark & reports (on `perf/explore-robotapp`): `tools/perf_bench.py`, `docs/perf-baseline.md`, `docs/perf-results.md`
+- PR stack: `#2`–`#9` on `Horali/RobotApp` (PR `#1` closed, branch `perf/explore-robotapp` kept)
+- Dry-run report: `C:\Users\child\.t3\worktrees\RobotApp\audit-dry-run-robotapp-845fb5803bc1ffb6\dry_run_evidence\robotapp-dry-run-report.md`
+- Real-phone checklist: `C:\Users\child\.t3\worktrees\RobotApp\audit-dry-run-robotapp-845fb5803bc1ffb6\dry_run_evidence\real-phone-dry-run-checklist.md`
