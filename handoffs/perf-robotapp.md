@@ -1,40 +1,39 @@
 # Perf & Reliability Exploration — RobotApp
 
 Status: waiting
-Needs user: fix clean-checkout sklearn guard in PR #2, review/merge #2-#9, run supervised real-phone dry-run checklist
-Updated: 2026-12-11 01:26
-Agent: T3 Code, Gemini 4 Neon, worktree perf/explore-robotapp
+Needs user: review/merge PRs #2-#9 (safe with defaults OFF); run 1 more Pass 2 + Pass 3 before flipping socket ON
+Updated: 2026-12-11 05:46
+Agent: T3 Code, Gemini 4 Neon, worktrees perf-pr-split-robotapp + audit-dry-run-robotapp
 
 ## Goal and why
-Cut RobotApp sitting time by >= 70% and reach 0 failed runs on `pytest` + 10-sitting fault stress bench (`--fake` only, all stealth & safety boundaries intact), delivered as PR stack `#2 -> #9`.
+Verify the PR `#2`–`#9` perf stack on the real Infinix X6815D phone (`--dry-run` Passes 1–2 before `05:45 WIB`) and fix clean-checkout / real-phone defects before merge.
 
 ## Current state
-- Exploration PR `#1` is **closed** (branch `perf/explore-robotapp` kept). Stack `#2 -> #9` on `origin/main` (`05afad6`) has all Part 1 fixes landed (0 test-detection paths in prod; YouTube `4.5 s` floor & `test_youtube_flow.py` restored verbatim; 3 opt-in flags default `False`; none merged).
-- **Part 2 independent dry run complete** (`audit-dry-run-robotapp-845fb5803bc1ffb6/dry_run_evidence/robotapp-dry-run-report.md`, 18 locked trials, `--fake` + `pytest` only, phone untouched):
-  - **`--fake` 3x (`main` -> `tip-defaults` OFF -> `tip-all-on` ON)**:
-    - Real-clock ref avg: `110.84 s` -> **`4.70 s` (-95.8%, 23.6x)** -> `4.72 s` (-95.7%).
-    - 10-sitting stress `--fake` wall: `152.48 s` -> **`9.56 s` (-93.7%)** -> `9.62 s`; failures **`3/10 -> 0/10` (27/27 posts)** on both OFF and ON.
-    - Modeled real-phone proj: `389.08 s` -> **`109.81 s` (-71.8%, 3.54x)** -> **`104.56 s` (-73.1%, 3.72x)**.
-    - Loopback `AdbPhone` (40 cmds): `1046.98 ms` (`40` spawns) -> `2271.49 ms` (`40` spawns, OFF) -> **`43.78 ms` (`0` spawns, 23.9x, ON)**.
-    - Upload Sandwich dup `engage()` / `force_stop`s: `12.0 m / 7` (`main` & OFF) -> **`0.0 m / 4` (ON)**, keeping `22.0 m` intended dwell.
-  - **Full `pytest` 3x clean checkout**: `main` `664 passed, 7 failed` (`873.75 s`) -> `tip-defaults` **`690 passed, 1 failed` (`408.07 s`, 2.14x)** -> `tip-all-on` **`690 passed, 1 failed` (`395.93 s`, 2.21x)**. Both `test_link_read_retries_after_engage_when_reel_still_uploading` and `test_wait_uploaded_waits_for_uploading_notification_to_clear` PASSED 3/3 OFF & ON.
-  - **Supervised real-phone dry-run checklist** written for Queen Hora (NOT executed).
+- **Real-phone dry-run passes complete** (`audit-dry-run-robotapp-845fb5803bc1ffb6/dry_run_evidence/real_phone_2026-12-11/real-phone-dry-run-report.md`, Space 12 `Timmy Clips`, all phone use stopped at `05:13 WIB`, cleanup verified):
+  - **`origin/main` (`05afad6`)**: `3/3` `dry_run`, total `1195.5 s` (`775.9 s` cooling), **active `419.6 s`** (IG `87.7`, TT `145.4`, YT `95.0`), `399` ADB cmds, `404` spawns, `175` UI dumps.
+  - **`tip OFF` (`038e994`, `n=2`)**: `3/3` (`t1`), `2/3` (`t2`, caught IG `New reel` miss), **active `269.2 s` (`245.7–292.7 s`, -35.8%)**, `241` ADB cmds (`-39.6%`), `76.5` UI dumps (`-56.3%`).
+  - **`tip socket ON` original (`038e994`)**: **FAILED** in `35.7 s` (`0/3`) — Android 13 `mksh` PTY echoed prompt/cmd + `\r` (`0/6` probe match) and `TimeoutError` retried commands.
+  - **`tip socket ON` fixed (`a901b92`, `shell,v2,raw:`)**: **`3/3` `dry_run`**, **active `306.6 s` (-26.9%)**, `230` ADB cmds, **`2` spawns (-99.5%)**, `60` UI dumps (`-65.7%`), `0` `\r`/prompt leaks, `4/4` socket probes GREEN (`2.71x` raw echo speed).
+- **PR stack `#2`–`#9` fixed, rebased, and pushed** (tip `d4507c9`, never merged):
+  - PR `#2` (`1a6445e`): guarded optional `sklearn` + missing local datasets in `tools/eval_input_fidelity.py`; ignored `com.android.systemui:` status-bar ticks in `elements_key()` (fixed `tip_off_2` IG miss across all 3 platforms); kept `_guard_no_prior_publish` intact and added `test_existing_uploading_banner_on_open_refuses_share_and_returns_unsure`.
+  - PR `#3` (`020a6aa`): switched persistent shell to `shell,v2,raw:` (fallback `shell:` + `\r` strip) and raised `TimeoutExpired` immediately on timeout with zero retries.
+- **Clean-checkout full `pytest` (`d4507c9`, no `.git`, no `data/detect`)**: **`695 passed, 0 failed`** OFF (`421.9 s`) and **`695 passed, 0 failed`** ON (`409.2 s`).
+- **Paired A/B loopback `AdbPhone` OFF microbench (`8` pairs)**: `main` `2085.7 ms` vs `tip` OFF `1985.1 ms` (`-4.8%`; `+0.14 us` dispatch) — default OFF is not slower than `main`.
 
 ## Next steps
-1. Wrap `from sklearn...` in `tools/eval_input_fidelity.py:80-86` (PR `#2`) with `try/except ModuleNotFoundError` so clean checkouts pass `691/691`.
-2. Review and merge `#2 -> #3 -> #4 -> #5 -> #6 -> #7 -> #8 -> #9` in order.
-3. Run the supervised real-phone dry-run checklist (Passes 1–3) before enabling any of the 3 opt-in flags permanently.
+1. Check `ClipMaker/data/logs/robot_watch.log` (`05:35`/`05:40` flagged `still in a secondary space (user 0)`) before/during morning run.
+2. Review and merge PRs `#2 -> #3 -> #4 -> #5 -> #6 -> #7 -> #8 -> #9` in order (safe with defaults OFF).
+3. Run 1 more Pass 2 `--dry-run` (outside `06:00-10:00 WIB`) + 1 supervised Pass 3 morning sitting before flipping `ROBOTAPP_ADB_PERSISTENT_SOCKET` or Upload Sandwich flags ON in `.env`.
 
 ## Open problems
-- **[CLEAN-CHECKOUT TEST DEFECT in PR #2]** `tests/test_touch_model.py::test_eval_live_jsonl_uhid_size_zero_schema` fails `3/3` in clean checkouts (`ModuleNotFoundError: No module named 'sklearn'` at `tools/eval_input_fidelity.py:80`) because `sklearn` lacks the `try/except` guard added for `lightgbm`.
-- Real-phone speedups are still modeled projections until Queen Hora runs the real-phone checklist (`--dry-run` skips `pre_browse`/`post_stay`, so Pass 3 verifies Upload Sandwich live).
+- `ROBOTAPP_ADB_PERSISTENT_SOCKET=1` has 1 clean Pass 2 run after the `shell,v2,raw:` fix (needs 1 more clean Pass 2 + Pass 3 to meet the 2-run flip gate).
+- `robot_watch.log` (`05:35`/`05:40`) reported `phone is still in a secondary space (user 0) after leave-space (exit 0)` after our `05:13` cleanup (`tun0`/User 12 background restart); not touched after `05:45`.
 
 ## Decisions and lessons (keep)
-- Zero test-detection branches in prod; inject via config/params (`adb_persistent_socket`, `SUPPORTS_SHELL_BATCH`, `battery`, `check_screen`).
-- All 3 new settings default `False` (`OFF`): `ROBOTAPP_ADB_PERSISTENT_SOCKET`, `ROBOTAPP_SKIP_POSTER_ENGAGE_WITH_POST_STAY`, `ROBOTAPP_REUSE_PREBROWSE_APP`.
-- YouTube `_wait_uploaded()` preserves the `4.5 s` floor (`[1.5, 1.5, 1.5]`); adds `+1.2–1.6 s` vs stale `4b87798` timings.
+- Never weaken `_guard_no_prior_publish` (`a6a0079`): `state={"uploading": True}` on open MUST refuse `Share` and return `unsure_after_post` (`main` `05afad6` already failed the old pre-`a6a0079` test for this reason).
+- Android 13 persistent ADB shell must use `shell,v2,raw:` (non-PTY) and must never retry on `TimeoutError`.
+- `elements_key()` must exclude `com.android.systemui:` nodes so live network-speed ticks never trigger `poll_screen_change()` early.
 
 ## Where to look
-- PR stack: `#2`–`#9` on `Horali/RobotApp` (PR `#1` closed, branch `perf/explore-robotapp` kept)
-- Dry-run report: `C:\Users\child\.t3\worktrees\RobotApp\audit-dry-run-robotapp-845fb5803bc1ffb6\dry_run_evidence\robotapp-dry-run-report.md`
-- Real-phone checklist: `C:\Users\child\.t3\worktrees\RobotApp\audit-dry-run-robotapp-845fb5803bc1ffb6\dry_run_evidence\real-phone-dry-run-checklist.md`
+- Real-phone report & evidence: `C:\Users\child\.t3\worktrees\RobotApp\audit-dry-run-robotapp-845fb5803bc1ffb6\dry_run_evidence\real_phone_2026-12-11\real-phone-dry-run-report.md`
+- PR stack (`#2`–`#9`, tip `d4507c9`): `https://github.com/Horali/RobotApp/pull/2` .. `/9`
