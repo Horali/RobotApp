@@ -1857,6 +1857,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
                 cool_space=None if args.dry_run else (lambda: _cool_screen_off(phone, emit)),
+                skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
+                reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
             ).run(sitting, dry_run=args.dry_run)
         elif sitting.network_mode == "router_ssid":
             from .vpn import connect_router_ssid
@@ -1884,6 +1886,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                     if args.dry_run
                     else (lambda: _cool_screen_off(phone, emit))
                 ),
+                skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
+                reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
             )
         else:
             log.info("sitting start: checking the space VPN")
@@ -1930,6 +1934,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                     if args.dry_run
                     else (lambda: _cool_screen_off(phone, emit))
                 ),
+                skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
+                reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
             )
     except NeedsHuman as stop:
         # Rule 6 (docs/self-healing.md §6): the sitting already said it once; say it if it did not.

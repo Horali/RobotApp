@@ -10,6 +10,7 @@ The JSON is the contract from §8.2. Step 1 runs TikTok only; the other platform
 
 from __future__ import annotations
 
+import concurrent.futures
 import logging
 import time
 from dataclasses import dataclass, field
@@ -17,12 +18,20 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .adb import LINK_DEAD_LIMIT_S, AdbError, AdbLinkLostError, AdbPhone, Phone
+from .config import Settings
 from .engage import engage
 from .errors import NeedsHuman, NonRecoverableStop, RobotError
 from .incidents import save_incident
 from .journal import Journal
-from .media import find_media_uri, prune_robot_videos, push_video
-from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front, url_matches_platform
+from .media import (
+    MIN_SANITIZE_BYTES,
+    VIDEO_SUFFIXES,
+    find_media_uri,
+    prune_robot_videos,
+    push_video,
+    sanitize_video_for_upload,
+)
+from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front, poll_adaptive, url_matches_platform
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
@@ -162,6 +171,8 @@ def run(
     incidents_dir: Path | None = None,
     reconnect_screen=None,
     cool_space=None,
+    skip_poster_engage_with_post_stay: bool | None = None,
+    reuse_prebrowse_app: bool | None = None,
 ) -> list[PostResult]:
     """Run the sitting. Returns one result per post, in order; emits a `done` event per post.
 
@@ -213,6 +224,33 @@ def run(
         **({k: v for k, v in sitting.budget_info.items()} if sitting.budget_info else {}),
     })
 
+    # Overlap laptop-side FFmpeg SEI sanitization with phone wake/network/prune checks for real clips.
+    sanitize_executor: concurrent.futures.ThreadPoolExecutor | None = None
+    sanitize_futures: dict[str, concurrent.futures.Future] = {}
+    if not dry_run:
+        seen_paths: set[str] = set()
+        clips_to_prep: list[Path] = []
+        for spec in sitting.posts:
+            if not spec.video:
+                continue
+            key = str(spec.video)
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            try:
+                if (
+                    spec.video.exists()
+                    and spec.video.suffix.lower() in VIDEO_SUFFIXES
+                    and spec.video.stat().st_size >= MIN_SANITIZE_BYTES
+                ):
+                    clips_to_prep.append(spec.video)
+            except OSError:
+                pass
+        if clips_to_prep:
+            sanitize_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="media-prep")
+            for clip in clips_to_prep:
+                sanitize_futures[str(clip)] = sanitize_executor.submit(sanitize_video_for_upload, clip)
+
     # Wake the display cleanly WITHOUT `svc power stayon true` (Overt/freeRASP flags stay_on_while_plugged_in != 0).
     # Extend `screen_off_timeout` during the sitting and restore it in `finally`.
     prev_timeout: str | None = None
@@ -231,16 +269,30 @@ def run(
             emit=emit,
         )
     except Exception as exc:  # noqa: BLE001 - hard guard (e.g. global http_proxy set) must abort before posting
+        if sanitize_executor is not None:
+            sanitize_executor.shutdown(wait=False)
         restore_screen_timeout(phone, user, prev_timeout)
         raise RobotError(str(exc)) from exc
+
+    if skip_poster_engage_with_post_stay is None or reuse_prebrowse_app is None:
+        loaded_settings = Settings.load()
+        if skip_poster_engage_with_post_stay is None:
+            skip_poster_engage_with_post_stay = loaded_settings.skip_poster_engage_with_post_stay
+        if reuse_prebrowse_app is None:
+            reuse_prebrowse_app = loaded_settings.reuse_prebrowse_app
 
     try:
         return _run_posts(
             sitting, phone, screen, journal, chameleon, emit,
             shots_dir=shots_dir, dry_run=dry_run, vpn_ok=vpn_ok, inc_dir=inc_dir,
             reconnect_screen=reconnect_screen, cool_space=cool_space, user=user, results=results,
+            sanitize_futures=sanitize_futures,
+            skip_poster_engage_with_post_stay=bool(skip_poster_engage_with_post_stay),
+            reuse_prebrowse_app=bool(reuse_prebrowse_app),
         )
     finally:
+        if sanitize_executor is not None:
+            sanitize_executor.shutdown(wait=False)
         restore_screen_timeout(phone, user, prev_timeout)
 
 
@@ -260,6 +312,9 @@ def _run_posts(
     cool_space,
     user: int,
     results: list[PostResult],
+    sanitize_futures: dict[str, concurrent.futures.Future] | None = None,
+    skip_poster_engage_with_post_stay: bool = False,
+    reuse_prebrowse_app: bool = False,
 ) -> list[PostResult]:
     last_video: str | None = None
     last_remote: str | None = None
@@ -298,6 +353,7 @@ def _run_posts(
             bat = phone.battery()
         except Exception:  # noqa: BLE001 - Guard 0 / 0.5 handles a dead link
             bat = None
+        cooled = False
         if bat is not None:
             emit({
                 "t": "info",
@@ -314,6 +370,7 @@ def _run_posts(
                 and (not dry_run or (index > 1 and user != 0))
             )
             if should_cool:
+                cooled = True
                 new_screen = cool_space()
                 if new_screen is not None:
                     screen = new_screen
@@ -334,7 +391,7 @@ def _run_posts(
             continue
 
         try:
-            _guard_phone(phone, spec, inc_dir, emit)
+            _guard_phone(phone, spec, inc_dir, emit, battery=(None if cooled else bat))
         except NeedsHuman as stop:
             _stop_sitting(
                 sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
@@ -348,6 +405,11 @@ def _run_posts(
                 if not pruned or dry_run:
                     prune_robot_videos(phone, user)
                     pruned = True
+                if sanitize_futures and video_key in sanitize_futures:
+                    try:
+                        sanitize_futures.pop(video_key).result(timeout=120)
+                    except Exception as exc:  # noqa: BLE001 - push_video will retry/fallback cleanly
+                        log.warning("sitting: background clip sanitization fallback (%s)", exc)
                 # Logged before and after: a push over Wi-Fi can take a minute, and the stall watch reads the log.
                 size_mb = spec.video.stat().st_size / 1e6
                 log.info("pushing %s (%.1f MB) to the phone", spec.video.name, size_mb)
@@ -484,6 +546,14 @@ def _run_posts(
             emit(result.as_event())
             results.append(result)
             continue
+        # When explicitly enabled (`skip_poster_engage_with_post_stay`, default OFF) and Upload Sandwich
+        # `post_stay` will run right after `poster.post()`, skip the poster's legacy `engage()` call
+        # so we do not run two back-to-back 3-5 min engage blocks on the same app.
+        if not dry_run and skip_poster_engage_with_post_stay and sitting.post_stay_minutes[1] > 0:
+            try:
+                poster.skip_engage = True
+            except Exception:  # noqa: BLE001
+                pass
         account_key = f"{sitting.brand}:{spec.platform}:{spec.profile_id or user}"
         raw_pre = (
             sitting.first_pre_browse_minutes
@@ -516,23 +586,30 @@ def _run_posts(
                     index == 1,
                 )
                 try:
+                    from .post.base import ensure_input_driver_started
                     from .post.permissions import grant_all
 
                     wake_screen_stealth(phone, user_id=user)
                     grant_all(phone, package, user)
+                    ensure_input_driver_started(screen)
                     phone.start_app(package, user)
                     if isinstance(phone, AdbPhone):
                         cold_wait = 6.5 if spec.platform == "tiktok" else 4.5
-                        waited_launch = 0.0
-                        while waited_launch < cold_wait:
-                            time.sleep(1.5)
-                            waited_launch += 1.5
+
+                        def _pkg_in_front() -> bool:
                             try:
                                 fore_pkg, _ = phone.fore_app()
+                                return fore_pkg == package
                             except Exception:  # noqa: BLE001
-                                fore_pkg = ""
-                            if fore_pkg == package and waited_launch >= (4.5 if spec.platform == "tiktok" else 3.0):
-                                break
+                                return False
+
+                        poll_adaptive(
+                            _pkg_in_front,
+                            timeout_s=cold_wait,
+                            clock=time.monotonic,
+                            sleep=time.sleep,
+                            delays=(0.25, 0.4, 0.7, 1.0),
+                        )
                     # 2026-12-11: `am start` resumes the app's last page (a profile, an old video page), not
                     # always the feed; browse only on the feed, as post_stay and the posters' own engage do.
                     pre_back = getattr(poster, "_back_to_feed", None)
@@ -558,6 +635,13 @@ def _run_posts(
                         pre_kw.pop("platform", None)
                         pre_kw.pop("package", None)
                         engage(phone, bounded_pre, **pre_kw)
+                    # When explicitly enabled (`reuse_prebrowse_app`, default OFF), keep the running
+                    # app session alive straight into posting instead of force-stopping and cold-restarting.
+                    if reuse_prebrowse_app:
+                        try:
+                            poster.already_open = True
+                        except Exception:  # noqa: BLE001
+                            pass
                     log.info("sitting: pre_browse done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - pre-browse failure must not block the post
                     log.warning("sitting: pre_browse skipped (%s)", exc)
@@ -840,13 +924,15 @@ def _safe_force_stop(
         return False
 
 
-def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit) -> None:
-    """Guard 0 between posts: a hot phone or a flat battery stops the sitting before the next post.
+def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit, *, battery=None) -> None:
+    """Guard 0 between posts: a hot phone, flat battery, or dead link stops the sitting before the next post.
 
     The posters check the same thing before every step; this catches the phone heating up while an
-    earlier post was uploading, before another app is opened.
+    earlier post was uploading, before another app is opened. When a fresh `battery` reading was
+    just taken right before this call, pass it directly to `detect_non_recoverable()` to avoid a
+    duplicate `dumpsys battery`.
     """
-    found = detect_non_recoverable(phone, [], spec.platform)
+    found = detect_non_recoverable(phone, [], spec.platform, battery=battery, check_screen=False)
     if found is None:
         return
     scope, kind, why = found

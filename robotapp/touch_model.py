@@ -41,6 +41,7 @@ INFINIX_PRESSURE_STEP = 0.001
 INFINIX_SIZE_STEP = 0.010
 
 _TEMPLATE_CACHE: dict[str, dict[str, Any]] = {}
+_DATASET_INDEX_CACHE: dict[int, dict[str, dict[str, Any]]] = {}
 _INFINIX_CACHE: dict[str, dict[str, Any]] = {}
 
 
@@ -564,9 +565,15 @@ class TouchSynthesizer:
             self.rng = random.Random()
         self._bank = template_bank if template_bank is not None else _load_template_bank(template_path)
         self._infinix_bank = _load_infinix_bank(infinix_template_path)
-        self._indices: dict[str, dict[str, Any]] = {}
-        for ds_name in self._bank["datasets"]:
-            self._indices[ds_name] = self._build_dataset_index(ds_name)
+        if template_bank is None:
+            bank_key = id(self._bank)
+            cached_indices = _DATASET_INDEX_CACHE.get(bank_key)
+            if cached_indices is None:
+                cached_indices = {ds_name: self._build_dataset_index(ds_name) for ds_name in self._bank["datasets"]}
+                _DATASET_INDEX_CACHE[bank_key] = cached_indices
+            self._indices = cached_indices
+        else:
+            self._indices = {ds_name: self._build_dataset_index(ds_name) for ds_name in self._bank["datasets"]}
 
         p_rng = random.Random(f"persona:{profile_id}:{seed}") if (profile_id or seed is not None) else self.rng
         self._prod_speed_scale = _clamp(p_rng.gauss(1.0, 0.09), 0.78, 1.28)
