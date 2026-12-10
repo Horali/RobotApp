@@ -538,10 +538,15 @@ def measure_vpn_upload_kbps(
     uploads `payload_bytes` to an external endpoint through the space's VPN tunnel, and posts the
     measured KB/s back to `127.0.0.1`. Returns KB/s (0.0 if the upload timed out/failed) or None
     only when the local probe harness could not start.
+
+    2026-12-10: wakes & unlocks keyguard/NotificationShade and stops stale Chrome before launching
+    the probe URL, and retries opening the probe once if Chrome never fetches `/probe` within 7 s.
     """
     import time
 
+    from . import popups
     from .leakcheck import CHROME, dismiss_chrome_intro, open_url
+    from .spaces import wake_screen_stealth
 
     token = py_secrets.token_urlsafe(12)
     page = _speed_probe_html(token, payload_bytes, urls)
@@ -581,25 +586,86 @@ def measure_vpn_upload_kbps(
     port = int(server.server_address[1])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    probe_url = f"http://127.0.0.1:{port}/{token}/probe"
     try:
+        try:
+            wake_screen_stealth(phone, user_id=user)
+        except Exception:  # noqa: BLE001 - best effort; minimal stubs may lack settings_get
+            pass
+        close_dlg = getattr(phone, "close_system_dialogs", None)
+        if callable(close_dlg):
+            try:
+                close_dlg()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            phone.force_stop(CHROME, user)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             phone.reverse_port(port, port)
         except Exception:  # noqa: BLE001
             return None
-        open_url(phone, user, f"http://127.0.0.1:{port}/{token}/probe")
+        open_url(phone, user, probe_url)
         if screen is not None:
             try:
                 dismiss_chrome_intro(screen, timeout_s=3.0)
             except Exception:  # noqa: BLE001
                 pass
-        deadline = time.monotonic() + timeout_s
+        started = time.monotonic()
+        deadline = started + timeout_s
+        reopened = False
+        reopen_after_s = min(7.0, max(2.0, timeout_s / 3.0))
         while not done.is_set() and time.monotonic() < deadline:
             done.wait(timeout=0.5)
+            if done.is_set():
+                break
+            elapsed = time.monotonic() - started
+            if not box.get("loaded") and not reopened and elapsed >= reopen_after_s:
+                reopened = True
+                log.warning(
+                    "vpn speed probe (user %d): Chrome has not loaded /probe after %.1fs; unlocking and retrying",
+                    user,
+                    elapsed,
+                )
+                try:
+                    wake_screen_stealth(phone, user_id=user)
+                except Exception:  # noqa: BLE001
+                    pass
+                if callable(close_dlg):
+                    try:
+                        close_dlg()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if screen is not None:
+                    try:
+                        els = screen.elements()
+                        popups.auto_dismiss_system_popup(screen, els, phone=phone)
+                        dismiss_chrome_intro(screen, timeout_s=1.5)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    phone.reverse_port(port, port)
+                    open_url(phone, user, probe_url)
+                except Exception:  # noqa: BLE001
+                    pass
         res = box.get("result")
         if isinstance(res, dict):
             if res.get("ok"):
                 return round(float(res.get("kbps") or 0.0), 1)
+            log.warning("vpn speed probe (user %d) upload failed: %s", user, res)
             return 0.0
+        focus = ""
+        try:
+            focus = getattr(phone, "focused_window", lambda: "")() or ""
+        except Exception:  # noqa: BLE001
+            pass
+        log.warning(
+            "vpn speed probe (user %d) produced no result (loaded=%s, focus=%r)",
+            user,
+            box.get("loaded"),
+            focus[:120],
+        )
         return 0.0 if box.get("loaded") else None
     finally:
         try:
@@ -621,12 +687,51 @@ def ensure_vpn_speed(
     measure=None,
     rebuild=None,
 ) -> tuple[bool, float | None]:
-    """Verify space VPN upload throughput >= `floor_kbps`; rebuild once if slow, else fail (A3)."""
+    """Verify space VPN upload throughput >= `floor_kbps`; retry probe once if unreadable, else rebuild once (A3)."""
+    from .leakcheck import CHROME
+    from .spaces import wake_screen_stealth
+
     probe = measure or (lambda: measure_vpn_upload_kbps(phone, screen, user))
     kbps = probe()
     emit({"t": "info", "name": "vpn speed", "user": user, "upload_kbps": kbps, "floor_kbps": floor_kbps, "attempt": 1})
     if kbps is not None and kbps >= floor_kbps:
         return True, kbps
+
+    # 2026-12-10: `kbps is None` means Chrome never loaded the local 127.0.0.1 probe page
+    # (e.g. lockscreen / NotificationShade or Chrome intro), NOT a slow proxy. Unlock and retry
+    # the probe once BEFORE paying for a destructive `pm clear` SFA rebuild.
+    if kbps is None:
+        emit({
+            "t": "warning",
+            "name": "vpn speed unreadable",
+            "user": user,
+            "action": "unlock and retry probe",
+        })
+        try:
+            wake_screen_stealth(phone, user_id=user)
+        except Exception:  # noqa: BLE001
+            pass
+        close_dlg = getattr(phone, "close_system_dialogs", None)
+        if callable(close_dlg):
+            try:
+                close_dlg()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            phone.force_stop(CHROME, user)
+        except Exception:  # noqa: BLE001
+            pass
+        kbps = probe()
+        emit({
+            "t": "info",
+            "name": "vpn speed",
+            "user": user,
+            "upload_kbps": kbps,
+            "floor_kbps": floor_kbps,
+            "attempt": "1b",
+        })
+        if kbps is not None and kbps >= floor_kbps:
+            return True, kbps
 
     emit({
         "t": "warning",
@@ -695,21 +800,29 @@ def assert_no_http_proxy(phone: Phone, *, clear: bool = False) -> str:
 
 def active_tun_interfaces(phone: Phone) -> list[str]:
     """List active TUN/VPN network interfaces (`tun*`, `wg*`, `ppp*`) visible on the device."""
-    out = ""
+    found: list[str] = []
     for cmd in ("ip -o link show", "ip addr show"):
         try:
             out = phone.shell(cmd, timeout=10) or ""
-            if out.strip():
-                break
         except Exception:  # noqa: BLE001
             continue
-    found: list[str] = []
-    for line in out.splitlines():
-        m = re.match(r"^\s*\d+:\s+((?:tun|wg|ppp)\d+)(?:@[^:]*)?:", line)
-        if m:
-            name = m.group(1)
-            if name not in found:
-                found.append(name)
+        if not out.strip() or "permission denied" in out.lower():
+            continue
+        for line in out.splitlines():
+            m = re.match(r"^\s*\d+:\s+((?:tun|wg|ppp)\d+)(?:@[^:]*)?:", line)
+            if m and m.group(1) not in found:
+                found.append(m.group(1))
+        if found or "lo:" in out:
+            return found
+    # Android 13 SELinux fallback: `/proc/net/dev` remains readable when netlink `ip` is denied.
+    try:
+        proc_dev = phone.shell("cat /proc/net/dev", timeout=10) or ""
+    except Exception:  # noqa: BLE001
+        return found
+    for line in proc_dev.splitlines():
+        m = re.match(r"^\s*((?:tun|wg|ppp)\d+):", line)
+        if m and m.group(1) not in found:
+            found.append(m.group(1))
     return found
 
 

@@ -169,3 +169,112 @@ def test_cmd_sitting_skips_brand_and_emits_needs_when_vpn_stays_slow(tmp_path: P
     assert needs[0]["scope"] == "brand"
     assert needs[0]["reason_code"] == "vpn_slow"
     assert "19.3 KB/s" in needs[0]["why"]
+
+
+def test_ensure_vpn_speed_retries_unreadable_probe_before_rebuilding() -> None:
+    """2026-12-10: lockscreen/NotificationShade blocked Chrome (kbps=None); retry probe before wiping SFA."""
+    events: list[dict] = []
+    rebuilds: list[int] = []
+    samples = iter([None, 285.0])
+    phone = FakePhone(guard=fake_guard())
+    ok, kbps = vpn.ensure_vpn_speed(
+        phone,
+        None,
+        12,
+        "proxy-ny",
+        events.append,
+        floor_kbps=60.0,
+        measure=lambda: next(samples),
+        rebuild=lambda: rebuilds.append(1) or {"up": True},
+    )
+    assert ok is True
+    assert kbps == 285.0
+    assert rebuilds == []
+    assert any(e.get("name") == "vpn speed unreadable" for e in events)
+    assert any(e.get("name") == "vpn speed" and e.get("attempt") == "1b" for e in events)
+    assert "input keyevent KEYCODE_WAKEUP" in phone.commands
+
+
+def test_measure_vpn_upload_kbps_unlocks_keyguard_and_reopens_probe_if_first_open_ignored() -> None:
+    opens: list[str] = []
+
+    class _LockscreenPhone(FakePhone):
+        def __init__(self) -> None:
+            super().__init__(guard=fake_guard())
+            self.locked = True
+
+        def focused_window(self) -> str:
+            return "mCurrentFocus=Window{48a97da u0 NotificationShade}" if self.locked else "com.android.chrome"
+
+        def reverse_port(self, device_port: int, host_port: int) -> str:
+            return ""
+
+        def shell(self, command: str, timeout: int = 60) -> str:
+            self.commands.append(command)
+            if "KEYCODE_MENU" in command or "input swipe 540 1900" in command:
+                self.locked = False
+            m = re.search(r'-d\s+"(http://127\.0\.0\.1:\d+/[^/]+/probe)"', command)
+            if m:
+                opens.append(m.group(1))
+                # First open ignored (simulating Chrome stall), second open succeeds after unlock/retry.
+                if len(opens) == 2:
+                    probe_url = m.group(1)
+                    result_url = probe_url.replace("/probe", "/result")
+
+                    def _sim() -> None:
+                        with urllib.request.urlopen(probe_url, timeout=5) as resp:
+                            assert resp.status == 200
+                        body = json.dumps({"ok": True, "bytes": 262144, "ms": 600, "kbps": 426.7}).encode("utf-8")
+                        req = urllib.request.Request(
+                            result_url, data=body, method="POST", headers={"Content-Type": "application/json"}
+                        )
+                        urllib.request.urlopen(req, timeout=5).read()
+
+                    threading.Thread(target=_sim, daemon=True).start()
+            return ""
+
+        def force_stop(self, package: str, user: int = 0) -> str:
+            return ""
+
+    phone = _LockscreenPhone()
+    kbps = vpn.measure_vpn_upload_kbps(phone, None, 12, timeout_s=5.0)
+    assert kbps == 426.7
+    assert phone.locked is False
+    assert len(opens) == 2
+    assert "cmd statusbar collapse" in phone.commands
+
+
+def test_setup_vpn_restores_fail_closed_lockdown_when_rebuild_crashes(monkeypatch, tmp_path) -> None:
+    """2026-12-10 Space 12 incident: crashing after clear_lockdown left lockdown=false."""
+    phone = FakePhone(guard=fake_guard())
+    always_on_calls: list[int] = []
+    monkeypatch.setattr(vpn, "always_on", lambda p, u, *a, **k: always_on_calls.append(u) or {})
+    monkeypatch.setattr(vpn, "clear_lockdown", lambda p, u: None)
+    monkeypatch.setattr(vpn, "reset_sfa", lambda p, u: None)
+
+    def boom(*a, **k):
+        raise ValueError("simulated crash during import")
+
+    monkeypatch.setattr(vpn, "sfa_import", boom)
+    chameleon = SimpleNamespace(
+        proxy=lambda pid: {"host": "65.195.107.138", "port": 1080, "username": "u", "password": None, "protocol": "socks5"}
+    )
+    settings = Settings(data_dir=tmp_path)
+    try:
+        cli.setup_vpn(phone, FakeScreen(), chameleon, settings, 12, "proxy-12", lambda e: None)
+    except ValueError:
+        pass
+    assert always_on_calls == [12]
+
+
+def test_active_tun_interfaces_falls_back_to_proc_net_dev_on_android13_permission_denied() -> None:
+    phone = FakePhone(guard=fake_guard())
+    phone.expect(r"ip -o link show", "Cannot bind netlink socket: Permission denied")
+    phone.expect(r"ip addr show", "Cannot bind netlink socket: Permission denied")
+    phone.expect(
+        r"cat /proc/net/dev",
+        "Inter-| Receive | Transmit\n"
+        "  lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+        "  tun0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0\n",
+    )
+    assert vpn.active_tun_interfaces(phone) == ["tun0"]

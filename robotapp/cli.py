@@ -648,7 +648,8 @@ def setup_vpn(
         protocol=str(protocol or proxy_body.get("protocol") or "socks5"),
     )
     def _serve_and_import(config: dict) -> tuple[bool, str | None]:
-        phone_host = settings.serial.split(":")[0]
+        live_serial = str(getattr(phone, "serial", "") or "")
+        phone_host = live_serial.split(":")[0] if ":" in live_serial else settings.serial.split(":")[0]
         with serve_once(config, phone_host=phone_host) as (url, served):
             port = int(url.split("://", 1)[1].split("/", 1)[0].rsplit(":", 1)[1])
             path = "/" + url.split("://", 1)[1].split("/", 1)[1]
@@ -674,38 +675,49 @@ def setup_vpn(
     if phone is not None:
         _wake_screen(phone)
     clear_lockdown(phone, user)
-    reset_sfa(phone, user)
-    use_failover = not protocol
-    ok, reason = _serve_and_import(build_config(proxy, failover=use_failover))
-    if not ok and use_failover:
-        emit({"t": "warning", "name": "vpn failover config failed, falling back to single protocol", "reason": reason})
+    locked_up = False
+    try:
         reset_sfa(phone, user)
-        ok, reason = _serve_and_import(build_config(proxy, failover=False))
-    if not ok:
-        emit({"t": "error", "reason": reason or "profile import failed"})
-        return {"up": False, "reason": reason or "profile import failed"}
+        use_failover = not protocol
+        ok, reason = _serve_and_import(build_config(proxy, failover=use_failover))
+        if not ok and use_failover:
+            emit({"t": "warning", "name": "vpn failover config failed, falling back to single protocol", "reason": reason})
+            reset_sfa(phone, user)
+            ok, reason = _serve_and_import(build_config(proxy, failover=False))
+        if not ok:
+            emit({"t": "error", "reason": reason or "profile import failed"})
+            return {"up": False, "reason": reason or "profile import failed"}
 
-    time.sleep(2.0)
-    phone.force_stop(SFA_PACKAGE, user)
-    time.sleep(1.0)
-    phone.start_app(SFA_PACKAGE, user)
-    time.sleep(2.0)
-
-    state: dict = {}
-    for i in range(int(wait_s)):
-        state = vpn_state(phone, user)
-        if state["up"]:
-            break
-        if screen is not None and i >= 2 and i % 5 == 2:
-            _tap_start_if_present(screen, emit, phone=phone, user=user)
+        time.sleep(2.0)
+        phone.force_stop(SFA_PACKAGE, user)
         time.sleep(1.0)
-    if not state.get("up"):
-        emit({"t": "info", "name": "vpn not up", "detail": state.get("detail")})
+        phone.start_app(SFA_PACKAGE, user)
+        time.sleep(2.0)
+
+        state: dict = {}
+        for i in range(int(wait_s)):
+            state = vpn_state(phone, user)
+            if state["up"]:
+                break
+            if screen is not None and i >= 2 and i % 5 == 2:
+                _tap_start_if_present(screen, emit, phone=phone, user=user)
+            time.sleep(1.0)
+        if not state.get("up"):
+            emit({"t": "info", "name": "vpn not up", "detail": state.get("detail")})
+            return state
+        always_on(phone, user)
+        locked_up = True
+        state = vpn_state(phone, user)
+        emit({"t": "info", "name": "vpn locked", **{k: state[k] for k in ("up", "always_on_app", "lockdown")}})
         return state
-    always_on(phone, user)
-    state = vpn_state(phone, user)
-    emit({"t": "info", "name": "vpn locked", **{k: state[k] for k in ("up", "always_on_app", "lockdown")}})
-    return state
+    finally:
+        # 2026-12-10: fail-closed! Never leave a US space with lockdown=false after an aborted rebuild.
+        if not locked_up and user != 0 and phone is not None:
+            try:
+                always_on(phone, user)
+                log.warning("setup_vpn: restored fail-closed always-on lockdown on user %d after incomplete rebuild", user)
+            except Exception:  # noqa: BLE001 - best effort; never mask original error
+                pass
 
 
 def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None) -> None:

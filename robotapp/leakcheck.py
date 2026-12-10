@@ -183,6 +183,19 @@ def read_trace(
     A page older than ``max_age_s`` (its own `ts=`) is not an answer: the network may be down and
     the browser showing a cached copy. Returns (None, None, text) in that case, so the check fails.
     """
+    if hasattr(phone, "focused_window"):
+        from .spaces import wake_screen_stealth
+
+        try:
+            wake_screen_stealth(phone, user_id=user)
+        except Exception:  # noqa: BLE001
+            pass
+    close_dlg = getattr(phone, "close_system_dialogs", None)
+    if callable(close_dlg):
+        try:
+            close_dlg()
+        except Exception:  # noqa: BLE001
+            pass
     open_url(phone, user, trace_url())
     dismiss_chrome_intro(screen)
     deadline = time.monotonic() + timeout_s

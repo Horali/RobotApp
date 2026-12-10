@@ -115,7 +115,7 @@ def clean_automation_traces(
 
 
 def _keyguard_showing(phone: Phone) -> bool:
-    """True when Android's lock screen / keyguard is still covering the display."""
+    """True when Android's lock screen / keyguard or notification shade is still covering the display."""
     try:
         focus = (phone.focused_window() or "").lower()
     except Exception:  # noqa: BLE001
@@ -131,6 +131,7 @@ def _keyguard_showing(phone: Phone) -> bool:
         marker in low
         for marker in (
             "isstatusbarkeyguard=true",
+            "iskeyguardshowing=true",
             "mshowinglockscreen=true",
             "mdreaminglockscreen=true",
             "showing=true",
@@ -143,13 +144,14 @@ def wake_screen_stealth(
     user_id: int = 0,
     *,
     extend_timeout_ms: int | None = None,
+    sleep=time.sleep,
 ) -> str | None:
     """Wake the display WITHOUT `svc power stayon true` (keeps `stay_on_while_plugged_in=0` always).
 
     Optionally extends `screen_off_timeout` for the sitting and returns the previous timeout value so
     the caller can restore it in `finally` via `restore_screen_timeout`. Also checks if a secondary
-    space's keyguard stayed up after `wm dismiss-keyguard` and swipes it away so apps do not launch
-    behind a lock screen (preventing XOS `com.hoffnung` lock-screen overlay dialogs).
+    space's keyguard / NotificationShade stayed up after `wm dismiss-keyguard` (seen 2026-12-10 on
+    Infinix X6815D Space 12) and retries swipe-up + collapse until unlocked.
     """
     previous_timeout: str | None = None
     if extend_timeout_ms is not None and extend_timeout_ms > 0:
@@ -165,12 +167,20 @@ def wake_screen_stealth(
             phone.shell(command, timeout=10)
         except Exception as exc:  # noqa: BLE001 - best effort
             log.warning("could not wake the screen (%s): %s", command, exc)
-    if _keyguard_showing(phone):
-        for command in ("input swipe 540 1900 540 600 250", "wm dismiss-keyguard"):
+    for _ in range(3):
+        if not _keyguard_showing(phone):
+            break
+        for command in (
+            "cmd statusbar collapse",
+            "input swipe 540 1900 540 600 250",
+            "input keyevent KEYCODE_MENU",
+            "wm dismiss-keyguard",
+        ):
             try:
                 phone.shell(command, timeout=10)
             except Exception as exc:  # noqa: BLE001 - best effort
                 log.warning("could not dismiss keyguard (%s): %s", command, exc)
+        sleep(0.4)
     return previous_timeout
 
 
