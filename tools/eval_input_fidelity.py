@@ -1053,15 +1053,22 @@ def evaluate_live_jsonl(jsonl_path: Path, *, human_jsonl_path: Path | None = Non
             blk = idx // 10
             matched_humans.append(EvalStroke(f"real_infinix_b{blk}", f"real_infinix_s{blk}", samples, "human", "infinix_human", d, SCREEN_W, SCREEN_H))
     else:
-        # Load direction-matched held-out humans (BioIdent + Touchalytics)
-        bio = load_real_human_strokes("bioident", eval_only=True, max_strokes_per_user=60)
-        ta = load_real_human_strokes("touchalytics", eval_only=True, max_strokes_per_user=60)
-        humans = bio + ta
+        # Load direction-matched held-out humans (BioIdent + Touchalytics) when local datasets exist.
+        try:
+            bio = load_real_human_strokes("bioident", eval_only=True, max_strokes_per_user=60)
+            ta = load_real_human_strokes("touchalytics", eval_only=True, max_strokes_per_user=60)
+            humans = bio + ta
+        except FileNotFoundError:
+            humans = []
         live_dirs = set(dir_counts.keys())
         matched_humans = [s for s in humans if s.direction in live_dirs] or humans
 
     out: dict[str, Any] = {"hardware_checks": hw_checks}
     live_users = {s.user_id for s in eval_live}
+    if not matched_humans:
+        out["note"] = "Local held-out human datasets not present; returning hardware checks only."
+        out["top_z_score_deviations"] = []
+        return out
     if len(eval_live) >= 10 and len(live_users) >= 2:
         out["eval_kinematics_only"] = evaluate_suite(
             matched_humans, eval_live, feature_mode="kinematics_only", label="LIVE_PROBE_KinematicsOnly"
