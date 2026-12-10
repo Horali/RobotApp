@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from .adb import AndroidUser, Phone
+from .adb import AndroidUser, Phone, batch_shell
 
 log = logging.getLogger("robotapp")
 
@@ -154,6 +154,58 @@ def wake_screen_stealth(
     Infinix X6815D Space 12) and retries swipe-up + collapse until unlocked.
     """
     previous_timeout: str | None = None
+    cmds: list[str] = []
+    if extend_timeout_ms is not None and extend_timeout_ms > 0:
+        cmds.append(f"settings --user {user_id} get system screen_off_timeout")
+        cmds.append(f"settings --user {user_id} put system screen_off_timeout {int(extend_timeout_ms)}")
+    cmds.extend([
+        "input keyevent KEYCODE_WAKEUP",
+        "wm dismiss-keyguard",
+        "dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'",
+        "dumpsys window policy",
+    ])
+    batched = batch_shell(phone, cmds, timeout=15)
+    if batched is not None:
+        idx = 2 if (extend_timeout_ms is not None and extend_timeout_ms > 0) else 0
+        if idx and batched[0].strip().isdigit():
+            previous_timeout = batched[0].strip()
+
+        def _kg_up(focus_txt: str, policy_txt: str) -> bool:
+            f_low, p_low = focus_txt.lower(), policy_txt.lower()
+            return any(m in f_low for m in ("keyguard", "notificationshade", "lockscreen", "bouncer")) or any(
+                m in p_low
+                for m in (
+                    "isstatusbarkeyguard=true",
+                    "iskeyguardshowing=true",
+                    "mshowinglockscreen=true",
+                    "mdreaminglockscreen=true",
+                    "showing=true",
+                )
+            )
+
+        focus_out, policy_out = batched[idx + 2], batched[idx + 3]
+        for _ in range(3):
+            if not _kg_up(focus_out, policy_out):
+                break
+            try:
+                phone.shell(
+                    "cmd statusbar collapse ; input swipe 540 1900 540 600 250 ; "
+                    "input keyevent KEYCODE_MENU ; wm dismiss-keyguard",
+                    timeout=10,
+                )
+            except Exception as exc:  # noqa: BLE001 - best effort
+                log.warning("could not dismiss keyguard: %s", exc)
+            sleep(0.4)
+            recheck = batch_shell(
+                phone,
+                ["dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", "dumpsys window policy"],
+                timeout=10,
+            )
+            if recheck is None:
+                break
+            focus_out, policy_out = recheck[0], recheck[1]
+        return previous_timeout
+
     if extend_timeout_ms is not None and extend_timeout_ms > 0:
         try:
             raw = phone.settings_get("system", "screen_off_timeout", user_id).strip()
@@ -187,6 +239,15 @@ def wake_screen_stealth(
 def restore_screen_timeout(phone: Phone, user_id: int, previous_timeout: str | None) -> None:
     """Restore previous `screen_off_timeout` and ensure `stay_on_while_plugged_in` stays 0."""
     if previous_timeout and previous_timeout.isdigit():
+        if batch_shell(
+            phone,
+            [
+                f"settings --user {user_id} put system screen_off_timeout {previous_timeout}",
+                "settings put global stay_on_while_plugged_in 0",
+            ],
+            timeout=10,
+        ) is not None:
+            return
         try:
             phone.settings_put("system", "screen_off_timeout", previous_timeout, user_id)
         except Exception:  # noqa: BLE001
