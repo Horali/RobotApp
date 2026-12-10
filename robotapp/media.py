@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone as dt_tz
 from pathlib import Path
 
-from .adb import Phone
+from .adb import Phone, batch_shell
 from .window import WIB
 
 log = logging.getLogger("robotapp")
@@ -321,14 +321,55 @@ def sanitize_video_for_upload(
 
 
 def android_sdk_version(phone: Phone) -> int:
-    """Read Android API level (`ro.build.version.sdk`), defaulting to 33 (Android 13) when unknown."""
+    """Read Android API level (`ro.build.version.sdk`), cached per phone, defaulting to 33."""
+    cached = getattr(phone, "_cached_sdk_version", None)
+    if isinstance(cached, int):
+        return cached
     try:
         raw = (phone.prop("ro.build.version.sdk") or "").strip()
         if raw.isdigit():
-            return int(raw)
+            val = int(raw)
+            try:
+                setattr(phone, "_cached_sdk_version", val)
+            except Exception:  # noqa: BLE001
+                pass
+            return val
     except Exception:  # noqa: BLE001
         pass
     return 33
+
+
+def _cache_media_uri(phone: Phone, user_id: int, remote: str, uri: str) -> None:
+    if not uri or not remote:
+        return
+    try:
+        cache = getattr(phone, "_recent_media_uris", None)
+        if cache is None:
+            cache = {}
+            setattr(phone, "_recent_media_uris", cache)
+        cache[(int(user_id), remote)] = (uri, time.monotonic())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _get_cached_media_uri(phone: Phone, user_id: int, remote: str, max_age_s: float = 120.0) -> str | None:
+    cache = getattr(phone, "_recent_media_uris", None)
+    if not isinstance(cache, dict):
+        return None
+    entry = cache.get((int(user_id), remote))
+    if not entry:
+        return None
+    uri, ts = entry
+    if time.monotonic() - ts <= max_age_s:
+        return uri
+    return None
+
+
+def _clear_cached_media_uris(phone: Phone, user_id: int) -> None:
+    cache = getattr(phone, "_recent_media_uris", None)
+    if isinstance(cache, dict):
+        for k in [k for k in cache if k[0] == int(user_id)]:
+            cache.pop(k, None)
 
 
 def scan_media_volume(phone: Phone, user_id: int, remote_path: str | None = None) -> str:
@@ -447,11 +488,34 @@ def push_video(
         return remote
 
     remote_dir = f"{media_store(user_id)}/{ROBOT_FOLDER}"
-    phone.shell(f"mkdir -p {remote_dir}")
     remote = f"{remote_dir}/{remote_name}"
+    phone.shell(f"mkdir -p {remote_dir}")
     phone.push(source, remote)
     _record_staged(user_id, remote_name)
     # `adb push` keeps the laptop file's date; the gallery sorts by date, so make it "just now".
+    sdk = android_sdk_version(phone)
+    scan_cmd = (
+        f"am broadcast --user {user_id} -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{remote}"
+        if sdk < 30
+        else f"content call --user {user_id} --method scan_volume --uri content://media --arg external_primary"
+    )
+    query_cmd = (
+        f"content query --user {user_id} --uri content://media/external/video/media "
+        f"--projection _id:_display_name:date_added --where \"_display_name='{remote_name}'\""
+    )
+    batched = batch_shell(phone, [f"touch {remote}", scan_cmd, query_cmd], timeout=25) if verify_indexed else None
+    if batched is not None:
+        for line in batched[2].splitlines():
+            id_m = re.search(r"\b_id=(\d+)\b", line)
+            if not id_m:
+                continue
+            name_m = re.search(r"\b_display_name=([^,\r\n]+)", line)
+            if name_m is None or name_m.group(1).strip() == remote_name:
+                _cache_media_uri(phone, user_id, remote, f"content://media/external/video/media/{id_m.group(1)}")
+                return remote
+        uri = assert_media_indexed(phone, user_id, remote_name, remote_path=remote)
+        _cache_media_uri(phone, user_id, remote, uri)
+        return remote
     try:
         phone.shell(f"touch {remote}", timeout=15)
     except Exception:  # noqa: BLE001 - the name already carries today's time
@@ -461,7 +525,8 @@ def push_video(
     except Exception:  # noqa: BLE001 - scan_volume is retried in assert_media_indexed if needed
         pass
     if verify_indexed:
-        assert_media_indexed(phone, user_id, remote_name, remote_path=remote)
+        uri = assert_media_indexed(phone, user_id, remote_name, remote_path=remote)
+        _cache_media_uri(phone, user_id, remote, uri)
     return remote
 
 
@@ -496,18 +561,22 @@ def _stage_via_mediastore(
     dest = f"/storage/emulated/{user_id}/{rel_dir}/{remote_name}"
     media_uri = f"content://media/external/{collection}/media"
     try:
-        phone.shell(
+        insert_cmd = (
             f"content insert --user {user_id} --uri {media_uri} "
             f"--bind _display_name:s:{remote_name} "
             f"--bind mime_type:s:{mime} "
-            f"--bind relative_path:s:{rel_dir}/",
-            timeout=20,
+            f"--bind relative_path:s:{rel_dir}/"
         )
-        out = phone.shell(
+        query_id_cmd = (
             f"content query --user {user_id} --uri {media_uri} "
-            f"--projection _id --where \"_display_name='{remote_name}'\"",
-            timeout=15,
+            f"--projection _id --where \"_display_name='{remote_name}'\""
         )
+        batched_init = batch_shell(phone, [insert_cmd, query_id_cmd], timeout=25)
+        if batched_init is not None:
+            out = batched_init[1]
+        else:
+            phone.shell(insert_cmd, timeout=20)
+            out = phone.shell(query_id_cmd, timeout=15)
     except Exception:  # noqa: BLE001 - fall back to browser download if MediaStore insert/query fails
         return None
     ids = re.findall(r"\b_id=(\d+)\b", out)
@@ -517,29 +586,33 @@ def _stage_via_mediastore(
 
     tmp_remote = f"/data/local/tmp/{remote_name}"
     ok = False
+    removed_tmp = False
     proj = "_id:_size:duration" if check_duration else "_id:_size"
     try:
         phone.push(local, tmp_remote)
-        phone.shell(f"content write --user {user_id} --uri {uri} < {tmp_remote}", timeout=180)
         now_s = int(time.time())
-        try:
-            phone.shell(
-                f"content update --user {user_id} --uri {uri} --bind date_modified:i:{now_s}",
-                timeout=15,
-            )
-        except Exception:  # noqa: BLE001 - write already refreshed the entry on most builds
-            pass
-        try:
-            scan_media_volume(phone, user_id, dest)
-        except Exception:  # noqa: BLE001 - the scan is a nudge, not a requirement
-            pass
+        sdk = android_sdk_version(phone)
+        scan_cmd = (
+            f"am broadcast --user {user_id} -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{dest}"
+            if sdk < 30
+            else f"content call --user {user_id} --method scan_volume --uri content://media --arg external_primary"
+        )
+        meta_cmd = f"content query --user {user_id} --uri {uri} --projection {proj}"
         expected_size = local.stat().st_size
-        deadline = time.monotonic() + 15.0
-        for _ in range(15):
-            meta = phone.shell(
-                f"content query --user {user_id} --uri {uri} --projection {proj}",
-                timeout=15,
-            )
+        batched_write = batch_shell(
+            phone,
+            [
+                f"content write --user {user_id} --uri {uri} < {tmp_remote}",
+                f"content update --user {user_id} --uri {uri} --bind date_modified:i:{now_s}",
+                scan_cmd,
+                f"rm -f {tmp_remote}",
+                meta_cmd,
+            ],
+            timeout=180,
+        )
+        if batched_write is not None:
+            removed_tmp = True
+            meta = batched_write[4]
             size_m = re.search(r"\b_size=(\d+)\b", meta)
             dur_ok = True
             if check_duration:
@@ -547,17 +620,48 @@ def _stage_via_mediastore(
                 dur_ok = bool(dur_m and int(dur_m.group(1)) > 0)
             if size_m and int(size_m.group(1)) == expected_size and dur_ok:
                 ok = True
+                if collection == "video":
+                    _cache_media_uri(phone, user_id, dest, uri)
+                return dest
+        else:
+            phone.shell(f"content write --user {user_id} --uri {uri} < {tmp_remote}", timeout=180)
+            try:
+                phone.shell(
+                    f"content update --user {user_id} --uri {uri} --bind date_modified:i:{now_s}",
+                    timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - write already refreshed the entry on most builds
+                pass
+            try:
+                scan_media_volume(phone, user_id, dest)
+            except Exception:  # noqa: BLE001 - the scan is a nudge, not a requirement
+                pass
+        deadline = time.monotonic() + 15.0
+        delay = 0.25
+        for _ in range(15):
+            meta = phone.shell(meta_cmd, timeout=15)
+            size_m = re.search(r"\b_size=(\d+)\b", meta)
+            dur_ok = True
+            if check_duration:
+                dur_m = re.search(r"\bduration=(\d+)\b", meta)
+                dur_ok = bool(dur_m and int(dur_m.group(1)) > 0)
+            if size_m and int(size_m.group(1)) == expected_size and dur_ok:
+                ok = True
+                if collection == "video":
+                    _cache_media_uri(phone, user_id, dest, uri)
                 return dest
             if time.monotonic() >= deadline:
                 break
-            time.sleep(1.0)
+            time.sleep(delay)
+            delay = min(1.0, delay * 1.6)
     except Exception:  # noqa: BLE001 - clean up partial MediaStore row and fall back if applicable
         pass
     finally:
-        try:
-            phone.shell(f"rm -f {tmp_remote}", timeout=15)
-        except Exception:  # noqa: BLE001
-            pass
+        if not removed_tmp:
+            try:
+                phone.shell(f"rm -f {tmp_remote}", timeout=15)
+            except Exception:  # noqa: BLE001
+                pass
         if not ok:
             try:
                 phone.shell(f"content delete --user {user_id} --uri {uri}", timeout=15)
@@ -705,12 +809,16 @@ def _push_via_browser(phone: Phone, local: Path, user_id: int, remote_name: str,
     raise FileNotFoundError(f"the clip never reached the space's Downloads: {download}")
 
 
-def find_media_uri(phone: Phone, user_id: int, remote: str) -> str | None:
+def find_media_uri(phone: Phone, user_id: int, remote: str, *, use_cache: bool = True) -> str | None:
     """The MediaStore URI of a pushed clip, for a share intent.
 
     A `file://` URI is refused by apps targeting Android N+, so the robot hands TikTok a `content://` one.
     Chrome adds ` (1)` when reusing a filename in Downloads, so match both exact and numbered copies.
     """
+    if use_cache:
+        cached = _get_cached_media_uri(phone, user_id, remote)
+        if cached:
+            return cached
     p = Path(remote)
     name = p.name
     stem, suffix = p.stem, p.suffix
@@ -758,28 +866,31 @@ def gallery_has(phone: Phone, user_id: int, remote: str) -> bool:
 
 def prune_robot_videos(phone: Phone, user_id: int) -> None:
     """Remove only clips RobotApp previously staged (plus legacy `robot-*.mp4`) so stale durations never sit atop Recents."""
+    _clear_cached_media_uris(phone, user_id)
     tracked = _clear_staged(user_id)
+    clauses = ["_display_name LIKE 'robot-%.mp4'"]
+    valid_tracked = [f for f in tracked if re.fullmatch(r"[A-Za-z0-9._-]+", f)]
+    for fname in valid_tracked:
+        clauses.append(f"_display_name='{fname}'")
+    where = " OR ".join(clauses)
+    del_cmd = f"content delete --user {user_id} --uri content://media/external/video/media --where \"{where}\""
     if user_id == 0:
+        rm_targets = [f"{media_store(0)}/{LEGACY_ROBOT_FOLDER}/robot-*.mp4"] + [
+            f"{media_store(0)}/{ROBOT_FOLDER}/{fname}" for fname in valid_tracked
+        ]
+        rm_cmd = "rm -f " + " ".join(rm_targets)
+        if batch_shell(phone, [rm_cmd, del_cmd], timeout=20) is not None:
+            return
         try:
             phone.shell(f"rm -f {media_store(0)}/{LEGACY_ROBOT_FOLDER}/robot-*.mp4", timeout=15)
         except Exception:  # noqa: BLE001 - best effort; MediaStore delete follows
             pass
-        for fname in tracked:
-            if re.fullmatch(r"[A-Za-z0-9._-]+", fname):
-                try:
-                    phone.shell(f"rm -f {media_store(0)}/{ROBOT_FOLDER}/{fname}", timeout=15)
-                except Exception:  # noqa: BLE001
-                    pass
-    clauses = ["_display_name LIKE 'robot-%.mp4'"]
-    for fname in tracked:
-        if re.fullmatch(r"[A-Za-z0-9._-]+", fname):
-            clauses.append(f"_display_name='{fname}'")
-    where = " OR ".join(clauses)
+        for fname in valid_tracked:
+            try:
+                phone.shell(f"rm -f {media_store(0)}/{ROBOT_FOLDER}/{fname}", timeout=15)
+            except Exception:  # noqa: BLE001
+                pass
     try:
-        phone.shell(
-            f"content delete --user {user_id} --uri content://media/external/video/media "
-            f"--where \"{where}\"",
-            timeout=20,
-        )
+        phone.shell(del_cmd, timeout=20)
     except Exception:  # noqa: BLE001 - gallery duration matching also guards against older clips
         pass

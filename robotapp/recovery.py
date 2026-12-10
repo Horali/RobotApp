@@ -17,13 +17,14 @@ the action again (`docs/self-healing.md` §4).
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generic, Literal, TypeVar
 
 from . import incidents, popups
-from .adb import ABORT_TEMP_C
+from .adb import ABORT_TEMP_C, Battery, batch_shell
 from .errors import AbortPost, NonRecoverableStop, StepFailed
 from .ui import Element, Signature
 
@@ -70,22 +71,39 @@ def detect_non_recoverable(phone: Any, seen: list[Element], platform: str | None
                            min_battery: int = MIN_BATTERY, max_temp_c: float = MAX_TEMP_C) -> tuple[str, str, str] | None:
     """(scope, kind, why) for a state recovery must not touch, or None. Battery and heat first.
 
-    The phone is asked before the screen: heat and a flat battery stop every brand, and asking costs one
-    `dumpsys battery`. An unreadable phone is not a stop: Guard 0.5 reconnects it.
+    The phone is asked before the screen: heat and a flat battery stop every brand. When the phone
+    supports batched shell commands, reads `dumpsys battery` and `mCurrentFocus` in ONE round-trip.
+    An unreadable phone is not a stop: Guard 0.5 reconnects it.
     """
-    try:
-        battery = phone.battery()
-    except Exception:  # noqa: BLE001 - a dead adb link is Guard 0.5's job
-        battery = None
+    battery = None
+    focus_low = ""
+    batched = batch_shell(
+        phone,
+        ["dumpsys battery", "dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'"],
+        timeout=15,
+    )
+    if batched is not None:
+        out_bat = batched[0]
+        m_lvl = re.search(r"level:\s*(\d+)", out_bat)
+        m_tmp = re.search(r"temperature:\s*(\d+)", out_bat)
+        m_st = re.search(r"status:\s*(\d+)", out_bat)
+        if m_lvl and m_tmp:
+            battery = Battery(int(m_lvl.group(1)), int(m_tmp.group(1)) / 10.0, m_st.group(1) if m_st else "?")
+        focus_low = (batched[1].splitlines()[0] if batched[1].strip() else "").lower()
+    else:
+        try:
+            battery = phone.battery()
+        except Exception:  # noqa: BLE001 - a dead adb link is Guard 0.5's job
+            battery = None
+        try:
+            focus_low = (getattr(phone, "focused_window", lambda: "")() or "").lower()
+        except Exception:  # noqa: BLE001
+            focus_low = ""
     if battery is not None:
         if battery.level < min_battery:
             return "phone", "battery", f"battery at {battery.level} % (needs {min_battery} % or more)"
         if battery.temperature_c >= max_temp_c:
             return "phone", "heat", f"phone at {battery.temperature_c:.1f} C (needs under {max_temp_c} C)"
-    try:
-        focus_low = (getattr(phone, "focused_window", lambda: "")() or "").lower()
-    except Exception:  # noqa: BLE001
-        focus_low = ""
     if "challengeactivity" in focus_low or "checkpoint" in focus_low:
         return "brand", "captcha", "app challenge/checkpoint screen is in front"
     words = screen_words(seen)

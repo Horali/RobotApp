@@ -23,8 +23,29 @@ PERMISSIONS = (
 
 
 def grant_all(phone, package: str, user: int) -> None:
-    for permission in PERMISSIONS:
-        try:
-            phone.shell(f"pm grant --user {user} {package} {permission}")
-        except Exception as exc:  # noqa: BLE001 - an undeclared permission is not a reason to stop
-            log.debug("grant %s to %s (user %s) failed: %s", permission, package, user, exc)
+    """Grant runtime permissions in a single batched shell call, cached per `(phone, user, package)`."""
+    if phone is None or not package:
+        return
+    cache: set[tuple[int, str]] | None = getattr(phone, "_granted_permissions_cache", None)
+    key = (int(user), package)
+    if cache is not None and key in cache:
+        return
+    batched = " ; ".join(
+        f"pm grant --user {user} {package} {permission} >/dev/null 2>&1" for permission in PERMISSIONS
+    ) + " ; true"
+    try:
+        phone.shell(batched, timeout=20)
+    except Exception as exc:  # noqa: BLE001 - fall back to per-permission grants if a stub rejects `;`
+        log.debug("batched grant to %s (user %s) failed (%s); falling back", package, user, exc)
+        for permission in PERMISSIONS:
+            try:
+                phone.shell(f"pm grant --user {user} {package} {permission}")
+            except Exception as exc2:  # noqa: BLE001 - an undeclared permission is not a reason to stop
+                log.debug("grant %s to %s (user %s) failed: %s", permission, package, user, exc2)
+    try:
+        if cache is None:
+            cache = set()
+            setattr(phone, "_granted_permissions_cache", cache)
+        cache.add(key)
+    except Exception:  # noqa: BLE001 - slots-only mock phones are fine without caching
+        pass

@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .adb import Phone
+from .adb import Phone, batch_shell
 from .log import Secret
 
 log = logging.getLogger("robotapp")
@@ -458,16 +458,64 @@ def _vpn_lines_for_user(connectivity: str, user: int) -> list[str]:
     return matched
 
 
+def _parse_sfa_alive(out: str, user: int, package: str = SFA_PACKAGE) -> bool | None:
+    if not out:
+        return None
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    if not lines or not (lines[0].startswith("UID") or lines[0].startswith("USER")):
+        return None
+    for line in lines[1:]:
+        parts = line.split()
+        if not parts or package not in line:
+            continue
+        owner = parts[0]
+        if owner.isdigit():
+            uid = int(owner)
+            if (user == 0 and uid < 100_000) or (user != 0 and user * 100_000 <= uid < (user + 1) * 100_000):
+                return True
+            continue
+        m = re.match(r"^u(\d+)_", owner)
+        if m and int(m.group(1)) == user:
+            return True
+    return False
+
+
 def vpn_state(phone: Phone, user: int) -> dict[str, object]:
     """What the phone says about the VPN for that user: up, which app, and whether lockdown is on.
 
     A dropped adb connection ("error: closed", seen 2026-11-20) answers "not up" instead of raising:
     every caller treats a VPN it cannot see as down, and a crash there loses the whole job's report.
     """
+    conn_cmd = "dumpsys connectivity | grep -i -E 'VPN CONNECTED|TRANSPORT_VPN|VpnNetworkProvider'"
+    cmds = [
+        conn_cmd,
+        f"settings --user {user} get secure always_on_vpn_app",
+        f"settings --user {user} get secure always_on_vpn_lockdown",
+    ]
+    if user != 0:
+        cmds.append("ps -A -o UID,ARGS")
+    batched = batch_shell(phone, cmds, timeout=15)
+    if batched is not None:
+        connectivity = batched[0]
+        app = batched[1].strip()
+        lockdown = batched[2].strip()
+        matched = _vpn_lines_for_user(connectivity, user)
+        if user != 0 and (not app or app == SFA_PACKAGE):
+            alive = _parse_sfa_alive(batched[3], user)
+            if alive is None:
+                alive = sfa_alive(phone, user)
+        else:
+            alive = None
+        up = bool(matched) and (alive is not False)
+        return {
+            "up": up,
+            "sfa_alive": alive,
+            "always_on_app": app,
+            "lockdown": lockdown == "1",
+            "detail": " ".join(" ".join((matched or [connectivity])[:2]).split())[:200],
+        }
     try:
-        connectivity = phone.shell(
-            "dumpsys connectivity | grep -i -E 'VPN CONNECTED|TRANSPORT_VPN|VpnNetworkProvider'"
-        )
+        connectivity = phone.shell(conn_cmd)
     except Exception as exc:  # noqa: BLE001 - an unreadable phone is not a working tunnel
         return {"up": False, "always_on_app": "", "lockdown": False, "detail": f"could not read it: {exc}"}
     matched = _vpn_lines_for_user(connectivity, user)
@@ -654,10 +702,18 @@ def ensure_vpn_speed(
 
 def read_http_proxy(phone: Phone) -> str:
     """Return any configured Android global manual HTTP proxy, or '' when cleanly unset."""
-    for cmd in (
+    cmds = [
         "settings get global http_proxy",
         "settings get global global_http_proxy_host",
-    ):
+    ]
+    batched = batch_shell(phone, cmds, timeout=10)
+    if batched is not None:
+        for raw in batched:
+            val = raw.strip()
+            if val.lower() not in HTTP_PROXY_EMPTY:
+                return val
+        return ""
+    for cmd in cmds:
         try:
             raw = (phone.shell(cmd, timeout=10) or "").strip()
         except Exception:  # noqa: BLE001

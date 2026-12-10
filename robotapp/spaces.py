@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from .adb import AndroidUser, Phone
+from .adb import AndroidUser, Phone, batch_shell
 
 log = logging.getLogger("robotapp")
 
@@ -152,6 +152,37 @@ def wake_screen_stealth(
     behind a lock screen (preventing XOS `com.hoffnung` lock-screen overlay dialogs).
     """
     previous_timeout: str | None = None
+    cmds: list[str] = []
+    if extend_timeout_ms is not None and extend_timeout_ms > 0:
+        cmds.append(f"settings --user {user_id} get system screen_off_timeout")
+        cmds.append(f"settings --user {user_id} put system screen_off_timeout {int(extend_timeout_ms)}")
+    cmds.extend([
+        "input keyevent KEYCODE_WAKEUP",
+        "wm dismiss-keyguard",
+        "dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'",
+        "dumpsys window policy",
+    ])
+    batched = batch_shell(phone, cmds, timeout=15)
+    if batched is not None:
+        idx = 0
+        if extend_timeout_ms is not None and extend_timeout_ms > 0:
+            raw = batched[0].strip()
+            if raw.isdigit():
+                previous_timeout = raw
+            idx = 2
+        focus = batched[idx + 2].lower()
+        policy = batched[idx + 3].lower()
+        kg_up = any(m in focus for m in ("keyguard", "notificationshade", "lockscreen", "bouncer")) or any(
+            m in policy
+            for m in ("isstatusbarkeyguard=true", "mshowinglockscreen=true", "mdreaminglockscreen=true", "showing=true")
+        )
+        if kg_up:
+            try:
+                phone.shell("input swipe 540 1900 540 600 250 ; wm dismiss-keyguard", timeout=10)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not dismiss keyguard: %s", exc)
+        return previous_timeout
+
     if extend_timeout_ms is not None and extend_timeout_ms > 0:
         try:
             raw = phone.settings_get("system", "screen_off_timeout", user_id).strip()
@@ -177,6 +208,15 @@ def wake_screen_stealth(
 def restore_screen_timeout(phone: Phone, user_id: int, previous_timeout: str | None) -> None:
     """Restore previous `screen_off_timeout` and ensure `stay_on_while_plugged_in` stays 0."""
     if previous_timeout and previous_timeout.isdigit():
+        if batch_shell(
+            phone,
+            [
+                f"settings --user {user_id} put system screen_off_timeout {previous_timeout}",
+                "settings put global stay_on_while_plugged_in 0",
+            ],
+            timeout=10,
+        ) is not None:
+            return
         try:
             phone.settings_put("system", "screen_off_timeout", previous_timeout, user_id)
         except Exception:  # noqa: BLE001
