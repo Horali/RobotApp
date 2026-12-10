@@ -3,6 +3,19 @@
 Written 2026-12-10 by Claude for the owner. Repo: `C:\Users\child\PROJECTS\RobotApp` (and `ClipMaker` for the DB).
 Read `AGENTS.md`, `HANDOFF.md` and `handoffs/morning-run-2026-12-10.md` first. Follow every rule in `AGENTS.md`.
 
+## Every open problem from the 2026-12-10 run (do all of them)
+| # | Problem | State |
+|---|---|---|
+| 1 | Phone link lost when the phone changed Wi-Fi; USB switch never fired | open, section 1 |
+| 2 | Timmy space-12 VPN failed the speed check, brand skipped | open, section 2 |
+| 3 | G2G YouTube upload stalled at 90 %, state unknown | open, section 3 |
+| 4 | The 7 fixes from 09:18 are not proven on the phone | open, section 4 |
+| 5 | One brand can use most of the 4-hour window (G2G took 96 min), so later brands get no turn | open, section 5 |
+| 6 | Remotion renders fail at random (`make-streamer.js:168`), a retry works | open, section 6 |
+| - | Upload waits counted feed traffic, LIVE screen, YouTube title focus, Instagram views | fixed in code by Neon 09:18, needs section 4 |
+| - | Unknown 24-hour views blocked posts | fixed (ClipMaker `3a73705`) |
+| - | Stacked layout on G2G YouTube streams | fixed (ClipMaker `25cf473`), clip re-rendered |
+
 ## Time limits
 - Phone work only outside 06:00-10:00 WIB. Commit and push working code by 05:30 WIB; never leave a half-edited tree.
 - Another session may use the phone. Check `data/phone.lock` before any phone command, and hold the lock while you work.
@@ -31,6 +44,16 @@ Row `a8778a67b7194e45aa821801f5c3a587` (G2G YouTube, `@faizchess`, clip `ZFmz5r6
 
 ## 4. Live check of the 7 fixes from this morning
 Run the live checks listed in `handoffs/morning-run-2026-12-10.md` (per-UID TX source, Instagram views on `@timmyclips92`, `leave-space`).
+
+## 5. Every brand must get its turn in the 06:00-10:00 window
+On 2026-12-10 G2G's sitting ran 07:27-09:03 (YouTube upload wait 20 min, TikTok upload wait 20 min, hold 20 min, flush 15 min). Timmy started at 09:04 with too little time left. With the 09:18 fixes the waits should end early, but nothing guarantees it.
+- Give each sitting a time budget from the brands still due and the time left in the window, so one brand can never starve the others. Order the brands so the ones that are due first go first.
+- Log the budget at the start of each sitting, and why a brand was skipped.
+- The 12-20 minute random gap between brands is the owner's decision; keep it.
+- This touches `ClipMaker/tools/phone_robot.py` (the scheduler) and `RobotApp/robotapp/sitting.py`. Test with fakes.
+
+## 6. Random Remotion render failures (ClipMaker)
+On 2026-12-08 two G2G renders failed in the app with `make-streamer.js:168`; the same render worked by hand, and a third app retry worked. Find the cause (concurrency, timeout, a file lock, two renders at once). Make the app retry a failed render on its own, up to 2 times, and log the real error. Never run a test render while the app renders (`http://localhost:8765/api/state`).
 
 ## Done
 - Commit by exact path, small Conventional Commits, push to `main`, no AI attribution.
