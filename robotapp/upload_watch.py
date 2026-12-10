@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
+from .adb import batch_shell
 from .window import WIB
 
 DEFAULT_BASE_TIMEOUT_S = 300.0
@@ -315,12 +316,21 @@ def resolve_package_uids(
     pkg_list = [p for p in packages if p]
     if phone is None or not pkg_list:
         return set()
+    effective_cache = cache
+    if effective_cache is None:
+        effective_cache = getattr(phone, "_robotapp_uid_cache", None)
+        if effective_cache is None:
+            effective_cache = {}
+            try:
+                setattr(phone, "_robotapp_uid_cache", effective_cache)
+            except Exception:  # noqa: BLE001
+                pass
     uids: set[int] = set()
     missing: list[str] = []
     for pkg in pkg_list:
         key = (int(user), pkg)
-        if cache is not None and key in cache:
-            cached = cache[key]
+        if key in effective_cache:
+            cached = effective_cache[key]
             if cached is not None:
                 uids.add(cached)
         else:
@@ -332,13 +342,17 @@ def resolve_package_uids(
         raw = phone.shell(f"pm list packages -U --user {int(user)}", timeout=10) or ""
     except Exception:  # noqa: BLE001
         raw = ""
+    if raw:
+        for line in raw.splitlines():
+            m_all = _UID_LINE_RE.search(line)
+            if m_all:
+                effective_cache[(int(user), m_all.group(1))] = int(user) * 100_000 + (int(m_all.group(2)) % 100_000)
     parsed = parse_package_uids(raw, missing, user=user)
     still_missing: list[str] = []
     for pkg in missing:
         if pkg in parsed:
             uids.add(parsed[pkg])
-            if cache is not None:
-                cache[(int(user), pkg)] = parsed[pkg]
+            effective_cache[(int(user), pkg)] = parsed[pkg]
         else:
             still_missing.append(pkg)
 
@@ -351,11 +365,10 @@ def resolve_package_uids(
         if m:
             eff = int(user) * 100_000 + (int(m.group(1)) % 100_000)
             uids.add(eff)
-            if cache is not None:
-                cache[(int(user), pkg)] = eff
-        elif raw.strip() and cache is not None:
+            effective_cache[(int(user), pkg)] = eff
+        elif raw.strip():
             # Only cache miss when `pm list` returned real output so transient shell hiccups retry.
-            cache[(int(user), pkg)] = None
+            effective_cache[(int(user), pkg)] = None
     return uids
 
 
@@ -654,6 +667,16 @@ class UploadProgressTracker:
         notif_pct: float | None = None
         detail = ""
 
+        phone_uid_cache = getattr(phone, "_robotapp_uid_cache", None) if phone is not None else None
+        if phone_uid_cache is None and phone is not None:
+            phone_uid_cache = self._uid_cache
+            try:
+                setattr(phone, "_robotapp_uid_cache", phone_uid_cache)
+            except Exception:  # noqa: BLE001
+                pass
+        uid_cache = phone_uid_cache if phone_uid_cache is not None else self._uid_cache
+
+        batched_tx: tuple[int | None, str] | None = None
         if notif_reader is not None:
             for pkg in pkg_list:
                 try:
@@ -671,13 +694,31 @@ class UploadProgressTracker:
                     if st.detail and not detail:
                         detail = st.detail
         else:
-            # Read dumpsys notification once per sample even if watching several packages.
+            # Fast path: batch `dumpsys notification` + `dumpsys netstats` into ONE shell round-trip.
             dump = ""
             if phone is not None and pkg_list:
-                try:
-                    dump = phone.shell("dumpsys notification --noredact", timeout=15) or ""
-                except Exception:  # noqa: BLE001
-                    dump = ""
+                hint = self._tx_source_hint[0]
+                uids = resolve_package_uids(phone, pkg_list, user=user, cache=uid_cache) if tx_reader is None else set()
+                if tx_reader is None and uids and hint in (None, "netstats"):
+                    batched = batch_shell(
+                        phone,
+                        [
+                            "dumpsys notification --noredact",
+                            "dumpsys netstats | sed -n '/mAppUidStatsMap:/,/mStatsMap/p'",
+                        ],
+                        timeout=15,
+                    )
+                    if batched is not None:
+                        dump = batched[0]
+                        tx_val = parse_trafficcontroller_tx_bytes(batched[1], uids)
+                        if tx_val is not None:
+                            self._tx_source_hint[0] = "netstats"
+                            batched_tx = (tx_val, "netstats")
+                if not dump and batched_tx is None:
+                    try:
+                        dump = phone.shell("dumpsys notification --noredact", timeout=15) or ""
+                    except Exception:  # noqa: BLE001
+                        dump = ""
             if dump:
                 for pkg in pkg_list:
                     st = parse_upload_notifications(dump, pkg, user=user)
@@ -701,12 +742,14 @@ class UploadProgressTracker:
             except Exception:  # noqa: BLE001
                 tx_now = None
             tx_source = "custom" if tx_now is not None else "none"
+        elif batched_tx is not None:
+            tx_now, tx_source = batched_tx
         else:
             tx_now, tx_source = read_app_tx_bytes(
                 phone,
                 pkg_list,
                 user=user,
-                uid_cache=self._uid_cache,
+                uid_cache=uid_cache,
                 source_hint=self._tx_source_hint,
             )
 
