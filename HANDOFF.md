@@ -21,13 +21,13 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-10 09:17)
+## Current state (2026-12-10 10:53)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use
   `tools/robot_rehearsal.py <brand> --requeue` (outside 06:00-10:00 WIB only).
-- `2026-12-10` morning-run fixes (all 7 implemented + `350+` targeted tests passing, awaiting post-10:00 WIB live verify):
-  - Per-UID app TX counters (`uid_stat`/`trafficcontroller`/`qtaguid`), Wi-Fi ADB `wlan0` noise block on User 0, and bounded frozen-progress stall exit across `upload_watch.py`, all 3 posters, `post_stay`, and `hold()`.
+- `2026-12-10` morning-run fixes (all 7 landed, `357+` tests + live Infinix Android 13 verify passed):
+  - Per-UID TX via Android 13 `dumpsys netstats` BPF `mAppUidStatsMap` (~100 ms, isolates ADB `uid 2000`; fallbacks `uid_stat`/`trafficcontroller`/`qtaguid`/`tun`), Wi-Fi ADB `wlan*` noise block on User 0, and bounded frozen-progress stall exit across `upload_watch.py`, all 3 posters, `post_stay`, and `hold()`.
   - Safe `force-stop` for finished `POSTED`/`FAILED` apps across all users including `user == 0` (never stops `UNSURE` or active uploads; `g2g.py` `finally` also protects `UNSURE`).
-  - Non-u2 TikTok LIVE room/preview auto-escape + static-chrome `screen_stuck` fix (`engage.py`, `warmup/tiktok.py`, YT `_back_to_feed`); global `U2Screen` + 3-poster focus self-heal + non-target ANR `Close app` (`android_bg_anr`); IG post-share own-Reel viewer (`…`) + Timmy IG views scroll past `Discover people`; `leave-space` stop-user retry/verify; dropped Android 13 `CLOSE_SYSTEM_DIALOGS` 20s timeout.
+  - Non-u2 TikTok LIVE room/preview auto-escape + static-chrome `screen_stuck` fix (`engage.py`, `warmup/tiktok.py`, YT `_back_to_feed`); global `U2Screen` + 3-poster focus self-heal + non-target ANR `Close app` (`android_bg_anr`); IG post-share own-Reel viewer (`…`) + Timmy IG views (`690` live in Space 12); `leave-space` stop-user verify (`3.1 s` live); dropped Android 13 `CLOSE_SYSTEM_DIALOGS` (`0.17 s` live).
 - `2026-12-05` morning baseline: 7/8 posted (Speed 3/3, G2G 2/2, Timmy YT/TT posted + IG `@timmyclips92` relogged).
 - Mathematical humanizer (`robotapp/human.py`) now drives `ui.py`, `engage.py`, and `adb.py`:
   - Cubic Bezier + sigmoid easing (`swipePoints`), Fitts's Law tap timing + Gaussian scatter + hold,
@@ -57,7 +57,6 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- 2026-12-10 live morning-run fixes (code + unit tests landed; waiting until after 10:00 WIB for live phone check): `handoffs/morning-run-2026-12-10.md`.
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.
