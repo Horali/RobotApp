@@ -400,9 +400,12 @@ class YouTubePoster:
         try:
             self._back_to_feed()
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen)
+                result.engaged_s = engage(self.phone, screen=self.screen, platform="youtube", package=self.package)
             except TypeError:
-                result.engaged_s = engage(self.phone)
+                try:
+                    result.engaged_s = engage(self.phone, screen=self.screen)
+                except TypeError:
+                    result.engaged_s = engage(self.phone)
         except NeedsHuman:
             raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
@@ -856,23 +859,31 @@ class YouTubePoster:
         non-clickable "Add details" header by mistake.
         """
         wanted = (spec.title or spec.full_caption).strip()[:100]
+
+        def _find_title_row(els: list[Element]) -> Element | None:
+            hint = any(
+                needle in ((e.text or "") + " " + (e.desc or "")).lower()
+                for e in els
+                for needle in ("add a title", "describe your short", "title that describes")
+            )
+            if hint:
+                return find(els, "Add details") or find(els, "Title") or find(els, "Caption your Short")
+            return (
+                find_exact(els, "Caption your Short")
+                or find(els, "Caption your Short")
+                or find(els, "Add a caption")
+                or find(els, "Caption")
+            )
+
         # The details page can still be loading when this step starts (2026-11-30: the step ran 0 s
-        # after Next and found nothing): wait for a title/caption box up to 12 s. On YouTube 21.47
+        # after Next and found nothing): wait for a title/caption box up to 25 s. On YouTube 21.47
         # the caption box is not marked clickable, so it is tapped anyway.
+        elements: list[Element] = []
         row = None
         deadline = time.monotonic() + 25
         while row is None and time.monotonic() < deadline:
             elements = self.screen.elements()
-            hint = any(
-                needle in ((e.text or "") + " " + (e.desc or "")).lower()
-                for e in elements
-                for needle in ("add a title", "describe your short", "title that describes")
-            )
-            if hint:
-                row = find(elements, "Add details") or find(elements, "Title") or find(elements, "Caption your Short")
-            else:
-                row = (find_exact(elements, "Caption your Short") or find(elements, "Caption your Short")
-                       or find(elements, "Add a caption") or find(elements, "Caption"))
+            row = _find_title_row(elements)
             if row is None:
                 time.sleep(1.0)
         if row is None:
@@ -882,17 +893,34 @@ class YouTubePoster:
         self.screen.tap(row)
         time.sleep(1.5)
         edited = False
-        for _ in range(2):
+        for attempt in range(3):
+            if attempt > 0:
+                fresh = self.screen.elements()
+                ref = _find_title_row(fresh) or row
+                self.screen.tap(ref)
+                time.sleep(1.0)
             try:
                 self.screen.clear_field()
             except Exception:  # noqa: BLE001 - an empty field may refuse a clear
                 pass
-            self.screen.set_text(wanted)
+            try:
+                self.screen.set_text(wanted)
+            except Exception as exc:  # noqa: BLE001 - ANR popup may steal focus between tap and set_text
+                err_low = f"{type(exc).__name__} {exc}".lower()
+                if attempt < 2 and any(k in err_low for k in ("focus", "uiobjectnotfound", "keyboard")):
+                    log.warning("youtube: title focus lost on attempt %d (%s); re-tapping field", attempt + 1, exc)
+                    continue
+                raise
             time.sleep(0.8)
             actual = (self.screen.focused_text() or "").strip()
             if actual and (actual[:20].lower() in wanted.lower() or wanted[:20].lower() in actual.lower()):
                 edited = True
                 break
+            if not actual and wanted:
+                page = " ".join(e.text for e in self.screen.elements() if e.text).replace("\n", " ").lower()
+                if wanted[:20].lower() in page:
+                    edited = True
+                    break
         if edited:
             dismiss_keyboard_safely(self.screen, self.phone, stay_on_sig=DETAILS, sleep=time.sleep)
             after_els = self.screen.elements()
@@ -1032,9 +1060,18 @@ class YouTubePoster:
         snap: dict[str, object] = {}
         saw_uploading = False
         quiet = 0
+        last_wake = pressed_at - 60.0
         while True:
             now = time.monotonic()
             elements = self.screen.elements()
+            if elements and all(_is_systemui(e) for e in elements) and (now - last_wake >= 60.0):
+                last_wake = now
+                try:
+                    from ..spaces import wake_screen_stealth
+
+                    wake_screen_stealth(self.phone, user_id=self.user)
+                except Exception:  # noqa: BLE001
+                    pass
             ui_done = self._upload_done_banner(elements)
             ui_active = (not ui_done) and self._still_uploading(elements)
             ui_text = self._own_elements_text(elements)
@@ -1059,6 +1096,18 @@ class YouTubePoster:
                 log.info("youtube: upload confirmed finished after %ds%s", round(now - pressed_at),
                          " (sticky 100%)" if sticky_done else "")
                 return
+            if snap.get("stalled"):
+                waited_s = round(now - pressed_at)
+                pct_val = snap.get("progress_pct")
+                stalled_s = float(snap.get("stalled_s") or 0.0)
+                log.warning(
+                    "youtube: upload stalled at pct=%s for %.0fs without real app TX (waited %ds); stopping wait",
+                    pct_val,
+                    stalled_s,
+                    waited_s,
+                )
+                self.emit({"t": "warning", "name": "upload stalled", "waited_s": waited_s, **beat_fields(snap)})
+                raise RuntimeError(f"upload stalled at {pct_val}% for {stalled_s:.0f}s with no upload traffic")
             if active:
                 saw_uploading = True
                 quiet = 0
@@ -1391,9 +1440,21 @@ class YouTubePoster:
         field = find(self.screen.elements(), "Add a comment") or find(self.screen.elements(), "comment")
         if field is None:
             raise RuntimeError("the comment field is not on screen")
-        self.screen.tap(field)
-        time.sleep(0.8)
-        self.screen.set_text(spec.pinned_comment)
+        for attempt in range(2):
+            ref = field if attempt == 0 else (
+                find(self.screen.elements(), "Add a comment") or find(self.screen.elements(), "comment") or field
+            )
+            self.screen.tap(ref)
+            time.sleep(0.8)
+            try:
+                self.screen.set_text(spec.pinned_comment)
+                break
+            except Exception as exc:  # noqa: BLE001 - ANR may steal focus
+                err_low = f"{type(exc).__name__} {exc}".lower()
+                if attempt == 0 and any(k in err_low for k in ("focus", "uiobjectnotfound", "keyboard")):
+                    log.warning("youtube: pinned comment focus lost (%s); re-tapping field", exc)
+                    continue
+                raise
         post = find_exact(self.screen.elements(), "Post") or find(self.screen.elements(), "Post")
         if post is None:
             raise RuntimeError("the comment's Post button is not on screen")
@@ -1409,41 +1470,61 @@ class YouTubePoster:
 
     @staticmethod
     def _on_channel_or_you_page(elements: list[Element]) -> bool:
-        """True on You / Channel / Your videos pages even though bottom nav carries Home/Shorts (Dec 6 bug)."""
-        words = " ".join(((e.text or "") + " " + (e.desc or "")) for e in elements).lower()
-        return any(
+        """True on You / Channel / Your videos pages even though bottom nav carries Home/Shorts (Dec 6 & Dec 10 bugs)."""
+        app_els = [e for e in elements if not _is_systemui(e)]
+        words = " ".join(((e.text or "") + " " + (e.desc or "")) for e in app_els).lower()
+        if any(
             m in words
-            for m in ("view channel", "your videos", "manage videos", "switch account", "playlists", "watch history")
-        )
+            for m in (
+                "view channel",
+                "your videos",
+                "manage videos",
+                "switch account",
+                "playlists",
+                "watch history",
+                "edit channel",
+                "customize channel",
+                "more about this channel",
+            )
+        ):
+            return True
+        if re.search(r"\b\d[\d.,kmb]*\s+subscribers?\s*[,\u00b7\u2022]?\s*\d[\d.,kmb]*\s+videos?\b", words):
+            return True
+        if any(e.says("Drafts") for e in app_els):
+            return True
+        return False
 
     def _back_to_feed(self) -> None:
         """Return to the Shorts/Home feed so engage() never scrolls the brand's own You/Channel page."""
         height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
-        tried_tab = False
-        for _ in range(4):
+        tried_tabs: set[str] = set()
+        for _ in range(5):
             els = self.screen.elements()
             if HOME.matches(els) and not self._on_channel_or_you_page(els):
                 return
-            if self._on_channel_or_you_page(els) and not tried_tab:
+            if self._on_channel_or_you_page(els):
+                tapped = False
                 for wanted in ("Shorts", "Home"):
+                    if wanted in tried_tabs:
+                        continue
                     tab = next(
                         (
                             e for e in els
                             if e.enabled
+                            and not _is_systemui(e)
                             and ((e.desc or "").strip() == wanted or (e.text or "").strip() == wanted)
                             and (e.bounds == (0, 0, 0, 0) or e.bounds[1] > height * 0.80)
                         ),
                         None,
                     )
                     if tab is not None:
-                        tried_tab = True
+                        tried_tabs.add(wanted)
                         self.screen.tap(tab)
                         time.sleep(1.2)
+                        tapped = True
                         break
-                else:
-                    self.screen.press_back()
-                    time.sleep(1.0)
-                continue
+                if tapped:
+                    continue
             self.screen.press_back()
             time.sleep(1.0)
 

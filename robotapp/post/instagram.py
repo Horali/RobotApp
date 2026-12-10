@@ -380,9 +380,12 @@ class InstagramPoster:
         try:
             self._back_to_feed()
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen)
+                result.engaged_s = engage(self.phone, screen=self.screen, platform="instagram", package=self.package)
             except TypeError:
-                result.engaged_s = engage(self.phone)
+                try:
+                    result.engaged_s = engage(self.phone, screen=self.screen)
+                except TypeError:
+                    result.engaged_s = engage(self.phone)
         except NeedsHuman:
             raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
@@ -702,11 +705,15 @@ class InstagramPoster:
     def _tap_nav(self, label: str) -> bool:
         """Tap a bottom-bar item by its exact label (the bottom bar only, like TikTok's)."""
         width, height = self.screen.size()
+        want_profile = label.strip().lower() == "profile"
         for element in self.screen.elements():
             # Never Android's own navigation bar: its "Home" leaves the app for the launcher (2026-11-30).
             if element.resource_id.startswith("com.android.systemui:"):
                 continue
-            if element.enabled and element.says(label) and element.bounds[1] >= height * 0.85:
+            if element.enabled and element.bounds[1] >= height * 0.85 and (
+                element.says(label)
+                or (want_profile and element.resource_id.endswith(":id/profile_tab"))
+            ):
                 self.screen.tap(element)
                 return True
         return False
@@ -952,11 +959,12 @@ class InstagramPoster:
         wanted = "".join(ch for ch in spec.full_caption if ord(ch) < 128)   # see the note below
         if wanted != spec.full_caption:
             log.warning("instagram: non-ASCII characters dropped from the caption (the field mangles them)")
-        for attempt in (0, 1):
+        for attempt in range(3):
             if attempt > 0:
+                fresh = self._screen_past_sheets(timeout_s=5.0)
                 ref = (
-                    find(self.screen.elements(), "Write a caption")
-                    or find(self.screen.elements(), "Add a caption")
+                    find(fresh, "Write a caption")
+                    or find(fresh, "Add a caption")
                     or field
                 )
                 self.screen.tap(ref)
@@ -967,9 +975,10 @@ class InstagramPoster:
                 pass
             try:
                 self.screen.set_text(wanted)
-            except RuntimeError as exc:
-                if attempt == 0 and "keyboard" in str(exc).lower():
-                    log.warning("instagram: %s; re-tapping caption field", exc)
+            except Exception as exc:  # noqa: BLE001 - ANR popup or keyboard may steal focus
+                err_low = f"{type(exc).__name__} {exc}".lower()
+                if attempt < 2 and any(k in err_low for k in ("focus", "uiobjectnotfound", "keyboard")):
+                    log.warning("instagram: caption focus lost on attempt %d (%s); re-tapping caption field", attempt + 1, exc)
                     continue
                 raise
             time.sleep(1.0)
@@ -1010,9 +1019,18 @@ class InstagramPoster:
         tracker = UploadProgressTracker()
         snap: dict[str, object] = {}
         quiet = 0
+        last_wake = start - 60.0
         while True:
             now = time.monotonic()
             elements = self.screen.elements()
+            if elements and all((e.resource_id or "").startswith("com.android.systemui:") for e in elements) and (now - last_wake >= 60.0):
+                last_wake = now
+                try:
+                    from ..spaces import wake_screen_stealth
+
+                    wake_screen_stealth(self.phone, user_id=self.user)
+                except Exception:  # noqa: BLE001
+                    pass
             ui_done = SHARED.matches(elements)
             ui_active = (not ui_done) and self._still_uploading(elements)
             ui_text = self._own_elements_text(elements)
@@ -1037,6 +1055,19 @@ class InstagramPoster:
                 log.info("instagram: share confirmed finished after %ds%s", round(now - start),
                          " (sticky 100%)" if sticky_done else "")
                 return
+            if snap.get("stalled"):
+                waited_s = round(now - start)
+                pct_val = snap.get("progress_pct")
+                stalled_s = float(snap.get("stalled_s") or 0.0)
+                log.warning(
+                    "instagram: share stalled at pct=%s for %.0fs without real app TX (waited %ds); stopping wait",
+                    pct_val,
+                    stalled_s,
+                    waited_s,
+                )
+                self.emit({"t": "warning", "name": "upload stalled", "waited_s": waited_s, **beat_fields(snap)})
+                self._shot("instagram-share-stalled")
+                raise RuntimeError(f"share stalled at {pct_val}% for {stalled_s:.0f}s with no upload traffic")
             if active:
                 quiet = 0
                 if not self._in_front():
@@ -1170,10 +1201,120 @@ class InstagramPoster:
                 time.sleep(wait_s)
         return None, why
 
+    @staticmethod
+    def _is_own_reel_viewer(elements: list[Element]) -> bool:
+        """True on Instagram's post-share own-Reel viewer ('Boost reel'/'View insights', no Profile tab)."""
+        app_els = [e for e in elements if not (e.resource_id or "").startswith("com.android.systemui:")]
+        if PROFILE.matches(app_els) or CAPTION.matches(app_els) or SHARE_SHEET.matches(app_els) or HOME.matches(app_els):
+            return False
+        words = " ".join(f"{e.text} {e.desc}" for e in app_els).lower()
+        return any(m in words for m in ("boost reel", "view insights", "boost post"))
+
+    def _copy_link_from_reel_screen(
+        self,
+        seen: list[Element],
+        tried_openers: set[tuple[str, str, tuple[int, int, int, int]]],
+    ) -> tuple[bool, str | None]:
+        """Try one untried menu/share opener on a Reel viewer (including Unicode '…'). Returns (opened, url)."""
+        app_seen = [e for e in seen if not (e.resource_id or "").startswith("com.android.systemui:")]
+        # 2026-11-30 / 2026-12-10: Instagram's Reels viewer uses Unicode ellipsis "…" (\u2026),
+        # "More options", "More", "Options", or the paper-plane "Share" sheet for "Copy link".
+        raw_candidates = [
+            find_exact(app_seen, "\u2026"),
+            find_exact(app_seen, "..."),
+            find(app_seen, "More options"),
+            find_exact(app_seen, "More"),
+            find_exact(app_seen, "Options"),
+            find_exact(app_seen, "Share"),
+            find(app_seen, "Send post"),
+            find(app_seen, "Share"),
+        ]
+        candidates: list[Element] = []
+        seen_keys: set[tuple[str, str, tuple[int, int, int, int]]] = set()
+        for cand in raw_candidates:
+            if cand is None:
+                continue
+            key = (cand.text, cand.desc, cand.bounds)
+            if key in seen_keys or key in tried_openers:
+                continue
+            seen_keys.add(key)
+            candidates.append(cand)
+        opener = candidates[0] if candidates else None
+        if opener is None:
+            return False, None
+        tried_openers.add((opener.text, opener.desc, opener.bounds))
+        self.screen.tap(opener)
+        try:
+            wait_for(self.screen, SHARE_SHEET, 12, clear=False)
+        except Exception:  # noqa: BLE001 - try the next opener / a pop-up below
+            pass
+        sheet = self.screen.elements()
+        link = find_exact(sheet, "Copy link") or find(sheet, "Copy link") or find(sheet, "Link")
+        if link is not None:
+            self.screen.tap(link)
+            time.sleep(1.5)
+            return True, self._clipboard()
+        self.screen.press_back()
+        time.sleep(1.0)
+        return True, None
+
+    def _exit_to_nav_with_profile(self, max_tries: int = 4) -> list[Element]:
+        """Leave a post-share Reel viewer or sub-screen until the bottom Profile tab is visible."""
+        height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
+        els = self.screen.elements()
+        for _ in range(max_tries):
+            app_els = [e for e in els if not (e.resource_id or "").startswith("com.android.systemui:")]
+            has_profile = (
+                PROFILE.matches(app_els)
+                or find(app_els, "Profile") is not None
+                or any(e.resource_id.endswith(":id/profile_tab") for e in app_els)
+            )
+            if has_profile:
+                return els
+            in_app_back = next(
+                (
+                    e for e in app_els
+                    if e.enabled
+                    and e.says("Back")
+                    and (e.bounds == (0, 0, 0, 0) or e.bounds[1] < height * 0.30)
+                ),
+                None,
+            )
+            if in_app_back is not None:
+                self.screen.tap(in_app_back)
+                time.sleep(1.2)
+                els = self.screen.elements()
+                continue
+            if self._tap_nav("Home"):
+                time.sleep(1.2)
+                els = self.screen.elements()
+                continue
+            self.screen.press_back()
+            time.sleep(1.2)
+            els = self.screen.elements()
+        return els
+
     def _read_link(self) -> str | None:
-        """Profile -> Reels -> the newest -> ... -> Copy link, then read the clipboard."""
-        if not self._tap_nav("Profile"):
-            self._tap_desc("Profile")
+        """Copy link directly if already on the post-share own-Reel viewer, else Profile -> Reels -> newest."""
+        cur_els = self.screen.elements()
+        if self._is_own_reel_viewer(cur_els):
+            log.info("instagram: post-share own-Reel viewer detected; copying link directly")
+            direct_tried: set[tuple[str, str, tuple[int, int, int, int]]] = set()
+            for _ in range(2):
+                opened, direct_url = self._copy_link_from_reel_screen(cur_els, direct_tried)
+                if direct_url:
+                    return direct_url
+                if not opened:
+                    break
+                cur_els = self.screen.elements()
+                if not self._is_own_reel_viewer(cur_els):
+                    break
+
+        if not PROFILE.matches(cur_els):
+            self._exit_to_nav_with_profile()
+            if not PROFILE.matches(self.screen.elements()):
+                if not self._tap_nav("Profile"):
+                    self._tap_desc("Profile")
         wait_for(self.screen, PROFILE, 20)
         time.sleep(1.5)
         reels = find(self.screen.elements(), "Reels")
@@ -1197,44 +1338,10 @@ class InstagramPoster:
                     self.phone.tap(int(width * 0.16), int(height * 0.78))
             time.sleep(3.5)
             seen = self.screen.elements()
-            # 2026-11-30: the Reels viewer has no "..." element on this build; its menu is "More"
-            # or "Options", and the paper-plane "Share" sheet also has "Copy link".
-            raw_candidates = [
-                find_exact(seen, "..."),
-                find(seen, "More options"),
-                find_exact(seen, "More"),
-                find_exact(seen, "Options"),
-                find_exact(seen, "Share"),
-                find(seen, "Send post"),
-                find(seen, "Share"),
-            ]
-            candidates: list[Element] = []
-            seen_keys: set[tuple[str, str, tuple[int, int, int, int]]] = set()
-            for cand in raw_candidates:
-                if cand is None:
-                    continue
-                key = (cand.text, cand.desc, cand.bounds)
-                if key in seen_keys or key in tried_openers:
-                    continue
-                seen_keys.add(key)
-                candidates.append(cand)
-            opener = candidates[0] if candidates else None
-            if opener is not None:
-                tried_openers.add((opener.text, opener.desc, opener.bounds))
-                self.screen.tap(opener)
-                try:
-                    wait_for(self.screen, SHARE_SHEET, 12, clear=False)
-                except Exception:  # noqa: BLE001 - try the next opener / a pop-up below
-                    pass
-                sheet = self.screen.elements()
-                link = find_exact(sheet, "Copy link") or find(sheet, "Copy link") or find(sheet, "Link")
-                if link is not None:
-                    self.screen.tap(link)
-                    time.sleep(1.5)
-                    return self._clipboard()
-                self.screen.press_back()
-                time.sleep(1.0)
-            elif clear_blockers(self.screen, seen) is None and attempt == 1:
+            opened, url = self._copy_link_from_reel_screen(seen, tried_openers)
+            if url:
+                return url
+            if not opened and clear_blockers(self.screen, seen) is None and attempt == 1:
                 self.phone.tap(int(width * 0.16), int(height * 0.45))
         texts = [f"{e.text}|{e.desc}" for e in seen if e.text or e.desc][:40]
         log.warning("instagram link: no menu/share on screen: %s", texts)
@@ -1251,14 +1358,15 @@ class InstagramPoster:
     def _back_to_feed(self) -> None:
         height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
         tried_tab = False
-        for _ in range(4):
+        for _ in range(5):
             els = self.screen.elements()
-            if HOME.matches(els) and not self._on_profile_page(els):
+            if HOME.matches(els) and not self._on_profile_page(els) and not self._is_own_reel_viewer(els):
                 return
-            if self._on_profile_page(els) and not tried_tab:
+            app_els = [e for e in els if not (e.resource_id or "").startswith("com.android.systemui:")]
+            if (self._on_profile_page(els) or self._is_own_reel_viewer(els)) and not tried_tab:
                 feed_tab = next(
                     (
-                        e for e in els
+                        e for e in app_els
                         if e.enabled
                         and (((e.text or "").strip() in ("Home", "Reels")) or ((e.desc or "").strip() in ("Home", "Reels")))
                         and (e.bounds == (0, 0, 0, 0) or e.bounds[1] > height * 0.80)
@@ -1268,6 +1376,20 @@ class InstagramPoster:
                 if feed_tab is not None:
                     tried_tab = True
                     self.screen.tap(feed_tab)
+                    time.sleep(1.2)
+                    continue
+            if self._is_own_reel_viewer(els):
+                in_app_back = next(
+                    (
+                        e for e in app_els
+                        if e.enabled
+                        and e.says("Back")
+                        and (e.bounds == (0, 0, 0, 0) or e.bounds[1] < height * 0.30)
+                    ),
+                    None,
+                )
+                if in_app_back is not None:
+                    self.screen.tap(in_app_back)
                     time.sleep(1.2)
                     continue
             self.screen.press_back()

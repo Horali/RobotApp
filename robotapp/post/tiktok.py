@@ -490,9 +490,12 @@ class TikTokPoster:
         try:
             self._back_to_feed()
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen)
+                result.engaged_s = engage(self.phone, screen=self.screen, platform="tiktok", package=self.package)
             except TypeError:
-                result.engaged_s = engage(self.phone)
+                try:
+                    result.engaged_s = engage(self.phone, screen=self.screen)
+                except TypeError:
+                    result.engaged_s = engage(self.phone)
         except NeedsHuman:
             raise
         except Exception as exc:  # noqa: BLE001 - engagement errors are ignored (§6.4)
@@ -553,11 +556,32 @@ class TikTokPoster:
         return any(m in words for m in ("edit profile", "share profile", "add bio", "followers"))
 
     def _back_to_feed(self) -> None:
-        """Engagement happens on the For You feed, never on the profile or video page."""
+        """Engagement happens on the For You feed, never on the profile, video page, or a LIVE room."""
+        from ..engage import is_live_overlay_text
+
         height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
         tried_tab = False
-        for _ in range(4):
+        for _ in range(5):
             els = self.screen.elements()
+            app_words = " ".join(
+                f"{e.text} {e.desc}"
+                for e in els
+                if not (e.resource_id or "").startswith("com.android.systemui:")
+            )
+            live_kind = is_live_overlay_text(app_words)
+            if live_kind == "live_room":
+                log.info("tiktok: exiting LIVE room before engage")
+                self.screen.press_back()
+                time.sleep(1.0)
+                continue
+            if live_kind == "live_preview":
+                log.info("tiktok: swiping past LIVE preview before engage")
+                if hasattr(self.screen, "swipe_up"):
+                    self.screen.swipe_up()
+                else:
+                    self.screen.press_back()
+                time.sleep(1.0)
+                continue
             if HOME.matches(els) and not self._on_profile_page(els):
                 return
             if self._on_profile_page(els) and not tried_tab:
@@ -1059,13 +1083,16 @@ class TikTokPoster:
         the field ended up missing its first line. A single set_text is exact, keeps the line breaks and the
         emoji, and is what a paste does anyway. The field is read back, so a half-written caption cannot post.
         """
+        def _find_caption_field(els: list[Element]) -> Element | None:
+            return (
+                find(els, "Add description")
+                or find(els, "Describe your video")
+                or find(els, "caption")
+                or find(els, "description")
+            )
+
         elements = self.screen.elements()
-        field = (
-            find(elements, "Add description")
-            or find(elements, "Describe your video")
-            or find(elements, "caption")
-            or find(elements, "description")
-        )
+        field = _find_caption_field(elements)
         if field is None:
             raise RuntimeError("the caption field is not on the post screen")
         self.screen.tap(field)
@@ -1079,12 +1106,24 @@ class TikTokPoster:
             log.warning("tiktok: non-ASCII characters dropped from the caption (the field mangles them)")
         flat_wanted = wanted.replace("\n", "").replace("\r", "").lower()
         head, tail = flat_wanted[:20], flat_wanted[-20:]
-        for attempt in (0, 1):
+        for attempt in range(3):
+            if attempt > 0:
+                fresh = self.screen.elements()
+                ref = _find_caption_field(fresh) or field
+                self.screen.tap(ref)
+                time.sleep(1.0)
             try:
                 self.screen.clear_field()
             except Exception:  # noqa: BLE001 - an empty field may refuse a clear
                 pass
-            self.screen.set_text(wanted)
+            try:
+                self.screen.set_text(wanted)
+            except Exception as exc:  # noqa: BLE001 - ANR popup or keyboard may steal focus
+                err_low = f"{type(exc).__name__} {exc}".lower()
+                if attempt < 2 and any(k in err_low for k in ("focus", "uiobjectnotfound", "keyboard")):
+                    log.warning("tiktok: caption focus lost on attempt %d (%s); re-tapping field", attempt + 1, exc)
+                    continue
+                raise
             time.sleep(1.0)
             actual = (self.screen.focused_text() or "").strip()
             flat_actual = actual.replace("\n", "").replace("\r", "").lower()
@@ -1206,9 +1245,18 @@ class TikTokPoster:
         tracker = UploadProgressTracker()
         snap: dict[str, object] = {}
         quiet = 0
+        last_wake = pressed_at - 60.0
         while True:
             now = time.monotonic()
             elements = self.screen.elements()
+            if elements and all((e.resource_id or "").startswith("com.android.systemui:") for e in elements) and (now - last_wake >= 60.0):
+                last_wake = now
+                try:
+                    from ..spaces import wake_screen_stealth
+
+                    wake_screen_stealth(self.phone, user_id=self.user)
+                except Exception:  # noqa: BLE001
+                    pass
             ui_active = self._still_uploading(elements)
             ui_done = self._upload_done_banner(elements) and not ui_active
             ui_text = self._own_elements_text(elements)
@@ -1239,6 +1287,18 @@ class TikTokPoster:
                 else:
                     log.info("tiktok: upload confirmed finished after %ds", round(now - pressed_at))
                 return
+            if snap.get("stalled"):
+                waited_s = round(now - pressed_at)
+                pct_val = snap.get("progress_pct")
+                stalled_s = float(snap.get("stalled_s") or 0.0)
+                log.warning(
+                    "tiktok: upload stalled at pct=%s for %.0fs without real app TX (waited %ds); stopping wait",
+                    pct_val,
+                    stalled_s,
+                    waited_s,
+                )
+                self.emit({"t": "warning", "name": "upload stalled", "waited_s": waited_s, **beat_fields(snap)})
+                raise RuntimeError(f"upload stalled at {pct_val}% for {stalled_s:.0f}s with no upload traffic")
             if active:
                 quiet = 0
                 if not self._in_front():

@@ -321,8 +321,13 @@ class TikTokWarmup:
 
     @staticmethod
     def _on_foryou(els: list[Element]) -> bool:
+        from ..engage import is_live_overlay_text
+
         app = filter_app_elements(els)
         if any(e.says("Edit profile") or e.says("Videos") for e in app):
+            return False
+        words = " ".join(f"{e.text} {e.desc}" for e in app)
+        if is_live_overlay_text(words) == "live_room":
             return False
         return any(e.says("For You") for e in app)
 
@@ -373,6 +378,21 @@ class TikTokWarmup:
             combined = f"{creator} {caption}".strip()
             if combined:
                 seen_fyp_texts.append(combined)
+
+            from ..engage import is_live_overlay_text
+
+            live_kind = is_live_overlay_text(" ".join(f"{e.text} {e.desc}" for e in app_els))
+            if live_kind == "live_room":
+                log.info("tiktok warmup: exiting LIVE room")
+                self.screen.press_back()
+                self.driver.sleep(1.0)
+                continue
+            if live_kind == "live_preview":
+                log.info("tiktok warmup: skipping LIVE preview")
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                skipped_prev = False
+                continue
 
             if self._is_ad_or_live(app_els):
                 self.driver.watch_slice_loop(1.5 if self.spec.test_mode else self.driver.rng.uniform(3.5, 6.5))
@@ -683,5 +703,9 @@ class TikTokWarmup:
 
     @staticmethod
     def _is_ad_or_live(els: list[Element]) -> bool:
+        from ..engage import is_live_overlay_text
+
         words = " ".join(f"{e.text} {e.desc}".lower() for e in els)
+        if is_live_overlay_text(words):
+            return True
         return any(m in words for m in ("tap to watch live", "live now", "sponsored", "shop now", "learn more"))

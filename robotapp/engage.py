@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -21,6 +22,50 @@ from .human import AccountPersona, Humanizer, SwipePlan, persona_for_account
 from .window import WIB, build_mode, in_window
 
 log = logging.getLogger("robotapp")
+
+_STATIC_CHROME_WORDS: frozenset[str] = frozenset(
+    {
+        "home", "shorts", "subscriptions", "subscription", "you", "shop", "inbox", "profile",
+        "create", "search", "following", "friends", "for", "subscribe", "subscribed", "follow",
+        "like", "likes", "comment", "comments", "share", "shares", "remix", "audio", "original",
+        "reels", "reel", "more", "sponsored", "ad", "add", "drafts", "views", "view", "boost",
+        "insights", "save", "send", "music", "sound", "live", "explore", "back", "next",
+    }
+)
+_LIVE_WORD_RE = re.compile(r"\blive\b")
+_LIVE_ROOM_PHRASES: tuple[str, ...] = (
+    "say something",
+    "tap to chat",
+    "send a gift",
+    "top viewers",
+    "live goal",
+    "live match",
+    "co-host",
+    "multi-guest",
+    "weekly ranking",
+    "rising stars",
+)
+_LIVE_PREVIEW_PHRASES: tuple[str, ...] = (
+    "tap to watch live",
+    "watch live",
+    "live now",
+    "join live",
+    "tap to enter live",
+    "live video",
+)
+_ENGAGE_POPUP_PHRASES: tuple[str, ...] = (
+    "isn't responding",
+    "not responding",
+    "keeps stopping",
+    "has stopped",
+    "add to desktop",
+    "add to home screen",
+    "send you notifications",
+    "overlay on the lock screen",
+    "requests to display an overlay",
+    "use usb for",
+    "download from play",
+)
 
 
 @dataclass
@@ -40,13 +85,63 @@ class EngageStats:
     persona_key: str = ""
     stopped_reason: str = ""
     stuck_swipes: int = 0
+    live_escapes: int = 0
+    popup_escapes: int = 0
+
+
+def is_live_overlay_text(text: str) -> str:
+    """Classify OCR/UI text for TikTok LIVE overlays: returns `'live_room'`, `'live_preview'`, or `''`."""
+    low = " ".join((text or "").lower().replace("\u2019", "'").split())
+    if not low:
+        return ""
+    if any(p in low for p in _LIVE_ROOM_PHRASES):
+        return "live_room"
+    if "add comment" in low and any(w in low for w in ("live", "gift", "explore", "viewer", "host", "rose", "watching")):
+        return "live_room"
+    if _LIVE_WORD_RE.search(low) and "explore" in low and any(w in low for w in ("comment", "gift", "follow", "watching")):
+        return "live_room"
+    if any(p in low for p in _LIVE_PREVIEW_PHRASES):
+        return "live_preview"
+    if _LIVE_WORD_RE.search(low) and any(w in low for w in ("watching", "tap to watch", "tap to enter")):
+        return "live_preview"
+    return ""
+
+
+def is_popup_overlay_text(text: str) -> bool:
+    """True when OCR text on a non-u2 frame shows a blocking OS/app popup or ANR dialog."""
+    low = " ".join((text or "").lower().replace("\u2019", "'").split())
+    return bool(low and any(p in low for p in _ENGAGE_POPUP_PHRASES))
+
+
+def _is_distinctive_overlay_text(text: str) -> bool:
+    """True when `text` contains real video-specific caption/creator text, not just static nav/chrome words."""
+    tokens = [tok for tok in (text or "").lower().split() if len(tok) >= 2 and tok not in _STATIC_CHROME_WORDS]
+    joined = " ".join(tokens)
+    return len(joined) >= 10 or (len(tokens) >= 2 and len(joined) >= 7)
+
+
+def _fingerprint_meta(fp) -> tuple[int | None, str, str, bool]:
+    """Unpack a fingerprint tuple `(dhash, overlay_text[, live_kind[, popup_hit]])` safely."""
+    if fp is None:
+        return None, "", "", False
+    if isinstance(fp, tuple) and len(fp) >= 2:
+        dhash = fp[0] if (isinstance(fp[0], int) and not isinstance(fp[0], bool)) else None
+        text = fp[1] if isinstance(fp[1], str) else ""
+        live = fp[2] if (len(fp) >= 3 and isinstance(fp[2], str)) else is_live_overlay_text(text)
+        popup = bool(fp[3]) if len(fp) >= 4 else is_popup_overlay_text(text)
+        return dhash, text, live, popup
+    if isinstance(fp, int) and not isinstance(fp, bool):
+        return fp, "", "", False
+    return None, "", "", False
 
 
 def _capture_screen_fingerprint(phone: Phone, screen):
-    """Non-u2 screen fingerprint `(dhash, overlay_text)` for stuck-feed detection during engage.
+    """Non-u2 screen fingerprint `(dhash, overlay_text, live_kind, popup_hit)` for engage self-healing.
 
     Preserves the stealth invariant: never touches `U2Screen.elements()` or `U2Screen.screenshot()`,
     using raw `adb exec-out screencap` (or `VisionScreen.capture_frame`) only on real devices.
+    2026-12-10: crops dHash to content area (`0.12..0.86`) and caption OCR to `0.68..0.87` (strictly
+    above the `0.89` bottom nav bar), and scans a stacked top/mid/bottom band for TikTok LIVE & popups.
     """
     frame = None
     try:
@@ -65,47 +160,63 @@ def _capture_screen_fingerprint(phone: Phone, screen):
     try:
         from .vision_screen import compute_dhash
 
-        dhash = compute_dhash(frame)
+        h_px, w_px = frame.shape[:2]
+        content = frame[int(h_px * 0.12):int(h_px * 0.86), :]
+        dhash = compute_dhash(content if content.size > 0 else frame)
     except Exception:  # noqa: BLE001
         return None
     overlay_text = ""
+    live_kind = ""
+    popup_hit = False
     try:
-        h_px, w_px = frame.shape[:2]
-        crop = frame[int(h_px * 0.72):int(h_px * 0.90), :int(w_px * 0.78)]
-        if crop.size > 0:
-            from .vision_screen import get_rapidocr_engine
+        import numpy as np
+        from .vision_screen import get_rapidocr_engine
 
-            engine = get_rapidocr_engine()
-            res, _ = engine(crop)
+        engine = get_rapidocr_engine()
+        caption_crop = frame[int(h_px * 0.68):int(h_px * 0.87), :int(w_px * 0.80)]
+        raw_caption = ""
+        if caption_crop.size > 0:
+            res, _ = engine(caption_crop)
             if res:
-                raw = " ".join(str(item[1] or "") for item in res if len(item) >= 2)
+                raw_caption = " ".join(str(item[1] or "") for item in res if len(item) >= 2)
                 # Strip digits/punctuation so ticking counters do not hide a looping same video.
-                cleaned = "".join(ch for ch in raw.lower() if ("a" <= ch <= "z") or ch in (" ", "@", "#"))
+                cleaned = "".join(ch for ch in raw_caption.lower() if ("a" <= ch <= "z") or ch in (" ", "@", "#"))
                 overlay_text = " ".join(cleaned.split())[:120]
+
+        # Stack thin top/mid/bottom bands into ONE fast OCR pass to spot TikTok LIVE rooms & popups.
+        bands = [
+            frame[int(h_px * 0.04):int(h_px * 0.16), :],
+            frame[int(h_px * 0.42):int(h_px * 0.60), :],
+            frame[int(h_px * 0.84):int(h_px * 0.96), :],
+        ]
+        valid_bands = [b for b in bands if b.size > 0]
+        raw_extra = ""
+        if valid_bands:
+            stacked = np.vstack(valid_bands)
+            res2, _ = engine(stacked)
+            if res2:
+                raw_extra = " ".join(str(item[1] or "") for item in res2 if len(item) >= 2)
+        combined = f"{raw_caption} {raw_extra}".strip()
+        live_kind = is_live_overlay_text(combined)
+        popup_hit = is_popup_overlay_text(combined)
     except Exception:  # noqa: BLE001
         overlay_text = ""
-    return (dhash, overlay_text)
+        live_kind = ""
+        popup_hit = False
+    return (dhash, overlay_text, live_kind, popup_hit)
 
 
 def _fingerprints_same(prev, cur) -> bool:
     """True when two screen fingerprints show the same frozen frame or same looping video overlay."""
     if prev is None or cur is None:
         return False
-    if (
-        isinstance(prev, tuple)
-        and isinstance(cur, tuple)
-        and len(prev) == 2
-        and len(cur) == 2
-        and isinstance(prev[0], int)
-        and isinstance(cur[0], int)
-        and isinstance(prev[1], str)
-        and isinstance(cur[1], str)
-    ):
-        d1, t1 = prev
-        d2, t2 = cur
-        if t1 and t2:
-            return t1 == t2
-        return (d1 ^ d2).bit_count() <= 4
+    if isinstance(prev, tuple) and isinstance(cur, tuple) and len(prev) >= 2 and len(cur) >= 2:
+        d1, t1, _, _ = _fingerprint_meta(prev)
+        d2, t2, _, _ = _fingerprint_meta(cur)
+        if d1 is not None and d2 is not None:
+            if t1 and t2 and _is_distinctive_overlay_text(t1) and _is_distinctive_overlay_text(t2):
+                return t1 == t2
+            return (d1 ^ d2).bit_count() <= 4
     if isinstance(prev, int) and isinstance(cur, int) and not isinstance(prev, bool) and not isinstance(cur, bool):
         return (prev ^ cur).bit_count() <= 4
     return prev == cur
@@ -279,6 +390,87 @@ def _dispatch_double_tap_like(phone: Phone, driver, width: int, height: int, rng
     return True
 
 
+def _dispatch_decisive_swipe(
+    phone: Phone,
+    screen,
+    driver,
+    h: Humanizer,
+    width: int,
+    height: int,
+) -> bool:
+    """Strong center-screen upward swipe used to unstick a feed without breaking InputDriver stealth."""
+    x_mid = width * h.rng.uniform(0.45, 0.56)
+    y0 = height * h.rng.uniform(0.76, 0.82)
+    y1 = height * h.rng.uniform(0.18, 0.25)
+    dur_s = h.rng.uniform(0.24, 0.36)
+    if driver is not None:
+        if hasattr(driver, "swipe"):
+            try:
+                driver.swipe((x_mid, y0), (x_mid + h.rng.uniform(-18, 18), y1), width=width, height=height, duration_s=dur_s)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                log.debug("engage: decisive driver.swipe failed (%s)", exc)
+        if hasattr(driver, "feed_swipe"):
+            try:
+                driver.feed_swipe(width, height)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                log.debug("engage: decisive driver.feed_swipe failed (%s)", exc)
+        return False
+    plan = h.curve_swipe((x_mid, y0), (x_mid, y1), width=width, height=height, duration_s=dur_s)
+    return _dispatch_swipe(phone, screen, None, plan, width, height, reverse=False)
+
+
+def _press_back_stealth(phone: Phone, screen=None) -> None:
+    """Press Back via ADB without waking uiautomator2."""
+    try:
+        phone.shell("input keyevent KEYCODE_BACK", timeout=10)
+    except Exception:  # noqa: BLE001
+        if screen is not None and hasattr(screen, "press_back"):
+            try:
+                screen.press_back()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def escape_tiktok_live_if_needed(
+    phone: Phone,
+    *,
+    screen=None,
+    driver=None,
+    human: Humanizer | None = None,
+    probe=None,
+    fp=None,
+) -> str:
+    """Detect and exit a TikTok LIVE room or preview using the non-u2 screencap/OCR path.
+
+    Returns `'live_room'`, `'live_preview'`, or `''` (not on LIVE). Never attaches u2.
+    """
+    active_driver = driver or getattr(screen, "input_driver", None)
+    cur_fp = fp if fp is not None else (probe() if probe is not None else _capture_screen_fingerprint(phone, screen))
+    _, _, live_kind, _ = _fingerprint_meta(cur_fp)
+    if not live_kind:
+        return ""
+    h = human or Humanizer()
+    width, height = _size(phone)
+    if live_kind == "live_room":
+        log.warning("engage: detected TikTok LIVE room; escaping with Back")
+        _press_back_stealth(phone, screen)
+        time.sleep(0.8)
+        re_fp = probe() if probe is not None else _capture_screen_fingerprint(phone, screen)
+        _, _, still_live, _ = _fingerprint_meta(re_fp)
+        if still_live:
+            _press_back_stealth(phone, screen)
+            time.sleep(0.6)
+            plan = h.feed_swipe(width, height)
+            _dispatch_swipe(phone, screen, active_driver, plan, width, height, reverse=False)
+        return "live_room"
+    log.info("engage: detected TikTok LIVE preview; swiping past immediately")
+    plan = h.feed_swipe(width, height)
+    _dispatch_swipe(phone, screen, active_driver, plan, width, height, reverse=False)
+    return "live_preview"
+
+
 def engage_detailed(
     phone: Phone,
     minutes: tuple[float, float] = (3.0, 5.0),
@@ -296,6 +488,8 @@ def engage_detailed(
     max_wait_minutes: float | None = None,
     screen_probe=None,
     max_stuck_swipes: int = 3,
+    platform: str = "",
+    package: str = "",
 ) -> EngageStats:
     """Scroll the current feed using 4-regime bimodal dwell, persona seeds, and human micro-behaviors.
 
@@ -392,18 +586,56 @@ def engage_detailed(
             stats.stopped_reason = "hard_cap" if in_extension else "target_reached"
             break
 
+        def _cap_left() -> float:
+            cur_elapsed = time.monotonic() - started
+            cap_rem = max(0.0, (hard_cap_s if in_extension else target) - cur_elapsed)
+            w_rem, _ = _wall_remaining(datetime.now(WIB), stop_at)
+            return min(cap_rem, w_rem) if w_rem is not None else cap_rem
+
+        # Auto-escape TikTok LIVE screens and blocking system/app popups BEFORE dwelling.
+        _, _, cur_live, cur_popup = _fingerprint_meta(last_fp)
+        if cur_live:
+            escaped = escape_tiktok_live_if_needed(
+                phone,
+                screen=screen,
+                driver=driver,
+                human=h,
+                probe=probe,
+                fp=last_fp,
+            )
+            if escaped:
+                stats.live_escapes += 1
+                if escaped == "live_preview":
+                    stats.swipes += 1
+                consecutive_stuck = 0
+                pause_s = min(_cap_left(), h.rng.uniform(0.4, 0.9))
+                if pause_s > 0:
+                    time.sleep(pause_s)
+                try:
+                    last_fp = probe()
+                except Exception:  # noqa: BLE001
+                    last_fp = None
+                continue
+        if cur_popup:
+            log.warning("engage: detected popup/ANR overlay on screen; dismissing with Back")
+            _press_back_stealth(phone, screen)
+            stats.popup_escapes += 1
+            consecutive_stuck = 0
+            pause_s = min(_cap_left(), 0.8)
+            if pause_s > 0:
+                time.sleep(pause_s)
+            try:
+                last_fp = probe()
+            except Exception:  # noqa: BLE001
+                last_fp = None
+            continue
+
         regime, raw_dwell = h.bimodal_dwell(persona)
         if in_extension:
             # Slower dwell while waiting for a slow VPN upload so feed pre-fetching does not starve upload bytes.
             raw_dwell = max(raw_dwell, h.skewed_duration(14.0, 28.0))
         dwell = min(remaining, raw_dwell)
         stats.regimes[regime] = stats.regimes.get(regime, 0) + 1
-
-        def _cap_left() -> float:
-            cur_elapsed = time.monotonic() - started
-            cap_rem = max(0.0, (hard_cap_s if in_extension else target) - cur_elapsed)
-            w_rem, _ = _wall_remaining(datetime.now(WIB), stop_at)
-            return min(cap_rem, w_rem) if w_rem is not None else cap_rem
 
         # Optional human micro-behaviors during deeper watches (full_watch / rewatch_loop).
         if regime in ("full_watch", "rewatch_loop") and dwell >= 8.0:
@@ -439,7 +671,7 @@ def engage_detailed(
         if wall_rem is not None and wall_rem <= 0.05:
             stats.stopped_reason = wall_why
             break
-        if time.monotonic() - started + 1e-3 >= hard_cap_s:
+        if stats.swipes > 0 and time.monotonic() - started + 1e-3 >= hard_cap_s:
             stats.stopped_reason = "hard_cap" if in_extension else "target_reached"
             break
 
@@ -461,8 +693,20 @@ def engage_detailed(
                 if time.monotonic() - started >= target:
                     continue
 
-        plan = h.feed_swipe(width, height)
-        _dispatch_swipe(phone, screen, driver, plan, width, height, reverse=False)
+        if consecutive_stuck >= 1:
+            if package and hasattr(phone, "fore_app"):
+                try:
+                    fore_pkg, fore_user = phone.fore_app()
+                    if fore_pkg and fore_pkg != package and hasattr(phone, "start_app"):
+                        log.warning("engage: focus left %s (%s); bringing app back", package, fore_pkg)
+                        phone.start_app(package, fore_user)
+                        time.sleep(min(_cap_left(), 1.5))
+                except Exception:  # noqa: BLE001
+                    pass
+            _dispatch_decisive_swipe(phone, screen, driver, h, width, height)
+        else:
+            plan = h.feed_swipe(width, height)
+            _dispatch_swipe(phone, screen, driver, plan, width, height, reverse=False)
         stats.swipes += 1
         # One line per swipe: ClipMaker's stall watch reads the log's age (no step for 2 min = stuck).
         log.info(
@@ -482,6 +726,12 @@ def engage_detailed(
             cur_fp = probe()
         except Exception:  # noqa: BLE001
             cur_fp = None
+        _, _, next_live, next_popup = _fingerprint_meta(cur_fp)
+        if next_live or next_popup:
+            # Handle LIVE / popup immediately on the next loop iteration before dwelling; do not count as stuck.
+            consecutive_stuck = 0
+            last_fp = cur_fp
+            continue
         if _fingerprints_same(last_fp, cur_fp):
             consecutive_stuck += 1
             stats.stuck_swipes = max(stats.stuck_swipes, consecutive_stuck)
@@ -528,6 +778,8 @@ def engage(
     max_wait_minutes: float | None = None,
     screen_probe=None,
     max_stuck_swipes: int = 3,
+    platform: str = "",
+    package: str = "",
 ) -> float:
     """Scroll the current feed for a skewed random time in `minutes`. Returns the seconds actually spent."""
     return engage_detailed(
@@ -544,6 +796,8 @@ def engage(
         max_wait_minutes=max_wait_minutes,
         screen_probe=screen_probe,
         max_stuck_swipes=max_stuck_swipes,
+        platform=platform,
+        package=package,
     ).seconds
 
 
