@@ -21,13 +21,13 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-10 10:53)
+## Current state (2026-12-10 12:10)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use
   `tools/robot_rehearsal.py <brand> --requeue` (outside 06:00-10:00 WIB only).
-- `2026-12-10` morning-run fixes (all 7 landed, `357+` tests + live Infinix Android 13 verify passed):
-  - Per-UID TX via Android 13 `dumpsys netstats` BPF `mAppUidStatsMap` (~100 ms, isolates ADB `uid 2000`; fallbacks `uid_stat`/`trafficcontroller`/`qtaguid`/`tun`), Wi-Fi ADB `wlan*` noise block on User 0, and bounded frozen-progress stall exit across `upload_watch.py`, all 3 posters, `post_stay`, and `hold()`.
-  - Safe `force-stop` for finished `POSTED`/`FAILED` apps across all users including `user == 0` (never stops `UNSURE` or active uploads; `g2g.py` `finally` also protects `UNSURE`).
-  - Non-u2 TikTok LIVE room/preview auto-escape + static-chrome `screen_stuck` fix (`engage.py`, `warmup/tiktok.py`, YT `_back_to_feed`); global `U2Screen` + 3-poster focus self-heal + non-target ANR `Close app` (`android_bg_anr`); IG post-share own-Reel viewer (`…`) + Timmy IG views (`690` live in Space 12); `leave-space` stop-user verify (`3.1 s` live); dropped Android 13 `CLOSE_SYSTEM_DIALOGS` (`0.17 s` live).
+- `2026-12-10` transport, VPN, budget, and morning-run fixes (all landed + proven live on Infinix Android 13):
+  - Multi-transport ADB auto-switch (<10 s USB <-> Wi-Fi <-> mDNS/`:5555`), persistent `data/transports.json` + identity-verified LAN `:5555` fallback, passwordless Android Settings Wi-Fi sync (`wifi_sync.py`, proven live `Kos gk atas -> Pribadi` with `0.6 s` link switch), and 2-min link-loss clean stop without force-stopping uploads (`b91ad98`, `b5819ce`).
+  - VPN speed/leak lockscreen unlock, unreadable-probe retry before `pm clear`, fail-closed lockdown in `setup_vpn()`, `/proc/net/dev` TUN fallback (`9a8546f`). Space 12 VPN rebuilt & verified live (`up=true`, `lockdown=true`, US `65.195.107.138`, `93.1 KB/s`).
+  - Per-sitting time budgets & due-first brand ordering (ClipMaker `942fddc`, RobotApp `34facfc`); Remotion 2x auto-retry & ANSI-stripped error logs (ClipMaker `290e936`); all 7 morning-run fixes live-verified (`5763fea`, `ee0ef2d`).
 - `2026-12-05` morning baseline: 7/8 posted (Speed 3/3, G2G 2/2, Timmy YT/TT posted + IG `@timmyclips92` relogged).
 - Mathematical humanizer (`robotapp/human.py`) now drives `ui.py`, `engage.py`, and `adb.py`:
   - Cubic Bezier + sigmoid easing (`swipePoints`), Fitts's Law tap timing + Gaussian scatter + hold,
@@ -44,7 +44,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Phone account tools (`robot account login|signup|logout|switch|google-add`, `10:00-23:30 WIB`): Chameleon
   `--email`/`--profile-id` auto-lookup, `--ensure-gmail` + Gmail UI OTP reader, `--use-fallback-phone` (`.env`), `--dry-run`.
   Space 11 live + `--dry-run` verification complete (`54` offline tests pass; IG `@horalixscripts8`, YT `h8`/`h7` switch, TT `@vtubersclips70`, `h9` signup `--dry-run`, `h7`/`h8` login `--dry-run`; live IG `@vtubersclips90` skipped during appeal #11; `tt login h8` awaits laptop signup).
-- Phone: Wi-Fi ADB (`192.168.1.52:38763` / mDNS), USB `0953925324001286`, User 0 (`stay_on=0`), `Asia/Jakarta`, `lock=free`.
+- Phone: Wi-Fi `Pribadi` (`192.168.1.52:5555`, auto-cached in `data/transports.json`), USB `0953925324001286`, User 0 (`stay_on=0`), `Asia/Jakarta`, `lock=free`.
 - Stealth & Platform-Split Overhaul (2026-12-07, pushed on `main` across 3 repos; spec in `docs/plans/stealth-overhaul-master-plan.md`, corpus in `docs/research/*-2026.md`):
   - Input & P0/Warmup: Infinix `mtk-tpd` 240 Hz `/dev/uinput` clone (`raw_kernel <= 0.498`); Phase 1 `RobotApp` `8efc0de` (`router_ssid` mode, anti-`http_proxy`, `stop-user` before TZ, `stay_on=0`, Android 13 `scan_volume` + FFmpeg SEI strip); Phase 2 `ClipMaker` `d7525f2` + `RobotApp` `2d735f6` (safe 5d/6d/7d/10d warmup presets, Tiered `4d/14d` recovery, `AccountPersona`, 4-regime dwell, Upload Sandwich, Like-Stick/FYP `>=60%`).
   - Phase 3 (`RobotApp` `b24fcf6` + follow-ups): zero-`u2` `VisionScreen` (`ROBOTAPP_SCREEN_BACKEND=vision`; `u2` stays default until T4), calibrated `SimejiIME` `mtk-tpd` typer with `40-75 ms` bounded key-tap hold (stops `u->7`/`t->5` digit popups), `clean-traces`, neutral D1/T1 VPN notes (`vpn.py`/`doctor.py`); live Space 12 TT/IG/YT `--dry-run` passed.
@@ -57,6 +57,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- 2026-12-10 morning-run fixes (Status: `waiting` on Queen Hora's decision on Private G2G YouTube Short `a8778a67b7194e45aa821801f5c3a587`): `handoffs/morning-run-2026-12-10.md` (touches ClipMaker).
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
 - Android account login, signup, and logout (`robot account`): `handoffs/android-account-login.md`.
