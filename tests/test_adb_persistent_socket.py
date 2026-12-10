@@ -17,8 +17,14 @@ from robotapp.config import Settings
 from robotapp.fake import FakePhone, fake_guard
 
 
-def _start_fake_adb_server(*, drop_on_call: int = 0, offline_serial: str = "") -> tuple[int, dict[str, int], callable]:
-    stats = {"connections": 0, "persistent_sessions": 0, "shell_v2_calls": 0, "cmds": 0}
+def _start_fake_adb_server(
+    *,
+    drop_on_call: int = 0,
+    offline_serial: str = "",
+    support_v2_raw: bool = True,
+    stall_cmd: str = "",
+) -> tuple[int, dict[str, int], callable]:
+    stats = {"connections": 0, "persistent_sessions": 0, "v2_raw_sessions": 0, "shell_v2_calls": 0, "cmds": 0, "stalled_seen": 0}
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
     srv.listen(8)
@@ -33,6 +39,9 @@ def _start_fake_adb_server(*, drop_on_call: int = 0, offline_serial: str = "") -
                 raise EOFError
             buf.extend(chunk)
         return bytes(buf)
+
+    def send_v2(conn: socket.socket, pkt_id: int, payload: bytes) -> None:
+        conn.sendall(bytes([pkt_id]) + len(payload).to_bytes(4, "little") + payload)
 
     def handle(conn: socket.socket) -> None:
         stats["connections"] += 1
@@ -50,6 +59,45 @@ def _start_fake_adb_server(*, drop_on_call: int = 0, offline_serial: str = "") -
                             return
                         conn.sendall(b"OKAY")
                         continue
+                    if pkt == "shell,v2,raw:":
+                        if not support_v2_raw:
+                            msg = b"unknown service"
+                            conn.sendall(b"FAIL" + f"{len(msg):04x}".encode("ascii") + msg)
+                            return
+                        stats["persistent_sessions"] += 1
+                        stats["v2_raw_sessions"] += 1
+                        conn.sendall(b"OKAY")
+                        buf = ""
+                        while True:
+                            hdr = recv_exact(conn, 5)
+                            pid, plen = hdr[0], int.from_bytes(hdr[1:5], "little")
+                            data = recv_exact(conn, plen) if plen > 0 else b""
+                            if pid != 0:
+                                continue
+                            buf += data.decode("utf-8", "replace")
+                            while "\n" in buf:
+                                m = re.search(r"^(.*?)\nprintf '\\n(__ROBOT_DONE_[^:]+):%d\\n' \$\?\n", buf, re.DOTALL)
+                                if not m:
+                                    break
+                                cmd = m.group(1).strip()
+                                sent = m.group(2)
+                                buf = buf[m.end():]
+                                stats["cmds"] += 1
+                                if stall_cmd and cmd == stall_cmd:
+                                    stats["stalled_seen"] += 1
+                                    stop.wait(timeout=3.0)
+                                    return
+                                if drop_on_call and stats["cmds"] == drop_on_call:
+                                    return
+                                if cmd == "emit_stderr_ok":
+                                    send_v2(conn, 2, b"stderr noise\n")
+                                    send_v2(conn, 1, f"clean_stdout\n\n{sent}:0\n".encode("utf-8"))
+                                elif cmd == "fail_with_stderr":
+                                    send_v2(conn, 2, b"boom detail\n")
+                                    send_v2(conn, 1, f"\n{sent}:7\n".encode("utf-8"))
+                                else:
+                                    send_v2(conn, 1, f"echo:{serial}:{cmd}\n\n{sent}:0\n".encode("utf-8"))
+                        return
                     if pkt == "shell:":
                         stats["persistent_sessions"] += 1
                         conn.sendall(b"OKAY")
@@ -70,12 +118,15 @@ def _start_fake_adb_server(*, drop_on_call: int = 0, offline_serial: str = "") -
                                     if drop_on_call and stats["cmds"] == drop_on_call:
                                         return
                                 out = "ok" if "stty -echo" in cmd else f"echo:{serial}:{cmd}"
-                                conn.sendall(f"{out}\n{m.group(1)}:0\n".encode("utf-8"))
+                                conn.sendall(f"{out}\r\n{m.group(1)}:0\r\n".encode("utf-8"))
                         return
                     if pkt.startswith("shell,v2:"):
                         stats["shell_v2_calls"] += 1
                         conn.sendall(b"OKAY")
                         return
+                    msg = b"unknown service"
+                    conn.sendall(b"FAIL" + f"{len(msg):04x}".encode("ascii") + msg)
+                    return
         except (EOFError, OSError, ValueError):
             return
 
@@ -204,6 +255,58 @@ def test_adb_socket_offline_relinks_and_enforces_link_dead_limit() -> None:
         phone.serial = "dead:5555"
         with pytest.raises(AdbLinkLostError):
             phone.shell("id")
+    finally:
+        phone.close()
+        shutdown()
+
+
+def test_adb_persistent_v2_raw_separates_stderr_and_legacy_fallback_strips_cr(monkeypatch) -> None:
+    from robotapp.adb import AdbError
+
+    port, stats, shutdown = _start_fake_adb_server(support_v2_raw=True)
+    phone = AdbPhone(Path("adb"), "127.0.0.1:5555", guard=fake_guard(), adb_port=port, persistent_socket=True)
+    try:
+        out = phone.shell("emit_stderr_ok")
+        assert out == "clean_stdout\n"
+        assert "\r" not in out
+        assert "stderr noise" not in out
+        assert stats["v2_raw_sessions"] == 1
+        with pytest.raises(AdbError) as exc_info:
+            phone.shell("fail_with_stderr")
+        assert exc_info.value.code == 7
+        assert "boom detail" in str(exc_info.value)
+    finally:
+        phone.close()
+        shutdown()
+
+    port2, stats2, shutdown2 = _start_fake_adb_server(support_v2_raw=False)
+    phone2 = AdbPhone(Path("adb"), "127.0.0.1:5555", guard=fake_guard(), adb_port=port2, persistent_socket=True)
+    try:
+        out2 = phone2.shell("legacy_cmd")
+        assert out2 == "echo:127.0.0.1:5555:legacy_cmd"
+        assert "\r" not in out2
+        assert stats2["v2_raw_sessions"] == 0
+        assert stats2["persistent_sessions"] == 1
+    finally:
+        phone2.close()
+        shutdown2()
+
+
+def test_adb_persistent_timeout_never_retries_command_and_recovers_cleanly(monkeypatch) -> None:
+    port, stats, shutdown = _start_fake_adb_server(support_v2_raw=True, stall_cmd="slow_tap")
+    spawns = [0]
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: (spawns.__setitem__(0, spawns[0] + 1), None)[1])
+    phone = AdbPhone(Path("adb"), "127.0.0.1:5555", guard=fake_guard(), adb_port=port, persistent_socket=True)
+    try:
+        assert phone.shell("warmup").strip() == "echo:127.0.0.1:5555:warmup"
+        with pytest.raises(subprocess.TimeoutExpired):
+            phone.shell("slow_tap", timeout=0.25)
+        assert stats["stalled_seen"] == 1
+        assert spawns[0] == 0
+        assert stats["shell_v2_calls"] == 0
+        # Next command opens a fresh persistent shell cleanly with zero desync.
+        assert phone.shell("after_timeout").strip() == "echo:127.0.0.1:5555:after_timeout"
+        assert stats["persistent_sessions"] == 2
     finally:
         phone.close()
         shutdown()
