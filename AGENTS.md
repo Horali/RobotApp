@@ -1,0 +1,6 @@
+# RobotApp Project Rules
+
+- **All-around prevention + runtime self-healing:** When fixing any bug or morning-run failure in RobotApp, never patch only one spot, one platform, or one script. Prevent the root cause everywhere the same pattern exists across all three platforms (`tiktok`, `instagram`, `youtube`), all spaces (`User 0` and secondary spaces), and all flows (`post`, `sitting`, `warmup`, `login`/`account`, `vpn`, `views`, `engage`).
+- **Auto-handle repeatable runtime faults:** Add runtime self-healing so that if the same error, popup, OS permission/ANR/overlay dialog, ADB transport drop, focus loss, or stuck screen happens again, the script recovers cleanly and keeps running instead of crashing or stalling.
+- **Never weaken hard safety boundaries:** Never auto-solve CAPTCHAs, never press `Post`/`Share`/`Upload` twice (keep `publish_latch` and journal claims intact), never `force-stop` an `unsure_after_post` app while an upload may be in flight, never post outside `06:00-10:00 WIB`, and never bypass battery/heat hard stops.
+- **Session start & commits:** Read `HANDOFF.md` and the relevant task file in `handoffs/` before editing code. Commit by exact path only (`git add -- <paths>`).
