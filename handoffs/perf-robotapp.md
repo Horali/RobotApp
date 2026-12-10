@@ -2,44 +2,42 @@
 
 Status: waiting
 Needs user: no
-Updated: 2026-12-10 12:55
-Agent: T3 Code, gemini-4-neon, worktree perf/explore-robotapp
+Updated: 2026-12-10 16:17
+Agent: T3 Code, Gemini 4 Neon, worktree perf/pr-split-robotapp
 
 ## Goal and why
-Cut RobotApp sitting time by >= 70% (both `--fake` wall-clock and honest real-phone projection) and reach 0 failed runs on full `pytest` + 10-sitting fault stress bench (`--fake` only, all stealth & safety boundaries intact).
+Cut RobotApp sitting time by >= 70% (both `--fake` wall-clock and honest real-phone projection) and reach 0 failed runs on full `pytest` + 10-sitting fault stress bench (`--fake` only, all stealth & safety boundaries intact), delivered as a clean reviewable PR stack (`#2`..`#9`).
 
 ## Current state
-- ALL targets met and verified under shared lock (`C:\Users\child\AppData\Local\Temp\perf-swarm-bench.lock`):
-  - Real-clock ref avg/sitting (no sleep mocking): **3.47s** vs 110.84s baseline (**-96.9%**, 31.9x).
-  - 10-sitting `--fake` wall avg: **8.00s** vs 152.51s baseline (**-94.8%**, 19.1x).
-  - 10-sitting honest real-phone proj avg: **104.00s** vs 388.77s baseline (**-73.2%**, 3.74x).
-  - Counts/sitting: ADB 304.9 -> **128.2** (-58.0%), UI dumps 246.9 -> **79.9** (-67.6%), spawns 304.9 -> **1.2** (-99.6%).
-  - 10-sitting stress bench: **0/10 failed (27/27 posts)** vs 3/10 failed (22/27) baseline.
-  - Full `pytest`: **665 passed, 0 failed** (~440s) vs 649 passed / 7 failed (~882s) baseline.
-  - Loopback `AdbPhone` (40 cmds): **48.2ms (1.21 ms/cmd, 0 spawns)** vs 1071.8ms (40 spawns).
-  - Warm startup (`TouchSynthesizer` + `popups`): **2.2ms** vs 11.5ms baseline (-80.9%).
-  - Upload Sandwich audit: **22.0 min intended dwell kept**, redundant poster `engage()` 12.0m -> **0.0m**, `force_stop`s 7 -> **4**.
-- Commits on `perf/explore-robotapp`:
-  - `b674da0` baseline bench + report
-  - `fa3a0e1` Wave 1 reliability + step-runner dump fixes
-  - `ed64929` Wave 2 persistent ADB shell socket + batching + caches
-  - `bbcb47d` Wave 3 adaptive polling + notification-first upload watch + UI reuse
-  - `f2cbc0b` Wave 4 sandwich continuity + parallel FFmpeg sanitize + touch index cache
-  - `4b87798` Wave 5 regression tests (`tests/test_perf_optimizations.py`) + socket drop retry
+- Exploration PR `#1` is **closed** (conflicted with `main`; branch `perf/explore-robotapp` kept for reference).
+- Clean rebased stack on `origin/main` (`05afad6`) with all Part 1 review fixes landed and force-pushed (`#2 -> #9`, none merged):
+  - `#2` `perf/step-runner-reliability` (`d36f0f6`): StepRunner snapshot reuse, Guard 0.5 `u2` recovery, baseline test fixes (each proven failing on unmodified `origin/main`).
+  - `#3` `perf/adb-persistent-socket` (`e14b8a2`): `adb_persistent_socket` (default `False` / OFF, env `ROBOTAPP_ADB_PERSISTENT_SOCKET=1`), all test-detection hacks removed, 4 persistent-shell risks documented (ON only after supervised real-phone test).
+  - `#4` `perf/shell-batching-media-upload` (`3bc75d4`): Media staging/URI/UID batching & caches.
+  - `#5` `perf/shell-batching-system-guards` (`49c3b34`): System-guard `batch_shell()` across permissions, vpn, spaces, timezone, recovery.
+  - `#6` `perf/adaptive-polling-tiktok` (`9f092bc`): TikTok adaptive polling, notification-first upload watch, snapshot reuse.
+  - `#7` `perf/adaptive-polling-instagram` (`7c85713`): Instagram adaptive polling, notification-first share watch, snapshot reuse.
+  - `#8` `perf/adaptive-polling-youtube` (`28eb931`): YouTube adaptive polling + restored **4.5 s minimum** (`1.5 s` initial cadence) in `_wait_uploaded()`; `tests/test_youtube_flow.py` restored verbatim (0 diff vs `origin/main`).
+  - `#9` `perf/sandwich-continuity-sanitize` (`038e994`): Upload Sandwich flags `skip_poster_engage_with_post_stay` & `reuse_prebrowse_app` (both default `False` / OFF), `_ORIG_DETECT_NON_RECOVERABLE` removed via `detect_non_recoverable(..., battery=..., check_screen=False)`, parallel sanitize, touch index cache.
+- Dual full `pytest` verification on stack tip `#9` (`038e994`):
+  - All new settings **OFF**: **691 passed, 0 failed** (`516.42s`).
+  - All new settings **ON**: **691 passed, 0 failed** (`560.34s`).
+- Exploration `--fake` benchmark (branch `perf/explore-robotapp`): 10-sitting wall `-94.8%`, real-phone proj `-73.2%`, 0/10 failed (27/27 posts).
 
 ## Next steps
-1. Review exploration PR on `Horali/RobotApp` (`perf/explore-robotapp`) and test one real-phone dry-run when ready.
+1. Review and merge `#2 -> #3 -> #4 -> #5 -> #6 -> #7 -> #8 -> #9` in order once approved.
+2. Run a supervised real-phone dry-run on Infinix X6815D before flipping `adb_persistent_socket`, `skip_poster_engage_with_post_stay`, or `reuse_prebrowse_app` ON in production.
 
 ## Open problems
 - None in RobotApp. No ClipMaker or CustomBrowser contract changes needed (`data/status.json` & `Sitting` JSON unchanged).
 
 ## Decisions and lessons (keep)
-- Persistent ADB socket guards against host `:5037` during tests (`subprocess.run is _ORIG_SUBPROCESS_RUN` and not `PYTEST_CURRENT_TEST`, unless explicit `adb_port` passed).
-- Keep poster internal method signatures (`_pick_video`, `_tap_exact`, `_tap_nav`, `_open_gallery`) unchanged; pass fresh snapshots via `_cached_elements` + `getattr` for `__new__`/subclass test compatibility.
-- Notification-first `upload_watch` refreshes UI every 10s while `notif_active` is True (fewer AccessibilityService dumps, faster finish detection, auto-heals `u2` drops via `_safe_elements()`).
-- Never weaken stealth dwell, `publish_latch`, journal one-claim, CAPTCHA/heat/battery guards, or 06:00-10:00 WIB window.
+- Zero test-detection branches in production (`adb.py`, `sitting.py`): inject behavior through explicit config/params (`adb_persistent_socket`, `adb_port`, `battery`, `check_screen`, `SUPPORTS_SHELL_BATCH`).
+- `adb_persistent_socket` stays default OFF until real-phone check covers PTY `\r\n`, shell state carryover, mid-command timeout sentinel desync, and binary output.
+- `skip_poster_engage_with_post_stay` & `reuse_prebrowse_app` stay default OFF; IG/YT still run poster `engage()` when `not result.url` so post-engage link retry never breaks.
+- Keep `4.5 s` minimum (`1.5 s` initial cadence) in YouTube `_wait_uploaded()` until real-phone timing evidence exists.
+- Keep poster internal signatures unchanged; pass fresh snapshots via `_cached_elements` + `getattr`. Never weaken `publish_latch`, journal claims, CAPTCHA/heat/battery guards, or `06:00-10:00 WIB` window.
 
 ## Where to look
-- Benchmark script: `tools/perf_bench.py`
-- Baseline & final reports: `docs/perf-baseline.md`, `docs/perf-results.md`
-- Regression suite: `tests/test_perf_optimizations.py`
+- PR stack: `#2`..`#9` on `Horali/RobotApp` (worktree `perf-pr-split-robotapp-23b1a445ec8015ed`)
+- Benchmark & reports (on `perf/explore-robotapp`): `tools/perf_bench.py`, `docs/perf-baseline.md`, `docs/perf-results.md`
