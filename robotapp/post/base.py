@@ -138,26 +138,42 @@ def keyboard_visible(phone, elements) -> bool:
     return "mInputShown=true" in (out or "")
 
 
-def dismiss_keyboard_safely(screen, phone, *, stay_on_sig=None, sleep=time.sleep) -> bool:
+def dismiss_keyboard_safely(
+    screen,
+    phone,
+    *,
+    stay_on_sig=None,
+    sleep=time.sleep,
+    out_elements: list | None = None,
+) -> bool:
     """Hide the soft keyboard, falling back to Back ONLY while the keyboard is confirmed visible.
 
     Returns True if the keyboard is confirmed gone (or never up), False if pressing Back caused us
-    to leave ``stay_on_sig``.
+    to leave ``stay_on_sig``. When ``out_elements`` is supplied, it is populated with the last
+    verified screen elements so callers avoid an immediate duplicate UI dump.
     """
     try:
         screen.hide_keyboard()
     except Exception:  # noqa: BLE001
         pass
-    sleep(0.6)
+    sleep(0.15)
     for _ in range(2):
         els = screen.elements()
         if not keyboard_visible(phone, els):
+            if out_elements is not None:
+                out_elements[:] = els
             return True
         screen.press_back()
-        sleep(0.8)
-        if stay_on_sig is not None and not stay_on_sig.matches(screen.elements()):
+        sleep(0.25)
+        after = screen.elements()
+        if stay_on_sig is not None and not stay_on_sig.matches(after):
+            if out_elements is not None:
+                out_elements[:] = after
             return False
-    return not keyboard_visible(phone, screen.elements())
+    final = screen.elements()
+    if out_elements is not None:
+        out_elements[:] = final
+    return not keyboard_visible(phone, final)
 
 
 def tap_xy(screen, phone, x: int, y: int) -> None:

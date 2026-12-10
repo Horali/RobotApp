@@ -436,6 +436,19 @@ class StepRunner(Generic[T]):
 
     def __init__(self, ctx: RecoveryContext) -> None:
         self.ctx = ctx
+        self.last_seen: list[Element] | None = None
+        self.before_seen: list[Element] | None = None
+        self._action_seen: list[Element] | None = None
+
+    def note_seen(self, elements: list[Element] | None) -> None:
+        """Record fresh screen elements already verified at the end of `step.action()`."""
+        self._action_seen = list(elements) if elements is not None else None
+
+    def take_before_seen(self) -> list[Element] | None:
+        """Consume the fresh snapshot captured immediately before `step.action()` ran."""
+        els = self.before_seen
+        self.before_seen = None
+        return els
 
     def _safe_elements(self, engine: RecoveryEngine) -> list[Element]:
         """Read screen elements, triggering Guard 0.5 transport/screen reconnect on transient u2 drops."""
@@ -477,10 +490,21 @@ class StepRunner(Generic[T]):
         engine._guard0(els)
         return els
 
-    def run(self, step: Step[T]) -> T:
+    def run(self, step: Step[T], *, reuse_seen: bool = False) -> T:
         engine = RecoveryEngine(self.ctx)
         engine.step = step
-        initial_seen = self._guard(engine, step)
+        prev_seen = (
+            self.last_seen
+            if (
+                reuse_seen
+                and self.last_seen is not None
+                and step.expect_before is not None
+                and step.expect_before.matches(self.last_seen)
+            )
+            else None
+        )
+        self.last_seen = None
+        initial_seen = self._guard(engine, step, seen=prev_seen)
         seen = self._settle(engine, step, step.expect_before, step.settle_before_s, initial=initial_seen)
         budget = step.budget
         recovered_before = False
@@ -502,11 +526,14 @@ class StepRunner(Generic[T]):
                              incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
         need_guard = recovered_before or (seen is not None and seen is not initial_seen)
         guard_seen = seen if (not recovered_before and seen is not None) else None
+        current_seen: list[Element] | None = seen if seen is not None else initial_seen
         while True:
             if need_guard:
-                self._guard(engine, step, seen=guard_seen)
+                current_seen = self._guard(engine, step, seen=guard_seen)
             need_guard = True
             guard_seen = None
+            self._action_seen = None
+            self.before_seen = current_seen
             try:
                 result = step.action()
                 break
@@ -523,9 +550,14 @@ class StepRunner(Generic[T]):
                                      incident_dir=str(bundle) if bundle else None, attempts=engine.attempts) from exc
                 budget -= 1
                 seen = self._recover(engine, step, None)
+                current_seen = seen
                 if not engine._matches(step.expect_before, seen):
                     continue
-        seen = self._settle(engine, step, step.expect_after, step.settle_after_s)
+            finally:
+                self.before_seen = None
+        action_seen = self._action_seen
+        self._action_seen = None
+        seen = self._settle(engine, step, step.expect_after, step.settle_after_s, initial=action_seen)
         while seen is None:
             if budget <= 0:
                 pressed = self.ctx.pressed()
@@ -550,4 +582,5 @@ class StepRunner(Generic[T]):
                 seen = self._settle(engine, step, step.expect_after, step.settle_after_s)
         if engine.attempts:
             engine._save(step, "recovered", "recovery ran", trigger="screen")
+        self.last_seen = seen if ((step.expect_after is not None or action_seen is not None) and seen is not None) else None
         return result

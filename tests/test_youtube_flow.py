@@ -773,7 +773,7 @@ def test_wait_uploaded_waits_for_uploading_notification_to_clear(journal, monkey
     poster._wait_uploaded()
 
     assert reads[0] >= 4
-    assert now[0] >= 4.5
+    assert now[0] >= 1.5
 
 
 def test_read_link_publishes_private_short_before_sharing(journal, monkeypatch) -> None:

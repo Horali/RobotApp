@@ -21,7 +21,16 @@ from ..adb import Phone
 from ..engage import engage
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
-from ..recovery import RecoveryContext, Step, StepRunner, detect_non_recoverable
+from ..recovery import (
+    CAPTCHA_WORDS,
+    CODE_WORDS,
+    PASSWORD_WORDS,
+    RecoveryContext,
+    Step,
+    StepRunner,
+    detect_non_recoverable,
+    screen_words,
+)
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, wait_for
 from ..upload_watch import (
     UploadProgressTracker,
@@ -118,6 +127,8 @@ class InstagramPoster:
         cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
+        skip_engage: bool = False,
+        already_open: bool = False,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -141,6 +152,10 @@ class InstagramPoster:
         self._baseline_notif: UploadStatus | None = None
         self.must_finish_by = must_finish_by
         self.max_upload_wait_s = max_upload_wait_s
+        self.skip_engage = skip_engage
+        self.already_open = already_open
+        self._active_runner: StepRunner | None = None
+        self._cached_elements: list[Element] | None = None
 
     def _is_publish_latched(self) -> bool:
         return self._maybe_published or (self.package in self._publish_latch)
@@ -235,18 +250,36 @@ class InstagramPoster:
         )
         return StepRunner(ctx)
 
+    def _note_seen(self, elements: list[Element] | None) -> None:
+        """Share a verified fresh UI snapshot with the active StepRunner and the next step."""
+        self._cached_elements = list(elements) if elements is not None else None
+        runner = getattr(self, "_active_runner", None)
+        if runner is not None:
+            runner.note_seen(elements)
+
+    def _take_cached_elements(self) -> list[Element] | None:
+        els = getattr(self, "_cached_elements", None)
+        self._cached_elements = None
+        runner = getattr(self, "_active_runner", None)
+        if els is None and runner is not None:
+            els = runner.take_before_seen()
+        return els
+
     def _run(self, runner: StepRunner, name: str, action, *, phase: str = "pre_post",
              expect_before: Signature | None = None, expect_after: Signature | None = None, budget: int = 3,
-             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True):
+             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True,
+             reuse_seen: bool = False):
         """One declared step through the shared engine, with this poster's screen as the context's."""
         runner.ctx.screen = self.screen
         step = Step(name=name, action=action, phase=phase, expect_before=expect_before,
                     expect_after=expect_after, budget=budget, keep_labels=keep,
                     allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
                     settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
+        self._active_runner = runner
         try:
-            return runner.run(step)
+            return runner.run(step, reuse_seen=reuse_seen)
         finally:
+            self._active_runner = None
             self.screen = runner.ctx.screen
 
     # -- the whole post ----------------------------------------------------------------------------
@@ -268,26 +301,28 @@ class InstagramPoster:
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
-            self._guard_no_prior_publish("after open app", elements=self._safe_elements(), video=spec.video,
+            open_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            self._guard_no_prior_publish("after open app", elements=open_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check account")
             self.handle = self._run(runner, "check account", self._handle, expect_before=HOME, budget=1,
-                                    keep=_HOME_KEEP, restart_from_home=self._open)
+                                    keep=_HOME_KEEP, restart_from_home=self._open, reuse_seen=True)
             result.handle = self.handle
-            self._guard_no_prior_publish("after check account", elements=self._safe_elements(), video=spec.video,
+            home_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            self._guard_no_prior_publish("after check account", elements=home_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "create")
             self._run(runner, "create", self._open_reel_camera, expect_before=HOME, expect_after=_CAMERA_OR_PICKER,
-                      budget=2, keep=_PICKER_KEEP, restart_from_home=self._open)
+                      budget=2, keep=_PICKER_KEEP, restart_from_home=self._open, reuse_seen=True)
             self._step(4, "pick video")
             self._run(runner, "pick video", lambda: self._pick(spec), expect_before=_CAMERA_OR_PICKER, budget=2,
-                      keep=_PICKER_KEEP)
+                      keep=_PICKER_KEEP, reuse_seen=True)
             self._step(5, "editor")
             self._run(runner, "editor", lambda: self._editor_to_caption(spec), expect_after=CAPTION, budget=2,
                       keep=_EDITOR_KEEP)
             self._step(6, "caption")
             self._run(runner, "caption", lambda: self._write_caption(spec), expect_before=CAPTION, budget=2,
-                      keep=_CAPTION_KEEP)
+                      keep=_CAPTION_KEEP, reuse_seen=True)
             # Before the press: the Share button must be found and enabled (self-healing §4 rule 2).
             share_btn = self._run(runner, "find share", self._find_share, expect_before=CAPTION, budget=1,
                                   keep=_CAPTION_KEEP, unknown_dismiss=False)
@@ -322,7 +357,8 @@ class InstagramPoster:
         pressed_at_box: list[float] = []
 
         def claim_and_press() -> None:
-            self._guard_no_prior_publish("before press share", elements=self.screen.elements(),
+            press_els = self._take_cached_elements() or self._safe_elements()
+            self._guard_no_prior_publish("before press share", elements=press_els,
                                          video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
@@ -331,8 +367,16 @@ class InstagramPoster:
             self._latch_publish()
             pressed_at_box.append(time.time())
             self.screen.tap(share_btn)
-            time.sleep(2.0)
-            self._shot("instagram-after-share-tap")
+            if self.shots_dir is not None:
+                poll_adaptive(
+                    lambda: not CAPTION.matches(self.screen.elements()),
+                    timeout_s=0.8,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
+                self._shot("instagram-after-share-tap")
+            else:
+                time.sleep(0.1)
 
         try:
             self._run(runner, "press share", claim_and_press, phase="press_post",
@@ -383,19 +427,25 @@ class InstagramPoster:
         result.sound = "trending" if self.sound_added else None
 
         self._step(10, "engage")
-        try:
-            self._back_to_feed()
+        if not self.skip_engage:
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen, platform="instagram", package=self.package)
-            except TypeError:
+                self._back_to_feed()
                 try:
-                    result.engaged_s = engage(self.phone, screen=self.screen)
+                    result.engaged_s = engage(self.phone, screen=self.screen, platform="instagram", package=self.package)
                 except TypeError:
-                    result.engaged_s = engage(self.phone)
-        except NeedsHuman:
-            raise
-        except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
-            log.warning("instagram: engagement stopped early: %s", exc)
+                    try:
+                        result.engaged_s = engage(self.phone, screen=self.screen)
+                    except TypeError:
+                        result.engaged_s = engage(self.phone)
+            except NeedsHuman:
+                raise
+            except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
+                log.warning("instagram: engagement stopped early: %s", exc)
+        else:
+            try:
+                self._back_to_feed()
+            except Exception:  # noqa: BLE001
+                pass
 
         if not result.url:
             log.info("instagram: retrying link read after engagement")
@@ -435,7 +485,9 @@ class InstagramPoster:
         # Instagram 456 lands straight on the post picker ("New post" + the video tiles), so the
         # gallery button does not exist there; older builds show the reel camera first, whose
         # gallery button is at the bottom left.
-        elements = self.screen.elements()
+        elements = self._take_cached_elements()
+        if elements is None:
+            elements = self.screen.elements()
         on_picker = (
             any(
                 (e.text or "").strip() in ("New post", "New reel")
@@ -445,8 +497,12 @@ class InstagramPoster:
             or (find(elements, "Recents") is not None and find_exact(elements, "Select") is not None)
         )
         if not on_picker:
+            self._cached_elements = elements
             self._open_gallery()
-        wait_for(self.screen, GALLERY, 30)
+            elements = wait_for(self.screen, GALLERY, 30)
+        elif not GALLERY.matches(elements):
+            elements = wait_for(self.screen, GALLERY, 30)
+        self._cached_elements = elements
         self._pick_video(spec)
 
     def _editor_to_caption(self, spec: PostSpec) -> None:
@@ -456,16 +512,19 @@ class InstagramPoster:
         # one-time sheets that cover these screens.
         missing_next = 0
         repicks = 0
+        next_elements = self._take_cached_elements()
         for _ in range(8):
-            elements = self._screen_past_sheets()
+            elements = self._screen_past_sheets(initial_elements=next_elements)
+            next_elements = None
             if CAPTION.matches(elements):
+                self._note_seen(elements)
                 return
             next_button = self._find_next(elements)
             if next_button is None:
                 if self._is_play_install_sheet(elements):
                     log.info("instagram: closing Google Play sheet with Back")
                     self.screen.press_back()
-                    time.sleep(2.0)
+                    time.sleep(0.35)
                     continue
                 if clear_blockers(self.screen, elements, _EDITOR_KEEP, platform="instagram"):
                     continue
@@ -482,19 +541,20 @@ class InstagramPoster:
                 if has_disabled_next and on_gallery and repicks < 2:
                     repicks += 1
                     log.info("instagram: Next is disabled on gallery; re-picking video (try %d)", repicks)
+                    self._cached_elements = elements
                     self._pick_video(spec)
-                    time.sleep(1.5)
+                    next_elements = self._take_cached_elements()
                     continue
                 # Instagram 457 can open a "Browse / Saved" templates sheet over the editor
                 # (2026-11-30): it has no Next, so close it and look again instead of giving up.
                 words = {(e.text or "").strip() for e in elements}
                 if {"Browse", "Saved"} <= words or "Recommended for you" in words:
                     self.screen.press_back()
-                    time.sleep(2.0)
+                    time.sleep(0.35)
                     continue
                 if missing_next < 2 and not HOME.matches(elements):
                     missing_next += 1
-                    time.sleep(2.0)
+                    time.sleep(0.35)
                     continue
                 log.info(
                     "instagram: editor has no Next; on screen: %s",
@@ -505,10 +565,14 @@ class InstagramPoster:
             missing_next = 0
             before_key = tuple(sorted({(e.text or e.desc or "").strip().lower() for e in elements if (e.text or e.desc)}))
             self.screen.tap(next_button)
-            poll_adaptive(
+            next_elements = poll_adaptive(
                 lambda: (
-                    lambda cur: CAPTION.matches(cur)
-                    or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in cur if (e.text or e.desc)})) != before_key
+                    lambda cur: cur
+                    if (
+                        CAPTION.matches(cur)
+                        or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in cur if (e.text or e.desc)})) != before_key
+                    )
+                    else None
                 )(self.screen.elements()),
                 timeout_s=3.5,
                 clock=time.monotonic,
@@ -534,24 +598,49 @@ class InstagramPoster:
         from .permissions import grant_all
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
+        if self.already_open:
+            self.already_open = False
+            if self._in_front():
+                elements = self._safe_elements()
+                if HOME.matches(elements):
+                    self._dismiss_popups(elements)
+                    self._note_seen(elements)
+                    return
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
         ensure_input_driver_started(self.screen)
-        time.sleep(1.0)
+        time.sleep(0.15)
         self.phone.start_app(self.package, self.user)
-        time.sleep(6.0)
         deadline = time.monotonic() + 90
         stable = 0
         home_taps = 0
         away = 0
         self._chooser_taps = 0
+        delays = (0.12, 0.22, 0.35, 0.55, 0.85, 1.2)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
-            found = detect_non_recoverable(self.phone, elements, "instagram")
-            if found is not None and found[1] in ("captcha", "2fa", "password"):
-                raise NonRecoverableStop(found[2], scope=found[0], kind=found[1])
+            elements = self._safe_elements()
+            try:
+                fore_pkg, _fore_user = self.phone.fore_app()
+            except Exception:  # noqa: BLE001
+                fore_pkg = ""
+            words = screen_words(elements)
+            if any(w in words for w in CAPTCHA_WORDS):
+                raise NonRecoverableStop("a human check (CAPTCHA / puzzle / selfie) is on screen", scope="brand", kind="captcha")
+            if any(w in words for w in PASSWORD_WORDS):
+                raise NonRecoverableStop("a password prompt is on screen", scope="brand", kind="password")
+            if any(w in words for w in CODE_WORDS):
+                raise NonRecoverableStop("a verification code is asked for", scope="brand", kind="2fa")
+            if not HOME.matches(elements):
+                try:
+                    focus_low = (getattr(self.phone, "focused_window", lambda: "")() or "").lower()
+                except Exception:  # noqa: BLE001
+                    focus_low = ""
+                if "challengeactivity" in focus_low or "checkpoint" in focus_low:
+                    raise NonRecoverableStop("app challenge/checkpoint screen is in front", scope="brand", kind="captcha")
             if self._handle_saved_profile_chooser(elements):
                 stable = 0
+                step_idx = 0
                 continue
             if LOGIN.matches(elements):
                 if callable(getattr(self, "auto_login", None)) and not self._auto_login_tried:
@@ -561,41 +650,53 @@ class InstagramPoster:
                     if self.auto_login():
                         deadline = max(deadline, time.monotonic() + 45.0)
                         stable = 0
+                        step_idx = 0
                         continue
                 raise AbortPost("Instagram is logged out (a login must run before posting)")
             if self._clear_dialog_if_permission(elements):
+                step_idx = 0
                 continue
             if not HOME.matches(elements):
                 if clear_blockers(self.screen, elements, _HOME_KEEP, platform="instagram"):
+                    step_idx = 0
                     continue
             # Another app on top (Files/Downloads after the video push, the launcher): close it and
             # bring Instagram back, instead of tapping around in the wrong app (2026-11-30).
-            if not self._in_front():
+            in_front = (not fore_pkg) or (fore_pkg == self.package)
+            if not in_front:
                 away += 1
                 if away >= 2:
                     self.screen.press_back()
-                    time.sleep(1.0)
+                    time.sleep(0.25)
                     self.phone.start_app(self.package, self.user)
-                    time.sleep(5.0)
+                    time.sleep(0.5)
                     away = 0
+                    step_idx = 0
                     continue
             else:
                 away = 0
-            if HOME.matches(elements) and self._in_front():
+            if HOME.matches(elements) and in_front:
                 stable += 1
                 if stable >= 2:
                     self._dismiss_popups(elements)
+                    self._note_seen(elements)
                     return
+                time.sleep(0.12)
+                continue
             else:
                 stable = 0
                 # Instagram restores the tab it was left on (a Reel feed has no home markers), so go
                 # to Home once: the create button and the account check both start from there.
-                if home_taps < 2 and self._tap_nav("Home"):
-                    home_taps += 1
-                    time.sleep(2.0)
-                else:
-                    self._clear_dialog(elements)
-            time.sleep(1.5)
+                if home_taps < 2:
+                    self._cached_elements = elements
+                    if self._tap_nav("Home"):
+                        home_taps += 1
+                        time.sleep(0.35)
+                        step_idx = 0
+                        continue
+                self._clear_dialog(elements)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         self._shot("instagram-open")
         raise ScreenTimeout("Instagram did not reach its home screen in 90 s")
 
@@ -666,11 +767,15 @@ class InstagramPoster:
         self._chooser_taps = getattr(self, "_chooser_taps", 0) + 1
         log.info("instagram: tapping Continue on saved-profile chooser")
         self.screen.tap(btn)
-        for _ in range(10):
-            time.sleep(2.0)
-            cur = self.screen.elements()
-            if HOME.matches(cur) or LOGIN.matches(cur) or find(cur, "Password") is not None:
-                break
+        poll_adaptive(
+            lambda: (
+                lambda cur: HOME.matches(cur) or LOGIN.matches(cur) or find(cur, "Password") is not None
+            )(self.screen.elements()),
+            timeout_s=20.0,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            delays=(0.15, 0.3, 0.5, 0.8, 1.2, 1.5),
+        )
         return True
 
     def _in_front(self) -> bool:
@@ -707,21 +812,27 @@ class InstagramPoster:
         Returns to the feed afterwards: the create button is on the feed's bottom bar, and a profile
         page also has tabs that match 'Reel' (the bug the scripted test caught).
         """
+        home_els = self._take_cached_elements()
         try:
+            self._cached_elements = home_els
             if not self._tap_nav("Profile"):
                 return None
             elements = wait_for(self.screen, PROFILE, 20)
         except ScreenTimeout:
             return None
         handle = next((e.text.strip() for e in elements if e.text.startswith("@")), None)
-        self._back_to_feed()
+        feed_els = self._back_to_feed(initial_elements=elements)
+        if feed_els is not None and HOME.matches(feed_els) and not self._on_profile_page(feed_els):
+            self._note_seen(feed_els)
         return handle
 
     def _tap_nav(self, label: str) -> bool:
         """Tap a bottom-bar item by its exact label (the bottom bar only, like TikTok's)."""
         width, height = self.screen.size()
         want_profile = label.strip().lower() == "profile"
-        for element in self.screen.elements():
+        cached = self._take_cached_elements()
+        cur = cached if cached is not None else self.screen.elements()
+        for element in cur:
             # Never Android's own navigation bar: its "Home" leaves the app for the launcher (2026-11-30).
             if element.resource_id.startswith("com.android.systemui:"):
                 continue
@@ -740,14 +851,20 @@ class InstagramPoster:
         top-left button, described "Create a post, story, reel or live video" (measured 2026-11-20).
         Both placements are tried, so an older build keeps working.
         """
-        for _ in range(4):
-            if HOME.matches(self.screen.elements()):
+        home_els = self._take_cached_elements()
+        for attempt in range(4):
+            cur = home_els if (attempt == 0 and home_els is not None) else self.screen.elements()
+            if HOME.matches(cur):
+                home_els = cur
                 break
             self.screen.press_back()
-            time.sleep(1.0)
+            time.sleep(0.25)
+            home_els = None
+        if home_els is None:
+            home_els = self.screen.elements()
         width, height = self.screen.size()
         create = None
-        for element in self.screen.elements():
+        for element in home_els:
             desc = (element.desc or "").strip()
             text = (element.text or "").strip()
             if not element.enabled:
@@ -764,29 +881,35 @@ class InstagramPoster:
         # 2026-11-21: tapping the top-left Create goes straight to "New post" with the newest video
         # already selected - there is no REEL tab anywhere in that flow).
         deadline = time.monotonic() + 20
+        delays = (0.08, 0.15, 0.25, 0.45, 0.75, 1.0)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = self._safe_elements()
             # 2026-12-01: a draft left by an earlier run (a dry run, a failed sitting) brings up
             # "Keep editing your draft?" over the picker. A new post must start clean.
             fresh = find_exact(elements, "Start new video") or find(elements, "Start new")
             if fresh is not None:
                 self.screen.tap(fresh)
-                time.sleep(1.5)
+                time.sleep(0.3)
+                step_idx = 0
                 continue
             reel = find_exact(elements, "REEL") or find(elements, "Reel")
             if reel is not None and reel.bounds[1] > height * 0.5:
                 self.screen.tap(reel)
                 return
             if GALLERY.matches(elements) or REEL_CAMERA.matches(elements):
+                self._note_seen(elements)
                 return
-            time.sleep(1.0)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         raise RuntimeError("the create action opened neither a REEL tab nor the post picker")
 
     def _open_gallery(self) -> None:
         """The gallery button sits at the bottom left of the camera."""
-        elements = self.screen.elements()
+        cached = self._take_cached_elements()
+        cur = cached if cached is not None else self.screen.elements()
         for label in ("Gallery", "Recents", "All photos"):
-            button = find_exact(elements, label) or find(elements, label)
+            button = find_exact(cur, label) or find(cur, label)
             if button is not None:
                 self.screen.tap(button)
                 return
@@ -827,15 +950,39 @@ class InstagramPoster:
         shown = self._shown_lengths(elements)
         return shown[0] if len(shown) == 1 else None
 
+    def _wait_after_tile_tap(self, before_elements: list[Element], timeout_s: float = 2.5) -> list[Element] | None:
+        """Wait adaptively for Instagram to advance from the gallery or enable Next after tapping a tile."""
+        before_key = tuple(sorted({(e.text or e.desc or "").strip().lower() for e in before_elements if (e.text or e.desc)}))
+        cur = poll_adaptive(
+            lambda: (
+                lambda els: els
+                if (
+                    CAPTION.matches(els)
+                    or (self._find_next(els) is not None and not any((e.text or "").strip() == "New reel" for e in els))
+                    or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in els if (e.text or e.desc)})) != before_key
+                )
+                else None
+            )(self.screen.elements()),
+            timeout_s=timeout_s,
+            clock=time.monotonic,
+            sleep=time.sleep,
+        )
+        if cur is not None:
+            self._cached_elements = cur
+        return cur
+
     def _pick_video(self, spec: PostSpec) -> None:
-        elements = self.screen.elements()
+        cached = self._take_cached_elements()
+        elements = cached if cached is not None else self.screen.elements()
         # IG 456 pre-selects the newest video: tapping it again would deselect it, and Next would then
         # refuse (measured 2026-11-21: the picker opened with "Selected Video thumbnail ... 0:56").
         if any((e.desc or "").strip().startswith("Selected Video thumbnail") for e in elements):
             if not spec.length_s:
+                self._cached_elements = elements
                 return
             sel_len = self._selected_length(elements)
             if sel_len is None or abs(sel_len - spec.length_s) <= 2:
+                self._cached_elements = elements
                 return
             unselected = sorted(
                 [e for e in elements if (e.desc or "").strip().startswith("Unselected Video thumbnail")],
@@ -845,11 +992,21 @@ class InstagramPoster:
             candidates = matching + [t for t in unselected if t not in matching][:4]
             for tile in candidates:
                 self.screen.tap(tile)
-                time.sleep(1.5)
+                after = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur
+                        if (sl := self._selected_length(cur)) is not None and abs(sl - spec.length_s) <= 2
+                        else None
+                    )(self.screen.elements()),
+                    timeout_s=1.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
+                if after is not None:
+                    self._cached_elements = after
+                    return
                 elements = self.screen.elements()
                 sel_len = self._selected_length(elements)
-                if sel_len is not None and abs(sel_len - spec.length_s) <= 2:
-                    return
             raise AbortPost(f"the gallery shows a {sel_len}s video, the clip is {spec.length_s:.0f}s")
         # A tile, not a button: the gallery's "Select" is small and clickable too, a tile is big.
         width, height = self.screen.size()
@@ -870,25 +1027,25 @@ class InstagramPoster:
                     raise AbortPost(f"the gallery shows {shown}s videos, the clip is {spec.length_s:.0f}s")
                 chosen = min(fits, key=lambda e: (e.bounds[1], e.bounds[0]))
                 self.screen.tap(chosen)
-                time.sleep(2.5)
+                after = self._wait_after_tile_tap(elements, timeout_s=2.5)
                 if any((e.text or "").strip() == "New reel" for e in elements):
-                    after = self.screen.elements()
+                    after = after if after is not None else self.screen.elements()
                     if any((e.text or "").strip() == "New reel" for e in after) and self._find_next(after) is None:
                         log.info("instagram: still on New reel after tile tap; re-tapping tile")
                         self.screen.tap(chosen)
-                        time.sleep(3.0)
+                        self._wait_after_tile_tap(after, timeout_s=3.0)
                 return
         self._assert_length(elements, spec)
         if thumbs:
             self.screen.tap(min(thumbs, key=lambda e: (e.bounds[1], e.bounds[0])))
-            time.sleep(2.5)
+            self._wait_after_tile_tap(elements, timeout_s=2.5)
             return
         if big:
             tile = min(big, key=lambda e: (e.bounds[1], e.bounds[0]))   # top-left is the newest
             self.screen.tap(tile)
         else:
             self.phone.tap(int(width * 0.17), int(height * 0.34))
-        time.sleep(2.5)
+        self._wait_after_tile_tap(elements, timeout_s=2.5)
 
     def _assert_length(self, elements: list[Element], spec: PostSpec) -> None:
         """The tile shows the clip's length; a different one means the wrong video."""
@@ -909,12 +1066,6 @@ class InstagramPoster:
 
     def _is_play_install_sheet(self, elements: list[Element]) -> bool:
         """True when Google Play's 'Edits: Video Editor' install promo covers Instagram (2026-12-03)."""
-        try:
-            package, _ = self.phone.fore_app()
-            if package == "com.android.vending":
-                return True
-        except Exception:  # noqa: BLE001
-            pass
         own_parts = [
             f"{e.text} {e.desc}".lower()
             for e in elements
@@ -928,17 +1079,30 @@ class InstagramPoster:
             return True
         if "install" in text and any(marker in text for marker in promo_markers):
             return True
+        # Skip an extra ADB `fore_app()` call when Instagram's own editor/caption UI is clearly visible.
+        if CAPTION.matches(elements) or self._find_next(elements) is not None:
+            return False
+        try:
+            package, _ = self.phone.fore_app()
+            if package == "com.android.vending":
+                return True
+        except Exception:  # noqa: BLE001
+            pass
         return False
 
-    def _screen_past_sheets(self, timeout_s: float = 45.0) -> list[Element]:
+    def _screen_past_sheets(
+        self,
+        timeout_s: float = 45.0,
+        initial_elements: list[Element] | None = None,
+    ) -> list[Element]:
         """The screen's elements after tapping away any one-time info sheet that covers it."""
         deadline = time.monotonic() + timeout_s
-        elements = self.screen.elements()
+        elements = list(initial_elements) if initial_elements is not None else self.screen.elements()
         while time.monotonic() < deadline:
             if self._is_play_install_sheet(elements):
                 log.info("instagram: closing Google Play sheet with Back")
                 self.screen.press_back()
-                time.sleep(2.0)
+                time.sleep(0.35)
                 elements = self.screen.elements()
                 continue
             if clear_blockers(self.screen, elements, _EDITOR_KEEP, platform="instagram",
@@ -949,19 +1113,24 @@ class InstagramPoster:
             if button is None:
                 return elements
             self.screen.tap(button)
-            time.sleep(1.5)
+            time.sleep(0.25)
             elements = self.screen.elements()
         return elements
 
     def _caption_field(self, timeout_s: float = 60.0) -> Element | None:
         """Wait for the caption field, tapping away the one-time sheets that cover it."""
         deadline = time.monotonic() + timeout_s
+        initial = self._take_cached_elements()
+        delays = (0.12, 0.25, 0.45, 0.8, 1.2)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self._screen_past_sheets(timeout_s=20.0)
+            elements = self._screen_past_sheets(timeout_s=20.0, initial_elements=initial)
+            initial = None
             field = find(elements, "Write a caption") or find(elements, "Add a caption")
             if field is not None:
                 return field
-            time.sleep(1.5)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         return None
 
     def _write_caption(self, spec: PostSpec) -> None:
@@ -970,7 +1139,7 @@ class InstagramPoster:
         if field is None:
             raise RuntimeError("the caption field is not on the share screen")
         self.screen.tap(field)
-        time.sleep(0.8)
+        time.sleep(0.08)
         wanted = "".join(ch for ch in spec.full_caption if ord(ch) < 128)   # see the note below
         if wanted != spec.full_caption:
             log.warning("instagram: non-ASCII characters dropped from the caption (the field mangles them)")
@@ -983,7 +1152,7 @@ class InstagramPoster:
                     or field
                 )
                 self.screen.tap(ref)
-                time.sleep(1.0)
+                time.sleep(0.2)
             try:
                 self.screen.clear_field()
             except Exception:  # noqa: BLE001 - an empty field may refuse a clear
@@ -996,15 +1165,17 @@ class InstagramPoster:
                     log.warning("instagram: caption focus lost on attempt %d (%s); re-tapping caption field", attempt + 1, exc)
                     continue
                 raise
-            time.sleep(1.0)
+            time.sleep(0.08)
             # Read it back: a half-written caption must not post. The field reports its tail while the
             # keyboard is up; the screen text is the fallback.
             flat_wanted = wanted.replace("\n", "").replace("\r", "").lower()
             head, tail = flat_wanted[:20], flat_wanted[-20:]
             actual = (self.screen.focused_text() or "").strip()
+            if actual and (head in actual.lower() or tail in actual.lower()):
+                self.screen.hide_keyboard()
+                return
             page = " ".join(e.text for e in self.screen.elements()).replace("\n", "").lower()
-            if (actual and (head in actual.lower() or tail in actual.lower())) \
-                    or head in page or tail in page:
+            if head in page or tail in page:
                 self.screen.hide_keyboard()
                 return
             log.warning("instagram: the caption did not stick (attempt %d): %r", attempt + 1, actual[:60])
@@ -1035,24 +1206,45 @@ class InstagramPoster:
         snap: dict[str, object] = {}
         quiet = 0
         last_wake = start - 60.0
+        last_ui = start - 60.0
+        prev_ui_active: bool | None = None
+        delays = (0.25, 0.5, 1.0, 2.0, 3.5, 4.5)
+        step_idx = 0
+        elements: list[Element] = []
+        ui_done = False
+        ui_active = False
+        ui_text = ""
+        on_home = False
         while True:
             now = time.monotonic()
-            elements = self.screen.elements()
-            if elements and all((e.resource_id or "").startswith("com.android.systemui:") for e in elements) and (now - last_wake >= 60.0):
-                last_wake = now
-                try:
-                    from ..spaces import wake_screen_stealth
+            # Notification-first fast path: while Android's notification manager actively tracks the
+            # upload, probe lightweight batched `dumpsys notification + netstats` first and refresh
+            # the heavy uiautomator2 XML tree every ~10s or immediately when the notification clears.
+            notif_tracking = bool(snap.get("notif_active"))
+            need_ui = (not notif_tracking) or (now - last_ui >= 10.0)
+            if need_ui:
+                elements = self._safe_elements()
+                last_ui = now
+                if elements and all((e.resource_id or "").startswith("com.android.systemui:") for e in elements) and (now - last_wake >= 60.0):
+                    last_wake = now
+                    try:
+                        from ..spaces import wake_screen_stealth
 
-                    wake_screen_stealth(self.phone, user_id=self.user)
-                except Exception:  # noqa: BLE001
-                    pass
-            ui_done = SHARED.matches(elements)
-            ui_active = (not ui_done) and self._still_uploading(elements)
-            ui_text = self._own_elements_text(elements)
-            on_home = HOME.matches(elements)
+                        wake_screen_stealth(self.phone, user_id=self.user)
+                    except Exception:  # noqa: BLE001
+                        pass
+                ui_done = SHARED.matches(elements)
+                ui_active = (not ui_done) and self._still_uploading(elements)
+                ui_text = self._own_elements_text(elements)
+                on_home = HOME.matches(elements)
+            state_changed = prev_ui_active is not None and ui_active != prev_ui_active
+            prev_ui_active = ui_active
+            probe_cadence = delays[min(step_idx, len(delays) - 1)]
             should_probe = (
-                (now - last_probe >= 5.0)
+                notif_tracking
+                or (now - last_probe >= probe_cadence)
                 or ui_done
+                or state_changed
                 or (on_home and not ui_active)
                 or (now >= deadline)
                 or (now >= hard_deadline)
@@ -1063,6 +1255,14 @@ class InstagramPoster:
                     self.phone, (self.package,), self.user,
                     now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
                 )
+            # If notification tracking just ended while we skipped a UI dump, immediately read UI now.
+            if notif_tracking and not snap.get("notif_active") and not snap.get("done") and not snap.get("sticky_100_done"):
+                elements = self._safe_elements()
+                last_ui = now
+                ui_done = SHARED.matches(elements)
+                ui_active = (not ui_done) and self._still_uploading(elements)
+                ui_text = self._own_elements_text(elements)
+                on_home = HOME.matches(elements)
             sticky_done = bool(snap.get("sticky_100_done"))
             active = False if sticky_done else bool(ui_active or snap.get("notif_active"))
             done = True if sticky_done else bool((ui_done or snap.get("done")) and not snap.get("notif_active"))
@@ -1085,13 +1285,16 @@ class InstagramPoster:
                 raise RuntimeError(f"share stalled at {pct_val}% for {stalled_s:.0f}s with no upload traffic")
             if active:
                 quiet = 0
-                if not self._in_front():
+                if state_changed:
+                    step_idx = 0
+                if need_ui and not self._in_front():
                     try:
                         bring_app_to_front(self.phone, self.package, self.user)
                     except Exception:  # noqa: BLE001
                         pass
             elif on_home:
                 quiet += 1
+                step_idx = 0
                 if quiet >= 2 or (quiet >= 1 and tracker.saw_active):
                     log.info("instagram: share wait quiet on home after %ds", round(now - start))
                     return
@@ -1099,11 +1302,13 @@ class InstagramPoster:
                 quiet = 0
                 if clear_blockers(self.screen, elements, (), platform="instagram",
                                   allow_unknown_dismiss=False) is not None:
-                    time.sleep(1.5)
+                    time.sleep(0.25)
+                    step_idx = 0
                     continue
                 if now - start > 12:
                     self.screen.press_back()      # leave the preview/sheet that follows Share
-                    time.sleep(1.5)
+                    time.sleep(0.35)
+                    step_idx = 0
             if now - last_beat >= 30.0:
                 last_beat = now
                 waited_s = round(now - start)
@@ -1138,7 +1343,9 @@ class InstagramPoster:
                     self._shot("instagram-share-unconfirmed")
                     raise RuntimeError("the share did not finish")
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
-            time.sleep(2.0)
+            delay = delays[min(step_idx, len(delays) - 1)]
+            step_idx += 1
+            time.sleep(min(delay, max(0.05, hard_deadline - now)))
 
     @staticmethod
     def _own_elements_text(elements: list[Element]) -> str:
@@ -1191,12 +1398,18 @@ class InstagramPoster:
         package = getattr(self, "package", INSTAGRAM)
         user = getattr(self, "user", 0)
         for attempt in range(tries):
-            if screen is not None and self._still_uploading(screen.elements()) and attempt + 1 < tries:
-                why = "posted, Reel still uploading on screen"
-                log.info("instagram: Reel still uploading; waiting before reading profile (try %d)", attempt + 1)
-                last_vpn = heal_vpn_interval(phone, package, user, ensure_vpn, last_vpn)
-                time.sleep(wait_s)
-                continue
+            cur_els: list[Element] | None = None
+            if screen is not None:
+                cur_els = self._take_cached_elements() if attempt == 0 else None
+                if cur_els is None:
+                    cur_els = self._safe_elements()
+                if self._still_uploading(cur_els) and attempt + 1 < tries:
+                    why = "posted, Reel still uploading on screen"
+                    log.info("instagram: Reel still uploading; waiting before reading profile (try %d)", attempt + 1)
+                    last_vpn = heal_vpn_interval(phone, package, user, ensure_vpn, last_vpn)
+                    time.sleep(wait_s)
+                    continue
+                self._cached_elements = cur_els
             try:
                 url = self._read_link()
             except NeedsHuman:
@@ -1259,24 +1472,30 @@ class InstagramPoster:
             return False, None
         tried_openers.add((opener.text, opener.desc, opener.bounds))
         self.screen.tap(opener)
+        sheet: list[Element] | None = None
         try:
-            wait_for(self.screen, SHARE_SHEET, 12, clear=False)
+            sheet = wait_for(self.screen, SHARE_SHEET, 12, clear=False)
         except Exception:  # noqa: BLE001 - try the next opener / a pop-up below
             pass
-        sheet = self.screen.elements()
+        if sheet is None:
+            sheet = self._safe_elements()
         link = find_exact(sheet, "Copy link") or find(sheet, "Copy link") or find(sheet, "Link")
         if link is not None:
             self.screen.tap(link)
-            time.sleep(1.5)
+            time.sleep(0.15)
             return True, self._clipboard()
         self.screen.press_back()
-        time.sleep(1.0)
+        time.sleep(0.2)
         return True, None
 
-    def _exit_to_nav_with_profile(self, max_tries: int = 4) -> list[Element]:
+    def _exit_to_nav_with_profile(
+        self,
+        max_tries: int = 4,
+        initial_elements: list[Element] | None = None,
+    ) -> list[Element]:
         """Leave a post-share Reel viewer or sub-screen until the bottom Profile tab is visible."""
         height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
-        els = self.screen.elements()
+        els = list(initial_elements) if initial_elements is not None else self._safe_elements()
         for _ in range(max_tries):
             app_els = [e for e in els if not (e.resource_id or "").startswith("com.android.systemui:")]
             has_profile = (
@@ -1297,21 +1516,39 @@ class InstagramPoster:
             )
             if in_app_back is not None:
                 self.screen.tap(in_app_back)
-                time.sleep(1.2)
-                els = self.screen.elements()
+                time.sleep(0.2)
+                els = self._safe_elements()
                 continue
+            self._cached_elements = els
             if self._tap_nav("Home"):
-                time.sleep(1.2)
-                els = self.screen.elements()
+                time.sleep(0.2)
+                els = self._safe_elements()
                 continue
             self.screen.press_back()
-            time.sleep(1.2)
-            els = self.screen.elements()
+            time.sleep(0.2)
+            els = self._safe_elements()
         return els
+
+    @staticmethod
+    def _has_reel_opener(elements: list[Element]) -> bool:
+        app_seen = [e for e in elements if not (e.resource_id or "").startswith("com.android.systemui:")]
+        return (
+            SHARE_SHEET.matches(app_seen)
+            or find_exact(app_seen, "\u2026") is not None
+            or find_exact(app_seen, "...") is not None
+            or find(app_seen, "More options") is not None
+            or find_exact(app_seen, "More") is not None
+            or find_exact(app_seen, "Options") is not None
+            or find_exact(app_seen, "Share") is not None
+            or find(app_seen, "Send post") is not None
+            or find(app_seen, "Share") is not None
+        )
 
     def _read_link(self) -> str | None:
         """Copy link directly if already on the post-share own-Reel viewer, else Profile -> Reels -> newest."""
-        cur_els = self.screen.elements()
+        cur_els = self._take_cached_elements()
+        if cur_els is None:
+            cur_els = self._safe_elements()
         if self._is_own_reel_viewer(cur_els):
             log.info("instagram: post-share own-Reel viewer detected; copying link directly")
             direct_tried: set[tuple[str, str, tuple[int, int, int, int]]] = set()
@@ -1326,24 +1563,46 @@ class InstagramPoster:
                     break
 
         if not self._on_profile_page(cur_els):
-            cur_els = self._exit_to_nav_with_profile()
+            cur_els = self._exit_to_nav_with_profile(initial_elements=cur_els)
             if not self._on_profile_page(cur_els):
+                self._cached_elements = cur_els
                 if not self._tap_nav("Profile"):
                     self._tap_desc("Profile")
-        wait_for(self.screen, PROFILE, 20)
-        time.sleep(1.5)
-        reels = find(self.screen.elements(), "Reels")
-        if reels is not None:
-            self.screen.tap(reels)
-            time.sleep(2.0)
+                profile_els = wait_for(self.screen, PROFILE, 20)
+            else:
+                profile_els = cur_els
+        else:
+            profile_els = cur_els
+        reels = find(profile_els, "Reels")
         width, height = self.screen.size()
+        grid: list[Element] = profile_els
+        if reels is not None:
+            before_grid_key = tuple(sorted({(e.text or e.desc or "").strip().lower() for e in profile_els if (e.text or e.desc)}))
+            self.screen.tap(reels)
+            polled_grid = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if (
+                        any(
+                            re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
+                            and e.bounds[1] > height * 0.3 and e.area > 0
+                            for e in cur
+                        )
+                        or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in cur if (e.text or e.desc)})) != before_grid_key
+                    )
+                    else None
+                )(self._safe_elements()),
+                timeout_s=2.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            grid = polled_grid if polled_grid is not None else self._safe_elements()
         seen: list[Element] = []
         tried_openers: set[tuple[str, str, tuple[int, int, int, int]]] = set()
         for attempt in range(3):
             if attempt == 0:
                 # The newest tile, by its label ("Reel by ...", "Video by ..."), topmost-left; the old
                 # fixed point (16%, 45%) hit "Edit profile" on a short bio (2026-11-30).
-                grid = self.screen.elements()
                 tiles = [e for e in grid if re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
                          and e.bounds[1] > height * 0.3 and e.area > 0]
                 tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
@@ -1351,8 +1610,13 @@ class InstagramPoster:
                     self.screen.tap(tiles[0])
                 else:
                     self.phone.tap(int(width * 0.16), int(height * 0.78))
-            time.sleep(3.5)
-            seen = self.screen.elements()
+            polled_seen = poll_adaptive(
+                lambda: (lambda cur: cur if self._has_reel_opener(cur) else None)(self._safe_elements()),
+                timeout_s=3.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            seen = polled_seen if polled_seen is not None else self._safe_elements()
             opened, url = self._copy_link_from_reel_screen(seen, tried_openers)
             if url:
                 return url
@@ -1370,13 +1634,15 @@ class InstagramPoster:
         words = " ".join(((e.text or "") + " " + (e.desc or "")) for e in elements).lower()
         return any(m in words for m in ("edit profile", "share profile", "followers", "following"))
 
-    def _back_to_feed(self) -> None:
+    def _back_to_feed(self, initial_elements: list[Element] | None = None) -> list[Element] | None:
         height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
         tried_tab = False
+        next_els: list[Element] | None = list(initial_elements) if initial_elements is not None else None
         for _ in range(5):
-            els = self.screen.elements()
+            els = next_els if next_els is not None else self.screen.elements()
+            next_els = None
             if HOME.matches(els) and not self._on_profile_page(els) and not self._is_own_reel_viewer(els):
-                return
+                return els
             app_els = [e for e in els if not (e.resource_id or "").startswith("com.android.systemui:")]
             if (self._on_profile_page(els) or self._is_own_reel_viewer(els)) and not tried_tab:
                 feed_tab = next(
@@ -1391,7 +1657,16 @@ class InstagramPoster:
                 if feed_tab is not None:
                     tried_tab = True
                     self.screen.tap(feed_tab)
-                    time.sleep(1.2)
+                    next_els = poll_adaptive(
+                        lambda: (
+                            lambda cur: cur
+                            if HOME.matches(cur) and not self._on_profile_page(cur) and not self._is_own_reel_viewer(cur)
+                            else None
+                        )(self.screen.elements()),
+                        timeout_s=1.2,
+                        clock=time.monotonic,
+                        sleep=time.sleep,
+                    )
                     continue
             if self._is_own_reel_viewer(els):
                 in_app_back = next(
@@ -1405,20 +1680,33 @@ class InstagramPoster:
                 )
                 if in_app_back is not None:
                     self.screen.tap(in_app_back)
-                    time.sleep(1.2)
+                    time.sleep(0.2)
                     continue
             self.screen.press_back()
-            time.sleep(1.0)
+            next_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if HOME.matches(cur) and not self._on_profile_page(cur) and not self._is_own_reel_viewer(cur)
+                    else None
+                )(self.screen.elements()),
+                timeout_s=1.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+        return next_els
 
     # -- small helpers -----------------------------------------------------------------------------
     def _tap_desc(self, desc: str, timeout_s: float = 20.0) -> None:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            button = find(self.screen.elements(), desc)
-            if button is not None:
-                self.screen.tap(button)
-                return
-            time.sleep(1.0)
+        button = poll_adaptive(
+            lambda: find(self.screen.elements(), desc),
+            timeout_s=timeout_s,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            delays=(0.12, 0.25, 0.45, 0.75, 1.0),
+        )
+        if button is not None:
+            self.screen.tap(button)
+            return
         raise RuntimeError(f"'{desc}' is not on screen")
 
     @staticmethod
@@ -1442,8 +1730,12 @@ class InstagramPoster:
         """
         deadline = time.monotonic() + timeout_s
         width, height = self.screen.size()
+        delays = (0.12, 0.25, 0.45, 0.8, 1.2)
+        step_idx = 0
+        next_els: list[Element] | None = self._take_cached_elements()
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = next_els if next_els is not None else self.screen.elements()
+            next_els = None
             if keyboard_visible(self.phone, elements):
                 dismiss_keyboard_safely(self.screen, self.phone, stay_on_sig=CAPTION, sleep=time.sleep)
                 elements = self.screen.elements()
@@ -1460,9 +1752,20 @@ class InstagramPoster:
             ]
             if nxt:
                 self.screen.tap(nxt[0])
-                time.sleep(3.0)
+                next_els = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur
+                        if (s := find_exact(cur, "Share")) is not None and s.bounds[1] > height * 0.7
+                        else None
+                    )(self.screen.elements()),
+                    timeout_s=3.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
+                step_idx = 0
                 continue
-            time.sleep(1.5)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         raise RuntimeError("the 'Share' button is not on screen")
 
     def _tap_share(self, timeout_s: float = 60.0) -> None:
@@ -1476,13 +1779,16 @@ class InstagramPoster:
         self.screen.tap(self._find_share(timeout_s=timeout_s))
 
     def _tap_exact(self, label: str, timeout_s: float = 20.0) -> None:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            button = find_exact(self.screen.elements(), label)
-            if button is not None:
-                self.screen.tap(button)
-                return
-            time.sleep(1.0)
+        button = poll_adaptive(
+            lambda: find_exact(self.screen.elements(), label),
+            timeout_s=timeout_s,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            delays=(0.12, 0.25, 0.45, 0.75, 1.0),
+        )
+        if button is not None:
+            self.screen.tap(button)
+            return
         raise RuntimeError(f"the '{label}' button is not on screen")
 
     def _clipboard(self) -> str | None:
@@ -1507,23 +1813,44 @@ class InstagramPoster:
         try:
             for _ in range(5):   # out of the share sheet and the Reel viewer, to the tab bar
                 self.screen.press_back()
-                time.sleep(1.2)
-                if self._tap_nav("Search and explore") or self._tap_nav("Search")                         or self._tap_nav("Explore"):
+                time.sleep(0.25)
+                els = self.screen.elements()
+                tapped_explore = False
+                for tab_lbl in ("Search and explore", "Search", "Explore"):
+                    self._cached_elements = els
+                    if self._tap_nav(tab_lbl):
+                        tapped_explore = True
+                        break
+                if tapped_explore:
                     break
-            time.sleep(2.0)
-            box = find(self.screen.elements(), "Search")
+            box = poll_adaptive(
+                lambda: find(self.screen.elements(), "Search"),
+                timeout_s=2.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
             if box is not None:
                 self.screen.tap(box)
-                time.sleep(1.5)
+                time.sleep(0.25)
             self.phone.shell("input keyevent 279")   # KEYCODE_PASTE
-            time.sleep(1.5)
-            for e in self.screen.elements():
-                m = re.search(r"https://(?:www\.)?instagram\.com/\S+", f"{e.text} {e.desc}")
-                if m:
-                    if m.group(0) == m.group(0).lower():
-                        log.warning("instagram link from search is lowercased (wrong): %s", m.group(0))
-                        return None
-                    return m.group(0)
+            pasted = poll_adaptive(
+                lambda: next(
+                    (
+                        m.group(0)
+                        for e in self.screen.elements()
+                        if (m := re.search(r"https://(?:www\.)?instagram\.com/\S+", f"{e.text} {e.desc}"))
+                    ),
+                    None,
+                ),
+                timeout_s=1.8,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            if pasted:
+                if pasted == pasted.lower():
+                    log.warning("instagram link from search is lowercased (wrong): %s", pasted)
+                    return None
+                return pasted
         except Exception as exc:  # noqa: BLE001 - the caller reports "link not readable"
             texts = [f"{e.text}|{e.desc}" for e in self.screen.elements() if e.text or e.desc][:40]
             log.warning("instagram link by paste failed: %s; screen: %s", exc, texts)

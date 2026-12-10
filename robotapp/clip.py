@@ -26,34 +26,42 @@ def paste_in_chrome(phone: Phone, screen: Screen, user: int, pattern: str) -> st
     """Open Chrome in `user`, paste into the address bar, return the first match of `pattern`."""
     try:
         open_url(phone, user, "about:blank")
-        dismiss_chrome_intro(screen)
-        time.sleep(1.5)
+        dismiss_chrome_intro(screen, timeout_s=1.0)
         bar = None
-        for _ in range(6):
+        deadline = time.monotonic() + 6.0
+        delay = 0.12
+        while True:
             for e in screen.elements():
                 rid = e.resource_id.split("/")[-1]
                 if rid in _URL_BAR or (e.text or "").strip().lower() in _URL_BAR_TEXT:
                     bar = e
                     break
-            if bar is not None:
+            if bar is not None or time.monotonic() >= deadline:
                 break
-            time.sleep(1.0)
+            time.sleep(delay)
+            delay = min(0.6, delay * 1.6)
         if bar is None:
             log.warning("paste in chrome: no address bar on screen")
             return None
         screen.tap(bar)
-        time.sleep(1.2)
+        time.sleep(0.15)
         phone.shell("input keyevent 279")   # KEYCODE_PASTE
-        time.sleep(1.5)
         found = None
-        for e in screen.elements():
-            m = re.search(pattern, f"{e.text} {e.desc}")
-            if m:
-                found = m.group(0)
+        paste_deadline = time.monotonic() + 2.5
+        paste_delay = 0.1
+        while True:
+            for e in screen.elements():
+                m = re.search(pattern, f"{e.text} {e.desc}")
+                if m:
+                    found = m.group(0)
+                    break
+            if found is not None or time.monotonic() >= paste_deadline:
                 break
+            time.sleep(paste_delay)
+            paste_delay = min(0.5, paste_delay * 1.8)
         for _ in range(2):   # leave the typed text unsent
             screen.press_back()
-            time.sleep(0.6)
+            time.sleep(0.1)
         return found
     except Exception as exc:  # noqa: BLE001 - best effort; the caller has other routes
         log.warning("paste in chrome failed: %s", exc)

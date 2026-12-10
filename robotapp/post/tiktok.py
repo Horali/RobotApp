@@ -190,6 +190,8 @@ class TikTokPoster:
         cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
+        skip_engage: bool = False,
+        already_open: bool = False,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -212,6 +214,12 @@ class TikTokPoster:
         self._baseline_notif: UploadStatus | None = None
         self.must_finish_by = must_finish_by
         self.max_upload_wait_s = max_upload_wait_s
+        self.skip_engage = skip_engage
+        self.already_open = already_open
+        self._active_runner: StepRunner | None = None
+        self._cached_elements: list[Element] | None = None
+        self._keyboard_dismissed_els: list[Element] | None = None
+        self._last_video_els: list[Element] | None = None
 
     def _is_publish_latched(self) -> bool:
         return self._maybe_published or (self.package in self._publish_latch)
@@ -311,18 +319,36 @@ class TikTokPoster:
         )
         return StepRunner(ctx)
 
+    def _note_seen(self, elements: list[Element] | None) -> None:
+        """Share a verified fresh UI snapshot with the active StepRunner and the next step."""
+        self._cached_elements = list(elements) if elements is not None else None
+        runner = getattr(self, "_active_runner", None)
+        if runner is not None:
+            runner.note_seen(elements)
+
+    def _take_cached_elements(self) -> list[Element] | None:
+        els = getattr(self, "_cached_elements", None)
+        self._cached_elements = None
+        runner = getattr(self, "_active_runner", None)
+        if els is None and runner is not None:
+            els = runner.take_before_seen()
+        return els
+
     def _run(self, runner: StepRunner, name: str, action, *, phase: str = "pre_post",
              expect_before: Signature | None = None, expect_after: Signature | None = None, budget: int = 3,
-             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True):
+             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True,
+             reuse_seen: bool = False):
         """One declared step through the shared engine, with this poster's screen as the context's."""
         runner.ctx.screen = self.screen
         step = Step(name=name, action=action, phase=phase, expect_before=expect_before,
                     expect_after=expect_after, budget=budget, keep_labels=keep,
                     allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
                     settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
+        self._active_runner = runner
         try:
-            return runner.run(step)
+            return runner.run(step, reuse_seen=reuse_seen)
         finally:
+            self._active_runner = None
             self.screen = runner.ctx.screen
 
     # -- the whole post ----------------------------------------------------------------------------
@@ -339,7 +365,8 @@ class TikTokPoster:
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
-            self._guard_no_prior_publish("after open app", elements=self._safe_elements(), video=spec.video,
+            open_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            self._guard_no_prior_publish("after open app", elements=open_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check handle")
             self.handle = self._run(
@@ -350,9 +377,11 @@ class TikTokPoster:
                 budget=1,
                 keep=_HOME_KEEP,
                 restart_from_home=self._open,
+                reuse_seen=True,
             )
             result.handle = self.handle
-            self._guard_no_prior_publish("after check handle", elements=self._safe_elements(), video=spec.video,
+            after_handle_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            self._guard_no_prior_publish("after check handle", elements=after_handle_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "pick video")
             self._run(
@@ -374,16 +403,17 @@ class TikTokPoster:
                 expect_after=POST_SCREEN,
                 budget=1,
                 keep=_EDITOR_KEEP,
+                reuse_seen=True,
             )
             self._step(7, "caption")
             self._run(runner, "caption", lambda: self._write_caption(spec), expect_before=POST_SCREEN, budget=1,
-                      keep=_POST_KEEP)
+                      keep=_POST_KEEP, reuse_seen=True)
             self._step(8, "settings")
             self._run(runner, "settings", self._ensure_public, expect_before=POST_SCREEN, budget=1,
-                      keep=_POST_KEEP)
+                      keep=_POST_KEEP, reuse_seen=True)
             # Before the press: the keyboard must be down and Post visible/enabled (self-healing §4 rule 2).
             self._run(runner, "find post", self._find_post, expect_before=POST_SCREEN, budget=1,
-                      keep=_POST_KEEP, unknown_dismiss=False)
+                      keep=_POST_KEEP, unknown_dismiss=False, reuse_seen=True)
         except NeedsHuman:
             raise
         except PossiblePublish as exc:
@@ -415,13 +445,15 @@ class TikTokPoster:
         refused: list[str] = []
 
         def claim_and_press() -> None:
-            self._guard_no_prior_publish("before press post", elements=self.screen.elements(),
+            press_els = self._take_cached_elements() or self._safe_elements()
+            self._guard_no_prior_publish("before press post", elements=press_els,
                                          video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)
                 raise AbortPost(why_not)
             self._latch_publish()
+            self._cached_elements = press_els
             self._tap_exact("Post")
 
         try:
@@ -493,19 +525,25 @@ class TikTokPoster:
             self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
 
         self._step(12, "engage")
-        try:
-            self._back_to_feed()
+        if not self.skip_engage:
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen, platform="tiktok", package=self.package)
-            except TypeError:
+                self._back_to_feed()
                 try:
-                    result.engaged_s = engage(self.phone, screen=self.screen)
+                    result.engaged_s = engage(self.phone, screen=self.screen, platform="tiktok", package=self.package)
                 except TypeError:
-                    result.engaged_s = engage(self.phone)
-        except NeedsHuman:
-            raise
-        except Exception as exc:  # noqa: BLE001 - engagement errors are ignored (§6.4)
-            log.warning("tiktok: engagement stopped early: %s", exc)
+                    try:
+                        result.engaged_s = engage(self.phone, screen=self.screen)
+                    except TypeError:
+                        result.engaged_s = engage(self.phone)
+            except NeedsHuman:
+                raise
+            except Exception as exc:  # noqa: BLE001 - engagement errors are ignored (§6.4)
+                log.warning("tiktok: engagement stopped early: %s", exc)
+        else:
+            try:
+                self._back_to_feed()
+            except Exception:  # noqa: BLE001
+                pass
         return result
 
     def _check_and_verify_handle(self, spec: PostSpec) -> str | None:
@@ -515,17 +553,27 @@ class TikTokPoster:
 
     def _pick_to_editor(self, spec: PostSpec) -> None:
         self._open_editor(spec)
-        self._wait_past_play(EDITOR, 60)
+        cached = self._take_cached_elements()
+        if cached is not None and EDITOR.matches(cached):
+            self._note_seen(cached)
+            return
+        editor_els = self._wait_past_play(EDITOR, 60)
+        if editor_els is not None:
+            self._note_seen(editor_els)
 
     def _editor_to_post(self, spec: PostSpec) -> None:
         self._add_sound_if_asked(spec)
         # The editor animates in; a tap read while it settles lands on nothing (measured
-        # 2026-11-21: "Next" was in the tree, the tap did not advance). Wait, then retry Next.
-        time.sleep(2.0)
+        # 2026-11-21: "Next" was in the tree, the tap did not advance). Wait briefly, then retry Next.
+        editor_els = self._take_cached_elements()
+        time.sleep(0.1)
         for attempt in range(3):
+            if attempt == 0 and editor_els is not None:
+                self._cached_elements = editor_els
             self._tap_exact("Next")
             try:
-                wait_for(self.screen, POST_SCREEN, 20, platform="tiktok")
+                post_els = wait_for(self.screen, POST_SCREEN, 20, platform="tiktok")
+                self._note_seen(post_els)
                 return
             except ScreenTimeout:
                 after = self.screen.elements()
@@ -543,11 +591,17 @@ class TikTokPoster:
         # 2026-12-03 08:57: the ADB Keyboard bar ("Clear Text / Enter / Switch IME") sat over the
         # bottom-right Post button, the tap hit the keyboard and the composer stayed up. Never press
         # while the IME is up: say so before the press instead of guessing after it.
-        self._dismiss_keyboard()
-        post_elements = self.screen.elements()
+        dismissed_els = self._keyboard_dismissed_els
+        self._keyboard_dismissed_els = None
+        if dismissed_els is not None:
+            post_elements = dismissed_els
+        else:
+            post_elements = self._dismiss_keyboard()
+            if post_elements is None:
+                post_elements = self.screen.elements()
+                if self._keyboard_visible(post_elements):
+                    raise AbortPost("keyboard is still covering the Post button")
         self._guard_no_prior_publish("find post", elements=post_elements, wait_if_active=False)
-        if self._keyboard_visible(post_elements):
-            raise AbortPost("keyboard is still covering the Post button")
         button = find_exact(post_elements, "Post")
         if button is None or not button.enabled:
             raise RuntimeError("the Post button is not visible on the post screen")
@@ -567,8 +621,10 @@ class TikTokPoster:
 
         height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
         tried_tab = False
+        next_els: list[Element] | None = None
         for _ in range(5):
-            els = self.screen.elements()
+            els = next_els if next_els is not None else self.screen.elements()
+            next_els = None
             app_words = " ".join(
                 f"{e.text} {e.desc}"
                 for e in els
@@ -578,7 +634,7 @@ class TikTokPoster:
             if live_kind == "live_room":
                 log.info("tiktok: exiting LIVE room before engage")
                 self.screen.press_back()
-                time.sleep(1.0)
+                time.sleep(0.25)
                 continue
             if live_kind == "live_preview":
                 log.info("tiktok: swiping past LIVE preview before engage")
@@ -586,7 +642,7 @@ class TikTokPoster:
                     self.screen.swipe_up()
                 else:
                     self.screen.press_back()
-                time.sleep(1.0)
+                time.sleep(0.25)
                 continue
             if HOME.matches(els) and not self._on_profile_page(els):
                 return
@@ -603,26 +659,49 @@ class TikTokPoster:
                 if home_tab is not None:
                     tried_tab = True
                     self.screen.tap(home_tab)
-                    time.sleep(1.2)
+                    next_els = poll_adaptive(
+                        lambda: (
+                            lambda cur: cur if (HOME.matches(cur) and not self._on_profile_page(cur)) else None
+                        )(self.screen.elements()),
+                        timeout_s=1.2,
+                        clock=time.monotonic,
+                        sleep=time.sleep,
+                    )
                     continue
             self.screen.press_back()
-            time.sleep(1.0)
+            next_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur if (HOME.matches(cur) and not self._on_profile_page(cur)) else None
+                )(self.screen.elements()),
+                timeout_s=1.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
 
     # -- steps -------------------------------------------------------------------------------------
     def _open(self) -> None:
         from .permissions import grant_all
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
+        if self.already_open:
+            self.already_open = False
+            if self._in_front():
+                elements = self._safe_elements()
+                if HOME.matches(elements) and not self._handle_play_sheet(elements):
+                    self._dismiss_popups(elements)
+                    self._note_seen(elements)
+                    return
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
         ensure_input_driver_started(self.screen)
-        time.sleep(1.0)
+        time.sleep(0.15)
         self.phone.start_app(self.package, self.user)
-        time.sleep(6.0)  # TikTok's splash lasts several seconds; reading before that gives a stale screen
         stable = 0
         deadline = time.monotonic() + 90
+        delays = (0.12, 0.22, 0.35, 0.55, 0.85, 1.2)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = self._safe_elements()
             # Play can throw its "TikTok needs to download additional files" sheet over the app
             # (measured 2026-11-20: it covered the screen for the whole 60 s wait). Dismiss it - and
             # then leave Play, because the sheet's activity belongs to Play, which stays in front
@@ -630,22 +709,28 @@ class TikTokPoster:
             if self._handle_play_sheet(elements):
                 self._back_to_tiktok()
                 stable = 0
+                step_idx = 0
                 continue
             if not self._in_front():
                 # Something else owns the screen (usually Play's own UI after its sheet).
                 self._back_to_tiktok()
                 stable = 0
-                time.sleep(1.5)
+                step_idx = 0
+                time.sleep(0.25)
                 continue
             if HOME.matches(elements):
                 stable += 1
                 if stable >= 2:
                     self._dismiss_popups(elements)
+                    self._note_seen(elements)
                     return
+                time.sleep(0.12)
+                continue
             else:
                 stable = 0
                 self._clear_dialog(elements)
-            time.sleep(1.5)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         self._shot("tiktok-open")
         raise ScreenTimeout("TikTok did not reach its home screen in 90 s")
 
@@ -660,7 +745,12 @@ class TikTokPoster:
         if self._leave_play():
             return
         self.phone.start_app(self.package, self.user)
-        time.sleep(3.0)
+        poll_adaptive(
+            lambda: self._in_front(),
+            timeout_s=3.0,
+            clock=time.monotonic,
+            sleep=time.sleep,
+        )
 
     def _leave_play(self) -> bool:
         """Press Back once when another app owns the screen; True when TikTok is in front afterwards.
@@ -675,12 +765,14 @@ class TikTokPoster:
         if not package or package == self.package:
             return True
         self.screen.press_back()
-        time.sleep(1.5)
-        try:
-            package, _ = self.phone.fore_app()
-        except Exception:  # noqa: BLE001
-            return True
-        return not package or package == self.package
+        return bool(
+            poll_adaptive(
+                lambda: self._in_front(),
+                timeout_s=1.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+        )
 
     def _in_front(self) -> bool:
         """Guard against a stale hierarchy: the app actually resumed must be TikTok's."""
@@ -722,7 +814,9 @@ class TikTokPoster:
         return None
 
     def _handle_from_tree(self) -> str | None:
+        home_els = self._take_cached_elements()
         try:
+            self._cached_elements = home_els
             self._tap_nav("Profile")
             elements = wait_for(self.screen, PROFILE, 20)
         except ScreenTimeout:
@@ -745,11 +839,11 @@ class TikTokPoster:
                 # a dialog without choosing; then open Profile again and read once more.
                 log.info("tiktok: handle not in the tree; pressing Back and reading the profile again")
                 self.screen.press_back()
-                time.sleep(1.5)
+                time.sleep(0.3)
                 self._tap_nav("Profile")
             else:
                 return None
-            time.sleep(2.0)
+            time.sleep(0.35)
             elements = self.screen.elements()
         return None
 
@@ -761,7 +855,9 @@ class TikTokPoster:
         SystemUI nav buttons (Home, Overview, Back) must also be skipped.
         """
         width, height = self.screen.size()
-        for element in self.screen.elements():
+        cached = self._take_cached_elements()
+        cur = cached if cached is not None else self.screen.elements()
+        for element in cur:
             if is_system_nav(element) or (element.resource_id or "").startswith("com.android.systemui:"):
                 continue
             if element.enabled and element.says(label) and element.bounds[1] >= height * 0.85:
@@ -777,52 +873,58 @@ class TikTokPoster:
         clip with its own Video button and lands in the same editor. The camera route stays as the fallback for
         a build where the share activity is missing.
         """
+        cached_els = self._take_cached_elements()
         if self.package != TIKTOK_US and spec.media_uri and self._share_video(spec):
             return
         # The share route can leave its own sheet (or a Play sheet) on screen, and the camera route
         # then looked for the bottom bar inside it and failed (measured 2026-11-20). Back out until
         # the bottom bar's own Create is there; only if that never happens, restart the app once.
         self._step(3, "create")
-        for _ in range(6):
-            elements = self.screen.elements()
+        for attempt in range(6):
+            elements = cached_els if (attempt == 0 and cached_els is not None) else self.screen.elements()
             if self._handle_play_sheet(elements):
                 self._leave_play()   # Back only: a restart here would lose the camera we just opened
                 continue
+            self._cached_elements = elements
             if self._tap_nav("Create"):
                 break
             self.screen.press_back()
-            time.sleep(1.5)
+            time.sleep(0.3)
         else:
             self.phone.force_stop(self.package, self.user)
-            time.sleep(1.0)
+            time.sleep(0.2)
             self.phone.start_app(self.package, self.user)
-            time.sleep(12.0)
-            for _ in range(20):
+            delays = (0.15, 0.3, 0.5, 0.8, 1.2)
+            for idx in range(25):
                 elements = self.screen.elements()
                 if self._handle_play_sheet(elements):
                     self._back_to_tiktok()
                     continue
+                self._cached_elements = elements
                 if self._tap_nav("Create"):
                     break
-                time.sleep(1.5)
+                time.sleep(delays[min(idx, len(delays) - 1)])
             else:
                 self._tap_desc("Create")
-        wait_for(self.screen, CAMERA, 30)
-        time.sleep(1.0)
+        cam_els = wait_for(self.screen, CAMERA, 30)
         # 2026-12-03: on musically 48.0.4 the gallery tap often landed on nothing and the wait for the
         # gallery ran out on the camera. Tap again, then fall back to the thumbnail's own point.
+        gal_els: list[Element] | None = None
         for attempt in range(3):
+            if attempt == 0:
+                self._cached_elements = cam_els
             self._open_gallery(force_point=attempt >= 1)
             try:
-                self._wait_past_play(GALLERY, 8 if attempt == 0 else 15)
+                gal_els = self._wait_past_play(GALLERY, 8 if attempt == 0 else 15)
                 break
             except ScreenTimeout:
                 if attempt == 2:
                     raise
                 log.info("tiktok: still on camera after gallery tap (attempt %d); retrying", attempt + 1)
+        self._cached_elements = gal_els
         self._pick_video(spec)
 
-    def _wait_past_play(self, signature: Signature, timeout_s: float) -> None:
+    def _wait_past_play(self, signature: Signature, timeout_s: float) -> list[Element]:
         """Wait for `signature`, dismissing Play's 'TikTok needs additional files' sheet whenever it appears.
 
         The sheet came back mid-flow on 2026-11-20 and covered the editor for the whole 60 s wait;
@@ -830,19 +932,25 @@ class TikTokPoster:
         keeps offering the extra modules).
         """
         deadline = time.monotonic() + timeout_s
+        delays = (0.1, 0.2, 0.35, 0.55, 0.85, 1.2)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = self._safe_elements()
             if self._handle_play_sheet(elements):
                 self._leave_play()      # Back only: never restart TikTok mid-post
+                step_idx = 0
                 continue
             if signature.matches(elements):
-                return
+                return elements
             if clear_blockers(self.screen, elements, tuple(signature.any_of) + tuple(signature.all_of),
                               platform="tiktok"):
+                step_idx = 0
                 continue
             if self._left_the_app():
+                step_idx = 0
                 continue
-            time.sleep(1.5)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         raise ScreenTimeout(f"waited {timeout_s:.0f}s for '{signature.name}'")
 
     def _left_the_app(self) -> bool:
@@ -861,10 +969,20 @@ class TikTokPoster:
         if re.search(r"Recents|Overview|launcher|NexusLauncher|Launcher", focus, re.I):
             log.warning("tiktok: left the app (%s): going back", focus[:100])
             self.screen.press_back()
-            time.sleep(1.5)
-            if self.package not in (self.phone.focused_window() or ""):
+            back_ok = poll_adaptive(
+                lambda: self.package in (self.phone.focused_window() or ""),
+                timeout_s=1.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            if not back_ok:
                 self.phone.start_app(self.package, self.user)
-                time.sleep(3.0)
+                poll_adaptive(
+                    lambda: self.package in (self.phone.focused_window() or ""),
+                    timeout_s=3.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
             return True
         return False
 
@@ -877,21 +995,33 @@ class TikTokPoster:
         say which fix that is, instead of burning the whole post on it.
         """
         if not _says_play_sheet(elements):
+            if (
+                HOME.matches(elements)
+                or CAMERA.matches(elements)
+                or _is_gallery(elements)
+                or EDITOR.matches(elements)
+                or POST_SCREEN.matches(elements)
+            ):
+                return False
             try:
                 package, _ = self.phone.fore_app()
             except Exception:  # noqa: BLE001 - a phone that cannot say is not a reason to raise here
                 package = ""
             if package != PLAY_PACKAGE:
                 return False
-        deadline = time.monotonic() + 12.0
         button = _dismiss_control(elements)
-        while button is None and time.monotonic() < deadline:
-            time.sleep(1.5)
-            button = _dismiss_control(self.screen.elements())
+        if button is None:
+            button = poll_adaptive(
+                lambda: _dismiss_control(self.screen.elements()),
+                timeout_s=12.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+                delays=(0.15, 0.3, 0.5, 0.8, 1.2),
+            )
         if button is None:
             raise RuntimeError("Play's 'additional files' sheet is up but its Dismiss button never appeared")
         self.screen.tap(button)
-        time.sleep(2.0)
+        time.sleep(0.35)
         self._play_dismissals += 1
         if self._play_dismissals >= 4:
             raise AbortPost(
@@ -905,7 +1035,7 @@ class TikTokPoster:
         """Send the clip to TikTok's share activity; tap its Video button. False when that path is not there."""
         user = self.user
         self.phone.force_stop(self.package, user)
-        time.sleep(0.5)
+        time.sleep(0.15)
         self.phone.shell(
             f'am start --user {user} -a android.intent.action.SEND -t video/mp4 '
             f"--eu android.intent.extra.STREAM {spec.media_uri} "
@@ -927,12 +1057,18 @@ class TikTokPoster:
                 return attempt > 0
             if attempt:
                 log.info("tiktok: the share sheet is still up; tapping Video again")
-            time.sleep(1.0)
+                time.sleep(0.25)
             self.screen.tap(button)
-            time.sleep(2.5)
-            elements = self.screen.elements()
-            if not SHARE_ON_TIKTOK.matches(elements):
+            after = poll_adaptive(
+                lambda: (lambda cur: cur if not SHARE_ON_TIKTOK.matches(cur) else None)(self.screen.elements()),
+                timeout_s=2.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            if after is not None:
+                self._cached_elements = after
                 return True
+            elements = self.screen.elements()
         return True
 
     def _open_gallery(self, force_point: bool = False) -> None:
@@ -943,19 +1079,20 @@ class TikTokPoster:
         corner, and the coordinate tap is the last resort. Measured 2026-12-03 on musically 48.0.4: a
         full-width bottom bar is clickable too, so the tightest corner tile wins and never a bar.
         """
+        cached = self._take_cached_elements()
         width, height = self.screen.size()
         point = (int(width * 0.11), int(height * 0.895))
         if force_point:
             tap_xy(self.screen, self.phone, *point)
             return
-        elements = self.screen.elements()
+        cur = cached if cached is not None else self.screen.elements()
         for label in ("Upload", "Gallery", "Uploads"):
-            button = find_exact(elements, label) or find(elements, label)
+            button = find_exact(cur, label) or find(cur, label)
             if button is not None:
                 self.screen.tap(button)
                 return
         tiles = [
-            e for e in elements
+            e for e in cur
             if e.clickable and not is_system_nav(e) and e.bounds[3] < height * 0.95
             and e.bounds[0] < width * 0.25 and e.bounds[2] < width * 0.35
             and e.bounds[1] > height * 0.80
@@ -967,12 +1104,22 @@ class TikTokPoster:
         tap_xy(self.screen, self.phone, *point)
 
     def _pick_video(self, spec: PostSpec) -> None:
-        elements = self.screen.elements()
+        cached = self._take_cached_elements()
+        elements = cached if cached is not None else self.screen.elements()
         videos_tab = find_exact(elements, "Videos") or find(elements, "Videos")
         if videos_tab is not None:
             self.screen.tap(videos_tab)
-            time.sleep(1.5)
-            elements = self.screen.elements()
+            polled = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if any(re.fullmatch(r"(\d{1,2}):(\d{2})", (e.text or "").strip()) for e in cur) or not _is_gallery(cur)
+                    else None
+                )(self.screen.elements()),
+                timeout_s=1.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            elements = polled if polled is not None else self.screen.elements()
         width, height = self._window()
         durs = sorted(
             [
@@ -1013,19 +1160,39 @@ class TikTokPoster:
                 self.screen.tap(tile)
             else:  # the gallery grid is often one big clickable surface: tap the newest tile's corner
                 tap_xy(self.screen, self.phone, int(width * 0.17), int(height * 0.34))
-        time.sleep(2.0)
+        next_after = poll_adaptive(
+            lambda: (
+                lambda cur: cur
+                if (
+                    not _is_gallery(cur)
+                    or _says_play_sheet(cur)
+                    or ((n := find_exact(cur, "Next")) is not None and n.enabled and n.clickable)
+                )
+                else None
+            )(self.screen.elements()),
+            timeout_s=2.0,
+            clock=time.monotonic,
+            sleep=time.sleep,
+        )
         retapped_tile = False
         for attempt in range(4):
-            after = self.screen.elements()
+            after = next_after if next_after is not None else self.screen.elements()
+            next_after = None
             if self._handle_play_sheet(after):
                 self._leave_play()
                 continue
             if not _is_gallery(after):
+                self._cached_elements = after
                 break
             nxt = find_exact(after, "Next")
             if nxt is not None and nxt.enabled and nxt.clickable:
                 self.screen.tap(nxt)
-                time.sleep(1.5)
+                next_after = poll_adaptive(
+                    lambda: (lambda cur: cur if not _is_gallery(cur) else None)(self.screen.elements()),
+                    timeout_s=1.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
                 continue
             if not retapped_tile:
                 # 2026-12-07 12:08: Play's sheet or transition ate the first tile tap, leaving
@@ -1036,11 +1203,28 @@ class TikTokPoster:
                 else:
                     tap_xy(self.screen, self.phone, int(width * 0.17), int(height * 0.34))
                 retapped_tile = True
-                time.sleep(2.0)
+                next_after = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur
+                        if (
+                            not _is_gallery(cur)
+                            or ((n := find_exact(cur, "Next")) is not None and n.enabled and n.clickable)
+                        )
+                        else None
+                    )(self.screen.elements()),
+                    timeout_s=2.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
                 continue
             if nxt is not None and nxt.enabled:
                 self.screen.tap(nxt)
-                time.sleep(1.5)
+                next_after = poll_adaptive(
+                    lambda: (lambda cur: cur if not _is_gallery(cur) else None)(self.screen.elements()),
+                    timeout_s=1.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
             else:
                 break
 
@@ -1097,12 +1281,14 @@ class TikTokPoster:
                 or find(els, "description")
             )
 
-        elements = self.screen.elements()
+        elements = self._take_cached_elements()
+        if elements is None:
+            elements = self.screen.elements()
         field = _find_caption_field(elements)
         if field is None:
             raise RuntimeError("the caption field is not on the post screen")
         self.screen.tap(field)
-        time.sleep(0.8)
+        time.sleep(0.08)
         # 2026-12-03: the trill build mangles emoji ("😭" came out as "ðŸ˜"), so the caption goes in
         # ASCII only - the same rule Instagram's field already needs.
         raw = spec.full_caption
@@ -1117,7 +1303,7 @@ class TikTokPoster:
                 fresh = self.screen.elements()
                 ref = _find_caption_field(fresh) or field
                 self.screen.tap(ref)
-                time.sleep(1.0)
+                time.sleep(0.2)
             try:
                 self.screen.clear_field()
             except Exception:  # noqa: BLE001 - an empty field may refuse a clear
@@ -1130,7 +1316,7 @@ class TikTokPoster:
                     log.warning("tiktok: caption focus lost on attempt %d (%s); re-tapping field", attempt + 1, exc)
                     continue
                 raise
-            time.sleep(1.0)
+            time.sleep(0.08)
             actual = (self.screen.focused_text() or "").strip()
             flat_actual = actual.replace("\n", "").replace("\r", "").lower()
             # The box scrolls to the end while the keyboard is up, so only its tail may be readable.
@@ -1158,16 +1344,20 @@ class TikTokPoster:
             return False
         return "mInputShown=true" in (out or "")
 
-    def _dismiss_keyboard(self) -> None:
+    def _dismiss_keyboard(self) -> list[Element] | None:
         """Close the IME; Back is the fallback when the app ignores the hide request (2026-12-03)."""
+        self._keyboard_dismissed_els = None
         self.screen.hide_keyboard()
-        time.sleep(0.8)
+        time.sleep(0.12)
         for _ in range(2):
-            if not self._keyboard_visible(self.screen.elements()):
-                return
+            els = self.screen.elements()
+            if not self._keyboard_visible(els):
+                self._keyboard_dismissed_els = els
+                self._note_seen(els)
+                return els
             log.info("tiktok: the keyboard is still up; pressing Back")
             self.screen.press_back()
-            time.sleep(1.0)
+            time.sleep(0.25)
             after = self.screen.elements()
             if not POST_SCREEN.matches(after):
                 is_active, is_done, why = self._detect_existing_or_resumed_upload(after)
@@ -1175,7 +1365,8 @@ class TikTokPoster:
                     self._latch_publish()
                     detail = why or "left post screen for feed/profile after keyboard Back"
                     raise PossiblePublish(f"{detail}; refusing to tap Post again")
-                return
+                return None
+        return None
 
     def _hashtag_suggestion(self, tag: str) -> Element | None:
         wanted = tag.lstrip("#").lower()
@@ -1187,16 +1378,26 @@ class TikTokPoster:
 
     def _ensure_public(self) -> None:
         """§6.4 step 8: everyone can view, no location. A missing control is not an error."""
-        elements = self.screen.elements()
+        cached = self._take_cached_elements()
+        elements = cached if cached is not None else self.screen.elements()
+        changed = False
         for element in elements:
             if "only you" in element.text.lower() or "only me" in element.text.lower():
+                changed = True
+                self._keyboard_dismissed_els = None
                 self.screen.tap(element)
-                time.sleep(1.0)
-                again = self.screen.elements()
+                again = poll_adaptive(
+                    lambda: (lambda cur: cur if find(cur, "Everyone") is not None else None)(self.screen.elements()),
+                    timeout_s=1.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                ) or self.screen.elements()
                 everyone = find(again, "Everyone")
                 if everyone is not None:
                     self.screen.tap(everyone)
                 break
+        if not changed:
+            self._note_seen(elements)
 
     @staticmethod
     def _own_elements_text(elements: list[Element]) -> str:
@@ -1252,24 +1453,42 @@ class TikTokPoster:
         snap: dict[str, object] = {}
         quiet = 0
         last_wake = pressed_at - 60.0
+        last_ui = pressed_at - 60.0
+        prev_ui_active: bool | None = None
+        delays = (0.25, 0.5, 1.0, 2.0, 3.5, 4.5)
+        step_idx = 0
+        elements: list[Element] = []
+        ui_active = False
+        ui_done = False
+        ui_text = ""
+        home_or_profile = False
         while True:
             now = time.monotonic()
-            elements = self.screen.elements()
-            if elements and all((e.resource_id or "").startswith("com.android.systemui:") for e in elements) and (now - last_wake >= 60.0):
-                last_wake = now
-                try:
-                    from ..spaces import wake_screen_stealth
+            notif_tracking = bool(snap.get("notif_active"))
+            need_ui = (not notif_tracking) or (now - last_ui >= 10.0)
+            if need_ui:
+                elements = self._safe_elements()
+                last_ui = now
+                if elements and all((e.resource_id or "").startswith("com.android.systemui:") for e in elements) and (now - last_wake >= 60.0):
+                    last_wake = now
+                    try:
+                        from ..spaces import wake_screen_stealth
 
-                    wake_screen_stealth(self.phone, user_id=self.user)
-                except Exception:  # noqa: BLE001
-                    pass
-            ui_active = self._still_uploading(elements)
-            ui_done = self._upload_done_banner(elements) and not ui_active
-            ui_text = self._own_elements_text(elements)
-            home_or_profile = HOME.matches(elements) or PROFILE.matches(elements)
+                        wake_screen_stealth(self.phone, user_id=self.user)
+                    except Exception:  # noqa: BLE001
+                        pass
+                ui_active = self._still_uploading(elements)
+                ui_done = self._upload_done_banner(elements) and not ui_active
+                ui_text = self._own_elements_text(elements)
+                home_or_profile = HOME.matches(elements) or PROFILE.matches(elements)
+            state_changed = prev_ui_active is not None and ui_active != prev_ui_active
+            prev_ui_active = ui_active
+            probe_cadence = delays[min(step_idx, len(delays) - 1)]
             should_probe = (
-                (now - last_probe >= 5.0)
+                notif_tracking
+                or (now - last_probe >= probe_cadence)
                 or ui_done
+                or state_changed
                 or (home_or_profile and not ui_active)
                 or (now >= deadline)
                 or (now >= hard_deadline)
@@ -1280,6 +1499,13 @@ class TikTokPoster:
                     self.phone, (self.package,), self.user,
                     now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
                 )
+            if notif_tracking and not snap.get("notif_active") and not snap.get("done") and not snap.get("sticky_100_done"):
+                elements = self._safe_elements()
+                last_ui = now
+                ui_active = self._still_uploading(elements)
+                ui_done = self._upload_done_banner(elements) and not ui_active
+                ui_text = self._own_elements_text(elements)
+                home_or_profile = HOME.matches(elements) or PROFILE.matches(elements)
             sticky_done = bool(snap.get("sticky_100_done"))
             active = False if sticky_done else bool(ui_active or snap.get("notif_active"))
             done = True if sticky_done else bool((ui_done or snap.get("done")) and not active)
@@ -1307,7 +1533,9 @@ class TikTokPoster:
                 raise RuntimeError(f"upload stalled at {pct_val}% for {stalled_s:.0f}s with no upload traffic")
             if active:
                 quiet = 0
-                if not self._in_front():
+                if state_changed:
+                    step_idx = 0
+                if need_ui and not self._in_front():
                     try:
                         bring_app_to_front(self.phone, self.package, self.user)
                     except Exception:  # noqa: BLE001
@@ -1320,6 +1548,7 @@ class TikTokPoster:
                 quiet = 0
             elif home_or_profile:
                 quiet += 1
+                step_idx = 0
                 if quiet >= 3:
                     log.info("tiktok: upload wait quiet on home/profile after %ds", round(now - pressed_at))
                     return
@@ -1328,6 +1557,7 @@ class TikTokPoster:
                 # 2026-11-30: an "Add to desktop" ask sat on top after Post and the wait ran 5 min.
                 # Pop-ups only (never Post: "post" is in the never-tap list), then back into TikTok.
                 if clear_blockers(self.screen, elements, ("Post",), platform="tiktok") or self._left_the_app():
+                    step_idx = 0
                     continue
             if now - last_beat >= 30.0:
                 last_beat = now
@@ -1368,7 +1598,9 @@ class TikTokPoster:
                     log.warning("tiktok: upload wait timed out after %ds (not moving)", round(now - pressed_at))
                     raise RuntimeError("the upload overlay did not finish")
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
-            time.sleep(1.5)
+            delay = delays[min(step_idx, len(delays) - 1)]
+            step_idx += 1
+            time.sleep(min(delay, max(0.05, hard_deadline - now)))
 
     def _read_link(self) -> str | None:
         """Profile → newest published video → Share → Copy link, then read the clipboard (§6.4 step 11).
@@ -1379,11 +1611,13 @@ class TikTokPoster:
         sits above the grid), so a fine post looked like a failed link read — the tile is now found by
         the screen, and a tile that does not open a video page is backed out of and the next one tried.
         """
-        self._open_profile()
-        self._open_newest_video()
+        profile_els = self._open_profile()
+        self._open_newest_video(profile_els=profile_els)
         sheet_els: list[Element] | None = None
+        initial_video_els = self._last_video_els
+        self._last_video_els = None
         for attempt in range(2):
-            cur = self.screen.elements()
+            cur = initial_video_els if (attempt == 0 and initial_video_els is not None) else self._safe_elements()
             if SHARE_SHEET.matches(cur):
                 sheet_els = cur
                 break
@@ -1392,7 +1626,7 @@ class TikTokPoster:
                 raise RuntimeError("the video page has no Share button")
             # Wait adaptively for the share sheet (or Play's sheet) instead of sleeping blindly.
             found = poll_adaptive(
-                lambda: (lambda e: e if SHARE_SHEET.matches(e) else None)(self.screen.elements()),
+                lambda: (lambda e: e if SHARE_SHEET.matches(e) else None)(self._safe_elements()),
                 timeout_s=3.5,
                 clock=time.monotonic,
                 sleep=time.sleep,
@@ -1403,31 +1637,42 @@ class TikTokPoster:
             # 2026-11-30: on an adb-installed TikTok, Share opened Play's "additional files" sheet
             # instead of the share sheet. Back out of it and tap Share once more.
             if self._leave_play():
-                after = self.screen.elements()
+                after = self._safe_elements()
                 if SHARE_SHEET.matches(after):
                     sheet_els = after
                     break
         if sheet_els is None:
             sheet_els = wait_for(self.screen, SHARE_SHEET, 20)
         for attempt in range(3):
-            els = sheet_els if attempt == 0 else self.screen.elements()
+            els = sheet_els if attempt == 0 else self._safe_elements()
             button = find(els, "Copy link")
             if button is not None:
                 self.screen.tap(button)
                 break
-            time.sleep(0.5)
+            time.sleep(0.2)
         else:
             raise RuntimeError("'Copy link' is not in the share sheet")
-        time.sleep(0.35)
+        time.sleep(0.15)
         return self._clipboard()
 
-    def _open_profile(self) -> None:
+    def _open_profile(self) -> list[Element]:
+        home_els = self._take_cached_elements()
+        self._cached_elements = home_els
         if not self._tap_nav("Profile"):
             self._tap_desc("Profile")
-        wait_for(self.screen, PROFILE, 20)
-        time.sleep(1.5)
+        profile_els = wait_for(self.screen, PROFILE, 20)
+        if not self._video_tiles(profile_els):
+            polled = poll_adaptive(
+                lambda: (lambda cur: cur if self._video_tiles(cur) else None)(self.screen.elements()),
+                timeout_s=1.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            if polled is not None:
+                return polled
+        return profile_els
 
-    def _open_newest_video(self) -> None:
+    def _open_newest_video(self, profile_els: list[Element] | None = None) -> None:
         """Tap the newest *published* video, proving each tap landed on a video page.
 
         Raises `NotPublished` when the profile is really up and holds no video: on this build that is
@@ -1435,19 +1680,19 @@ class TikTokPoster:
         nothing", and those two must never be confused (2026-11-22: the second was reported as the
         first).
         """
-        candidates = self._video_tiles()
+        candidates = self._video_tiles(profile_els)
         for tile in candidates[:4]:
             self.screen.tap(tile)
             if self._wait_video_page(self.VIDEO_PAGE_WAIT_S):
                 return
             self.screen.press_back()
-            time.sleep(2.0)
+            time.sleep(0.35)
         width, height = self.screen.size()
         tap_xy(self.screen, self.phone, int(width * 0.17), int(height * 0.45))  # the grid's first tile, last resort
         if self._wait_video_page(self.VIDEO_PAGE_WAIT_S):
             return
         self.screen.press_back()
-        time.sleep(1.5)
+        time.sleep(0.3)
         elements = self.screen.elements()
         if PROFILE.matches(elements) and not self._grid_view_counts(elements):
             raise NotPublished("the profile has no published video (the press did not publish this clip)")
@@ -1465,11 +1710,12 @@ class TikTokPoster:
             and (e.bounds[2] - e.bounds[0]) >= width * 0.2
         ]
 
-    def _video_tiles(self) -> list[Element]:
+    def _video_tiles(self, elements: list[Element] | None = None) -> list[Element]:
         """Clickable tiles below the profile's header, top-left first — the Drafts row is not one."""
         width, height = self.screen.size()
+        cur = elements if elements is not None else self.screen.elements()
         tiles = [
-            e for e in self.screen.elements()
+            e for e in cur
             if e.clickable
             and e.bounds[1] >= height * 0.28
             and e.bounds[3] <= height * 0.85
@@ -1481,14 +1727,21 @@ class TikTokPoster:
 
     def _wait_video_page(self, timeout_s: float) -> bool:
         """True when the screen is a video page: it has the share arrow a video page has."""
+        self._last_video_els = None
         deadline = time.monotonic() + timeout_s
+        delays = (0.1, 0.2, 0.35, 0.6, 1.0)
+        step_idx = 0
         while time.monotonic() < deadline:
-            if self._feed_share() is not None:
+            els = self._safe_elements()
+            if self._feed_share(els) is not None:
+                self._last_video_els = els
                 return True
             if not self._leave_play():   # Play's "additional files" sheet in front: Back out of it
-                time.sleep(1.0)
+                time.sleep(0.25)
+                step_idx = 0
                 continue
-            time.sleep(1.0)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         return False
 
     def _feed_share(self, elements: list[Element] | None = None) -> Element | None:
@@ -1509,6 +1762,8 @@ class TikTokPoster:
                 self.screen.tap(button)
                 return True
         deadline = time.monotonic() + 15
+        delays = (0.12, 0.25, 0.45, 0.75, 1.0)
+        step_idx = 0
         while time.monotonic() < deadline:
             els = self.screen.elements()
             if SHARE_SHEET.matches(els):
@@ -1517,7 +1772,8 @@ class TikTokPoster:
             if button is not None:
                 self.screen.tap(button)
                 return True
-            time.sleep(0.35)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         return False
 
     def _clipboard(self) -> str | None:
@@ -1529,7 +1785,12 @@ class TikTokPoster:
             link = paste_in_chrome(self.phone, self.screen, self.user, r"https://\S*tiktok\.com/\S+")
             if link:
                 self.phone.start_app(self.package, self.user)   # back to TikTok for what follows
-                time.sleep(2.0)
+                poll_adaptive(
+                    lambda: self._in_front(),
+                    timeout_s=1.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
                 return link
         value = self.screen.clipboard()
         link = _extract_tiktok_url(value)
@@ -1551,18 +1812,18 @@ class TikTokPoster:
                 if search is not None:
                     break
                 self.screen.press_back()
-                time.sleep(1.2)
+                time.sleep(0.25)
             else:
                 search = None
             if search is None:
                 self._tap_desc("Search", 10)
             else:
                 self.screen.tap(search)
-            time.sleep(2.0)
+            time.sleep(0.25)
             # The search page opens with the cursor in the box. Tapping a "Search" element here ran a
             # search for the suggested text instead (2026-11-30), so the paste goes straight in.
             self.phone.shell("input keyevent 279")   # KEYCODE_PASTE
-            time.sleep(1.5)
+            time.sleep(0.2)
             elements = self.screen.elements()
             for e in elements:
                 m = re.search(r"https://\S*tiktok\.com/\S+", f"{e.text} {e.desc}")
@@ -1580,24 +1841,36 @@ class TikTokPoster:
 
     # -- small helpers -----------------------------------------------------------------------------
     def _tap_desc(self, desc: str, timeout_s: float = 20.0) -> None:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            button = find(self.screen.elements(), desc)
-            if button is not None:
-                self.screen.tap(button)
-                return
-            time.sleep(1.0)
+        button = poll_adaptive(
+            lambda: find(self.screen.elements(), desc),
+            timeout_s=timeout_s,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            delays=(0.12, 0.25, 0.45, 0.75, 1.0),
+        )
+        if button is not None:
+            self.screen.tap(button)
+            return
         raise RuntimeError(f"'{desc}' is not on screen")
 
     def _tap_exact(self, label: str, timeout_s: float = 20.0) -> None:
         """Wait for a button before tapping it: TikTok's screens animate in, and a single read is too early."""
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            button = find_exact(self.screen.elements(), label)
+        cached = self._take_cached_elements()
+        if cached is not None:
+            button = find_exact(cached, label)
             if button is not None:
                 self.screen.tap(button)
                 return
-            time.sleep(1.0)
+        button = poll_adaptive(
+            lambda: find_exact(self.screen.elements(), label),
+            timeout_s=timeout_s,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            delays=(0.12, 0.25, 0.45, 0.75, 1.0),
+        )
+        if button is not None:
+            self.screen.tap(button)
+            return
         raise RuntimeError(f"the '{label}' button is not on screen")
 
     def _window(self) -> tuple[int, int]:

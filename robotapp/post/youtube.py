@@ -141,6 +141,8 @@ class YouTubePoster:
         cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
+        skip_engage: bool = False,
+        already_open: bool = False,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -161,6 +163,10 @@ class YouTubePoster:
         self._baseline_notif: UploadStatus | None = None
         self.must_finish_by = must_finish_by
         self.max_upload_wait_s = max_upload_wait_s
+        self.skip_engage = skip_engage
+        self.already_open = already_open
+        self._active_runner: StepRunner | None = None
+        self._cached_elements: list[Element] | None = None
 
     def _is_publish_latched(self) -> bool:
         return self._maybe_published or (self.package in self._publish_latch)
@@ -255,18 +261,36 @@ class YouTubePoster:
         )
         return StepRunner(ctx)
 
+    def _note_seen(self, elements: list[Element] | None) -> None:
+        """Share a verified fresh UI snapshot with the active StepRunner and the next step."""
+        self._cached_elements = list(elements) if elements is not None else None
+        runner = getattr(self, "_active_runner", None)
+        if runner is not None:
+            runner.note_seen(elements)
+
+    def _take_cached_elements(self) -> list[Element] | None:
+        els = getattr(self, "_cached_elements", None)
+        self._cached_elements = None
+        runner = getattr(self, "_active_runner", None)
+        if els is None and runner is not None:
+            els = runner.take_before_seen()
+        return els
+
     def _run(self, runner: StepRunner, name: str, action, *, phase: str = "pre_post",
              expect_before: Signature | None = None, expect_after: Signature | None = None, budget: int = 3,
-             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True):
+             keep: tuple[str, ...] = (), restart_from_home=None, unknown_dismiss: bool = True,
+             reuse_seen: bool = False):
         """One declared step through the shared engine, with this poster's screen as the context's."""
         runner.ctx.screen = self.screen
         step = Step(name=name, action=action, phase=phase, expect_before=expect_before,
                     expect_after=expect_after, budget=budget, keep_labels=keep,
                     allow_unknown_dismiss=unknown_dismiss, restart_from_home=restart_from_home,
                     settle_before_s=0.5, settle_after_s=1.5, poll_s=0.25)
+        self._active_runner = runner
         try:
-            return runner.run(step)
+            return runner.run(step, reuse_seen=reuse_seen)
         finally:
+            self._active_runner = None
             self.screen = runner.ctx.screen
 
     # -- the whole post ----------------------------------------------------------------------------
@@ -286,16 +310,19 @@ class YouTubePoster:
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2)
-            self._guard_no_prior_publish("after open app", elements=self._safe_elements(), video=spec.video,
+            open_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            self._guard_no_prior_publish("after open app", elements=open_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check channel")
             self.channel = self._run(runner, "check channel", self._check_channel, expect_before=HOME,
-                                     budget=1, restart_from_home=self._open)
+                                     budget=1, restart_from_home=self._open, reuse_seen=True)
             result.handle = self.channel
-            self._guard_no_prior_publish("after check channel", elements=self._safe_elements(), video=spec.video,
+            home_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            self._guard_no_prior_publish("after check channel", elements=home_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "create")
-            self._run(runner, "create", self._create, expect_before=HOME, budget=2, restart_from_home=self._open)
+            self._run(runner, "create", self._create, expect_before=HOME, budget=2, restart_from_home=self._open,
+                      reuse_seen=True)
             self._step(4, "pick video")
             self._run(runner, "pick video", lambda: self._pick(spec), expect_before=_CAMERA_OR_PICKER, budget=2,
                       keep=("Create from gallery", "Recents", "Next", "Create video"))
@@ -304,12 +331,13 @@ class YouTubePoster:
                       keep=_DETAILS_KEEP)
             self._step(6, "title")
             self._run(runner, "title", lambda: self._write_title(spec), expect_before=DETAILS, budget=2,
-                      keep=_DETAILS_KEEP)
+                      keep=_DETAILS_KEEP, reuse_seen=True)
             self._step(7, "visibility")
-            self._run(runner, "visibility", self._set_visibility, expect_before=DETAILS, budget=2, keep=_DETAILS_KEEP)
+            self._run(runner, "visibility", self._set_visibility, expect_before=DETAILS, budget=2, keep=_DETAILS_KEEP,
+                      reuse_seen=True)
             # Before the press: the Upload button must be on screen (self-healing §4 rule 2).
             upload_btn = self._run(runner, "find upload", lambda: self._wait_exact("Upload Short"),
-                                   expect_before=DETAILS, budget=1, keep=_DETAILS_KEEP)
+                                   expect_before=DETAILS, budget=1, keep=_DETAILS_KEEP, reuse_seen=True)
         except NeedsHuman:
             raise
         except PossiblePublish as exc:
@@ -340,7 +368,8 @@ class YouTubePoster:
         refused: list[str] = []
 
         def claim_and_press() -> None:
-            self._guard_no_prior_publish("before press upload", elements=self.screen.elements(),
+            press_els = self._take_cached_elements() or self._safe_elements()
+            self._guard_no_prior_publish("before press upload", elements=press_els,
                                          video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
@@ -403,19 +432,25 @@ class YouTubePoster:
             except Exception as exc:  # noqa: BLE001 - the laptop pins it today when the robot cannot
                 log.warning("youtube: pinning the comment failed (%s); pin it by hand as today", exc)
         self._step(12, "engage")
-        try:
-            self._back_to_feed()
+        if not self.skip_engage:
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen, platform="youtube", package=self.package)
-            except TypeError:
+                self._back_to_feed()
                 try:
-                    result.engaged_s = engage(self.phone, screen=self.screen)
+                    result.engaged_s = engage(self.phone, screen=self.screen, platform="youtube", package=self.package)
                 except TypeError:
-                    result.engaged_s = engage(self.phone)
-        except NeedsHuman:
-            raise
-        except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
-            log.warning("youtube: engagement stopped early: %s", exc)
+                    try:
+                        result.engaged_s = engage(self.phone, screen=self.screen)
+                    except TypeError:
+                        result.engaged_s = engage(self.phone)
+            except NeedsHuman:
+                raise
+            except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
+                log.warning("youtube: engagement stopped early: %s", exc)
+        else:
+            try:
+                self._back_to_feed()
+            except Exception:  # noqa: BLE001
+                pass
 
         if not result.url:
             log.info("youtube: retrying link read after engagement")
@@ -452,14 +487,20 @@ class YouTubePoster:
 
     def _create(self) -> None:
         """Create -> the Shorts camera, with the draft list an interrupted run leaves behind closed."""
-        self._open_create()
-        wait_for(self.screen, _CAMERA_OR_PICKER, 30)
+        cam_els = self._open_create()
+        if cam_els is None or not _CAMERA_OR_PICKER.matches(cam_els):
+            wait_for(self.screen, _CAMERA_OR_PICKER, 30)
         self._clear_draft_picker()
 
     def _pick(self, spec: PostSpec) -> None:
-        if not GALLERY.matches(self.screen.elements()):
+        elements = self._take_cached_elements()
+        if elements is None:
+            elements = self._safe_elements()
+        if not GALLERY.matches(elements):
+            self._cached_elements = elements
             self._open_gallery()
-        wait_for(self.screen, GALLERY, 30)
+            elements = wait_for(self.screen, GALLERY, 30)
+        self._cached_elements = elements
         self._pick_video(spec)
 
     def _next_to_details(self, spec: PostSpec) -> None:
@@ -468,17 +509,37 @@ class YouTubePoster:
         repicks = 0
         stale_gallery_next = 0
         deadline = time.monotonic() + 120
+        next_elements = self._take_cached_elements()
+        delays = (0.12, 0.25, 0.45, 0.75, 1.2)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = next_elements if next_elements is not None else self.screen.elements()
+            next_elements = None
             if DETAILS.matches(elements):
+                self._note_seen(elements)
                 return
             bad_screen = _is_photo_or_bad_trim(elements, spec)
             if bad_screen is not None:
                 raise AbortPost(bad_screen)
+            before_key = tuple(sorted({(e.text or e.desc or "").strip().lower() for e in elements if (e.text or e.desc)}))
             agree = find_exact(elements, "I agree")
             if agree is not None:
                 self.screen.tap(agree)
-                time.sleep(3.0)
+                next_elements = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur
+                        if (
+                            DETAILS.matches(cur)
+                            or find_exact(cur, "I agree") is None
+                            or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in cur if (e.text or e.desc)})) != before_key
+                        )
+                        else None
+                    )(self.screen.elements()),
+                    timeout_s=3.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
+                step_idx = 0
                 continue
             button = find_exact(elements, "Next")
             if button is not None:
@@ -486,9 +547,22 @@ class YouTubePoster:
                     e.says("Create from gallery") or e.says("Recents") for e in elements
                 )
                 self.screen.tap(button)
-                time.sleep(3.0)
+                after = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur
+                        if (
+                            DETAILS.matches(cur)
+                            or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in cur if (e.text or e.desc)})) != before_key
+                        )
+                        else None
+                    )(self.screen.elements()),
+                    timeout_s=3.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
+                step_idx = 0
                 if was_gallery:
-                    after = self.screen.elements()
+                    after = after if after is not None else self.screen.elements()
                     still_gallery = (
                         not DETAILS.matches(after)
                         and GALLERY.matches(after)
@@ -499,11 +573,16 @@ class YouTubePoster:
                         if stale_gallery_next >= 2 and repicks < 2:
                             repicks += 1
                             stale_gallery_next = 0
+                            self._cached_elements = after
                             self._pick_video(spec)
+                            next_elements = self._take_cached_elements()
+                            continue
                     else:
                         stale_gallery_next = 0
+                    next_elements = after
                 else:
                     stale_gallery_next = 0
+                    next_elements = after
                 continue
             has_disabled_next = any(e.says("Next") and not e.enabled for e in elements)
             if has_disabled_next and GALLERY.matches(elements) and repicks < 2:
@@ -511,9 +590,13 @@ class YouTubePoster:
                 # settled, leaving 'Create from gallery' up with Next disabled (skipped by find_exact).
                 repicks += 1
                 stale_gallery_next = 0
+                self._cached_elements = elements
                 self._pick_video(spec)
+                next_elements = self._take_cached_elements()
+                step_idx = 0
                 continue
-            time.sleep(1.5)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         raise ScreenTimeout("the YouTube details screen did not appear in 120 s")
 
     # -- steps -------------------------------------------------------------------------------------
@@ -521,33 +604,49 @@ class YouTubePoster:
         from .permissions import grant_all
 
         grant_all(self.phone, self.package, self.user)
+        if self.already_open:
+            self.already_open = False
+            if self._in_front():
+                elements = self._safe_elements()
+                if HOME.matches(elements):
+                    self._note_seen(elements)
+                    return
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
         ensure_input_driver_started(self.screen)
-        time.sleep(1.0)
+        time.sleep(0.15)
         self.phone.start_app(self.package, self.user)
-        time.sleep(8.0)
         deadline = time.monotonic() + 60
         stable = 0
         misses = 0
+        delays = (0.12, 0.22, 0.35, 0.55, 0.85, 1.2)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = self._safe_elements()
             if HOME.matches(elements) and self._in_front():
                 stable += 1
                 if stable >= 2:
+                    self._note_seen(elements)
                     return
+                time.sleep(0.12)
+                continue
             else:
                 stable = 0
                 misses += 1
-                if not self._clear_dialog(elements) and misses % 4 == 0:
+                if self._clear_dialog(elements):
+                    step_idx = 0
+                    continue
+                if misses % 4 == 0:
                     # 2026-12-01: a full-screen Black Friday promo whose only way out is an unlabelled X.
                     # Back closes such a promo; if it closes the app instead, start it again.
                     self.screen.press_back()
-                    time.sleep(1.5)
+                    time.sleep(0.3)
                     if not self._in_front():
                         self.phone.start_app(self.package, self.user)
-                        time.sleep(5.0)
-            time.sleep(1.5)
+                        time.sleep(0.5)
+                        step_idx = 0
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         self._shot("youtube-open")
         raise ScreenTimeout("YouTube did not reach its home screen in 60 s")
 
@@ -572,12 +671,14 @@ class YouTubePoster:
         the logo, Notifications and Search - so the old avatar check failed on a signed-in app. The You
         tab shows the channel name right under "View channel".
         """
-        self._open_you()
+        you_els = self._open_you()
         height = self.screen.size()[1]
         # Measured 2026-12-01 03:13: right after the space's VPN came back the feed was still grey
         # placeholders and the You tab had no "View channel" yet. Read again for up to ~30 s before failing.
+        elements: list[Element] = []
+        name: str | None = None
         for attempt in range(6):
-            elements = self.screen.elements()
+            elements = you_els if (attempt == 0 and you_els is not None) else self.screen.elements()
             name = self._channel_in(elements, height)
             if name is not None:
                 break
@@ -586,7 +687,7 @@ class YouTubePoster:
             time.sleep(5.0)
             if attempt in (1, 3):
                 try:
-                    self._open_you()      # tap the You tab again: a slow first load may not refresh by itself
+                    you_els = self._open_you()      # tap the You tab again: a slow first load may not refresh by itself
                 except RuntimeError:
                     pass
         # Back to the feed by tapping the bottom Home tab: Back here would leave the app.
@@ -599,9 +700,20 @@ class YouTubePoster:
         ]
         if home_tabs:
             self.screen.tap(min(home_tabs, key=lambda e: e.bounds[1]))
-            time.sleep(2.0)
+            home_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur if (HOME.matches(cur) and not self._on_channel_or_you_page(cur)) else None
+                )(self.screen.elements()),
+                timeout_s=2.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            if home_els is not None:
+                self._note_seen(home_els)
         else:
-            self._back_to_feed()
+            home_els = self._back_to_feed()
+            if home_els is not None and HOME.matches(home_els):
+                self._note_seen(home_els)
         if name is None:
             raise AbortPost("YouTube shows no account name (not signed in?)")
         return name
@@ -639,7 +751,7 @@ class YouTubePoster:
                 return element.text.split("@")[0].strip()
         return None
 
-    def _open_create(self) -> None:
+    def _open_create(self) -> list[Element] | None:
         """The Create tab in the bottom bar; on this build it opens the Shorts camera directly.
 
         Two attempts: measured 2026-11-23 06:05, the phone's own charging screen ("13 / XOS LAUNCHER")
@@ -650,17 +762,39 @@ class YouTubePoster:
         """
         for _attempt in range(2):
             self._tap_create_tab()
-            time.sleep(2.5)
+            elements = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if (
+                        _CAMERA_OR_PICKER.matches(cur)
+                        or find_exact(cur, "Create video") is not None
+                        or find_exact(cur, "Create a Short") is not None
+                        or find_exact(cur, "Continue") is not None
+                        or find_exact(cur, "Close draft picker") is not None
+                        or not HOME.matches(cur)
+                    )
+                    else None
+                )(self.screen.elements()),
+                timeout_s=2.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
             if not self._in_front():
                 self._shot("youtube-lost-foreground")
                 self.phone.start_app(self.package, self.user)
-                time.sleep(6.0)
+                poll_adaptive(
+                    lambda: self._in_front(),
+                    timeout_s=6.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
                 continue
             # This build's Create can open a chooser with two big tabs - "Drafts" and "Create video" -
             # and the gallery grid underneath it. "Create video" on this build leads to the AI creation
             # screen, while the grid is already the picker (measured 2026-11-21), so it is tapped only when
             # no clip is on screen.
-            elements = self.screen.elements()
+            if elements is None:
+                elements = self.screen.elements()
             if not _CAMERA_OR_PICKER.matches(elements) and HOME.matches(elements):
                 width, height = self.screen.size()
                 icon = next(
@@ -678,8 +812,14 @@ class YouTubePoster:
                     self.screen.tap(icon)
                 else:
                     self._tap_create_tab()
-                time.sleep(3.0)
-                elements = self.screen.elements()
+                elements = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur if (_CAMERA_OR_PICKER.matches(cur) or not HOME.matches(cur)) else None
+                    )(self.screen.elements()),
+                    timeout_s=3.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                ) or self.screen.elements()
             has_clips = GALLERY.matches(elements) or any(
                 e.resource_id.endswith("thumb_image_view")
                 or (e.desc or e.text or "").strip().lower().endswith(".mp4")
@@ -689,24 +829,43 @@ class YouTubePoster:
             chooser = find_exact(elements, "Create video") or find_exact(elements, "Create a Short")
             if chooser is not None and not has_clips:
                 self.screen.tap(chooser)
-                time.sleep(3.0)
+                elements = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur
+                        if (_CAMERA_OR_PICKER.matches(cur) or find_exact(cur, "Continue") is not None)
+                        else None
+                    )(self.screen.elements()),
+                    timeout_s=3.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                ) or self.screen.elements()
             # A "Back / Continue" prompt can sit between Create and the picker (measured 2026-11-21).
-            for _ in range(3):
-                elements = self.screen.elements()
-                cont = find_exact(elements, "Continue")
+            for idx in range(3):
+                cur = elements if idx == 0 else self.screen.elements()
+                cont = find_exact(cur, "Continue")
                 if cont is None:
+                    elements = cur
                     break
                 self.screen.tap(cont)
-                time.sleep(3.0)
-            return
+                elements = poll_adaptive(
+                    lambda: (lambda nxt: nxt if find_exact(nxt, "Continue") is None else None)(self.screen.elements()),
+                    timeout_s=3.0,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                ) or self.screen.elements()
+            return elements
         raise RuntimeError("Create never opened the camera: YouTube kept leaving the foreground")
 
     def _tap_create_tab(self) -> None:
         """Tap the bottom bar's Create; the coordinate fallback stays above the home gesture line."""
         deadline = time.monotonic() + 20
         create = None
+        cached = self._take_cached_elements()
+        delays = (0.12, 0.25, 0.45, 0.75, 1.0)
+        step_idx = 0
         while time.monotonic() < deadline and create is None:
-            elements = self.screen.elements()
+            elements = cached if cached is not None else self.screen.elements()
+            cached = None
             height = self.screen.size()[1]
             create = next(
                 (
@@ -717,7 +876,8 @@ class YouTubePoster:
                 None,
             )
             if create is None:
-                time.sleep(1.5)
+                time.sleep(delays[min(step_idx, len(delays) - 1)])
+                step_idx += 1
         if create is not None:
             self.screen.tap(create)
             return
@@ -738,13 +898,19 @@ class YouTubePoster:
             if close is None:
                 return
             self.screen.tap(close)
-            time.sleep(2.0)
+            poll_adaptive(
+                lambda: find_exact(self.screen.elements(), "Close draft picker") is None,
+                timeout_s=2.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
 
     def _open_gallery(self) -> None:
         """The camera's import tile (this build labels it "Import video from photo library")."""
-        elements = self.screen.elements()
+        cached = self._take_cached_elements()
+        cur = cached if cached is not None else self.screen.elements()
         for label in ("Import video from photo library", "Import", "Gallery", "Upload", "Recents", "Pick"):
-            button = find_exact(elements, label) or find(elements, label)
+            button = find_exact(cur, label) or find(cur, label)
             if button is not None:
                 self.screen.tap(button)
                 return
@@ -754,7 +920,8 @@ class YouTubePoster:
     def _pick_video(self, spec: PostSpec) -> None:
         # The tiles are the gallery itself; "Drafts", "Create video", and "Create from gallery" sit
         # above the grid (measured 2026-11-23), so skip header/overlay nodes and match duration to the tile.
-        elements = self.screen.elements()
+        cached = self._take_cached_elements()
+        elements = cached if cached is not None else self.screen.elements()
         width, height = self.screen.size()
         thumbs = [
             e for e in elements
@@ -799,11 +966,28 @@ class YouTubePoster:
                     raise AbortPost(f"the gallery shows {shown}s videos, the clip is {spec.length_s:.0f}s (no gallery video matches)")
                 tile = min(fits, key=lambda e: (e.bounds[1], e.bounds[0]))
         self._assert_length(elements, spec, tile=tile)
+        before_key = tuple(sorted({(e.text or e.desc or "").strip().lower() for e in elements if (e.text or e.desc)}))
         if tile is not None:
             self.screen.tap(tile)
         else:
             self.phone.tap(int(width * 0.17), int(height * 0.34))
-        time.sleep(2.5)
+        after = poll_adaptive(
+            lambda: (
+                lambda cur: cur
+                if (
+                    DETAILS.matches(cur)
+                    or not GALLERY.matches(cur)
+                    or find_exact(cur, "Next") is not None
+                    or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in cur if (e.text or e.desc)})) != before_key
+                )
+                else None
+            )(self.screen.elements()),
+            timeout_s=2.5,
+            clock=time.monotonic,
+            sleep=time.sleep,
+        )
+        if after is not None:
+            self._cached_elements = after
 
     @staticmethod
     def _tile_length(elements: list[Element], tile: Element) -> int | None:
@@ -847,7 +1031,7 @@ class YouTubePoster:
         """
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = self._safe_elements()
             self._assert_length(elements, spec)
             done = find_exact(elements, "Done")
             if done is not None:
@@ -886,25 +1070,30 @@ class YouTubePoster:
         # the caption box is not marked clickable, so it is tapped anyway.
         elements: list[Element] = []
         row = None
+        cached = self._take_cached_elements()
         deadline = time.monotonic() + 25
+        delays = (0.12, 0.25, 0.45, 0.75, 1.0)
+        step_idx = 0
         while row is None and time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = cached if cached is not None else self.screen.elements()
+            cached = None
             row = _find_title_row(elements)
             if row is None:
-                time.sleep(1.0)
+                time.sleep(delays[min(step_idx, len(delays) - 1)])
+                step_idx += 1
         if row is None:
             seen = ", ".join(sorted({(e.text or e.desc).strip() for e in elements if (e.text or e.desc)}))[:400]
             log.warning("youtube: no title field found; YouTube's default title is used; on screen: %s", seen)
             return
         self.screen.tap(row)
-        time.sleep(1.5)
+        time.sleep(0.08)
         edited = False
         for attempt in range(3):
             if attempt > 0:
                 fresh = self.screen.elements()
                 ref = _find_title_row(fresh) or row
                 self.screen.tap(ref)
-                time.sleep(1.0)
+                time.sleep(0.2)
             try:
                 self.screen.clear_field()
             except Exception:  # noqa: BLE001 - an empty field may refuse a clear
@@ -917,7 +1106,7 @@ class YouTubePoster:
                     log.warning("youtube: title focus lost on attempt %d (%s); re-tapping field", attempt + 1, exc)
                     continue
                 raise
-            time.sleep(0.8)
+            time.sleep(0.08)
             actual = (self.screen.focused_text() or "").strip()
             if actual and (actual[:20].lower() in wanted.lower() or wanted[:20].lower() in actual.lower()):
                 edited = True
@@ -928,14 +1117,28 @@ class YouTubePoster:
                     edited = True
                     break
         if edited:
-            dismiss_keyboard_safely(self.screen, self.phone, stay_on_sig=DETAILS, sleep=time.sleep)
-            after_els = self.screen.elements()
+            after_els: list[Element] = []
+            dismiss_keyboard_safely(
+                self.screen,
+                self.phone,
+                stay_on_sig=DETAILS,
+                sleep=time.sleep,
+                out_elements=after_els,
+            )
+            if not after_els:
+                after_els = self.screen.elements()
             done = find_exact(after_els, "Done") or find_exact(after_els, "Save")
             if done is not None:
                 self.screen.tap(done)
-                time.sleep(1.5)
-                after_els = self.screen.elements()
-            if not DETAILS.matches(after_els):
+                after_els = poll_adaptive(
+                    lambda: (lambda cur: cur if DETAILS.matches(cur) else None)(self.screen.elements()),
+                    timeout_s=1.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                ) or self.screen.elements()
+            if DETAILS.matches(after_els):
+                self._note_seen(after_els)
+            else:
                 log.info(
                     "youtube: after title, screen does not match DETAILS: %s",
                     sorted({(e.text or e.desc).strip() for e in after_els if e.text or e.desc})[:20],
@@ -946,25 +1149,36 @@ class YouTubePoster:
 
     def _set_visibility(self) -> None:
         """Public, and 'No, it's not made for kids' (the same as the laptop uploader)."""
-        elements = self.screen.elements()
+        cached = self._take_cached_elements()
+        elements = cached if cached is not None else self.screen.elements()
+        tapped_vis = False
         public = find_exact(elements, "Public") or find(elements, "Public")
         if public is None:
             # Some builds show the choices only after tapping the visibility row.
             row = find(elements, "Visibility") or find(elements, "Private")
             if row is not None:
+                tapped_vis = True
                 self.screen.tap(row)
-                time.sleep(1.5)
-                elements = self.screen.elements()
+                elements = poll_adaptive(
+                    lambda: (
+                        lambda cur: cur if (find_exact(cur, "Public") or find(cur, "Public")) is not None else None
+                    )(self.screen.elements()),
+                    timeout_s=1.5,
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                ) or self.screen.elements()
                 public = find_exact(elements, "Public") or find(elements, "Public")
         if public is not None:
+            tapped_vis = True
             self.screen.tap(public)
-            time.sleep(1.0)
-        elements = self.screen.elements()
+            time.sleep(0.15)
+        if tapped_vis:
+            elements = self.screen.elements()
         kids = find(elements, "No, it's not made for kids") or find(elements, "not made for kids") \
             or find(elements, "No, it's Not made for kids")
         if kids is not None:
             self.screen.tap(kids)
-            time.sleep(1.0)
+            time.sleep(0.15)
             return
         # YouTube 21.46 hides Visibility/Audience row labels inside Litho containers: "Select audience"
         # is the full-width clickable row immediately above "Show more", and on its sub-screen
@@ -972,6 +1186,8 @@ class YouTubePoster:
         width, height = self.screen.size()
         show_more = find(elements, "Show more")
         if show_more is None:
+            if DETAILS.matches(elements):
+                self._note_seen(elements)
             return
         above_show_more = [
             e for e in elements
@@ -982,11 +1198,24 @@ class YouTubePoster:
             and e.bounds[3] <= show_more.bounds[1] + 20
         ]
         if not above_show_more:
+            if DETAILS.matches(elements):
+                self._note_seen(elements)
             return
         aud_row = max(above_show_more, key=lambda e: e.bounds[1])
         self.screen.tap(aud_row)
-        time.sleep(2.0)
-        aud_els = self.screen.elements()
+        aud_els = poll_adaptive(
+            lambda: (
+                lambda cur: cur
+                if (
+                    find(cur, "not made for kids") is not None
+                    or find(cur, "Learn more") is not None
+                )
+                else None
+            )(self.screen.elements()),
+            timeout_s=2.0,
+            clock=time.monotonic,
+            sleep=time.sleep,
+        ) or self.screen.elements()
         choice = (
             find(aud_els, "No, it's not made for kids")
             or find(aud_els, "not made for kids")
@@ -1005,17 +1234,21 @@ class YouTubePoster:
                 choice = min(below, key=lambda e: e.bounds[1]) if below else None
         if choice is not None:
             self.screen.tap(choice)
-            time.sleep(1.0)
-        if not DETAILS.matches(self.screen.elements()):
-            back = next(
-                (e for e in self.screen.elements() if not _is_systemui(e) and e.says("Back")),
-                None,
-            )
-            if back is not None:
-                self.screen.tap(back)
-            else:
-                self.screen.press_back()
-            wait_for(self.screen, DETAILS, 10)
+            time.sleep(0.15)
+        after_els = self.screen.elements()
+        if DETAILS.matches(after_els):
+            self._note_seen(after_els)
+            return
+        back = next(
+            (e for e in after_els if not _is_systemui(e) and e.says("Back")),
+            None,
+        )
+        if back is not None:
+            self.screen.tap(back)
+        else:
+            self.screen.press_back()
+        details_els = wait_for(self.screen, DETAILS, 10)
+        self._note_seen(details_els)
 
     @staticmethod
     def _own_elements_text(elements: list[Element]) -> str:
@@ -1067,24 +1300,42 @@ class YouTubePoster:
         saw_uploading = False
         quiet = 0
         last_wake = pressed_at - 60.0
+        last_ui = pressed_at - 60.0
+        prev_ui_active: bool | None = None
+        delays = (0.25, 0.5, 1.0, 2.0, 3.5, 4.5)
+        step_idx = 0
+        elements: list[Element] = []
+        ui_done = False
+        ui_active = False
+        ui_text = ""
+        on_home = False
         while True:
             now = time.monotonic()
-            elements = self.screen.elements()
-            if elements and all(_is_systemui(e) for e in elements) and (now - last_wake >= 60.0):
-                last_wake = now
-                try:
-                    from ..spaces import wake_screen_stealth
+            notif_tracking = bool(snap.get("notif_active"))
+            need_ui = (not notif_tracking) or (now - last_ui >= 10.0)
+            if need_ui:
+                elements = self._safe_elements()
+                last_ui = now
+                if elements and all(_is_systemui(e) for e in elements) and (now - last_wake >= 60.0):
+                    last_wake = now
+                    try:
+                        from ..spaces import wake_screen_stealth
 
-                    wake_screen_stealth(self.phone, user_id=self.user)
-                except Exception:  # noqa: BLE001
-                    pass
-            ui_done = self._upload_done_banner(elements)
-            ui_active = (not ui_done) and self._still_uploading(elements)
-            ui_text = self._own_elements_text(elements)
-            on_home = HOME.matches(elements)
+                        wake_screen_stealth(self.phone, user_id=self.user)
+                    except Exception:  # noqa: BLE001
+                        pass
+                ui_done = self._upload_done_banner(elements)
+                ui_active = (not ui_done) and self._still_uploading(elements)
+                ui_text = self._own_elements_text(elements)
+                on_home = HOME.matches(elements)
+            state_changed = prev_ui_active is not None and ui_active != prev_ui_active
+            prev_ui_active = ui_active
+            probe_cadence = delays[min(step_idx, len(delays) - 1)]
             should_probe = (
-                (now - last_probe >= 5.0)
+                notif_tracking
+                or (now - last_probe >= probe_cadence)
                 or ui_done
+                or state_changed
                 or (on_home and not ui_active)
                 or (now >= deadline)
                 or (now >= hard_deadline)
@@ -1095,6 +1346,13 @@ class YouTubePoster:
                     self.phone, (self.package,), self.user,
                     now=now, ui_active=ui_active, ui_done=ui_done, ui_text=ui_text,
                 )
+            if notif_tracking and not snap.get("notif_active") and not snap.get("done") and not snap.get("sticky_100_done"):
+                elements = self._safe_elements()
+                last_ui = now
+                ui_done = self._upload_done_banner(elements)
+                ui_active = (not ui_done) and self._still_uploading(elements)
+                ui_text = self._own_elements_text(elements)
+                on_home = HOME.matches(elements)
             sticky_done = bool(snap.get("sticky_100_done"))
             active = False if sticky_done else bool(ui_active or snap.get("notif_active"))
             done = True if sticky_done else bool((ui_done or snap.get("done")) and not snap.get("notif_active"))
@@ -1117,7 +1375,9 @@ class YouTubePoster:
             if active:
                 saw_uploading = True
                 quiet = 0
-                if not self._in_front():
+                if state_changed:
+                    step_idx = 0
+                if need_ui and not self._in_front():
                     try:
                         bring_app_to_front(self.phone, self.package, self.user)
                     except Exception:  # noqa: BLE001
@@ -1134,6 +1394,7 @@ class YouTubePoster:
             ):
                 if saw_uploading or now - pressed_at >= 6.0:
                     quiet += 1
+                    step_idx = 0
                     if quiet >= 3:
                         log.info("youtube: upload wait quiet on home after %ds", round(now - pressed_at))
                         return
@@ -1141,7 +1402,8 @@ class YouTubePoster:
                 quiet = 0
                 if clear_blockers(self.screen, elements, ("Upload Short",), platform="youtube",
                                   allow_unknown_dismiss=False) is not None:
-                    time.sleep(1.0)
+                    time.sleep(0.25)
+                    step_idx = 0
                     continue
             if now - last_beat >= 30.0:
                 last_beat = now
@@ -1175,7 +1437,9 @@ class YouTubePoster:
                 else:
                     raise RuntimeError("the upload did not finish")
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
-            time.sleep(1.5)
+            delay = delays[min(step_idx, len(delays) - 1)]
+            step_idx += 1
+            time.sleep(min(delay, max(0.05, hard_deadline - now)))
 
     def _read_link(self) -> str | None:
         """You -> View channel / Your videos -> More actions -> Share -> Copy link.
@@ -1187,22 +1451,30 @@ class YouTubePoster:
           direct clipboard read returns nothing we paste (`KEYCODE_PASTE`) into YouTube's Search bar.
         """
         last_vpn = time.monotonic()
+        cur_els: list[Element] | None = None
         for attempt in range(3):
-            if not self._still_uploading(self.screen.elements()):
+            cur_els = self._take_cached_elements() if attempt == 0 else None
+            if cur_els is None:
+                cur_els = self._safe_elements()
+            if not self._still_uploading(cur_els):
                 break
             log.info("youtube: still uploading; waiting before reading link (try %d)", attempt + 1)
             self.emit({"t": "info", "name": "waiting for upload", "step": "read link", "try": attempt + 1})
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(15.0)
-        self._open_you()
-        you_els = poll_adaptive(
-            lambda: (
-                lambda e: e if (find(e, "Your videos") is not None or find(e, "View channel") is not None) else None
-            )([x for x in self.screen.elements() if not _is_systemui(x)]),
-            timeout_s=3.5,
-            clock=time.monotonic,
-            sleep=time.sleep,
-        ) or [e for e in self.screen.elements() if not _is_systemui(e)]
+        if cur_els is not None:
+            self._cached_elements = cur_els
+        raw_you = self._open_you()
+        you_els = [x for x in raw_you if not _is_systemui(x)] if raw_you is not None else []
+        if not (find(you_els, "Your videos") is not None or find(you_els, "View channel") is not None):
+            you_els = poll_adaptive(
+                lambda: (
+                    lambda e: e if (find(e, "Your videos") is not None or find(e, "View channel") is not None) else None
+                )([x for x in self._safe_elements() if not _is_systemui(x)]),
+                timeout_s=3.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            ) or [e for e in self._safe_elements() if not _is_systemui(e)]
         videos = find(you_els, "Your videos")
         if videos is None:
             videos = next(
@@ -1222,11 +1494,11 @@ class YouTubePoster:
                         or (tapped_view_channel and not any(e.says("View channel") for e in cur) and cur)
                     )
                     else None
-                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                )([e for e in self._safe_elements() if not _is_systemui(e)]),
                 timeout_s=5.0,
                 clock=time.monotonic,
                 sleep=time.sleep,
-            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
+            ) or [e for e in self._safe_elements() if not _is_systemui(e)]
         else:
             els = you_els
         more_actions = sorted(
@@ -1239,11 +1511,11 @@ class YouTubePoster:
             menu_els = poll_adaptive(
                 lambda: (
                     lambda cur: cur if (find_exact(cur, "Share") or find(cur, "Share")) is not None else None
-                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                )([e for e in self._safe_elements() if not _is_systemui(e)]),
                 timeout_s=4.0,
                 clock=time.monotonic,
                 sleep=time.sleep,
-            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
+            ) or [e for e in self._safe_elements() if not _is_systemui(e)]
             share = find_exact(menu_els, "Share") or find(menu_els, "Share")
             if share is None:
                 raise RuntimeError("the video menu has no 'Share' item")
@@ -1265,7 +1537,7 @@ class YouTubePoster:
         if link is None:
             raise RuntimeError("'Copy link' is not in the share sheet")
         self.screen.tap(link)
-        time.sleep(0.35)
+        time.sleep(0.15)
         url = _extract_youtube_url(self.screen.clipboard())
         if url is not None:
             return url
@@ -1296,16 +1568,34 @@ class YouTubePoster:
         if search is None:
             return None
         self.screen.tap(search)
-        time.sleep(1.5)
+        poll_adaptive(
+            lambda: any(
+                "search youtube" in (e.text or "").lower() or e.says("Clear")
+                for e in self.screen.elements()
+                if not _is_systemui(e)
+            ),
+            timeout_s=1.5,
+            clock=time.monotonic,
+            sleep=time.sleep,
+        )
         self.phone.shell("input keyevent 279", timeout=10)   # KEYCODE_PASTE
-        time.sleep(0.8)
+        time.sleep(0.15)
         url = _extract_youtube_url(self.screen.focused_text())
         if url is None:
-            for element in self.screen.elements():
-                if not _is_systemui(element):
-                    url = _extract_youtube_url(element.text) or _extract_youtube_url(element.desc)
-                    if url is not None:
-                        break
+            url = poll_adaptive(
+                lambda: next(
+                    (
+                        u
+                        for element in self.screen.elements()
+                        if not _is_systemui(element)
+                        and (u := _extract_youtube_url(element.text) or _extract_youtube_url(element.desc)) is not None
+                    ),
+                    None,
+                ),
+                timeout_s=1.2,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
         for _ in range(3):
             els_after = [e for e in self.screen.elements() if not _is_systemui(e)]
             in_search = any(
@@ -1316,7 +1606,7 @@ class YouTubePoster:
             if not in_search:
                 break
             self.screen.press_back()
-            time.sleep(0.6)
+            time.sleep(0.2)
         return url
 
     def _publish_if_private(
@@ -1338,18 +1628,36 @@ class YouTubePoster:
         try:
             width, height = self.screen.size()
             self.screen.tap(first_more)
-            time.sleep(2.0)
-            menu_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            menu_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur if (find_exact(cur, "Edit") or find(cur, "Edit")) is not None else None
+                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                timeout_s=2.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
             edit_btn = find_exact(menu_els, "Edit") or find(menu_els, "Edit")
             if edit_btn is None:
                 log.warning("youtube: Private video menu has no 'Edit' item")
                 self.screen.press_back()
-                time.sleep(1.0)
+                time.sleep(0.25)
                 return els, more_actions
             self.screen.tap(edit_btn)
-            time.sleep(2.5)
-
-            edit_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            edit_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if (
+                        find(cur, "Visibility") is not None
+                        or find(cur, "Private") is not None
+                        or find(cur, "Edit video") is not None
+                        or find(cur, "Show more") is not None
+                    )
+                    else None
+                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                timeout_s=3.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
             vis_row = find(edit_els, "Visibility") or find(edit_els, "Private")
             if vis_row is None:
                 show_more = find_exact(edit_els, "Show more") or find(edit_els, "Show more")
@@ -1380,12 +1688,24 @@ class YouTubePoster:
             if vis_row is None:
                 log.warning("youtube: could not locate Visibility row on Edit video")
                 self.screen.press_back()
-                time.sleep(1.5)
+                time.sleep(0.25)
                 return els, more_actions
 
             self.screen.tap(vis_row)
-            time.sleep(2.0)
-            vis_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            vis_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if (
+                        find(cur, "Public") is not None
+                        or find(cur, "Unlisted") is not None
+                        or find(cur, "Set visibility") is not None
+                    )
+                    else None
+                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                timeout_s=2.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
             pub_btn = (
                 find_exact(vis_els, "Public")
                 or next(
@@ -1414,15 +1734,31 @@ class YouTubePoster:
                 return els, more_actions
 
             self.screen.tap(pub_btn)
-            time.sleep(1.5)
+            next_after = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if (
+                        find(cur, "Got it") is not None
+                        or any(
+                            e.resource_id == "com.google.android.youtube:id/upload_menu_button" or e.says("Save")
+                            for e in cur
+                        )
+                    )
+                    else None
+                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                timeout_s=2.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
 
             save_btn = None
             for _ in range(3):
-                after_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+                after_els = next_after if next_after is not None else [e for e in self.screen.elements() if not _is_systemui(e)]
+                next_after = None
                 got_it = find_exact(after_els, "Got it") or find(after_els, "Got it")
                 if got_it is not None:
                     self.screen.tap(got_it)
-                    time.sleep(1.5)
+                    time.sleep(0.25)
                     continue
                 save_btn = next(
                     (
@@ -1439,17 +1775,25 @@ class YouTubePoster:
                     self.screen.tap(back_btn)
                 else:
                     self.screen.press_back()
-                time.sleep(1.5)
+                time.sleep(0.25)
 
             if save_btn is None or not save_btn.enabled:
                 log.warning("youtube: Save button unavailable or disabled after Public selection")
                 return els, more_actions
 
             self.screen.tap(save_btn)
-            time.sleep(4.0)
+            new_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if any(e.enabled and (e.desc or e.text or "").strip() == "More actions" for e in cur)
+                    else None
+                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                timeout_s=4.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
             self.emit({"t": "info", "name": "published_private_short", "step": "read link"})
 
-            new_els = [e for e in self.screen.elements() if not _is_systemui(e)]
             new_more = sorted(
                 (e for e in new_els if e.enabled and (e.desc or e.text or "").strip() == "More actions"),
                 key=lambda e: (e.bounds[1], e.bounds[0]),
@@ -1459,7 +1803,7 @@ class YouTubePoster:
             log.warning("youtube: failed to publish Private short before Share: %s", exc)
             return els, more_actions
 
-    def _open_you(self) -> None:
+    def _open_you(self) -> list[Element] | None:
         """The bottom bar's "You" tab (exact label in the bottom bar).
 
         A substring match is wrong here: the top-left logo's description is "YouTube", which contains
@@ -1468,20 +1812,34 @@ class YouTubePoster:
         again" with a Close button), so a late sheet is dismissed before the tab is called missing.
         """
         height = self.screen.size()[1]
+        cached = self._take_cached_elements()
         for attempt in range(4):
-            elements = self.screen.elements()
+            elements = cached if (attempt == 0 and cached is not None) else self._safe_elements()
+            cached = None
             for element in elements:
                 if _is_systemui(element):
                     continue
                 label = (element.desc or element.text or "").strip()
                 if label == "You" and element.bounds[1] > height * 0.85:
                     self.screen.tap(element)
-                    time.sleep(2.5)
-                    return
+                    return poll_adaptive(
+                        lambda: (
+                            lambda cur: cur
+                            if (
+                                PROFILE.matches(cur)
+                                or find(cur, "View channel") is not None
+                                or find(cur, "Your videos") is not None
+                            )
+                            else None
+                        )(self._safe_elements()),
+                        timeout_s=2.5,
+                        clock=time.monotonic,
+                        sleep=time.sleep,
+                    )
             if self._clear_dialog(elements):
                 continue
             if attempt == 0:
-                time.sleep(self.YOU_TAB_RETRY_S)
+                time.sleep(min(self.YOU_TAB_RETRY_S, 0.35))
                 continue
             break
         raise RuntimeError("the 'You' tab is not on the bottom bar")
@@ -1550,14 +1908,16 @@ class YouTubePoster:
             return True
         return False
 
-    def _back_to_feed(self) -> None:
+    def _back_to_feed(self) -> list[Element] | None:
         """Return to the Shorts/Home feed so engage() never scrolls the brand's own You/Channel page."""
         height = self.screen.size()[1] if hasattr(self.screen, "size") else 2400
         tried_tabs: set[str] = set()
+        next_els: list[Element] | None = None
         for _ in range(5):
-            els = self.screen.elements()
+            els = next_els if next_els is not None else self.screen.elements()
+            next_els = None
             if HOME.matches(els) and not self._on_channel_or_you_page(els):
-                return
+                return els
             if self._on_channel_or_you_page(els):
                 tapped = False
                 for wanted in ("Shorts", "Home"):
@@ -1576,27 +1936,52 @@ class YouTubePoster:
                     if tab is not None:
                         tried_tabs.add(wanted)
                         self.screen.tap(tab)
-                        time.sleep(1.2)
+                        next_els = poll_adaptive(
+                            lambda: (
+                                lambda cur: cur
+                                if (HOME.matches(cur) and not self._on_channel_or_you_page(cur))
+                                else None
+                            )(self.screen.elements()),
+                            timeout_s=1.2,
+                            clock=time.monotonic,
+                            sleep=time.sleep,
+                        )
                         tapped = True
                         break
                 if tapped:
                     continue
             self.screen.press_back()
-            time.sleep(1.0)
+            next_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if (HOME.matches(cur) and not self._on_channel_or_you_page(cur))
+                    else None
+                )(self.screen.elements()),
+                timeout_s=1.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+        return next_els
 
     # -- small helpers -----------------------------------------------------------------------------
     def _wait_exact(self, label: str, timeout_s: float = 20.0) -> Element:
         """Wait until an exact-label enabled button is on screen and return it."""
         deadline = time.monotonic() + timeout_s
+        cached = self._take_cached_elements()
+        delays = (0.12, 0.25, 0.45, 0.75, 1.0)
+        step_idx = 0
         while time.monotonic() < deadline:
-            elements = self.screen.elements()
+            elements = cached if cached is not None else self.screen.elements()
+            cached = None
             button = find_exact(elements, label)
             if button is not None:
                 return button
             if label == "Upload Short" and keyboard_visible(self.phone, elements):
                 dismiss_keyboard_safely(self.screen, self.phone, stay_on_sig=DETAILS, sleep=time.sleep)
+                step_idx = 0
                 continue
-            time.sleep(1.0)
+            time.sleep(delays[min(step_idx, len(delays) - 1)])
+            step_idx += 1
         raise RuntimeError(f"the '{label}' button is not on screen")
 
     def _tap_exact(self, label: str, timeout_s: float = 20.0) -> None:
