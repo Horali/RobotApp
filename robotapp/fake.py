@@ -16,6 +16,8 @@ from .window import WIB, WindowGuard
 
 
 class FakePhone:
+    SUPPORTS_SHELL_BATCH = False
+
     def __init__(self, guard: WindowGuard | None = None) -> None:
         self.serial = "fake:5555"
         self.guard = guard or WindowGuard()
