@@ -83,8 +83,17 @@ class G2GSitting:
             return leak, results
         finally:
             self._dnd_restore(before_dnd)
-            # Leave the owner user in front with no app in the way.
+            # Leave the owner user in front with finished apps stopped, but NEVER force-stop an
+            # app whose post ended UNSURE (an upload may still be in flight).
+            unsure_pkgs = {
+                ("com.ss.android.ugc.trill" if r.platform == "tiktok" else "com.google.android.youtube")
+                for r in results
+                if r.outcome == "unsure_after_post"
+            }
             for package in G2G_APPS:
+                if package in unsure_pkgs:
+                    log.warning("g2g: keeping %s open on user 0 because its outcome is unsure_after_post", package)
+                    continue
                 try:
                     self.phone.force_stop(package, user=0)
                 except Exception:  # noqa: BLE001

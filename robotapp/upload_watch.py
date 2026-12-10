@@ -24,6 +24,7 @@ DEFAULT_HARD_MAX_S = 2400.0
 MIN_MOVING_BYTES = 16 * 1024  # 16 KB delta between samples counts as active upload progress
 AT_100_REAL_TX_BYTES = 256 * 1024  # 256 KB burst distinguishes real upload data from feed ACKs at 100%
 STUCK_100_DONE_S = 60.0  # sticky "Uploading... 100%" with no real TX burst for 60 s = done
+STALLED_PROGRESS_S = 180.0  # frozen non-100% progress with zero real app TX for 3 min = stalled
 
 _DONE_PHRASES = (
     "upload complete",
@@ -270,7 +271,207 @@ def read_upload_notifications(phone, package: str, user: int | None = None) -> U
     return parse_upload_notifications(dump or "", package, user=user)
 
 
-def parse_tx_bytes(proc_net_dev: str, *, prefer_vpn: bool = False) -> int | None:
+_UID_LINE_RE = re.compile(r"package:(\S+)\s+uid:(\d+)")
+_USERID_RE = re.compile(r"\buserId=(\d+)")
+_KV_UID_TX_RE = re.compile(r"\buid=(\d+)\b.*?\b(?:txBytes|tb)=(\d+)\b")
+_APP_UID_ROW_RE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$")
+_STATS_MAP_ROW_RE = re.compile(
+    r"^\s*\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+(\d+)\s+\d+\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\b"
+)
+
+
+def _is_wifi_adb(phone) -> bool:
+    """True when `phone` talks over Wi-Fi ADB (`host:port` or mDNS), where `wlan0` carries ADB traffic."""
+    serial = str(getattr(phone, "serial", "") or "")
+    return ":" in serial or "_adb-tls-connect" in serial
+
+
+def parse_package_uids(raw: str, packages: Iterable[str], user: int = 0) -> dict[str, int]:
+    """Parse `pm list packages -U --user <user>` into `{package: effective_uid}`."""
+    wanted = {p for p in packages if p}
+    if not raw or not wanted:
+        return {}
+    out: dict[str, int] = {}
+    for line in raw.splitlines():
+        m = _UID_LINE_RE.search(line)
+        if not m:
+            continue
+        pkg = m.group(1)
+        if pkg not in wanted:
+            continue
+        raw_uid = int(m.group(2))
+        out[pkg] = int(user) * 100_000 + (raw_uid % 100_000)
+    return out
+
+
+def resolve_package_uids(
+    phone,
+    packages: Iterable[str],
+    user: int = 0,
+    *,
+    cache: dict[tuple[int, str], int | None] | None = None,
+) -> set[int]:
+    """Resolve Android per-user kernel UIDs (`user * 100000 + appId`) for `packages`."""
+    pkg_list = [p for p in packages if p]
+    if phone is None or not pkg_list:
+        return set()
+    uids: set[int] = set()
+    missing: list[str] = []
+    for pkg in pkg_list:
+        key = (int(user), pkg)
+        if cache is not None and key in cache:
+            cached = cache[key]
+            if cached is not None:
+                uids.add(cached)
+        else:
+            missing.append(pkg)
+    if not missing:
+        return uids
+
+    try:
+        raw = phone.shell(f"pm list packages -U --user {int(user)}", timeout=10) or ""
+    except Exception:  # noqa: BLE001
+        raw = ""
+    parsed = parse_package_uids(raw, missing, user=user)
+    still_missing: list[str] = []
+    for pkg in missing:
+        if pkg in parsed:
+            uids.add(parsed[pkg])
+            if cache is not None:
+                cache[(int(user), pkg)] = parsed[pkg]
+        else:
+            still_missing.append(pkg)
+
+    for pkg in still_missing:
+        try:
+            dump = phone.shell(f"dumpsys package {pkg}", timeout=10) or ""
+        except Exception:  # noqa: BLE001
+            dump = ""
+        m = _USERID_RE.search(dump)
+        if m:
+            eff = int(user) * 100_000 + (int(m.group(1)) % 100_000)
+            uids.add(eff)
+            if cache is not None:
+                cache[(int(user), pkg)] = eff
+        elif raw.strip() and cache is not None:
+            # Only cache miss when `pm list` returned real output so transient shell hiccups retry.
+            cache[(int(user), pkg)] = None
+    return uids
+
+
+def parse_trafficcontroller_tx_bytes(dump: str, uids: Iterable[int]) -> int | None:
+    """Parse real-time Android 12/13+ eBPF `dumpsys connectivity trafficcontroller` TX bytes for `uids`."""
+    want = {int(u) for u in uids}
+    if not dump or not want:
+        return None
+
+    lines = dump.splitlines()
+    # 1. Prefer mAppUidStatsMap (one cumulative row per UID across all non-loopback interfaces; no tag overlap).
+    in_app_map = False
+    saw_app_rows = False
+    matched_app = False
+    app_total = 0
+    for line in lines:
+        stripped = line.strip()
+        if "mAppUidStatsMap" in stripped:
+            in_app_map = True
+            continue
+        if in_app_map:
+            if not stripped or (stripped.endswith(":") and not stripped[0].isdigit()):
+                in_app_map = False
+                continue
+            m_row = _APP_UID_ROW_RE.match(line)
+            if m_row:
+                saw_app_rows = True
+                uid = int(m_row.group(1))
+                if uid in want:
+                    app_total += int(m_row.group(4))
+                    matched_app = True
+                continue
+            m_kv = _KV_UID_TX_RE.search(line)
+            if m_kv:
+                saw_app_rows = True
+                uid = int(m_kv.group(1))
+                if uid in want:
+                    app_total += int(m_kv.group(2))
+                    matched_app = True
+    if matched_app or saw_app_rows:
+        return app_total
+
+    # 2. Fall back to mStatsMapA / mStatsMapB rows (skipping loopback).
+    in_stats_map = False
+    saw_stats_rows = False
+    matched_stats = False
+    stats_total = 0
+    for line in lines:
+        stripped = line.strip()
+        if "mStatsMapA" in stripped or "mStatsMapB" in stripped:
+            in_stats_map = True
+            continue
+        if in_stats_map:
+            if not stripped or (stripped.endswith(":") and not stripped[0].isdigit()):
+                in_stats_map = False
+                continue
+            m_row = _STATS_MAP_ROW_RE.match(line)
+            if m_row:
+                saw_stats_rows = True
+                iface = m_row.group(1)
+                uid = int(m_row.group(2))
+                if iface != "lo" and uid in want:
+                    stats_total += int(m_row.group(5))
+                    matched_stats = True
+                continue
+            m_kv = _KV_UID_TX_RE.search(line)
+            if m_kv:
+                saw_stats_rows = True
+                uid = int(m_kv.group(1))
+                if uid in want:
+                    stats_total += int(m_kv.group(2))
+                    matched_stats = True
+    if matched_stats or saw_stats_rows:
+        return stats_total
+
+    # 3. Generic `uid=... txBytes=...` lines anywhere in output.
+    gen_total = 0
+    gen_matched = False
+    for line in lines:
+        m_kv = _KV_UID_TX_RE.search(line)
+        if m_kv and int(m_kv.group(1)) in want:
+            gen_total += int(m_kv.group(2))
+            gen_matched = True
+    return gen_total if gen_matched else None
+
+
+def parse_qtaguid_tx_bytes(raw: str, uids: Iterable[int]) -> int | None:
+    """Parse `/proc/net/xt_qtaguid/stats` per-UID TX bytes (tag 0x0, non-loopback)."""
+    want = {int(u) for u in uids}
+    if not raw or not want:
+        return None
+    saw_row = False
+    matched = False
+    total = 0
+    for line in raw.splitlines():
+        cols = line.split()
+        if len(cols) < 8 or not cols[0].isdigit():
+            continue
+        saw_row = True
+        iface, tag_hex, uid_s, tx_s = cols[1], cols[2].lower(), cols[3], cols[7]
+        if iface == "lo" or tag_hex != "0x0":
+            continue
+        try:
+            uid = int(uid_s)
+            tx = int(tx_s)
+        except ValueError:
+            continue
+        if uid in want:
+            total += tx
+            matched = True
+    if matched or saw_row:
+        return total
+    return None
+
+
+def parse_tx_bytes(proc_net_dev: str, *, prefer_vpn: bool = False, require_vpn: bool = False) -> int | None:
     """Parse transmit bytes from `/proc/net/dev` (tun* first in VPN spaces, else wlan0/eth0)."""
     if not proc_net_dev:
         return None
@@ -289,45 +490,141 @@ def parse_tx_bytes(proc_net_dev: str, *, prefer_vpn: bool = False) -> int | None
             continue
     if not counters:
         return None
-    if prefer_vpn:
+    if prefer_vpn or require_vpn:
         tun_ifaces = sorted(k for k in counters if k.startswith("tun"))
         for name in tun_ifaces:
             if counters[name] >= 0:
                 return counters[name]
+        if require_vpn:
+            return None
     for name in ("wlan0", "eth0", "rmnet0"):
         if name in counters:
             return counters[name]
     return None
 
 
-def read_tx_bytes(phone, user: int = 0) -> int | None:
-    """Read current TX byte counter from the phone's active network interface."""
-    if phone is None:
+def _probe_uid_stat(phone, uids: set[int]) -> int | None:
+    ordered = sorted(uids)
+    if not ordered:
         return None
+    if len(ordered) == 1:
+        cmd = f"cat /proc/uid_stat/{ordered[0]}/tcp_snd"
+    else:
+        joined = " ".join(str(u) for u in ordered)
+        cmd = f"for u in {joined}; do cat /proc/uid_stat/$u/tcp_snd 2>/dev/null; done"
     try:
-        raw = phone.shell("cat /proc/net/dev", timeout=10)
+        raw = phone.shell(cmd, timeout=8) or ""
     except Exception:  # noqa: BLE001
         return None
-    return parse_tx_bytes(raw or "", prefer_vpn=(user != 0))
+    vals = [int(tok) for tok in raw.split() if tok.isdigit()]
+    return sum(vals) if vals else None
+
+
+def read_app_tx_bytes(
+    phone,
+    packages: Iterable[str],
+    user: int = 0,
+    *,
+    uid_cache: dict[tuple[int, str], int | None] | None = None,
+    source_hint: list[str | None] | None = None,
+) -> tuple[int | None, str]:
+    """Read real per-app TX bytes for `packages` in `user`, immune to Wi-Fi ADB `wlan0` noise.
+
+    2026-12-10: Over Wi-Fi ADB (`192.168.1.52:5555`), polling traffic sends ~1,620 KB every 5-30 s
+    over `wlan0`, which broke User 0 (G2G) upload tracking and defeated `STUCK_100_DONE_S`.
+    Prefer per-UID kernel counters (`/proc/uid_stat`, `dumpsys connectivity trafficcontroller`,
+    `xt_qtaguid`), then `tun*` in VPN spaces, and NEVER trust device-wide `wlan0` over Wi-Fi ADB.
+    """
+    if phone is None:
+        return None, "none"
+    pkg_list = [p for p in (packages or ()) if p]
+    if pkg_list:
+        uids = resolve_package_uids(phone, pkg_list, user=user, cache=uid_cache)
+        if uids:
+            hint = source_hint[0] if source_hint else None
+            order = ["uid_stat", "trafficcontroller", "qtaguid"]
+            if hint in order:
+                order.remove(hint)
+                order.insert(0, hint)
+            for src in order:
+                val: int | None = None
+                if src == "uid_stat":
+                    val = _probe_uid_stat(phone, uids)
+                elif src == "trafficcontroller":
+                    try:
+                        raw = phone.shell("dumpsys connectivity trafficcontroller", timeout=10) or ""
+                    except Exception:  # noqa: BLE001
+                        raw = ""
+                    val = parse_trafficcontroller_tx_bytes(raw, uids)
+                elif src == "qtaguid":
+                    try:
+                        raw = phone.shell("cat /proc/net/xt_qtaguid/stats", timeout=10) or ""
+                    except Exception:  # noqa: BLE001
+                        raw = ""
+                    val = parse_qtaguid_tx_bytes(raw, uids)
+                if val is not None:
+                    if source_hint is not None:
+                        source_hint[0] = src
+                    return val, src
+
+    try:
+        raw_dev = phone.shell("cat /proc/net/dev", timeout=10) or ""
+    except Exception:  # noqa: BLE001
+        return None, "none"
+    if user != 0:
+        tun_val = parse_tx_bytes(raw_dev, prefer_vpn=True, require_vpn=True)
+        if tun_val is not None:
+            return tun_val, "tun"
+    if _is_wifi_adb(phone):
+        # Raw `wlan0` over Wi-Fi ADB is dominated by our own polling traffic; refuse to misread it.
+        return None, "none"
+    val = parse_tx_bytes(raw_dev, prefer_vpn=(user != 0))
+    return (val, "wlan") if val is not None else (None, "none")
+
+
+def read_tx_bytes(phone, user: int = 0, packages: Iterable[str] | None = None) -> int | None:
+    """Read current TX byte counter (per-UID app TX when `packages` given, else clean interface TX)."""
+    if phone is None:
+        return None
+    if packages:
+        val, _ = read_app_tx_bytes(phone, packages, user=user)
+        return val
+    try:
+        raw = phone.shell("cat /proc/net/dev", timeout=10) or ""
+    except Exception:  # noqa: BLE001
+        return None
+    if user != 0:
+        tun_val = parse_tx_bytes(raw, prefer_vpn=True, require_vpn=True)
+        if tun_val is not None:
+            return tun_val
+    if _is_wifi_adb(phone):
+        return None
+    return parse_tx_bytes(raw, prefer_vpn=(user != 0))
 
 
 class UploadProgressTracker:
-    """Tracks upload notifications, UI upload text, percentage, and TX bytes over time."""
+    """Tracks upload notifications, UI upload text, percentage, and per-app TX bytes over time."""
 
     def __init__(
         self,
         *,
         min_moving_bytes: int = MIN_MOVING_BYTES,
         stuck_100_s: float = STUCK_100_DONE_S,
+        stalled_progress_s: float = STALLED_PROGRESS_S,
     ) -> None:
         self.min_moving_bytes = int(min_moving_bytes)
         self.stuck_100_s = max(0.0, float(stuck_100_s))
+        self.stalled_progress_s = max(0.0, float(stalled_progress_s))
         self.last_tx: int | None = None
+        self._last_tx_source: str = ""
         self.total_tx_delta: int = 0
         self.last_pct: float | None = None
         self.last_moved_at: float | None = None
         self.at_100_since: float | None = None
+        self.stalled_since: float | None = None
         self.saw_active: bool = False
+        self._uid_cache: dict[tuple[int, str], int | None] = {}
+        self._tx_source_hint: list[str | None] = [None]
 
     def sample(
         self,
@@ -339,6 +636,8 @@ class UploadProgressTracker:
         ui_active: bool = False,
         ui_done: bool = False,
         ui_text: str = "",
+        notif_reader=None,
+        tx_reader=None,
     ) -> dict[str, object]:
         t = time.monotonic() if now is None else now
         pkg_list = [p for p in packages if p]
@@ -348,16 +647,12 @@ class UploadProgressTracker:
         notif_pct: float | None = None
         detail = ""
 
-        # Read dumpsys notification once per sample even if watching several packages.
-        dump = ""
-        if phone is not None and pkg_list:
-            try:
-                dump = phone.shell("dumpsys notification --noredact", timeout=15) or ""
-            except Exception:  # noqa: BLE001
-                dump = ""
-        if dump:
+        if notif_reader is not None:
             for pkg in pkg_list:
-                st = parse_upload_notifications(dump, pkg, user=user)
+                try:
+                    st = notif_reader(phone, pkg, user)
+                except Exception:  # noqa: BLE001
+                    st = UploadStatus()
                 if st.active:
                     notif_active = True
                     if st.progress_pct is not None:
@@ -368,17 +663,53 @@ class UploadProgressTracker:
                     notif_done = True
                     if st.detail and not detail:
                         detail = st.detail
+        else:
+            # Read dumpsys notification once per sample even if watching several packages.
+            dump = ""
+            if phone is not None and pkg_list:
+                try:
+                    dump = phone.shell("dumpsys notification --noredact", timeout=15) or ""
+                except Exception:  # noqa: BLE001
+                    dump = ""
+            if dump:
+                for pkg in pkg_list:
+                    st = parse_upload_notifications(dump, pkg, user=user)
+                    if st.active:
+                        notif_active = True
+                        if st.progress_pct is not None:
+                            notif_pct = st.progress_pct
+                        if st.detail and not detail:
+                            detail = st.detail
+                    elif st.done:
+                        notif_done = True
+                        if st.detail and not detail:
+                            detail = st.detail
 
         ui_pct = parse_progress_pct(ui_text) if ui_text else None
         pct = notif_pct if notif_pct is not None else ui_pct
 
-        tx_now = read_tx_bytes(phone, user=user)
+        if tx_reader is not None:
+            try:
+                tx_now = tx_reader(phone, pkg_list, user)
+            except Exception:  # noqa: BLE001
+                tx_now = None
+            tx_source = "custom" if tx_now is not None else "none"
+        else:
+            tx_now, tx_source = read_app_tx_bytes(
+                phone,
+                pkg_list,
+                user=user,
+                uid_cache=self._uid_cache,
+                source_hint=self._tx_source_hint,
+            )
+
         delta_bytes = 0
         if tx_now is not None:
-            if self.last_tx is not None and tx_now >= self.last_tx:
+            if self.last_tx is not None and tx_source == self._last_tx_source and tx_now >= self.last_tx:
                 delta_bytes = tx_now - self.last_tx
                 self.total_tx_delta += delta_bytes
             self.last_tx = tx_now
+            self._last_tx_source = tx_source
 
         pct_advanced = pct is not None and (self.last_pct is None or pct > self.last_pct)
         if pct is not None and (self.last_pct is None or pct >= self.last_pct):
@@ -408,20 +739,36 @@ class UploadProgressTracker:
         bytes_moving = delta_bytes >= bytes_threshold
         moving = False if sticky_100_done else bool(bytes_moving or pct_advanced)
 
+        # 2026-12-10: detect frozen non-100% uploads (e.g. YouTube stuck at 90% with zero real app TX)
+        # so waits and holds exit cleanly after a bounded stall window instead of burning 20+ minutes.
+        stalled = False
+        if active and not at_100 and not sticky_100_done:
+            if moving or self.stalled_since is None:
+                self.stalled_since = t
+            elif self.stalled_progress_s > 0 and (t - self.stalled_since) >= self.stalled_progress_s:
+                stalled = True
+                moving = False
+        else:
+            self.stalled_since = None
+
         if active:
             self.saw_active = True
         if moving:
             self.last_moved_at = t
 
+        stalled_s = round(t - self.stalled_since, 1) if (active and self.stalled_since is not None) else 0.0
         return {
             "active": active,
             "notif_active": notif_active,
             "done": done,
             "sticky_100_done": sticky_100_done,
+            "stalled": stalled,
+            "stalled_s": stalled_s,
             "moving": moving,
             "progress_pct": pct,
             "tx_kb_delta": round(delta_bytes / 1024.0, 1),
             "tx_kb_total": round(self.total_tx_delta / 1024.0, 1),
+            "tx_source": tx_source,
             "detail": detail,
         }
 

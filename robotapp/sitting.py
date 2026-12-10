@@ -32,12 +32,15 @@ from .spaces import restore_screen_timeout, wake_screen_stealth
 from .ui import Screen
 from .upload_watch import (
     AT_100_REAL_TX_BYTES,
+    STALLED_PROGRESS_S,
     STUCK_100_DONE_S,
     UploadProgressTracker,
     beat_fields,
     read_tx_bytes,
     read_upload_notifications,
 )
+_UW_READ_TX_BYTES = read_tx_bytes
+_UW_READ_UPLOAD_NOTIFICATIONS = read_upload_notifications
 from .vpn import NETWORK_MODE_TUN, check_network_mode_for_platforms
 from .window import WIB, build_mode, post_allowed
 
@@ -220,6 +223,9 @@ def _run_posts(
     last_media_uri: str | None = None
     last_posted_pkg: str | None = None
     unsure_pkgs: list[str] = []
+    posted_pkgs: list[str] = []
+    unconfirmed_posted_pkgs: list[str] = []
+    stopped_pkgs: set[str] = set()
     publish_latch: set[str] = set()
     seen_urls: set[str] = set()
     pruned = False
@@ -446,20 +452,38 @@ def _run_posts(
                 try:
                     from .post.permissions import grant_all
 
+                    wake_screen_stealth(phone, user_id=user)
                     grant_all(phone, package, user)
                     phone.start_app(package, user)
                     if isinstance(phone, AdbPhone):
-                        time.sleep(4.0)
+                        cold_wait = 6.5 if spec.platform == "tiktok" else 4.5
+                        waited_launch = 0.0
+                        while waited_launch < cold_wait:
+                            time.sleep(1.5)
+                            waited_launch += 1.5
+                            try:
+                                fore_pkg, _ = phone.fore_app()
+                            except Exception:  # noqa: BLE001
+                                fore_pkg = ""
+                            if fore_pkg == package and waited_launch >= (4.5 if spec.platform == "tiktok" else 3.0):
+                                break
                     pre_kw: dict[str, object] = {
                         "stop_at": sitting.must_finish_by,
                         "screen": screen,
                         "account_key": account_key,
+                        "platform": spec.platform,
+                        "package": package,
                     }
                     if sitting.pre_browse_max_likes > 0 or sitting.first_pre_browse_minutes[1] > 0:
                         # Balanced routine (05-opus-reply §4): 0-2 safe center double-tap likes; no follows/comments.
                         pre_kw["max_likes"] = sitting.pre_browse_max_likes
                         pre_kw["allow_comment_drawer"] = False
-                    engage(phone, bounded_pre, **pre_kw)
+                    try:
+                        engage(phone, bounded_pre, **pre_kw)
+                    except TypeError:
+                        pre_kw.pop("platform", None)
+                        pre_kw.pop("package", None)
+                        engage(phone, bounded_pre, **pre_kw)
                     log.info("sitting: pre_browse done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - pre-browse failure must not block the post
                     log.warning("sitting: pre_browse skipped (%s)", exc)
@@ -507,8 +531,12 @@ def _run_posts(
             last_posted_pkg = package
             if package:
                 publish_latch.add(package)
+                stopped_pkgs.discard(package)
+        if result.outcome == POSTED and package and package not in posted_pkgs:
+            posted_pkgs.append(package)
         if result.outcome == UNSURE and package and package not in unsure_pkgs:
             unsure_pkgs.append(package)
+        post_stay_upload_done = [False]
         if not dry_run and result.outcome in (POSTED, UNSURE) and sitting.post_stay_minutes[1] > 0:
             bounded_post = bounded_sandwich_minutes(
                 sitting.post_stay_minutes,
@@ -537,11 +565,14 @@ def _run_posts(
                     cap_min,
                 )
                 try:
+                    wake_screen_stealth(phone, user_id=user)
                     bring_app_to_front(phone, package, user)
                     post_kw: dict[str, object] = {
                         "stop_at": sitting.must_finish_by,
                         "screen": screen,
                         "account_key": account_key,
+                        "platform": spec.platform,
+                        "package": package,
                     }
                     if sitting.post_stay_wait_upload:
                         rel_path = (
@@ -549,82 +580,160 @@ def _run_posts(
                             if (sitting.release_file and index == len(sitting.posts))
                             else None
                         )
-                        at_100_since: list[float | None] = [None]
-                        last_tx: list[int | None] = [None]
+                        post_tracker = UploadProgressTracker()
 
-                        def _upload_done(pkg: str = package, rp: Path | None = rel_path) -> bool:
+                        def _upload_done(
+                            pkg: str = package,
+                            rp: Path | None = rel_path,
+                            trk: UploadProgressTracker = post_tracker,
+                        ) -> bool:
                             if rp is not None and rp.exists():
+                                post_stay_upload_done[0] = True
                                 return True
-                            st = read_upload_notifications(phone, pkg, user)
-                            if not st.active:
-                                at_100_since[0] = None
+                            notif_fn = (
+                                read_upload_notifications
+                                if read_upload_notifications is not _UW_READ_UPLOAD_NOTIFICATIONS
+                                else None
+                            )
+                            tx_fn = (
+                                (lambda p, _pkgs, u: read_tx_bytes(p, user=u))
+                                if read_tx_bytes is not _UW_READ_TX_BYTES
+                                else None
+                            )
+                            snap = trk.sample(
+                                phone,
+                                (pkg,),
+                                user,
+                                now=time.monotonic(),
+                                notif_reader=notif_fn,
+                                tx_reader=tx_fn,
+                            )
+                            if snap.get("sticky_100_done"):
+                                log.info(
+                                    "sitting: post_stay treating sticky 100%% upload notification on %s as done after %.0fs",
+                                    pkg,
+                                    trk.stuck_100_s,
+                                )
+                                post_stay_upload_done[0] = True
                                 return True
-                            if st.progress_pct is not None and st.progress_pct >= 100.0:
-                                now_m = time.monotonic()
-                                tx_now = read_tx_bytes(phone, user=user)
-                                delta = 0
-                                if tx_now is not None:
-                                    if last_tx[0] is not None and tx_now >= last_tx[0]:
-                                        delta = tx_now - last_tx[0]
-                                    last_tx[0] = tx_now
-                                if at_100_since[0] is None or delta >= AT_100_REAL_TX_BYTES:
-                                    at_100_since[0] = now_m
-                                elif (now_m - at_100_since[0]) >= STUCK_100_DONE_S:
-                                    log.info(
-                                        "sitting: post_stay treating sticky 100%% upload notification on %s as done after %.0fs",
-                                        pkg,
-                                        now_m - at_100_since[0],
-                                    )
-                                    return True
-                            else:
-                                at_100_since[0] = None
+                            if not snap.get("active"):
+                                post_stay_upload_done[0] = True
+                                return True
+                            if snap.get("stalled"):
+                                log.warning(
+                                    "sitting: post_stay upload stalled on %s at pct=%s for %.0fs without real app TX; stopping wait",
+                                    pkg,
+                                    snap.get("progress_pct"),
+                                    float(snap.get("stalled_s") or 0.0),
+                                )
+                                return True
                             return False
 
                         post_kw["allow_comment_drawer"] = False
                         post_kw["upload_done_fn"] = _upload_done
                         post_kw["max_wait_minutes"] = cap_min
-                    engage(phone, bounded_post, **post_kw)
+                    try:
+                        engage(phone, bounded_post, **post_kw)
+                    except TypeError:
+                        post_kw.pop("platform", None)
+                        post_kw.pop("package", None)
+                        engage(phone, bounded_post, **post_kw)
                     log.info("sitting: post_stay done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - post-stay failure must not erase a posted result
                     log.warning("sitting: post_stay ended early (%s)", exc)
-        if (
-            not dry_run
-            and user != 0
-            and result.outcome == POSTED
-            and result.url
-            and index < len(sitting.posts)
-            and sitting.posts[index].platform != spec.platform
-        ):
-            try:
-                phone.force_stop(package, user)
-            except Exception:  # noqa: BLE001 - best effort RAM trim before next app opens
-                pass
+        if not dry_run and package:
+            if result.outcome == FAILED:
+                # Nothing was pressed for this post; free RAM/heat across ALL users (including user 0),
+                # unless an earlier post in this sitting already latched/unsured this same package.
+                if package not in unsure_pkgs and package not in publish_latch:
+                    if _safe_force_stop(phone, package, user, unsure_pkgs=unsure_pkgs, upload_confirmed_done=True):
+                        stopped_pkgs.add(package)
+            elif result.outcome == POSTED and package not in unsure_pkgs:
+                # Close finished POSTED apps across ALL users (including user 0 and the last post)
+                # as soon as upload is confirmed done — NEVER while an upload notification is active.
+                if _safe_force_stop(
+                    phone,
+                    package,
+                    user,
+                    unsure_pkgs=unsure_pkgs,
+                    upload_confirmed_done=post_stay_upload_done[0],
+                ):
+                    stopped_pkgs.add(package)
+                elif package not in unconfirmed_posted_pkgs:
+                    unconfirmed_posted_pkgs.append(package)
         emit(result.as_event())
         results.append(result)
 
     journal.set_state(sitting.job_id, "done" if all(r.ok for r in results) else "finished_with_failures")
     if not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
         restore_turn = [0]
+        hold_targets = list(unsure_pkgs) + [
+            p for p in unconfirmed_posted_pkgs if p not in unsure_pkgs and p not in stopped_pkgs
+        ]
 
         def _restore_hold_app() -> None:
-            targets = unsure_pkgs or ([last_posted_pkg] if last_posted_pkg else [])
-            if not targets:
+            if not hold_targets:
                 return
-            pkg = targets[restore_turn[0] % len(targets)]
+            pkg = hold_targets[restore_turn[0] % len(hold_targets)]
             restore_turn[0] += 1
             bring_app_to_front(phone, pkg, user)
+            if "tiktok" in pkg or "musically" in pkg or "trill" in pkg:
+                try:
+                    from .engage import escape_tiktok_live_if_needed
+
+                    escape_tiktok_live_if_needed(phone, screen=screen)
+                except Exception:  # noqa: BLE001
+                    pass
 
         tracker = UploadProgressTracker()
 
         def _hold_progress() -> dict[str, object]:
-            targets = unsure_pkgs or ([last_posted_pkg] if last_posted_pkg else [])
+            targets = hold_targets or ([last_posted_pkg] if last_posted_pkg else [])
             return tracker.sample(phone, targets, user)
 
-        hold(
+        hold_outcome = hold(
             sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0,
             restore_app=_restore_hold_app, progress=_hold_progress,
         )
+        for pkg in posted_pkgs:
+            if pkg in unsure_pkgs or pkg in stopped_pkgs:
+                continue
+            if _safe_force_stop(
+                phone,
+                pkg,
+                user,
+                unsure_pkgs=unsure_pkgs,
+                upload_confirmed_done=(hold_outcome == "released"),
+            ):
+                stopped_pkgs.add(pkg)
     return results
+
+
+def _safe_force_stop(
+    phone: Phone,
+    package: str,
+    user: int,
+    *,
+    unsure_pkgs: list[str] | set[str],
+    upload_confirmed_done: bool = False,
+) -> bool:
+    """Force-stop a finished app across all users (including user 0), NEVER touching UNSURE or active uploads."""
+    if not package or package in unsure_pkgs or not hasattr(phone, "force_stop"):
+        return False
+    if not upload_confirmed_done:
+        try:
+            st = read_upload_notifications(phone, package, user)
+            if st.active:
+                log.info("sitting: keeping %s open (user %d) while upload notification is still active", package, user)
+                return False
+        except Exception:  # noqa: BLE001 - fail safe: keep open if notification status is unreadable
+            return False
+    try:
+        phone.force_stop(package, user)
+        log.info("sitting: force-stopped finished app %s (user %d)", package, user)
+        return True
+    except Exception:  # noqa: BLE001 - best effort RAM/heat trim
+        return False
 
 
 def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit) -> None:
@@ -668,12 +777,14 @@ def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: J
 
 def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,
          vpn_every_s: float = 60.0, restore_app=None, progress=None, max_extend_minutes: float | None = None,
-         stall_grace_s: float = 120.0) -> str:
+         stall_grace_s: float = 120.0, stall_exit_s: float = STALLED_PROGRESS_S) -> str:
     """Keep the space in front until ClipMaker says every post is live, or the hold time ends.
 
     A space put in the background pauses its uploads (Android stops background users). The VPN is
     checked periodically meanwhile, because a dropped VPN freezes an upload just as well. While
     upload bytes or percentage keep advancing, the hold extends up to `max_extend_minutes` (P4).
+    When `progress` reports a stalled upload (frozen pct + zero real app TX) or sustained inactivity
+    with no active upload for `stall_exit_s`, exits early instead of burning 20+ minutes.
     Returns "released", "timeout" or "off" (no hold asked for). Emits a step every ``beat_s`` with
     upload progress/bytes so a watcher sees the robot is alive.
     """
@@ -683,6 +794,7 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
     started = clock()
     last_vpn = started
     last_moved: float | None = None
+    inactive_since: float | None = None
     limit = sitting.hold_minutes * 60.0
     extend_min = max_extend_minutes if max_extend_minutes is not None else max(sitting.hold_minutes * 2.0, sitting.hold_minutes + 20.0)
     hard_limit = max(limit, extend_min * 60.0)
@@ -695,14 +807,49 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
             emit({"t": "info", "name": "hold released", "waited_s": waited, **beat_fields(snap)})
             log.info("hold: released after %ds", waited)
             return "released"
+        now_t = clock()
+        waited = now_t - started
         if progress is not None:
             try:
                 snap = progress() or {}
             except Exception:  # noqa: BLE001
                 snap = {}
             if snap.get("moving"):
-                last_moved = clock()
-        waited = clock() - started
+                last_moved = now_t
+            if snap.get("stalled"):
+                emit({
+                    "t": "warning",
+                    "name": "hold timeout",
+                    "reason": "upload_stalled",
+                    "waited_s": round(waited),
+                    **beat_fields(snap),
+                })
+                log.warning(
+                    "hold: upload stalled (pct=%s, tx_total=%.1fKB) after %.0fs; stopping hold early",
+                    snap.get("progress_pct"),
+                    float(snap.get("tx_kb_total") or 0.0),
+                    waited,
+                )
+                return "timeout"
+            if snap.get("active") or snap.get("moving"):
+                inactive_since = None
+            else:
+                if inactive_since is None:
+                    inactive_since = now_t
+                if stall_exit_s > 0 and (now_t - inactive_since) >= stall_exit_s and waited >= stall_exit_s:
+                    emit({
+                        "t": "warning",
+                        "name": "hold timeout",
+                        "reason": "upload_idle",
+                        "waited_s": round(waited),
+                        **beat_fields(snap),
+                    })
+                    log.warning(
+                        "hold: no active upload or app TX for %.0fs (waited %.0fs); stopping hold early",
+                        now_t - inactive_since,
+                        waited,
+                    )
+                    return "timeout"
         past_deadline = sitting.must_finish_by is not None and datetime.now(WIB) >= sitting.must_finish_by
         if past_deadline:
             emit({"t": "warning", "name": "hold timeout", "reason": "must_finish_by", "waited_s": round(waited), **beat_fields(snap)})
@@ -710,8 +857,12 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
             return "timeout"
         if waited >= limit:
             still_moving = bool(
-                snap.get("moving")
-                or (last_moved is not None and (clock() - last_moved) <= stall_grace_s)
+                not snap.get("stalled")
+                and not snap.get("sticky_100_done")
+                and (
+                    snap.get("moving")
+                    or (last_moved is not None and (clock() - last_moved) <= stall_grace_s)
+                )
             )
             if still_moving and waited < hard_limit:
                 limit = min(hard_limit, waited + max(beat_s * 2.0, 120.0))
