@@ -364,17 +364,23 @@ class AdbPhone:
         if "\n" in command or "\r" in command:
             return None
         with self._shell_lock:
-            try:
-                self._open_persistent_shell_locked(timeout)
-                return self._persistent_run_raw_locked(command, timeout)
-            except AdbError:
-                raise
-            except _AdbSocketFail:
-                self._close_persistent()
-                raise
-            except (OSError, EOFError, TimeoutError):
-                self._close_persistent()
-                return None
+            was_open = self._persistent_sock is not None
+            for attempt in range(2):
+                try:
+                    self._open_persistent_shell_locked(timeout)
+                    return self._persistent_run_raw_locked(command, timeout)
+                except AdbError:
+                    raise
+                except _AdbSocketFail:
+                    self._close_persistent()
+                    raise
+                except (OSError, EOFError, TimeoutError):
+                    self._close_persistent()
+                    if attempt == 0 and was_open:
+                        was_open = False
+                        continue
+                    return None
+            return None
 
     def _should_use_socket(self) -> bool:
         """Use the ADB server TCP smart-socket in production or when `adb_port` is explicitly given.
