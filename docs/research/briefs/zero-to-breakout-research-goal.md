@@ -26,7 +26,12 @@ TikTok:
 | Timmy | phone user 12, on-device US VPN | 140, 134 (hand posts from the owner's own Samsung), then 0, 0, 1, 0, 0, 0 from the robot phone |
 | Speed | phone user 10, on-device US VPN | 25, then 1, 0, 0 |
 
-Instagram: only likes can be read (0-3 per reel on every account). No visible recovery.
+Instagram (views read from the profile grid on the laptop, 2026-12-10):
+| Account | Setup | History |
+|---|---|---|
+| Speed | phone user 10, on-device US VPN, never rested | 0, 0, 0, 0 (Nov 30 - Dec 5), then **125** (Dec 7), **93 in the first 3 h** (Dec 10) |
+
+Other Instagram accounts: only likes were read so far (0-3 per reel).
 
 Notes:
 - The robot phone is an Infinix with no SIM, multi-user spaces, and had many failed login attempts with CAPTCHAs in spaces 10 and 12.
