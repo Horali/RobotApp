@@ -82,3 +82,25 @@ def test_poll_helpers_backoff_and_detect_screen_changes() -> None:
     assert changed is not None and any(e.text == "Share" for e in changed)
     last = poll_elements(screen, lambda els: any(e.text == "Never" for e in els), timeout_s=0.02, fallback_last=True, delays=(0.01,))
     assert any(e.text == "Share" for e in last)
+
+
+def test_poll_screen_change_ignores_systemui_status_bar_ticks() -> None:
+    def _sys(text: str) -> Element:
+        return Element(text=text, desc="", resource_id="com.android.systemui:id/speed", bounds=(0, 0, 50, 40), clickable=False, enabled=True)
+
+    before = [_el("New reel"), _el("0:29"), _sys("568")]
+    states = [
+        [_el("New reel"), _el("0:29"), _sys("363")],  # only status-bar speed changed: NOT a screen change
+        [_el("Editor"), _el("Next"), _sys("120")],
+    ]
+    idx = [0]
+
+    class TickScreen:
+        def elements(self) -> list[Element]:
+            out = states[min(idx[0], len(states) - 1)]
+            idx[0] += 1
+            return out
+
+    res = poll_screen_change(TickScreen(), before, timeout_s=2.0, delays=(0.01,))
+    assert idx[0] == 2
+    assert res is not None and any(e.text == "Next" for e in res)

@@ -66,8 +66,16 @@ def poll_adaptive(
 
 
 def elements_key(elements) -> tuple[str, ...]:
-    """Canonical set of visible non-empty text/desc labels for change detection."""
-    return tuple(sorted({(e.text or e.desc or "").strip().lower() for e in (elements or ()) if (e.text or e.desc)}))
+    """Canonical set of visible app text/desc labels for change detection (ignores live SystemUI ticks)."""
+    return tuple(
+        sorted(
+            {
+                (e.text or e.desc or "").strip().lower()
+                for e in (elements or ())
+                if (e.text or e.desc) and not (getattr(e, "resource_id", "") or "").startswith("com.android.systemui:")
+            }
+        )
+    )
 
 
 def poll_elements(
