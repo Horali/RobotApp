@@ -523,6 +523,38 @@ def test_link_read_retries_after_engage_when_reel_still_uploading(journal, monke
     assert journal.outcome("job-ig-retry", "u1") == "posted"
 
 
+def test_existing_uploading_banner_on_open_refuses_share_and_returns_unsure(journal, monkeypatch) -> None:
+    """2026-12-10 a6a0079 guard: if 'Reel uploading…' is already on screen at app open, never tap Share."""
+    _fake_clock(monkeypatch)
+    monkeypatch.setattr("robotapp.post.instagram.shortcode_time", lambda url: None)
+    state = {"uploading": True}
+    engage_called = [0]
+
+    def fake_engage(_phone) -> float:
+        engage_called[0] += 1
+        state["uploading"] = False
+        return 5.0
+
+    monkeypatch.setattr("robotapp.post.instagram.engage", fake_engage)
+
+    class AlreadyUploadingScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            els = list(super().elements())
+            if state["uploading"] and self.state in ("home", "shared", "profile"):
+                els.append(el(desc="Instagram notification: Reel uploading…"))
+            return els
+
+    screen = AlreadyUploadingScreen("home")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-resumed-banner")
+    result = poster.post(spec())
+
+    assert result.outcome == "unsure_after_post"
+    assert "refused second publish" in (result.reason or "")
+    assert "Share" not in screen.taps
+    assert engage_called[0] == 0
+    assert journal.outcome("job-ig-resumed-banner", "u1") == "unsure_after_post"
+
+
 def test_backs_out_of_google_play_edits_install_sheet_without_tapping_install(journal, monkeypatch) -> None:
     """2026-12-03 03:40: Google Play 'Edits: Video Editor' half-sheet covered Instagram; Back dismisses it."""
     _fake_clock(monkeypatch)

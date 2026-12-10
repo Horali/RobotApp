@@ -77,13 +77,23 @@ try:
     from lightgbm import LGBMClassifier
 except ModuleNotFoundError:  # pragma: no cover - optional when only hardware checks run
     LGBMClassifier = None  # type: ignore[assignment,misc]
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedGroupKFold
-from sklearn.neural_network import MLPClassifier
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+try:
+    from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    from sklearn.model_selection import StratifiedGroupKFold
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+except ModuleNotFoundError:  # pragma: no cover - optional when only hardware checks run
+    ExtraTreesClassifier = None  # type: ignore[assignment,misc]
+    RandomForestClassifier = None  # type: ignore[assignment,misc]
+    LogisticRegression = None  # type: ignore[assignment,misc]
+    roc_auc_score = None  # type: ignore[assignment,misc]
+    StratifiedGroupKFold = None  # type: ignore[assignment,misc]
+    MLPClassifier = None  # type: ignore[assignment,misc]
+    make_pipeline = None  # type: ignore[assignment,misc]
+    StandardScaler = None  # type: ignore[assignment,misc]
 
 warnings.filterwarnings("ignore")
 
