@@ -965,13 +965,22 @@ def clear_blockers(screen: Screen, seen: list[Element], keep: tuple[str, ...] = 
 
 def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll_s: float = 1.0,
              clear: bool = True, platform: str | None = None) -> list[Element]:
-    """Poll the screen until the signature matches. Raises ScreenTimeout with the texts it did see.
+    """Poll the screen with adaptive backoff until the signature matches. Raises ScreenTimeout with the texts it did see.
 
     After two misses in a row it clears one known pop-up (clear_blockers) before looking again.
     """
     deadline = time.monotonic() + timeout_s
     seen: list[Element] = []
     misses = 0
+    step_idx = 0
+    cap_poll = max(0.05, float(poll_s))
+    backoff = (
+        min(0.12, cap_poll),
+        min(0.22, cap_poll),
+        min(0.40, cap_poll),
+        min(0.70, cap_poll),
+        cap_poll,
+    )
     keep = tuple(getattr(signature, "any_of", ()) or ()) + tuple(getattr(signature, "all_of", ()) or ())
     while time.monotonic() < deadline:
         seen = screen.elements()
@@ -988,8 +997,13 @@ def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll
 
                 logging.getLogger(__name__).info("cleared a pop-up while waiting for %s: %s", signature.name, done)
                 misses = 0
+                step_idx = 0
                 continue
-        time.sleep(poll_s)
+        delay = backoff[min(step_idx, len(backoff) - 1)]
+        step_idx += 1
+        rem = deadline - time.monotonic()
+        if rem > 0:
+            time.sleep(min(delay, rem))
     texts = ", ".join(sorted({e.text or e.desc for e in seen if e.text or e.desc})[:12])
     raise ScreenTimeout(f"waited {timeout_s:.0f}s for '{signature.name}'; on screen: {texts or '(nothing readable)'}")
 

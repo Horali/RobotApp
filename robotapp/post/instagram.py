@@ -1265,7 +1265,7 @@ class InstagramPoster:
         for _ in range(max_tries):
             app_els = [e for e in els if not (e.resource_id or "").startswith("com.android.systemui:")]
             has_profile = (
-                PROFILE.matches(app_els)
+                self._on_profile_page(app_els)
                 or find(app_els, "Profile") is not None
                 or any(e.resource_id.endswith(":id/profile_tab") for e in app_els)
             )
@@ -1310,9 +1310,9 @@ class InstagramPoster:
                 if not self._is_own_reel_viewer(cur_els):
                     break
 
-        if not PROFILE.matches(cur_els):
-            self._exit_to_nav_with_profile()
-            if not PROFILE.matches(self.screen.elements()):
+        if not self._on_profile_page(cur_els):
+            cur_els = self._exit_to_nav_with_profile()
+            if not self._on_profile_page(cur_els):
                 if not self._tap_nav("Profile"):
                     self._tap_desc("Profile")
         wait_for(self.screen, PROFILE, 20)

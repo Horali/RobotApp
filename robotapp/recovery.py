@@ -433,12 +433,44 @@ class StepRunner(Generic[T]):
 
     def __init__(self, ctx: RecoveryContext) -> None:
         self.ctx = ctx
+        self.last_seen: list[Element] | None = None
+        self.before_seen: list[Element] | None = None
+        self._action_seen: list[Element] | None = None
 
-    def _settle(self, step: Step, signature: Signature | None, timeout_s: float) -> list[Element] | None:
+    def note_seen(self, elements: list[Element] | None) -> None:
+        """Record a fresh screen read performed inside a step action so `_settle` reuses it."""
+        self._action_seen = list(elements) if elements is not None else None
+
+    def take_before_seen(self) -> list[Element] | None:
+        """Consume the verified `expect_before` snapshot once at the start of a step action."""
+        seen = self.before_seen
+        self.before_seen = None
+        return seen
+
+    def _safe_elements(self, engine: RecoveryEngine) -> list[Element]:
+        """Read screen elements, triggering Guard 0.5 transport/screen reconnect on transient u2 drops."""
+        try:
+            return list(self.ctx.screen.elements())
+        except Exception:  # noqa: BLE001 - transient uiautomator2 drop is Guard 0.5's job
+            return engine.guard_transport()
+
+    def _settle(
+        self,
+        engine: RecoveryEngine,
+        step: Step,
+        signature: Signature | None,
+        timeout_s: float,
+        *,
+        initial: list[Element] | None = None,
+    ) -> list[Element] | None:
+        if signature is None:
+            return initial if initial is not None else []
+        if initial is not None and signature.matches(initial):
+            return initial
         deadline = self.ctx.clock() + timeout_s
         while True:
-            seen = self.ctx.screen.elements()
-            if signature is None or signature.matches(seen):
+            seen = self._safe_elements(engine)
+            if signature.matches(seen):
                 return seen
             if self.ctx.clock() >= deadline:
                 return None
@@ -447,18 +479,32 @@ class StepRunner(Generic[T]):
     def _recover(self, engine: RecoveryEngine, step: Step, seen: list[Element] | None) -> list[Element]:
         """One recovery pass that also settles: a pop-up closed is not a screen reached yet."""
         elements = engine.recover(step, seen)
-        return self._settle(step, step.expect_before, step.settle_before_s) or elements
+        return self._settle(engine, step, step.expect_before, step.settle_before_s, initial=elements) or elements
 
-    def _guard(self, engine: RecoveryEngine, step: Step) -> None:
+    def _guard(self, engine: RecoveryEngine, step: Step, seen: list[Element] | None = None) -> list[Element]:
         """Guard 0 before every attempt, not only inside recovery: heat or a human wall stops the step."""
-        engine._guard0(self.ctx.screen.elements())
+        els = list(seen) if seen is not None else self._safe_elements(engine)
+        engine._guard0(els)
+        return els
 
-    def run(self, step: Step[T]) -> T:
+    def run(self, step: Step[T], *, reuse_seen: bool = False) -> T:
         engine = RecoveryEngine(self.ctx)
         engine.step = step
-        self._guard(engine, step)
-        seen = self._settle(step, step.expect_before, step.settle_before_s)
+        prev_seen = (
+            self.last_seen
+            if (
+                reuse_seen
+                and self.last_seen is not None
+                and step.expect_before is not None
+                and step.expect_before.matches(self.last_seen)
+            )
+            else None
+        )
+        self.last_seen = None
+        initial_seen = self._guard(engine, step, seen=prev_seen)
+        seen = self._settle(engine, step, step.expect_before, step.settle_before_s, initial=initial_seen)
         budget = step.budget
+        recovered_before = False
         while not engine._matches(step.expect_before, seen or []):
             if budget <= 0:
                 bundle = engine._save(step, "failed_before_post", f"never reached '{step.expect_before.name}'",
@@ -466,6 +512,7 @@ class StepRunner(Generic[T]):
                 raise StepFailed(step.name, step.phase, f"never reached '{step.expect_before.name}'",
                                  incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
             budget -= 1
+            recovered_before = True
             seen = self._recover(engine, step, seen)
         if step.phase == "press_post" and self.ctx.pressed():
             # The journal already holds this upload's press: running the action again is the one thing
@@ -474,8 +521,16 @@ class StepRunner(Generic[T]):
                                   trigger="already_pressed")
             raise StepFailed(step.name, step.phase, "Post already pressed in the journal; refusing a second press",
                              incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
+        need_guard = recovered_before or (seen is not None and seen is not initial_seen)
+        guard_seen = seen if (not recovered_before and seen is not None) else None
+        current_seen: list[Element] | None = seen if seen is not None else initial_seen
         while True:
-            self._guard(engine, step)
+            if need_guard:
+                current_seen = self._guard(engine, step, seen=guard_seen)
+            need_guard = True
+            guard_seen = None
+            self._action_seen = None
+            self.before_seen = current_seen
             try:
                 result = step.action()
                 break
@@ -501,9 +556,14 @@ class StepRunner(Generic[T]):
                                      incident_dir=str(bundle) if bundle else None, attempts=engine.attempts) from exc
                 budget -= 1
                 seen = self._recover(engine, step, None)
+                current_seen = seen
                 if not engine._matches(step.expect_before, seen):
                     continue
-        seen = self._settle(step, step.expect_after, step.settle_after_s)
+            finally:
+                self.before_seen = None
+        action_seen = self._action_seen
+        self._action_seen = None
+        seen = self._settle(engine, step, step.expect_after, step.settle_after_s, initial=action_seen)
         while seen is None:
             if budget <= 0:
                 pressed = self.ctx.pressed()
@@ -514,7 +574,7 @@ class StepRunner(Generic[T]):
                                  incident_dir=str(bundle) if bundle else None, attempts=engine.attempts)
             budget -= 1
             recovered = engine.recover(step, seen)
-            seen = self._settle(step, step.expect_after, step.settle_after_s)
+            seen = self._settle(engine, step, step.expect_after, step.settle_after_s, initial=recovered)
             if seen is None and step.phase != "press_post" \
                     and (step.phase == "post_press" or not self.ctx.pressed()) \
                     and engine._matches(step.expect_before, recovered):
@@ -525,7 +585,8 @@ class StepRunner(Generic[T]):
                     raise
                 except Exception:  # noqa: BLE001 - counted as a lost attempt, the loop decides next
                     pass
-                seen = self._settle(step, step.expect_after, step.settle_after_s)
+                seen = self._settle(engine, step, step.expect_after, step.settle_after_s)
         if engine.attempts:
             engine._save(step, "recovered", "recovery ran", trigger="screen")
+        self.last_seen = seen if ((step.expect_after is not None or action_seen is not None) and seen is not None) else None
         return result
