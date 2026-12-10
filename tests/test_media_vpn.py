@@ -672,12 +672,14 @@ def test_ensure_vpn_restarts_dead_sfa_before_full_rebuild(monkeypatch) -> None:
     assert f"dumpsys deviceidle whitelist +{SFA_PACKAGE}" in phone.commands
 
 
-def test_cmd_leave_space_works_outside_window(monkeypatch, capsys) -> None:
+def test_cmd_leave_space_works_outside_window(tmp_path, monkeypatch, capsys) -> None:
     import robotapp.cli as cli
 
     phone = FakePhone(guard=fake_guard())
     phone.current = 10
     phone.user_rows = ["Users:", "\tUserInfo{0:Owner:c13} running", "\tUserInfo{10:Speed Clips:410} running"]
+    monkeypatch.setattr(cli.Settings, "load", classmethod(lambda cls: cls(data_dir=tmp_path)))
+    monkeypatch.setattr(cli, "PhoneLock", lambda *a, **k: cli.PhoneLock(path=tmp_path / "phone.lock", fallback=tmp_path / "fb.lock") if False else type("_L", (), {"acquire": lambda s, wait_s=60: None, "release": lambda s: True})())
     monkeypatch.setattr(cli, "build", lambda args, settings: (phone, settings))
     monkeypatch.setattr(cli, "require_window", lambda: (_ for _ in ()).throw(AssertionError("window checked")))
     monkeypatch.setattr("time.sleep", lambda s: None)
@@ -690,7 +692,7 @@ def test_cmd_leave_space_works_outside_window(monkeypatch, capsys) -> None:
     assert '"current_user": 0' in out
 
 
-def test_cmd_leave_space_works_with_strict_outside_window_guard_and_stops_space_before_tz(monkeypatch, capsys) -> None:
+def test_cmd_leave_space_works_with_strict_outside_window_guard_and_stops_space_before_tz(tmp_path, monkeypatch, capsys) -> None:
     """Real regression from 2026-12-10 03:21 WIB & 75+ robot_watch alerts: strict WindowGuard must not strand user 11."""
     from datetime import datetime
     import robotapp.cli as cli
@@ -702,6 +704,8 @@ def test_cmd_leave_space_works_with_strict_outside_window_guard_and_stops_space_
     phone.current = 11
     phone.zone = "America/New_York"
     phone.user_rows = ["Users:", "\tUserInfo{0:Owner:c13} running", "\tUserInfo{11:US 1:410} running"]
+    monkeypatch.setattr(cli.Settings, "load", classmethod(lambda cls: cls(data_dir=tmp_path)))
+    monkeypatch.setattr(cli, "PhoneLock", lambda *a, **k: type("_L", (), {"acquire": lambda s, wait_s=60: None, "release": lambda s: True})())
     monkeypatch.setattr(cli, "build", lambda args, settings: (phone, settings))
     monkeypatch.setattr("time.sleep", lambda s: None)
 

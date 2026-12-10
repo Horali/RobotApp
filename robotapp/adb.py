@@ -352,6 +352,8 @@ class AdbPhone:
         2026-11-30: a "Use USB for" chooser and an "XOS Launcher isn't responding" box sat on top
         of the space, and uiautomator2's attach then hung for 10+ minutes. Plain adb still works,
         so this runs before every attach. BACK only closes a dialog; it never presses Post.
+        2026-12-10: dropped deprecated `ACTION_CLOSE_SYSTEM_DIALOGS` broadcast (restricted since
+        Android 12; timed out after 20 s on Android 13 and prevented KEYCODE_BACK from running).
         """
         self.guard.check("close system pop-ups")
         closed: list[str] = []
@@ -360,14 +362,22 @@ class AdbPhone:
             if not SYSTEM_POPUP.search(focus):
                 break
             closed.append(focus[:120])
-            if "xoslauncher" in focus.lower():
+            low_focus = focus.lower()
+            if "xoslauncher" in low_focus:
                 try:
                     cur_user = self.current_user()
                     self.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=15)
                 except Exception:  # noqa: BLE001 - best effort; still send dialog dismiss below
                     pass
-            self.shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS", timeout=20)
-            self.shell("input keyevent KEYCODE_BACK", timeout=20)
+            if "notificationshade" in low_focus or "statusbar" in low_focus:
+                try:
+                    self.shell("cmd statusbar collapse", timeout=5)
+                except Exception:  # noqa: BLE001 - best effort; KEYCODE_BACK follows
+                    pass
+            try:
+                self.shell("input keyevent KEYCODE_BACK", timeout=10)
+            except Exception:  # noqa: BLE001 - keep checking on the next iteration
+                pass
             time.sleep(1.0)
         return "; ".join(closed)
 

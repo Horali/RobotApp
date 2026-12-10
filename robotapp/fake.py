@@ -76,6 +76,9 @@ class FakePhone:
         if command.startswith("getprop persist.sys.timezone"):
             return self.zone
         if command.startswith("pm list packages"):
+            ans = self._answer(command)
+            if ans:
+                return ans
             user = int(command.split("--user")[-1].strip())
             return "\n".join(f"package:{p}" for p in self.versions) if user else ""
         if command.startswith("dumpsys package"):
@@ -186,11 +189,19 @@ class FakePhone:
     def start_user(self, user_id: int) -> str:
         self.guard.check("start a user")
         self.commands.append(f"am start-user {user_id}")
+        self.user_rows = [
+            (r if "running" in r else f"{r.rstrip()} running") if f"{{{user_id}:" in r else r
+            for r in self.user_rows
+        ]
         return "Success: user started"
 
     def stop_user(self, user_id: int) -> str:
         self.guard.check("stop a user")
         self.commands.append(f"am stop-user -f {user_id}")
+        self.user_rows = [
+            re.sub(r"\s+running\b", "", r) if f"{{{user_id}:" in r else r
+            for r in self.user_rows
+        ]
         return "Success: user stopped"
 
     def switch_user(self, user_id: int) -> str:

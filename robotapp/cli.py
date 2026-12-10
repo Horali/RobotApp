@@ -252,24 +252,62 @@ def _phone_cleanup(phone):
     return cleanup() if callable(cleanup) else nullcontext()
 
 
-def leave_space(phone) -> None:
-    """Leave the phone the way other scripts expect it ( section 9): the owner user in front, no space running."""
+def _running_secondary_users(phone) -> list[int]:
+    """Return sorted IDs of secondary Android users that are still running."""
+    return sorted(u.id for u in phone.users() if not u.owner and u.running)
+
+
+def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> bool:
+    """Leave the phone the way other scripts expect it (section 9): owner user 0 in front, zero secondary spaces running.
+
+    2026-12-10: `am stop-user -f` is asynchronous and can fail silently if run while `switch-user 0` is still
+    settling, leaving a secondary space `running` in the background. Poll until `current_user == 0`, retry
+    stopping running secondary users with short settle waits, and verify both conditions before returning.
+    """
     with _phone_cleanup(phone):
+        owner_front = False
         try:
             if phone.current_user() != 0:
                 phone.switch_user(0)
-                time.sleep(2.0)
+                for _ in range(10):
+                    time.sleep(1.0)
+                    if phone.current_user() == 0:
+                        owner_front = True
+                        break
+                else:
+                    owner_front = phone.current_user() == 0
+            else:
+                owner_front = True
         except Exception as exc:  # noqa: BLE001 - never mask the job's own result
             log.warning("could not switch back to the owner user: %s", exc)
+
+        remaining: list[int] = []
         try:
-            for u in phone.users():
-                if not u.owner and u.running:
+            remaining = _running_secondary_users(phone)
+            for attempt in range(max(1, int(max_stop_attempts))):
+                if not remaining:
+                    break
+                for uid in remaining:
                     try:
-                        phone.stop_user(u.id)
-                    except Exception as exc:  # noqa: BLE001 - already stopped or busy is fine
-                        log.warning("could not stop secondary user %s: %s", u.id, exc)
+                        phone.stop_user(uid)
+                    except Exception as exc:  # noqa: BLE001 - retry on next pass
+                        log.warning("could not stop secondary user %s (try %d): %s", uid, attempt + 1, exc)
+                    if attempt >= 1 and hasattr(phone, "shell"):
+                        try:
+                            phone.shell(f"am stop-user -w -f {uid}", timeout=15)
+                        except Exception:  # noqa: BLE001 - -w may not exist on minimal stubs
+                            pass
+                for _ in range(max(1, int(settle_polls))):
+                    remaining = _running_secondary_users(phone)
+                    if not remaining:
+                        break
+                    time.sleep(1.0)
+            if remaining:
+                log.warning("secondary space(s) still running after leave_space: %s", remaining)
         except Exception as exc:  # noqa: BLE001 - never mask the job's own result
             log.warning("could not list/stop secondary users: %s", exc)
+            return False
+        return owner_front and not remaining
 
 
 def _cleanup_space(
@@ -1676,8 +1714,13 @@ def cmd_leave_space(args: argparse.Namespace, settings: Settings) -> int:
     _cleanup_space(phone, restore_tz=True)
     with _phone_cleanup(phone):
         user = phone.current_user()
-    emit({"t": "leave_space", "current_user": user})
-    return EXIT_OK if user == 0 else EXIT_ERROR
+        try:
+            running_secondary = _running_secondary_users(phone)
+        except Exception:  # noqa: BLE001
+            running_secondary = []
+    ok = user == 0 and not running_secondary
+    emit({"t": "leave_space", "current_user": user, "running_secondary": running_secondary, "ok": ok})
+    return EXIT_OK if ok else EXIT_ERROR
 
 
 def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
@@ -2010,6 +2053,9 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings)
     _wake_screen(phone)
     screen = screen_for(phone, settings)
+    package = tiktok_package(args.user) if args.platform == "tiktok" else (
+        "com.instagram.android" if args.platform == "instagram" else ""
+    )
     try:
         if args.user != 0:
             try:
@@ -2026,7 +2072,13 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
                 return EXIT_ERROR
         views = read_views(phone, screen, args.platform, args.user)
     finally:
-        _cleanup_space(phone, screen=screen, restore_tz=args.user != 0)
+        _cleanup_space(
+            phone,
+            screen=screen,
+            restore_tz=args.user != 0,
+            stop_packages=(package,) if (args.user != 0 and package) else (),
+            user=args.user,
+        )
     if views is None:
         emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": "could not read the number"})
         return EXIT_ERROR
