@@ -38,18 +38,46 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+def _resolve_data_root(repo_root: Path) -> Path:
+    """Resolve `data/detect` in this checkout, falling back read-only to the main git worktree if needed."""
+    if (repo_root / "data" / "detect").exists():
+        return repo_root
+    git_marker = repo_root / ".git"
+    if git_marker.is_file():
+        try:
+            text = git_marker.read_text(encoding="utf-8", errors="replace").strip()
+            if text.lower().startswith("gitdir:"):
+                gitdir = Path(text.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = (repo_root / gitdir).resolve()
+                # Worktree gitdir is `<main>/.git/worktrees/<name>`
+                if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                    main_root = gitdir.parent.parent.parent
+                    if (main_root / "data" / "detect").exists():
+                        return main_root
+        except OSError:
+            pass
+    return repo_root
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DATA_ROOT = _resolve_data_root(REPO_ROOT)
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 for extra in (
+    DATA_ROOT / "data" / "detect" / "ml-site",
     REPO_ROOT / "data" / "detect" / "ml-site",
+    DATA_ROOT / ".venv" / "Lib" / "site-packages",
     REPO_ROOT / ".venv" / "Lib" / "site-packages",
 ):
     if extra.exists() and str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
 import numpy as np
-from lightgbm import LGBMClassifier
+try:
+    from lightgbm import LGBMClassifier
+except ModuleNotFoundError:  # pragma: no cover - optional when only hardware checks run
+    LGBMClassifier = None  # type: ignore[assignment,misc]
 from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
@@ -201,7 +229,7 @@ def load_real_human_strokes(
     Per-user stroke selection uses uniform deterministic sampling when a user
     exceeds `max_strokes_per_user`, avoiding early-session bias.
     """
-    base_dir = REPO_ROOT / "data" / "detect" / "datasets"
+    base_dir = DATA_ROOT / "data" / "detect" / "datasets"
     by_user: dict[str, list[EvalStroke]] = {}
 
     if dataset == "bioident":

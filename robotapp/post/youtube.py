@@ -44,6 +44,8 @@ from .base import (
     ensure_input_driver_started,
     heal_vpn_interval,
     keyboard_visible,
+    poll_adaptive,
+    safe_elements,
 )
 
 # Words the details screen itself shows: recovery never taps a control carrying one (Stage 2a/2b).
@@ -222,13 +224,17 @@ class YouTubePoster:
             return Path(self.shots_dir).parent / "incidents"
         return Path("data") / "incidents"
 
-    def _reconnect_screen(self) -> None:
+    def _reconnect_screen(self):
         """Stage 2d: a dead uiautomator2 attach is replaced by a fresh one (the sitting supplies it)."""
         if self.reconnect_screen is None:
-            return
+            return None
         fresh = self.reconnect_screen()
         if fresh is not None:
             self.screen = fresh
+        return self.screen
+
+    def _safe_elements(self) -> list[Element]:
+        return safe_elements(self.screen, self._reconnect_screen)
 
     def _restart_from_open(self) -> None:
         """The one pre-post restart (Stage 2c): a clean app start, never after the press."""
@@ -280,13 +286,13 @@ class YouTubePoster:
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2)
-            self._guard_no_prior_publish("after open app", elements=self.screen.elements(), video=spec.video,
+            self._guard_no_prior_publish("after open app", elements=self._safe_elements(), video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check channel")
             self.channel = self._run(runner, "check channel", self._check_channel, expect_before=HOME,
                                      budget=1, restart_from_home=self._open)
             result.handle = self.channel
-            self._guard_no_prior_publish("after check channel", elements=self.screen.elements(), video=spec.video,
+            self._guard_no_prior_publish("after check channel", elements=self._safe_elements(), video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "create")
             self._run(runner, "create", self._create, expect_before=HOME, budget=2, restart_from_home=self._open)
@@ -1189,8 +1195,14 @@ class YouTubePoster:
             last_vpn = heal_vpn_interval(self.phone, self.package, self.user, getattr(self, "ensure_vpn", None), last_vpn)
             time.sleep(15.0)
         self._open_you()
-        time.sleep(1.5)
-        you_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+        you_els = poll_adaptive(
+            lambda: (
+                lambda e: e if (find(e, "Your videos") is not None or find(e, "View channel") is not None) else None
+            )([x for x in self.screen.elements() if not _is_systemui(x)]),
+            timeout_s=3.5,
+            clock=time.monotonic,
+            sleep=time.sleep,
+        ) or [e for e in self.screen.elements() if not _is_systemui(e)]
         videos = find(you_els, "Your videos")
         if videos is None:
             videos = next(
@@ -1198,9 +1210,25 @@ class YouTubePoster:
                 find(you_els, "View channel"),
             )
         if videos is not None:
+            tapped_view_channel = videos.says("View channel")
             self.screen.tap(videos)
-            time.sleep(3.5)
-        els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            # Poll adaptively for channel Shorts (`More actions`) or videos list instead of a fixed 3.5s sleep.
+            els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur
+                    if (
+                        any(e.enabled and (e.desc or e.text or "").strip() == "More actions" for e in cur)
+                        or (not tapped_view_channel and any(e.says("Your videos") for e in cur))
+                        or (tapped_view_channel and not any(e.says("View channel") for e in cur) and cur)
+                    )
+                    else None
+                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                timeout_s=5.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
+        else:
+            els = you_els
         more_actions = sorted(
             (e for e in els if e.enabled and (e.desc or e.text or "").strip() == "More actions"),
             key=lambda e: (e.bounds[1], e.bounds[0]),
@@ -1208,8 +1236,14 @@ class YouTubePoster:
         if more_actions:
             els, more_actions = self._publish_if_private(els, more_actions)
             self.screen.tap(more_actions[0])
-            time.sleep(2.0)
-            menu_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            menu_els = poll_adaptive(
+                lambda: (
+                    lambda cur: cur if (find_exact(cur, "Share") or find(cur, "Share")) is not None else None
+                )([e for e in self.screen.elements() if not _is_systemui(e)]),
+                timeout_s=4.0,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            ) or [e for e in self.screen.elements() if not _is_systemui(e)]
             share = find_exact(menu_els, "Share") or find(menu_els, "Share")
             if share is None:
                 raise RuntimeError("the video menu has no 'Share' item")
@@ -1217,8 +1251,12 @@ class YouTubePoster:
         else:
             width, height = self.screen.size()
             self.phone.tap(int(width * 0.5), int(height * 0.30))   # legacy newest video row
-            time.sleep(3.5)
-            menu = find(self.screen.elements(), "...") or find(self.screen.elements(), "More options")
+            menu = poll_adaptive(
+                lambda: (lambda cur: find(cur, "...") or find(cur, "More options"))(self.screen.elements()),
+                timeout_s=4.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
             if menu is None:
                 raise RuntimeError("the video's menu (...) is not on screen")
             self.screen.tap(menu)
@@ -1227,11 +1265,29 @@ class YouTubePoster:
         if link is None:
             raise RuntimeError("'Copy link' is not in the share sheet")
         self.screen.tap(link)
-        time.sleep(1.5)
+        time.sleep(0.35)
         url = _extract_youtube_url(self.screen.clipboard())
         if url is not None:
             return url
-        return self._paste_clipboard_via_search()
+        url = self._paste_clipboard_via_search()
+        if url is not None:
+            return url
+        if self.user:
+            from ..clip import paste_in_chrome
+
+            chrome_url = paste_in_chrome(
+                self.phone,
+                self.screen,
+                self.user,
+                r"https?://(?:www\.|m\.)?(?:youtube\.com/(?:shorts|watch)\S+|youtu\.be/\S+)",
+            )
+            if chrome_url:
+                try:
+                    self.phone.start_app(self.package, self.user)
+                except Exception:  # noqa: BLE001
+                    pass
+                return _extract_youtube_url(chrome_url) or chrome_url
+        return None
 
     def _paste_clipboard_via_search(self) -> str | None:
         """Read the user's clipboard on Android 13 by pasting into YouTube's foreground Search box."""

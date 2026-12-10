@@ -24,6 +24,49 @@ class PossiblePublish(AbortPost):
     """A resumed upload, upload notice, or unexpected post-screen exit may have published: never publish twice."""
 
 
+def safe_elements(screen, reconnect=None):
+    """Read `screen.elements()`, calling `reconnect()` once if a transient u2 disconnect occurs."""
+    try:
+        return list(screen.elements())
+    except Exception:  # noqa: BLE001 - transient uiautomator2 server drop
+        if callable(reconnect):
+            fresh = reconnect()
+            if fresh is not None:
+                screen = fresh
+            return list(screen.elements())
+        raise
+
+
+def poll_adaptive(
+    predicate,
+    *,
+    timeout_s: float,
+    clock=None,
+    sleep=None,
+    delays: tuple[float, ...] = (0.08, 0.15, 0.25, 0.4, 0.6, 0.8),
+):
+    """Poll `predicate()` with fast adaptive backoff until truthy or `timeout_s` expires.
+
+    Finishes immediately on the first truthy result (no blind fixed sleep after fast transitions),
+    while staying gentle on CPU/Wi-Fi ADB when a real phone screen takes seconds to render.
+    """
+    clk = clock or time.monotonic
+    slp = sleep or time.sleep
+    deadline = clk() + max(0.0, float(timeout_s))
+    step_idx = 0
+    while True:
+        val = predicate()
+        if val:
+            return val
+        now = clk()
+        if now >= deadline:
+            return val
+        delay = delays[min(step_idx, len(delays) - 1)]
+        step_idx += 1
+        rem = deadline - now
+        slp(min(delay, rem))
+
+
 def detect_resumed_upload(
     phone,
     package: str,

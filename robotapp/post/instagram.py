@@ -44,6 +44,8 @@ from .base import (
     ensure_input_driver_started,
     heal_vpn_interval,
     keyboard_visible,
+    poll_adaptive,
+    safe_elements,
 )
 
 log = logging.getLogger("robotapp")
@@ -202,13 +204,17 @@ class InstagramPoster:
             return Path(self.shots_dir).parent / "incidents"
         return Path("data") / "incidents"
 
-    def _reconnect_screen(self) -> None:
+    def _reconnect_screen(self):
         """Stage 2d: a dead uiautomator2 attach is replaced by a fresh one (the sitting supplies it)."""
         if self.reconnect_screen is None:
-            return
+            return None
         fresh = self.reconnect_screen()
         if fresh is not None:
             self.screen = fresh
+        return self.screen
+
+    def _safe_elements(self) -> list[Element]:
+        return safe_elements(self.screen, self._reconnect_screen)
 
     def _restart_from_open(self) -> None:
         """The one pre-post restart (Stage 2c): a clean app start, never after the press."""
@@ -262,13 +268,13 @@ class InstagramPoster:
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
-            self._guard_no_prior_publish("after open app", elements=self.screen.elements(), video=spec.video,
+            self._guard_no_prior_publish("after open app", elements=self._safe_elements(), video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check account")
             self.handle = self._run(runner, "check account", self._handle, expect_before=HOME, budget=1,
                                     keep=_HOME_KEEP, restart_from_home=self._open)
             result.handle = self.handle
-            self._guard_no_prior_publish("after check account", elements=self.screen.elements(), video=spec.video,
+            self._guard_no_prior_publish("after check account", elements=self._safe_elements(), video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "create")
             self._run(runner, "create", self._open_reel_camera, expect_before=HOME, expect_after=_CAMERA_OR_PICKER,
@@ -497,8 +503,17 @@ class InstagramPoster:
                 self._shot("instagram-editor-miss")
                 return
             missing_next = 0
+            before_key = tuple(sorted({(e.text or e.desc or "").strip().lower() for e in elements if (e.text or e.desc)}))
             self.screen.tap(next_button)
-            time.sleep(2.0)
+            poll_adaptive(
+                lambda: (
+                    lambda cur: CAPTION.matches(cur)
+                    or tuple(sorted({(e.text or e.desc or "").strip().lower() for e in cur if (e.text or e.desc)})) != before_key
+                )(self.screen.elements()),
+                timeout_s=3.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
 
     def _add_sound_if_asked(self, spec: PostSpec) -> None:
         """Section 6.6: trending audio from the editor; if it fails, post without it."""
@@ -1265,7 +1280,7 @@ class InstagramPoster:
         for _ in range(max_tries):
             app_els = [e for e in els if not (e.resource_id or "").startswith("com.android.systemui:")]
             has_profile = (
-                PROFILE.matches(app_els)
+                self._on_profile_page(app_els)
                 or find(app_els, "Profile") is not None
                 or any(e.resource_id.endswith(":id/profile_tab") for e in app_els)
             )
@@ -1310,9 +1325,9 @@ class InstagramPoster:
                 if not self._is_own_reel_viewer(cur_els):
                     break
 
-        if not PROFILE.matches(cur_els):
-            self._exit_to_nav_with_profile()
-            if not PROFILE.matches(self.screen.elements()):
+        if not self._on_profile_page(cur_els):
+            cur_els = self._exit_to_nav_with_profile()
+            if not self._on_profile_page(cur_els):
                 if not self._tap_nav("Profile"):
                     self._tap_desc("Profile")
         wait_for(self.screen, PROFILE, 20)

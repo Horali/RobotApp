@@ -42,6 +42,8 @@ from .base import (
     detect_resumed_upload,
     ensure_input_driver_started,
     heal_vpn_interval,
+    poll_adaptive,
+    safe_elements,
     tap_xy,
 )
 
@@ -278,13 +280,17 @@ class TikTokPoster:
             return Path(self.shots_dir).parent / "incidents"
         return Path("data") / "incidents"
 
-    def _reconnect_screen(self) -> None:
+    def _reconnect_screen(self):
         """Stage 2d: a dead uiautomator2 attach is replaced by a fresh one (the sitting supplies it)."""
         if self.reconnect_screen is None:
-            return
+            return None
         fresh = self.reconnect_screen()
         if fresh is not None:
             self.screen = fresh
+        return self.screen
+
+    def _safe_elements(self) -> list[Element]:
+        return safe_elements(self.screen, self._reconnect_screen)
 
     def _restart_from_open(self) -> None:
         """The one pre-post restart (Stage 2c): a clean app start, never after the press."""
@@ -333,7 +339,7 @@ class TikTokPoster:
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
-            self._guard_no_prior_publish("after open app", elements=self.screen.elements(), video=spec.video,
+            self._guard_no_prior_publish("after open app", elements=self._safe_elements(), video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check handle")
             self.handle = self._run(
@@ -346,7 +352,7 @@ class TikTokPoster:
                 restart_from_home=self._open,
             )
             result.handle = self.handle
-            self._guard_no_prior_publish("after check handle", elements=self.screen.elements(), video=spec.video,
+            self._guard_no_prior_publish("after check handle", elements=self._safe_elements(), video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "pick video")
             self._run(
@@ -1375,25 +1381,44 @@ class TikTokPoster:
         """
         self._open_profile()
         self._open_newest_video()
+        sheet_els: list[Element] | None = None
         for attempt in range(2):
-            if not self._tap_share():
+            cur = self.screen.elements()
+            if SHARE_SHEET.matches(cur):
+                sheet_els = cur
+                break
+            if not self._tap_share(elements=cur):
                 self._shot("tiktok-share")
                 raise RuntimeError("the video page has no Share button")
-            time.sleep(2.0)
+            # Wait adaptively for the share sheet (or Play's sheet) instead of sleeping blindly.
+            found = poll_adaptive(
+                lambda: (lambda e: e if SHARE_SHEET.matches(e) else None)(self.screen.elements()),
+                timeout_s=3.5,
+                clock=time.monotonic,
+                sleep=time.sleep,
+            )
+            if found and self._leave_play():
+                sheet_els = found
+                break
             # 2026-11-30: on an adb-installed TikTok, Share opened Play's "additional files" sheet
             # instead of the share sheet. Back out of it and tap Share once more.
-            if self._leave_play() and SHARE_SHEET.matches(self.screen.elements()):
-                break
-        wait_for(self.screen, SHARE_SHEET, 20)
+            if self._leave_play():
+                after = self.screen.elements()
+                if SHARE_SHEET.matches(after):
+                    sheet_els = after
+                    break
+        if sheet_els is None:
+            sheet_els = wait_for(self.screen, SHARE_SHEET, 20)
         for attempt in range(3):
-            button = find(self.screen.elements(), "Copy link")
+            els = sheet_els if attempt == 0 else self.screen.elements()
+            button = find(els, "Copy link")
             if button is not None:
                 self.screen.tap(button)
                 break
-            time.sleep(1.0)
+            time.sleep(0.5)
         else:
             raise RuntimeError("'Copy link' is not in the share sheet")
-        time.sleep(1.5)
+        time.sleep(0.35)
         return self._clipboard()
 
     def _open_profile(self) -> None:
@@ -1466,23 +1491,33 @@ class TikTokPoster:
             time.sleep(1.0)
         return False
 
-    def _feed_share(self) -> Element | None:
+    def _feed_share(self, elements: list[Element] | None = None) -> Element | None:
         """The share arrow on a feed video: its label is "Share video. 1,338 shares"."""
-        for element in self.screen.elements():
+        for element in (elements if elements is not None else self.screen.elements()):
             label = (element.desc or element.text or "").strip().lower()
             if label == "share" or label.startswith("share video"):
                 return element
         return None
 
-    def _tap_share(self) -> bool:
+    def _tap_share(self, elements: list[Element] | None = None) -> bool:
         """The share arrow on a video (see `_feed_share`), waited for: the video page animates in."""
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            button = self._feed_share()
+        if elements is not None:
+            if SHARE_SHEET.matches(elements):
+                return True
+            button = self._feed_share(elements)
             if button is not None:
                 self.screen.tap(button)
                 return True
-            time.sleep(1.0)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            els = self.screen.elements()
+            if SHARE_SHEET.matches(els):
+                return True
+            button = self._feed_share(els)
+            if button is not None:
+                self.screen.tap(button)
+                return True
+            time.sleep(0.35)
         return False
 
     def _clipboard(self) -> str | None:

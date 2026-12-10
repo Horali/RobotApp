@@ -48,22 +48,28 @@ def stop_secondary_spaces(phone: Phone) -> list[int]:
     user. Stopping secondary Spaces first prevents TikTok/IG/YT from seeing Indonesia<->US jumps.
     """
     stopped: list[int] = []
+    prev_user = 0
     try:
-        if phone.current_user() != 0:
+        prev_user = phone.current_user()
+        if prev_user != 0:
             phone.switch_user(0)
     except Exception:  # noqa: BLE001 - best effort; stop_user may still succeed on background spaces
         pass
+    to_stop: list[int] = []
     try:
-        users = phone.users()
+        for u in phone.users():
+            if not u.owner and u.running:
+                to_stop.append(u.id)
     except Exception:  # noqa: BLE001 - unreadable user list should not crash timezone switch
-        return stopped
-    for u in users:
-        if not u.owner and u.running:
-            try:
-                phone.stop_user(u.id)
-                stopped.append(u.id)
-            except Exception:  # noqa: BLE001 - already stopped or busy is fine
-                pass
+        pass
+    if prev_user != 0 and prev_user not in to_stop:
+        to_stop.append(prev_user)
+    for uid in to_stop:
+        try:
+            phone.stop_user(uid)
+            stopped.append(uid)
+        except Exception:  # noqa: BLE001 - already stopped or busy is fine
+            pass
     return stopped
 
 
