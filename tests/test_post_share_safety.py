@@ -53,6 +53,12 @@ def _fast_flows(monkeypatch):
     monkeypatch.setattr("robotapp.post.youtube.engage", lambda phone, **kw: 1.0)
     # The made-up Reel code's time is years old (the old-link guard has its own tests).
     monkeypatch.setattr("robotapp.post.instagram.shortcode_time", lambda url: None)
+    # A link that never lands makes Instagram read the profile again after 30 s (twice, plus a retry): not in tests.
+    read_new_link = InstagramPoster._read_new_link
+    monkeypatch.setattr(
+        InstagramPoster, "_read_new_link",
+        lambda self, pressed_at, tries=4, wait_s=0.0: read_new_link(self, pressed_at, tries=tries, wait_s=0.0),
+    )
 
 
 def _tt_spec() -> PostSpec:
@@ -263,6 +269,77 @@ def test_link_baseline_reads_the_clipboard_before_the_tap(journal) -> None:
     assert poster._link_baseline(_extract_tiktok_url) == OLD_TT
     assert _tt_poster(journal, [None])._link_baseline(_extract_tiktok_url) is None
     assert _tt_poster(journal, ["just some text"])._link_baseline(_extract_tiktok_url) is None
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("https://www.tiktok.com/@g2g/video/7300000000000000001", "https://tiktok.com/@other/video/7300000000000000001?is_from_webapp=1", True),
+    ("https://www.tiktok.com/@g2g/video/7300000000000000001", "https://www.tiktok.com/@g2g/video/7300000000000000002", False),
+    ("https://www.instagram.com/reel/AbCdEf12345/?igsh=xyz", "https://instagram.com/reels/AbCdEf12345", True),
+    ("https://www.instagram.com/reel/AbCdEf12345/", "https://www.instagram.com/reel/abcdef12345/", False),   # case matters
+    ("https://youtube.com/shorts/j1a7ETNYOAI", "https://youtu.be/j1a7ETNYOAI?si=abc", True),
+    ("https://youtube.com/shorts/j1a7ETNYOAI", "https://www.youtube.com/watch?v=j1a7ETNYOAI&feature=share", True),
+    ("https://youtube.com/shorts/j1a7ETNYOAI", "https://youtube.com/shorts/j1a7ETNYOAJ", False),
+    ("https://vm.tiktok.com/ZSabc123/", "https://vm.tiktok.com/ZSabc123", True),
+])
+def test_link_key_names_the_post_not_the_url_decoration(a, b, same) -> None:
+    assert (base_mod.link_key(a) == base_mod.link_key(b)) is same
+    assert base_mod.link_key(None) is None and base_mod.link_key("  ") is None
+
+
+@pytest.mark.parametrize("app,old,new", [
+    ("tiktok", OLD_TT, "https://www.tiktok.com/@g2gchannel/video/7300000000000000009"),
+    ("instagram", OLD_IG, "https://www.instagram.com/reel/NEWnewNEW02/"),
+    ("youtube", OLD_YT, "https://youtube.com/shorts/NEWnewNEW02"),
+])
+def test_a_link_the_journal_holds_for_another_upload_is_never_recorded(app, old, new, journal) -> None:
+    """Persistent memory (risk 3, spaces): a posted link of ANOTHER upload is rejected, even in a new sitting."""
+    journal.mark("job-0", "posted", "u0", app, {"url": old})
+    poster, _screen, spec = _flow(app, journal)
+    poster._begin_link_scope(spec)                      # the post being read is "u1"
+    decorated = old + ("&x=1" if "watch" in old else "?utm=1")
+    assert poster._accept_link(decorated, None) is None   # same post, different decoration: still rejected
+    assert poster._accept_link(new, None) == new          # a different post: fine
+    # The post's OWN earlier link is not "another post": a re-read of "u0" may take its link again.
+    again, _s, spec0 = _flow(app, journal)
+    again._begin_link_scope(PostSpec(upload_id="u0", platform=app, video=spec0.video))
+    assert again._accept_link(old, None) == old
+
+
+def test_the_journal_lists_posted_urls_of_one_platform_only(journal) -> None:
+    journal.mark("job-0", "posted", "u0", "tiktok", {"url": OLD_TT})
+    journal.mark("job-0", "posted", "u1", "youtube", {"url": OLD_YT})
+    journal.mark("job-0", "unsure_after_post", "u2", "tiktok", {"reason": "x"})
+    journal.mark("job-0", "posted", "u3", "tiktok", {"url": None})
+    assert journal.posted_urls("tiktok") == [OLD_TT]
+    assert journal.posted_urls("tiktok", exclude_upload_id="u0") == []
+    assert journal.posted_urls("youtube") == [OLD_YT]
+
+
+def test_a_space_that_missed_the_copy_never_records_yesterdays_link(journal, monkeypatch) -> None:
+    """The advisor's case: in a space u2 reads the owner clipboard (nothing), the "Copy link" tap misses, and the
+    space's Chrome pastes yesterday's link. The journal knows that link belongs to upload "u0", so the post of "u1"
+    ends UNSURE without a link, and Post was pressed once."""
+    journal.mark("job-0", "posted", "u0", "tiktok", {"url": OLD_TT})
+
+    class SpaceScreen(tt_flow.ScriptedScreen):
+        def clipboard(self):
+            return ""
+
+    screen = SpaceScreen()
+    poster = TikTokPoster(tt_flow.LinkedPhone(screen), screen, journal, "job-1", user=11)
+    pasted: list[str] = []
+
+    def fake_paste(phone, scr, user, pattern):
+        pasted.append(pattern)
+        return OLD_TT                         # Chrome pastes the owner's clipboard: yesterday's link
+
+    monkeypatch.setattr("robotapp.clip.paste_in_chrome", fake_paste)
+    monkeypatch.setattr(TikTokPoster, "_paste_into_search", lambda self: None)
+    result = poster.post(_tt_spec())
+    assert pasted, "the space's Chrome route was not tried"
+    assert result.url is None
+    assert result.outcome == "unsure_after_post"
+    assert screen.taps.count("Post") == 1
 
 
 # --- the gates: default OFF -----------------------------------------------------------------------------------
