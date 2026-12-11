@@ -104,6 +104,7 @@ class ScriptedScreen:
             return
         moves = {
             ("home", "Profile"): "profile",
+            ("profile", "Home"): "home",
             ("home", "Create"): "create_sheet" if self.legacy else "new_post",
             ("create_sheet", "REEL"): "reel_camera",
             ("reel_camera", "Recents"): "gallery",
@@ -212,9 +213,9 @@ def test_the_reel_flow_walks_instagram_screens_and_stops_before_share(journal) -
     assert result.outcome == "dry_run"
     assert screen.state == "caption"           # the caption screen, nothing pressed
     assert "Share" not in screen.taps
-    # the handle check (Profile -> back), then create: Create -> the picker (newest preselected)
+    # the handle check (Profile -> Home), then create: Create -> the picker (newest preselected)
     # -> Next -> the editor's Next -> the caption field. No REEL tab exists on this build.
-    assert screen.taps[:6] == ["Profile", "back", "Create", "Next", "Next", "Write a caption"]
+    assert screen.taps[:6] == ["Profile", "Home", "Create", "Next", "Next", "Write a caption"]
     assert "REEL" not in screen.taps
     assert journal.pressed("job-1", "u1") is False
 
@@ -226,7 +227,7 @@ def test_an_older_build_still_walks_the_reel_sheet(journal) -> None:
     result = poster.post(spec(), dry_run=True)
 
     assert result.outcome == "dry_run"
-    assert screen.taps[:6] == ["Profile", "back", "Create", "REEL", "Gallery", "video thumbnail"]
+    assert screen.taps[:6] == ["Profile", "Home", "Create", "REEL", "Gallery", "video thumbnail"]
 
 
 def test_a_wrong_length_video_is_refused_before_share(journal) -> None:
@@ -486,7 +487,7 @@ def test_link_read_retries_after_engage_when_reel_still_uploading(journal, monke
     """2026-12-02 06:05: Reel uploading... kept the new reel off profile until engage ran."""
     _fake_clock(monkeypatch)
     monkeypatch.setattr("robotapp.post.instagram.shortcode_time", lambda url: None)
-    state = {"uploading": True}
+    state = {"uploading": False}
 
     def fake_engage(_phone) -> float:
         state["uploading"] = False
@@ -503,6 +504,9 @@ def test_link_read_retries_after_engage_when_reel_still_uploading(journal, monke
 
         def tap(self, element: Element) -> None:
             label = element.text or element.desc
+            if self.state == "caption" and label == "Share":
+                # Upload starts once Share is pressed (not before open app, which is a resumed upload).
+                state["uploading"] = True
             if self.state == "reel" and label == "More options" and state["uploading"]:
                 # Should never even get here while still uploading, and if it did it has no link.
                 self.taps.append(label)
@@ -517,6 +521,38 @@ def test_link_read_retries_after_engage_when_reel_still_uploading(journal, monke
     assert result.outcome == "posted"
     assert result.url == "https://www.instagram.com/reel/C1xYzAbCdEf/"
     assert journal.outcome("job-ig-retry", "u1") == "posted"
+
+
+def test_existing_uploading_banner_on_open_refuses_share_and_returns_unsure(journal, monkeypatch) -> None:
+    """2026-12-10 a6a0079 guard: if 'Reel uploading…' is already on screen at app open, never tap Share."""
+    _fake_clock(monkeypatch)
+    monkeypatch.setattr("robotapp.post.instagram.shortcode_time", lambda url: None)
+    state = {"uploading": True}
+    engage_called = [0]
+
+    def fake_engage(_phone) -> float:
+        engage_called[0] += 1
+        state["uploading"] = False
+        return 5.0
+
+    monkeypatch.setattr("robotapp.post.instagram.engage", fake_engage)
+
+    class AlreadyUploadingScreen(ScriptedScreen):
+        def elements(self) -> list[Element]:
+            els = list(super().elements())
+            if state["uploading"] and self.state in ("home", "shared", "profile"):
+                els.append(el(desc="Instagram notification: Reel uploading…"))
+            return els
+
+    screen = AlreadyUploadingScreen("home")
+    poster = InstagramPoster(LinkedPhone(screen), screen, journal, "job-ig-resumed-banner")
+    result = poster.post(spec())
+
+    assert result.outcome == "unsure_after_post"
+    assert "refused second publish" in (result.reason or "")
+    assert "Share" not in screen.taps
+    assert engage_called[0] == 0
+    assert journal.outcome("job-ig-resumed-banner", "u1") == "unsure_after_post"
 
 
 def test_backs_out_of_google_play_edits_install_sheet_without_tapping_install(journal, monkeypatch) -> None:
@@ -634,7 +670,7 @@ def test_play_install_sheet_ignores_google_play_services_notification(journal, m
 
     result = poster.post(spec(), dry_run=True)
     assert result.outcome == "dry_run"
-    assert screen.taps.count("back") == 1  # only Profile -> Home, never a Play-sheet Back loop during caption
+    assert screen.taps.count("back") == 0  # Profile -> Home uses Home tab, never a Play-sheet Back loop during caption
 
 
 def test_open_triggers_auto_login_when_logged_out(journal, monkeypatch) -> None:
