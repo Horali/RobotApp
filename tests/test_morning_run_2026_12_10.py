@@ -715,7 +715,8 @@ def test_instagram_read_link_handles_post_share_reel_viewer_and_unicode_ellipsis
                 state["cur"] = "home"
 
         def clipboard(self):
-            return "https://www.instagram.com/reel/D12345AbCdE/"
+            # Empty until "Copy link" is tapped, like a real phone (the stale-link guard reads it before the tap).
+            return "https://www.instagram.com/reel/D12345AbCdE/" if "Copy link" in taps else None
 
     j = Journal(tmp_path / "robot.db")
     ig = InstagramPoster(FakePhone(guard=fake_guard()), _ViewerScreen([]), j, "j1", user=11)

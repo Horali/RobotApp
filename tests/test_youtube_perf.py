@@ -16,7 +16,8 @@ def _el(text: str = "", desc: str = "", bounds: tuple[int, int, int, int] = (0, 
     return Element(text=text, desc=desc, bounds=bounds, resource_id="", clickable=clickable, enabled=True)
 
 
-def test_youtube_read_link_falls_back_to_paste_in_chrome_in_secondary_space(tmp_path: Path, monkeypatch) -> None:
+def test_youtube_read_link_falls_back_to_paste_in_chrome_in_secondary_space(tmp_path: Path, monkeypatch, gate_on) -> None:
+    gate_on("youtube_chrome_link_fallback")   # the Chrome-paste route is OFF by default (risk 4); this covers it ON
     phone = FakePhone()
     j = Journal(tmp_path / "robot.db")
     j.start_job("j-yt-chrome", "post")
