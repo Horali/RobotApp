@@ -42,7 +42,7 @@ from .upload_watch import (
 _UW_READ_TX_BYTES = read_tx_bytes
 _UW_READ_UPLOAD_NOTIFICATIONS = read_upload_notifications
 from .vpn import NETWORK_MODE_TUN, check_network_mode_for_platforms
-from .window import WIB, build_mode, post_allowed
+from .window import WIB, build_mode, no_post_after, post_allowed
 
 log = logging.getLogger("robotapp")
 
@@ -1064,7 +1064,7 @@ def bounded_sandwich_minutes(
     if hi <= 0:
         return (0.0, 0.0)
     local = now.astimezone(WIB) if now.tzinfo else now.replace(tzinfo=WIB)
-    window_end = local.replace(hour=9, minute=55, second=0, microsecond=0)
+    window_end = no_post_after(local.date())
     hard_end = window_end if not build_mode() else None
     if must_finish_by is not None:
         mfb = must_finish_by.astimezone(WIB) if must_finish_by.tzinfo else must_finish_by.replace(tzinfo=WIB)

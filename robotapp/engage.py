@@ -19,7 +19,7 @@ from datetime import datetime
 
 from .adb import Phone
 from .human import AccountPersona, Humanizer, SwipePlan, persona_for_account
-from .window import WIB, build_mode, in_window
+from .window import WIB, build_mode, in_window, window_bounds
 
 log = logging.getLogger("robotapp")
 
@@ -230,7 +230,7 @@ def _wall_remaining(now_dt: datetime, stop_at: datetime | None) -> tuple[float |
     if not build_mode():
         if not in_window(local):
             return 0.0, "window_closed"
-        win_end = local.replace(hour=10, minute=0, second=0, microsecond=0)
+        win_end = window_bounds(local.date())[1]
         rem_win = max(0.0, (win_end - local).total_seconds())
         best = rem_win
         why = "window_closed"

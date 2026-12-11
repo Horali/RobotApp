@@ -78,13 +78,62 @@ def now_wib() -> datetime:
     return datetime.now(WIB)
 
 
+# One-day window override (owner's order, 2026-12-11): a dated JSON file next to the shared phone lock moves the
+# post window for that one WIB date only, e.g. {"date": "2026-12-11", "start": "10:45", "end": "13:45"}.
+# ClipMaker reads the same file. Any other date, a bad file or no file keeps 06:00-10:00 (never a standing switch).
+# Every other hard stop (publish latch, journal claims, battery/heat, CAPTCHA pause) is unchanged.
+_override_warned: set[str] = set()
+
+
+def window_override_path() -> Path:
+    return default_lock_path().parent / "window_override.json"
+
+
+def window_override(day: date) -> tuple[datetime, datetime] | None:
+    """The override window for ``day`` when the dated file names that day, else None."""
+    try:
+        body = json.loads(window_override_path().read_text(encoding="utf-8"))
+        if str(body.get("date")) != day.isoformat():
+            return None
+        sh, sm = (int(x) for x in str(body["start"]).split(":"))
+        eh, em = (int(x) for x in str(body["end"]).split(":"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    start = datetime.combine(day, dtime(sh, sm), WIB)
+    end = datetime.combine(day, dtime(eh, em), WIB)
+    if not start < end:
+        return None
+    key = day.isoformat()
+    if key not in _override_warned:
+        _override_warned.add(key)
+        import logging
+
+        logging.getLogger("robotapp").warning(
+            "WINDOW OVERRIDE for %s: posting window is %s-%s WIB today only (owner's order, %s).",
+            key, f"{start:%H:%M}", f"{end:%H:%M}", window_override_path(),
+        )
+    return start, end
+
+
 def window_bounds(day: date | None = None) -> tuple[datetime, datetime]:
     """Today's window as two aware datetimes (start included, end excluded)."""
     day = day or now_wib().date()
+    ov = window_override(day)
+    if ov is not None:
+        return ov
     return (
         datetime.combine(day, WINDOW_START, WIB),
         datetime.combine(day, WINDOW_END, WIB),
     )
+
+
+def no_post_after(day: date | None = None) -> datetime:
+    """The last moment a Post may be pressed on ``day``: 09:55, or 5 min before an override's end."""
+    day = day or now_wib().date()
+    ov = window_override(day)
+    if ov is not None:
+        return ov[1] - timedelta(minutes=5)
+    return datetime.combine(day, NO_POST_AFTER, WIB)
 
 
 def in_window(moment: datetime | None = None) -> bool:
@@ -97,7 +146,7 @@ def post_allowed(moment: datetime | None = None) -> bool:
     """A Post/Share/Upload is never pressed after 09:55 (§7.2), nor outside the window."""
     moment = moment or now_wib()
     start, _ = window_bounds(moment.date())
-    return start <= moment < datetime.combine(moment.date(), NO_POST_AFTER, WIB)
+    return start <= moment < no_post_after(moment.date())
 
 
 def seconds_left(moment: datetime | None = None) -> float:
