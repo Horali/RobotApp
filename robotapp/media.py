@@ -591,18 +591,25 @@ def push_image(phone: Phone, local: Path, user_id: int, name: str | None = None)
     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
 
     if user_id != 0:
-        staged = _stage_via_mediastore(
-            phone,
-            local,
-            user_id,
-            remote_name,
-            collection="images",
-            mime=mime,
-            rel_dir="Pictures",
-            check_duration=False,
-        )
-        if staged:
-            return staged
+        # Same rule as push_video (2026-12-11): a quick failure gets one more try; a slow one means a slow link.
+        for attempt in (1, 2):
+            began = time.monotonic()
+            staged = _stage_via_mediastore(
+                phone,
+                local,
+                user_id,
+                remote_name,
+                collection="images",
+                mime=mime,
+                rel_dir="Pictures",
+                check_duration=False,
+            )
+            if staged:
+                return staged
+            took = time.monotonic() - began
+            log.warning("MediaStore image staging try %d of 2 failed for space %d after %.0fs", attempt, user_id, took)
+            if took > MEDIASTORE_RETRY_MAX_S:
+                break
         raise RuntimeError(f"could not stage image {local.name} into space {user_id} Pictures")
 
     remote_dir = f"{media_store(user_id)}/Pictures"

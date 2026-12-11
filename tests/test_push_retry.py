@@ -45,3 +45,16 @@ def test_a_slow_first_try_goes_straight_to_the_browser(tmp_path: Path, monkeypat
     monkeypatch.setattr(media, "_record_staged", lambda *a: None)
     out = media.push_video(object(), clip, 12, "VID_y.mp4", sanitize=False)
     assert out.endswith("/Download/VID_y.mp4") and tries == [1]
+
+
+def test_profile_images_also_get_a_second_quick_try(tmp_path: Path, monkeypatch) -> None:
+    img = tmp_path / "a.png"
+    img.write_bytes(b"png")
+    tries: list[int] = []
+
+    def stage(*a, **k):
+        tries.append(1)
+        return None if len(tries) == 1 else "/storage/emulated/11/Pictures/IMG_x.png"
+
+    monkeypatch.setattr(media, "_stage_via_mediastore", stage)
+    assert media.push_image(object(), img, 11, "IMG_x.png").endswith("IMG_x.png") and len(tries) == 2
