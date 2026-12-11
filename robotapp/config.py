@@ -59,6 +59,12 @@ class Settings:
     adb_persistent_socket: bool = False
     skip_poster_engage_with_post_stay: bool = False
     reuse_prebrowse_app: bool = False
+    # Safety gates for the post-Share speedups of the perf stack. All default OFF: with a gate OFF the path
+    # behaves like `main` before the stack. See `robotapp/gates.py` for what each one changes.
+    fast_upload_watch: bool = False
+    youtube_chrome_link_fallback: bool = False
+    batched_upload_probe: bool = False
+    skip_screen_check_between_posts: bool = False
     # The robot's own clock: the 06:00-10:00 WIB rule (PLAN §7.2, §9). Not configurable on purpose.
     window_start: str = "06:00"
     window_end: str = "10:00"
@@ -87,6 +93,10 @@ class Settings:
             adb_persistent_socket=_env_bool(get("ROBOTAPP_ADB_PERSISTENT_SOCKET"), False),
             skip_poster_engage_with_post_stay=_env_bool(get("ROBOTAPP_SKIP_POSTER_ENGAGE_WITH_POST_STAY"), False),
             reuse_prebrowse_app=_env_bool(get("ROBOTAPP_REUSE_PREBROWSE_APP"), False),
+            fast_upload_watch=_env_bool(get("ROBOTAPP_FAST_UPLOAD_WATCH"), False),
+            youtube_chrome_link_fallback=_env_bool(get("ROBOTAPP_YOUTUBE_CHROME_LINK_FALLBACK"), False),
+            batched_upload_probe=_env_bool(get("ROBOTAPP_BATCHED_UPLOAD_PROBE"), False),
+            skip_screen_check_between_posts=_env_bool(get("ROBOTAPP_SKIP_SCREEN_CHECK_BETWEEN_POSTS"), False),
         )
 
     @property
@@ -116,5 +126,9 @@ class Settings:
             "adb_persistent_socket": self.adb_persistent_socket,
             "skip_poster_engage_with_post_stay": self.skip_poster_engage_with_post_stay,
             "reuse_prebrowse_app": self.reuse_prebrowse_app,
+            "fast_upload_watch": self.fast_upload_watch,
+            "youtube_chrome_link_fallback": self.youtube_chrome_link_fallback,
+            "batched_upload_probe": self.batched_upload_probe,
+            "skip_screen_check_between_posts": self.skip_screen_check_between_posts,
             "window": f"{self.window_start}-{self.window_end} Asia/Jakarta",
         }

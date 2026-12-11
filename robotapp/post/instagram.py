@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .. import gates
 from ..adb import Phone
 from ..engage import engage
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
@@ -96,6 +97,13 @@ _CAMERA_OR_PICKER = Signature(
 
 
 OLD_LINK_SLACK_S = 15 * 60   # the shortcode's time is the upload's start, a little before Share
+
+
+def _instagram_link(value: str | None) -> str | None:
+    """The clipboard text when it is an Instagram link (Reel codes are case-sensitive: never change it)."""
+    if value and "https://" in value and "instagram.com" in value:
+        return value.strip()
+    return None
 _B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _IG_EPOCH_MS = 1314220021721
 
@@ -259,6 +267,7 @@ class InstagramPoster(PosterFlowMixin):
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
+        self._begin_link_scope(spec)
         self._expect_handle = spec.expect_handle
         self._auto_login_tried = False
         result = PostResult(spec.upload_id, spec.platform, FAILED)
@@ -276,14 +285,15 @@ class InstagramPoster(PosterFlowMixin):
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
-            open_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            # Every guard read is a brand-new screen read (risk 1, 2026-12-12 review): never `runner.last_seen`.
+            open_els = self._safe_elements()
             self._guard_no_prior_publish("after open app", elements=open_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check account")
             self.handle = self._run(runner, "check account", self._handle, expect_before=HOME, budget=1,
                                     keep=_HOME_KEEP, restart_from_home=self._open, reuse_seen=True)
             result.handle = self.handle
-            home_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            home_els = self._safe_elements()
             self._guard_no_prior_publish("after check account", elements=home_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "create")
@@ -332,7 +342,8 @@ class InstagramPoster(PosterFlowMixin):
         pressed_at_box: list[float] = []
 
         def claim_and_press() -> None:
-            press_els = self._take_cached_elements() or self._safe_elements()
+            # Risk 1: a fresh read right before the guard and the Share tap, never a cached snapshot.
+            press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press share", elements=press_els,
                                          video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
@@ -1133,9 +1144,12 @@ class InstagramPoster(PosterFlowMixin):
         elements: list[Element] = []
         ui_done = ui_active = on_home = False
         ui_text = ""
+        # Risk 2: with `fast_upload_watch` OFF (default) the UI is read on every loop, as on `main`, so a pop-up
+        # after Share is handled at once. ON: while the upload notification is active, the UI is read every 10 s.
+        notif_first = gates.enabled("fast_upload_watch")
         while True:
             now = time.monotonic()
-            notif_tracking = bool(snap.get("notif_active"))
+            notif_tracking = notif_first and bool(snap.get("notif_active"))
             need_ui = (not notif_tracking) or (now - last_ui >= 10.0)
             if need_ui:
                 elements = self._safe_elements()
@@ -1387,9 +1401,11 @@ class InstagramPoster(PosterFlowMixin):
             sheet = self._safe_elements()
         link = find_exact(sheet, "Copy link") or find(sheet, "Copy link") or find(sheet, "Link")
         if link is not None:
+            # Risk 3: remember what the clipboard holds BEFORE "Copy link", so an old link is never recorded.
+            old_link = self._link_baseline(_instagram_link)
             self.screen.tap(link)
             time.sleep(0.15)
-            return True, self._clipboard()
+            return True, self._clipboard(old_link)
         self.screen.press_back()
         time.sleep(0.2)
         return True, None
@@ -1648,11 +1664,16 @@ class InstagramPoster(PosterFlowMixin):
             return
         raise RuntimeError(f"the '{label}' button is not on screen")
 
-    def _clipboard(self) -> str | None:
-        value = self.screen.clipboard()
-        if value and "https://" in value and "instagram.com" in value:
-            return value.strip()
-        return self._clipboard_by_paste()
+    def _clipboard(self, old_link: str | None = None) -> str | None:
+        """The copied link. `old_link` is what the clipboard held before "Copy link": it, and a link this job
+        already recorded, are never returned (risk 3). The clipboard is polled until a NEW link shows."""
+        link, stale_seen = self._poll_fresh_clipboard(_instagram_link, old_link)
+        if link:
+            return link
+        if stale_seen and not self.user:
+            # Readable and still the OLD link: pasting it into Chrome or the search box reads the same text.
+            return None
+        return self._accept_link(self._clipboard_by_paste(), old_link)
 
     def _clipboard_by_paste(self) -> str | None:
         """Read the space's clipboard by pasting it into Instagram's search box.

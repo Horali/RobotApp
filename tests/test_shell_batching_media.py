@@ -53,7 +53,8 @@ def test_media_push_batches_and_caches_sdk_and_uri(tmp_path: Path) -> None:
     assert any("rm -f" in c and "content delete" in c for c in phone.calls)
 
 
-def test_upload_watch_shares_uid_cache_and_batches_notif_netstats() -> None:
+def test_upload_watch_shares_uid_cache_and_batches_notif_netstats(gate_on) -> None:
+    gate_on("batched_upload_probe")   # the batched probe is OFF by default (risk 5); this test covers it ON
     phone = _BatchPhone()
     t1 = upload_watch.UploadProgressTracker()
     t2 = upload_watch.UploadProgressTracker()

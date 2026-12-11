@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .. import gates
 from ..adb import Phone
 from ..engage import engage
 from ..errors import AbortPost, NeedsHuman
@@ -327,6 +328,7 @@ class TikTokPoster(PosterFlowMixin):
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
+        self._begin_link_scope(spec)
         result = PostResult(spec.upload_id, spec.platform, FAILED)
         if self._is_publish_latched():
             result.outcome = UNSURE
@@ -339,7 +341,8 @@ class TikTokPoster(PosterFlowMixin):
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2, keep=_HOME_KEEP)
-            open_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            # Every guard read is a brand-new screen read (risk 1, 2026-12-12 review): never `runner.last_seen`.
+            open_els = self._safe_elements()
             self._guard_no_prior_publish("after open app", elements=open_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check handle")
@@ -354,7 +357,7 @@ class TikTokPoster(PosterFlowMixin):
                 reuse_seen=True,
             )
             result.handle = self.handle
-            after_handle_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            after_handle_els = self._safe_elements()
             self._guard_no_prior_publish("after check handle", elements=after_handle_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "pick video")
@@ -419,7 +422,8 @@ class TikTokPoster(PosterFlowMixin):
         refused: list[str] = []
 
         def claim_and_press() -> None:
-            press_els = self._take_cached_elements() or self._safe_elements()
+            # Risk 1: a fresh read right before the guard and the Post tap, never a cached snapshot.
+            press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press post", elements=press_els,
                                          video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
@@ -565,16 +569,13 @@ class TikTokPoster(PosterFlowMixin):
         # 2026-12-03 08:57: the ADB Keyboard bar ("Clear Text / Enter / Switch IME") sat over the
         # bottom-right Post button, the tap hit the keyboard and the composer stayed up. Never press
         # while the IME is up: say so before the press instead of guessing after it.
-        dismissed_els = self._keyboard_dismissed_els
+        # Risk 1: a snapshot kept from an earlier keyboard dismissal can be seconds old; read the screen anew.
         self._keyboard_dismissed_els = None
-        if dismissed_els is not None:
-            post_elements = dismissed_els
-        else:
-            post_elements = self._dismiss_keyboard()
-            if post_elements is None:
-                post_elements = self.screen.elements()
-                if self._keyboard_visible(post_elements):
-                    raise AbortPost("keyboard is still covering the Post button")
+        post_elements = self._dismiss_keyboard()
+        if post_elements is None:
+            post_elements = self.screen.elements()
+            if self._keyboard_visible(post_elements):
+                raise AbortPost("keyboard is still covering the Post button")
         self._guard_no_prior_publish("find post", elements=post_elements, wait_if_active=False)
         button = find_exact(post_elements, "Post")
         if button is None or not button.enabled:
@@ -1328,9 +1329,12 @@ class TikTokPoster(PosterFlowMixin):
         elements: list[Element] = []
         ui_active = ui_done = home_or_profile = False
         ui_text = ""
+        # Risk 2: with `fast_upload_watch` OFF (default) the UI is read on every loop, as on `main`, so a pop-up
+        # after Post is handled at once. ON: while the upload notification is active, the UI is read every 10 s.
+        notif_first = gates.enabled("fast_upload_watch")
         while True:
             now = time.monotonic()
-            notif_tracking = bool(snap.get("notif_active"))
+            notif_tracking = notif_first and bool(snap.get("notif_active"))
             need_ui = (not notif_tracking) or (now - last_ui >= 10.0)
             if need_ui:
                 elements = self._safe_elements()
@@ -1489,6 +1493,8 @@ class TikTokPoster(PosterFlowMixin):
                     break
         if sheet_els is None:
             sheet_els = wait_for(self.screen, SHARE_SHEET, 20)
+        # Risk 3: remember what the clipboard holds BEFORE "Copy link", so an old link is never recorded.
+        old_link = self._link_baseline(_extract_tiktok_url)
         for attempt in range(3):
             button = find(sheet_els if attempt == 0 else self._safe_elements(), "Copy link")
             if button is not None:
@@ -1498,7 +1504,7 @@ class TikTokPoster(PosterFlowMixin):
         else:
             raise RuntimeError("'Copy link' is not in the share sheet")
         time.sleep(0.15)
-        return self._clipboard()
+        return self._clipboard(old_link)
 
     def _open_profile(self) -> list[Element]:
         self._cached_elements = self._take_cached_elements()
@@ -1607,22 +1613,28 @@ class TikTokPoster(PosterFlowMixin):
             step_idx += 1
         return False
 
-    def _clipboard(self) -> str | None:
+    def _clipboard(self, old_link: str | None = None) -> str | None:
         """The copied link. In a space, uiautomator2 reads the owner user's clipboard, so the link is
-        pasted into the space's own Chrome first (as Instagram does), then TikTok's search box."""
+        pasted into the space's own Chrome first (as Instagram does), then TikTok's search box.
+
+        `old_link` is what the clipboard held before "Copy link". A link equal to it, or to one this job
+        already recorded, is never returned (risk 3): the clipboard is polled until a NEW link shows."""
         from ..clip import paste_in_chrome
 
         if self.user:
             link = paste_in_chrome(self.phone, self.screen, self.user, r"https://\S*tiktok\.com/\S+")
-            if link:
+            if link and self._link_is_fresh(link, old_link):
                 self.phone.start_app(self.package, self.user)   # back to TikTok for what follows
                 poll_adaptive(self._in_front, timeout_s=1.5)
-                return link
-        value = self.screen.clipboard()
-        link = _extract_tiktok_url(value)
+                return self._remember_link(link)
+        link, stale_seen = self._poll_fresh_clipboard(_extract_tiktok_url, old_link)
         if link:
             return link
-        return self._paste_into_search()
+        if stale_seen and not self.user:
+            # The clipboard is readable and still holds the OLD link: pasting it into the search box would
+            # only read the same old text. Say "no link" (the post then ends UNSURE, never a wrong link).
+            return None
+        return self._accept_link(self._paste_into_search(), old_link)
 
     def _paste_into_search(self) -> str | None:
         """Fallback: paste the space's clipboard into TikTok's search box and read it (§6.4 step 11)."""

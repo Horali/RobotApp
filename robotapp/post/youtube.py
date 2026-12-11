@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .. import gates
 from ..adb import Phone
 from ..engage import engage
 from ..errors import AbortPost, NeedsHuman
@@ -269,6 +270,7 @@ class YouTubePoster(PosterFlowMixin):
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
+        self._begin_link_scope(spec)
         result = PostResult(spec.upload_id, spec.platform, FAILED)
         if self._is_publish_latched():
             result.outcome = UNSURE
@@ -284,14 +286,15 @@ class YouTubePoster(PosterFlowMixin):
         try:
             self._step(1, "open app")
             self._run(runner, "open app", self._open, expect_after=HOME, budget=2)
-            open_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            # Every guard read is a brand-new screen read (risk 1, 2026-12-12 review): never `runner.last_seen`.
+            open_els = self._safe_elements()
             self._guard_no_prior_publish("after open app", elements=open_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(2, "check channel")
             self.channel = self._run(runner, "check channel", self._check_channel, expect_before=HOME,
                                      budget=1, restart_from_home=self._open, reuse_seen=True)
             result.handle = self.channel
-            home_els = runner.last_seen if runner.last_seen is not None else self._safe_elements()
+            home_els = self._safe_elements()
             self._guard_no_prior_publish("after check channel", elements=home_els, video=spec.video,
                                          wait_if_active=not dry_run)
             self._step(3, "create")
@@ -342,7 +345,8 @@ class YouTubePoster(PosterFlowMixin):
         refused: list[str] = []
 
         def claim_and_press() -> None:
-            press_els = self._take_cached_elements() or self._safe_elements()
+            # Risk 1: a fresh read right before the guard and the Upload tap, never a cached snapshot.
+            press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press upload", elements=press_els,
                                          video=spec.video, wait_if_active=False)
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
@@ -1143,9 +1147,12 @@ class YouTubePoster(PosterFlowMixin):
         ui_active = False
         ui_text = ""
         on_home = False
+        # Risk 2: with `fast_upload_watch` OFF (default) the UI is read on every loop, as on `main`, so a pop-up
+        # after Upload is handled at once. ON: while the upload notification is active, the UI is read every 10 s.
+        notif_first = gates.enabled("fast_upload_watch")
         while True:
             now = time.monotonic()
-            notif_tracking = bool(snap.get("notif_active"))
+            notif_tracking = notif_first and bool(snap.get("notif_active"))
             need_ui = (not notif_tracking) or (now - last_ui >= 10.0)
             if need_ui:
                 elements = self._safe_elements()
@@ -1359,15 +1366,21 @@ class YouTubePoster(PosterFlowMixin):
         link = find_exact(sheet_els, "Copy link") or find(sheet_els, "Copy link")
         if link is None:
             raise RuntimeError("'Copy link' is not in the share sheet")
+        # Risk 3: remember what the clipboard holds BEFORE "Copy link", so an old link is never recorded.
+        old_link = self._link_baseline(_extract_youtube_url)
         self.screen.tap(link)
         time.sleep(0.15)
-        url = _extract_youtube_url(self.screen.clipboard())
+        url, stale_seen = self._poll_fresh_clipboard(_extract_youtube_url, old_link)
         if url is not None:
             return url
-        url = self._paste_clipboard_via_search()
+        if stale_seen and not self.user:
+            # Readable and still the OLD link: pasting it into the search box would read the same old text.
+            return None
+        url = self._accept_link(self._paste_clipboard_via_search(), old_link)
         if url is not None:
             return url
-        if self.user:
+        # Risk 4: the Chrome-paste route is new in the perf stack and never ran live; OFF by default.
+        if self.user and gates.enabled("youtube_chrome_link_fallback"):
             from ..clip import paste_in_chrome
 
             chrome_url = paste_in_chrome(
@@ -1381,7 +1394,7 @@ class YouTubePoster(PosterFlowMixin):
                     self.phone.start_app(self.package, self.user)
                 except Exception:  # noqa: BLE001
                     pass
-                return _extract_youtube_url(chrome_url) or chrome_url
+                return self._accept_link(_extract_youtube_url(chrome_url) or chrome_url, old_link)
         return None
 
     def _paste_clipboard_via_search(self) -> str | None:
