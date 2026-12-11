@@ -14,6 +14,7 @@ import time
 
 from .adb import Phone
 from .leakcheck import dismiss_chrome_intro, open_url
+from .post.base import poll_elements
 from .ui import Screen
 
 log = logging.getLogger("robotapp")
@@ -26,34 +27,31 @@ def paste_in_chrome(phone: Phone, screen: Screen, user: int, pattern: str) -> st
     """Open Chrome in `user`, paste into the address bar, return the first match of `pattern`."""
     try:
         open_url(phone, user, "about:blank")
-        dismiss_chrome_intro(screen)
-        time.sleep(1.5)
-        bar = None
-        for _ in range(6):
-            for e in screen.elements():
-                rid = e.resource_id.split("/")[-1]
-                if rid in _URL_BAR or (e.text or "").strip().lower() in _URL_BAR_TEXT:
-                    bar = e
-                    break
-            if bar is not None:
-                break
-            time.sleep(1.0)
+        dismiss_chrome_intro(screen, timeout_s=1.0)
+        bar = poll_elements(
+            screen,
+            lambda els: next(
+                (e for e in els if e.resource_id.split("/")[-1] in _URL_BAR or (e.text or "").strip().lower() in _URL_BAR_TEXT),
+                None,
+            ),
+            timeout_s=6.0,
+            delays=(0.12, 0.2, 0.32, 0.5, 0.6),
+        )
         if bar is None:
             log.warning("paste in chrome: no address bar on screen")
             return None
         screen.tap(bar)
-        time.sleep(1.2)
+        time.sleep(0.15)
         phone.shell("input keyevent 279")   # KEYCODE_PASTE
-        time.sleep(1.5)
-        found = None
-        for e in screen.elements():
-            m = re.search(pattern, f"{e.text} {e.desc}")
-            if m:
-                found = m.group(0)
-                break
+        found = poll_elements(
+            screen,
+            lambda els: next((m.group(0) for e in els if (m := re.search(pattern, f"{e.text} {e.desc}"))), None),
+            timeout_s=2.5,
+            delays=(0.1, 0.18, 0.32, 0.5),
+        )
         for _ in range(2):   # leave the typed text unsent
             screen.press_back()
-            time.sleep(0.6)
+            time.sleep(0.1)
         return found
     except Exception as exc:  # noqa: BLE001 - best effort; the caller has other routes
         log.warning("paste in chrome failed: %s", exc)
