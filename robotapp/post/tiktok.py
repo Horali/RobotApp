@@ -191,6 +191,8 @@ class TikTokPoster(PosterFlowMixin):
         cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
+        skip_engage: bool = False,
+        already_open: bool = False,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -213,6 +215,8 @@ class TikTokPoster(PosterFlowMixin):
         self._baseline_notif: UploadStatus | None = None
         self.must_finish_by = must_finish_by
         self.max_upload_wait_s = max_upload_wait_s
+        self.skip_engage = skip_engage
+        self.already_open = already_open
         self._active_runner: StepRunner | None = None
         self._cached_elements: list[Element] | None = None
         self._keyboard_dismissed_els: list[Element] | None = None
@@ -495,19 +499,25 @@ class TikTokPoster(PosterFlowMixin):
             self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
 
         self._step(12, "engage")
-        try:
-            self._back_to_feed()
+        if not self.skip_engage:
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen, platform="tiktok", package=self.package)
-            except TypeError:
+                self._back_to_feed()
                 try:
-                    result.engaged_s = engage(self.phone, screen=self.screen)
+                    result.engaged_s = engage(self.phone, screen=self.screen, platform="tiktok", package=self.package)
                 except TypeError:
-                    result.engaged_s = engage(self.phone)
-        except NeedsHuman:
-            raise
-        except Exception as exc:  # noqa: BLE001 - engagement errors are ignored (§6.4)
-            log.warning("tiktok: engagement stopped early: %s", exc)
+                    try:
+                        result.engaged_s = engage(self.phone, screen=self.screen)
+                    except TypeError:
+                        result.engaged_s = engage(self.phone)
+            except NeedsHuman:
+                raise
+            except Exception as exc:  # noqa: BLE001 - engagement errors are ignored (§6.4)
+                log.warning("tiktok: engagement stopped early: %s", exc)
+        else:
+            try:
+                self._back_to_feed()
+            except Exception:  # noqa: BLE001
+                pass
         return result
 
     def _check_and_verify_handle(self, spec: PostSpec) -> str | None:
@@ -637,6 +647,14 @@ class TikTokPoster(PosterFlowMixin):
         from .permissions import grant_all
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
+        if self.already_open:
+            self.already_open = False
+            if self._in_front():
+                elements = self._safe_elements()
+                if HOME.matches(elements) and not self._handle_play_sheet(elements):
+                    self._dismiss_popups(elements)
+                    self._note_seen(elements)
+                    return
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
         ensure_input_driver_started(self.screen)

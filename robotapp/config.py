@@ -57,6 +57,8 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
     screen_backend: str = "u2"
     adb_persistent_socket: bool = False
+    skip_poster_engage_with_post_stay: bool = False
+    reuse_prebrowse_app: bool = False
     # The robot's own clock: the 06:00-10:00 WIB rule (PLAN §7.2, §9). Not configurable on purpose.
     window_start: str = "06:00"
     window_end: str = "10:00"
@@ -83,6 +85,8 @@ class Settings:
             data_dir=Path(data) if data else REPO_ROOT / "data",
             screen_backend=backend,
             adb_persistent_socket=_env_bool(get("ROBOTAPP_ADB_PERSISTENT_SOCKET"), False),
+            skip_poster_engage_with_post_stay=_env_bool(get("ROBOTAPP_SKIP_POSTER_ENGAGE_WITH_POST_STAY"), False),
+            reuse_prebrowse_app=_env_bool(get("ROBOTAPP_REUSE_PREBROWSE_APP"), False),
         )
 
     @property
@@ -110,5 +114,7 @@ class Settings:
             "chameleon_token": "set" if self.chameleon_token else "missing",
             "data_dir": str(self.data_dir),
             "adb_persistent_socket": self.adb_persistent_socket,
+            "skip_poster_engage_with_post_stay": self.skip_poster_engage_with_post_stay,
+            "reuse_prebrowse_app": self.reuse_prebrowse_app,
             "window": f"{self.window_start}-{self.window_end} Asia/Jakarta",
         }

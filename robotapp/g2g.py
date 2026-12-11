@@ -33,7 +33,9 @@ G2G_APPS = ("com.ss.android.ugc.trill", "com.google.android.youtube")
 class G2GSitting:
     def __init__(self, phone: Phone, screen: Screen, journal: Journal, chameleon: Chameleon,
                  emit=None, shots_dir: Path | None = None, incidents_dir: Path | None = None,
-                 reconnect_screen=None, cool_space=None) -> None:
+                 reconnect_screen=None, cool_space=None,
+                 skip_poster_engage_with_post_stay: bool | None = None,
+                 reuse_prebrowse_app: bool | None = None) -> None:
         self.phone = phone
         self.screen = screen
         self.journal = journal
@@ -43,6 +45,8 @@ class G2GSitting:
         self.incidents_dir = incidents_dir
         self.reconnect_screen = reconnect_screen
         self.cool_space = cool_space
+        self.skip_poster_engage_with_post_stay = skip_poster_engage_with_post_stay
+        self.reuse_prebrowse_app = reuse_prebrowse_app
 
     def run(self, sitting: Sitting, dry_run: bool = False) -> tuple[LeakResult | None, list[PostResult]]:
         """One G2G sitting: check the owner user, then post, then put everything back.
@@ -79,6 +83,8 @@ class G2GSitting:
                 shots_dir=self.shots_dir, dry_run=dry_run,
                 incidents_dir=self.incidents_dir, reconnect_screen=self.reconnect_screen,
                 cool_space=self.cool_space,
+                skip_poster_engage_with_post_stay=self.skip_poster_engage_with_post_stay,
+                reuse_prebrowse_app=self.reuse_prebrowse_app,
             )
             return leak, results
         finally:

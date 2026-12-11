@@ -129,6 +129,8 @@ class InstagramPoster(PosterFlowMixin):
         cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
+        skip_engage: bool = False,
+        already_open: bool = False,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -152,6 +154,8 @@ class InstagramPoster(PosterFlowMixin):
         self._baseline_notif: UploadStatus | None = None
         self.must_finish_by = must_finish_by
         self.max_upload_wait_s = max_upload_wait_s
+        self.skip_engage = skip_engage
+        self.already_open = already_open
         self._active_runner: StepRunner | None = None
         self._cached_elements: list[Element] | None = None
 
@@ -393,19 +397,25 @@ class InstagramPoster(PosterFlowMixin):
         result.sound = "trending" if self.sound_added else None
 
         self._step(10, "engage")
-        try:
-            self._back_to_feed()
+        if not self.skip_engage or not result.url:
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen, platform="instagram", package=self.package)
-            except TypeError:
+                self._back_to_feed()
                 try:
-                    result.engaged_s = engage(self.phone, screen=self.screen)
+                    result.engaged_s = engage(self.phone, screen=self.screen, platform="instagram", package=self.package)
                 except TypeError:
-                    result.engaged_s = engage(self.phone)
-        except NeedsHuman:
-            raise
-        except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
-            log.warning("instagram: engagement stopped early: %s", exc)
+                    try:
+                        result.engaged_s = engage(self.phone, screen=self.screen)
+                    except TypeError:
+                        result.engaged_s = engage(self.phone)
+            except NeedsHuman:
+                raise
+            except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
+                log.warning("instagram: engagement stopped early: %s", exc)
+        else:
+            try:
+                self._back_to_feed()
+            except Exception:  # noqa: BLE001
+                pass
 
         if not result.url:
             log.info("instagram: retrying link read after engagement")
@@ -538,6 +548,14 @@ class InstagramPoster(PosterFlowMixin):
         from .permissions import grant_all
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
+        if self.already_open:
+            self.already_open = False
+            if self._in_front():
+                elements = self._safe_elements()
+                if HOME.matches(elements):
+                    self._dismiss_popups(elements)
+                    self._note_seen(elements)
+                    return
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
         ensure_input_driver_started(self.screen)

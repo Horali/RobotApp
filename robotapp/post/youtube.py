@@ -142,6 +142,8 @@ class YouTubePoster(PosterFlowMixin):
         cool_down=None,
         must_finish_by: datetime | None = None,
         max_upload_wait_s: float | None = None,
+        skip_engage: bool = False,
+        already_open: bool = False,
     ) -> None:
         self.phone = phone
         self.screen = screen
@@ -162,6 +164,8 @@ class YouTubePoster(PosterFlowMixin):
         self._baseline_notif: UploadStatus | None = None
         self.must_finish_by = must_finish_by
         self.max_upload_wait_s = max_upload_wait_s
+        self.skip_engage = skip_engage
+        self.already_open = already_open
         self._active_runner: StepRunner | None = None
         self._cached_elements: list[Element] | None = None
 
@@ -402,19 +406,25 @@ class YouTubePoster(PosterFlowMixin):
             except Exception as exc:  # noqa: BLE001 - the laptop pins it today when the robot cannot
                 log.warning("youtube: pinning the comment failed (%s); pin it by hand as today", exc)
         self._step(12, "engage")
-        try:
-            self._back_to_feed()
+        if not self.skip_engage or not result.url:
             try:
-                result.engaged_s = engage(self.phone, screen=self.screen, platform="youtube", package=self.package)
-            except TypeError:
+                self._back_to_feed()
                 try:
-                    result.engaged_s = engage(self.phone, screen=self.screen)
+                    result.engaged_s = engage(self.phone, screen=self.screen, platform="youtube", package=self.package)
                 except TypeError:
-                    result.engaged_s = engage(self.phone)
-        except NeedsHuman:
-            raise
-        except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
-            log.warning("youtube: engagement stopped early: %s", exc)
+                    try:
+                        result.engaged_s = engage(self.phone, screen=self.screen)
+                    except TypeError:
+                        result.engaged_s = engage(self.phone)
+            except NeedsHuman:
+                raise
+            except Exception as exc:  # noqa: BLE001 - engagement errors are ignored
+                log.warning("youtube: engagement stopped early: %s", exc)
+        else:
+            try:
+                self._back_to_feed()
+            except Exception:  # noqa: BLE001
+                pass
 
         if not result.url:
             log.info("youtube: retrying link read after engagement")
@@ -538,6 +548,13 @@ class YouTubePoster(PosterFlowMixin):
         from .permissions import grant_all
 
         grant_all(self.phone, self.package, self.user)
+        if self.already_open:
+            self.already_open = False
+            if self._in_front():
+                elements = self._safe_elements()
+                if HOME.matches(elements):
+                    self._note_seen(elements)
+                    return
         self.phone.force_stop(self.package, self.user)
         detach_screen(self.screen)
         ensure_input_driver_started(self.screen)
