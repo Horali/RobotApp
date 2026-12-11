@@ -32,3 +32,16 @@ def test_a_second_mediastore_try_comes_before_the_browser(tmp_path: Path, monkey
     monkeypatch.setattr(media, "_record_staged", lambda *a: None)
     out = media.push_video(object(), clip, 12, "VID_x.mp4", sanitize=False)
     assert out.endswith("/VID_x.mp4") and tries == [12, 12]
+
+
+def test_a_slow_first_try_goes_straight_to_the_browser(tmp_path: Path, monkeypatch) -> None:
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(b"x" * 10)
+    clock = iter([0.0, 500.0])          # the first try took 500 s: a slow link, no second MediaStore try
+    tries: list[int] = []
+    monkeypatch.setattr(media.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(media, "_push_via_mediastore", lambda *a: tries.append(1))
+    monkeypatch.setattr(media, "_push_via_browser", lambda p, s, u, n: f"/storage/emulated/{u}/Download/{n}")
+    monkeypatch.setattr(media, "_record_staged", lambda *a: None)
+    out = media.push_video(object(), clip, 12, "VID_y.mp4", sanitize=False)
+    assert out.endswith("/Download/VID_y.mp4") and tries == [1]

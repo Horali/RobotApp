@@ -440,12 +440,18 @@ def push_video(
     if user_id != 0:
         # 2026-12-11: on a slow Wi-Fi link the first MediaStore try failed in silence and the browser fallback
         # (slower) timed out too. A second MediaStore try comes before the browser.
+        # Only a quick failure (a glitch) earns the second try: a slow one means a slow link, and a second try
+        # over it would only eat the brand's time budget before the browser fallback.
         for attempt in (1, 2):
+            began = time.monotonic()
             staged = _push_via_mediastore(phone, source, user_id, remote_name)
             if staged:
                 _record_staged(user_id, remote_name)
                 return staged
-            log.warning("MediaStore staging try %d of 2 failed for space %d", attempt, user_id)
+            took = time.monotonic() - began
+            log.warning("MediaStore staging try %d of 2 failed for space %d after %.0fs", attempt, user_id, took)
+            if took > MEDIASTORE_RETRY_MAX_S:
+                break
         remote = _push_via_browser(phone, source, user_id, remote_name)
         _record_staged(user_id, remote_name)
         return remote
@@ -467,6 +473,9 @@ def push_video(
     if verify_indexed:
         assert_media_indexed(phone, user_id, remote_name, remote_path=remote)
     return remote
+
+
+MEDIASTORE_RETRY_MAX_S = 120.0   # a first MediaStore try that failed faster than this gets one more try
 
 
 def _push_via_mediastore(phone: Phone, local: Path, user_id: int, remote_name: str) -> str | None:

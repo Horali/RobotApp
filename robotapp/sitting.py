@@ -650,12 +650,16 @@ def _run_posts(
                     # 2026-12-11: post_stay swiped on the app's own post/upload/profile screen, not the feed,
                     # so 3 swipes "did not change the screen" and the stay ended early (G2G YT 12:06, TT 12:19).
                     # Go back to the feed first, the same way each platform does before its own engage step.
+                    # Not after a latch refusal: then no upload runs and the screen is an unposted editor.
                     back_to_feed = getattr(poster, "_back_to_feed", None)
-                    if callable(back_to_feed):
+                    latch_refused = "already pressed" in str(result.reason or "").lower()
+                    if callable(back_to_feed) and not latch_refused:
                         try:
                             back_to_feed()
                         except Exception as exc:  # noqa: BLE001 - engage still runs; its stuck guard stays
                             log.warning("sitting: post_stay could not return to the %s feed: %s", spec.platform, exc)
+                        # Back presses may drop to the launcher; a background space pauses uploads, so come back.
+                        bring_app_to_front(phone, package, user)
                     post_kw: dict[str, object] = {
                         "stop_at": sitting.must_finish_by,
                         "screen": screen,
