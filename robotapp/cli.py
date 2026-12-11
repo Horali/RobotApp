@@ -61,6 +61,7 @@ from .window import (
     in_account_window,
     in_warmup_window,
     in_window,
+    prep_mode,
     seconds_left,
     warmup_seconds_left,
 )
@@ -223,6 +224,9 @@ def require_window(mode: str = "post") -> None:
             f"it is {datetime.now().strftime('%H:%M')} WIB and account tasks only work 10:00-23:30 ({describe_account()})"
         )
     if in_window():
+        return
+    if prep_mode():
+        log.info("prep mode: pre-flight phone checks at %s (no post is ever pressed)", datetime.now().strftime("%H:%M"))
         return
     if build_mode():
         log.warning(

@@ -47,6 +47,24 @@ def build_mode() -> bool:
     return os.environ.get(BUILD_MODE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+# Prep mode (2026-12-11): ClipMaker's pre-flight watchdog (`tools/robot_watch.py`) checks and repairs the phone
+# (doctor, connect, Wi-Fi sync, VPN) from 30 min before the post window until 5 min after it. Until now it used
+# BUILD MODE, which also allows a Post press at any hour. Prep mode allows only non-post phone commands, and only
+# in that band; `check_post` never honors it.
+PREP_MODE_ENV = "ROBOTAPP_PREP_MODE"
+PREP_LEAD = timedelta(minutes=30)
+PREP_TAIL = timedelta(minutes=5)
+
+
+def prep_mode(moment: datetime | None = None) -> bool:
+    """True when ROBOTAPP_PREP_MODE=1 and ``moment`` is in the prep band around today's post window."""
+    if os.environ.get(PREP_MODE_ENV, "").strip().lower() not in ("1", "true", "yes", "on"):
+        return False
+    moment = moment or now_wib()
+    start, end = window_bounds(moment.astimezone(WIB).date())
+    return start - PREP_LEAD <= moment < end + PREP_TAIL
+
+
 def _warn_build_mode(action: str, moment: datetime, window_label: str = "06:00-10:00", desc: str | None = None) -> None:
     """Once per process: using the phone outside the window must never be silent."""
     global _build_warned
@@ -298,6 +316,8 @@ class WindowGuard:
             )
         if in_window(moment):
             return
+        if self._allow_outside is None and prep_mode(moment):
+            return  # pre-flight checks and repairs only: check_post() never honors prep mode
         if self._outside_ok():
             _warn_build_mode(action, moment)
             return

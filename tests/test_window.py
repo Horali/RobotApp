@@ -176,3 +176,33 @@ def test_cleanup_allows_teardown_outside_window_but_still_blocks_post(monkeypatc
         with pytest.raises(OutsideWindow):
             guard.check("after cleanup")
 
+
+
+def test_prep_mode_allows_checks_before_the_window_but_never_a_post(monkeypatch) -> None:
+    """2026-12-11: robot_watch's pre-flight uses prep mode, not BUILD MODE: checks 05:30-10:05, never a Post."""
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    monkeypatch.setenv("ROBOTAPP_PREP_MODE", "1")
+    WindowGuard(clock=lambda: at(5, 35)).check("sync phone Wi-Fi with laptop")
+    WindowGuard(clock=lambda: at(10, 3)).check("check the VPN")
+    with pytest.raises(OutsideWindow):
+        WindowGuard(clock=lambda: at(5, 35)).check_post("press Post")
+    with pytest.raises(OutsideWindow):
+        WindowGuard(clock=lambda: at(5, 0)).check("read the screen")
+    with pytest.raises(OutsideWindow):
+        WindowGuard(clock=lambda: at(10, 10)).check("read the screen")
+
+
+def test_window_override_file_moves_one_day_only(monkeypatch, tmp_path) -> None:
+    """2026-12-11: a dated window_override.json moves the post window for that date only."""
+    import json
+
+    from robotapp import window as w
+
+    monkeypatch.delenv("ROBOTAPP_BUILD_MODE", raising=False)
+    monkeypatch.setattr(w, "window_override_path", lambda: tmp_path / "window_override.json")
+    (tmp_path / "window_override.json").write_text(
+        json.dumps({"date": "2026-11-18", "start": "11:00", "end": "14:00"}), encoding="utf-8")
+    assert in_window(at(12, 0)) and not in_window(at(7, 0))
+    assert post_allowed(at(13, 54)) and not post_allowed(at(13, 56))
+    nxt = datetime(2026, 11, 19, 7, 0, tzinfo=WIB)
+    assert in_window(nxt)
