@@ -284,3 +284,15 @@ Extensions landed across `RobotApp`, `ClipMaker`, and `CustomBrowser` to resolve
    - **ClipMaker watcher & manual runner parity (`596ef80`)**: `tools/robot_watch.py` allows USB cable fallback in `check_phone`, verifies `leave-space` exit code + refreshed `doctor()` before reporting `fixed`, and waits up to 25 s for `-m bridge` after restarting Chameleon; `tools/robot_now.py` checks `journal_pressed()` before unclaiming crashed rows and checks Chameleon `:38100` before starting.
 
 
+
+## 9. Late-Run Fixes (2026-12-11)
+
+Each fix covers every platform (TikTok, Instagram, YouTube), every space and every flow that has the same pattern.
+
+| Fault seen | Root cause | Self-healing now |
+|---|---|---|
+| `cannot write the phone lock` on every robot command | The Codex sandbox gives the project folders a Low mandatory label, so the venv `python.exe` runs at Low integrity and cannot write `%LOCALAPPDATA%` | The lock falls through to `AppData\LocalLow\PhoneLock\phone.lock` (Low-writable, logged at info); every reader (RobotApp `PhoneLock`, ClipMaker `phone_warmup._phonelock_paths`) checks it |
+| BUILD MODE warnings at 05:35-05:55 | `robot_watch` ran its pre-flight with BUILD MODE, which also allows a Post press | `ROBOTAPP_PREP_MODE=1`: non-post phone commands only, 30 min before to 5 min after the post window; `check_post` never honors it. BUILD MODE stays only for human `--phone`, warmup, login and rehearsal runs (warmup and account guards block Post anyway) |
+| `the clip never reached the space's Downloads` (12 min lost) | On slow Wi-Fi adb the MediaStore stage failed in silence, then the slower Chrome fallback timed out | `adb push` time = 60 s + size at 40 KB/s (300 s min); `content write` 300 s; every failure logged; a quick failure (<120 s) gets a 2nd MediaStore try before Chrome, a slow one goes straight to Chrome. Same retry for profile images |
+| `screen did not change after swipe` -> `screen_stuck` | pre_browse and post_stay swiped on the app's resumed or own post/upload/profile page, not the feed; warmup had no check | pre_browse and post_stay call the platform's `_back_to_feed` first (post_stay skips it after a latch refusal and brings the app back to the front after). Warmup: 3 same screens -> one Back; still stuck after 2 Backs -> `SessionCutoff("feed_stuck")` (an infra stop in ClipMaker). Stuck warnings log the hash distance and caption |
+| A missed morning | Owner away | One-day override file `window_override.json` (owner's order only; see ClipMaker `docs/decisions.md`) |

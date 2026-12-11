@@ -58,6 +58,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- 2026-12-11 late-run fixes (Status: `waiting` on the 2026-12-12 live check): `handoffs/run-fixes-2026-12-11.md` (touches ClipMaker).
 - 2026-12-10 morning-run fixes (Status: `waiting` on Queen Hora's decision on Private G2G YouTube Short `a8778a67b7194e45aa821801f5c3a587`): `handoffs/morning-run-2026-12-10.md` (touches ClipMaker).
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
 - Phone warmup review fixes (Status: `waiting` on Queen Hora; Step 8 live phone search optional): `../ClipMaker/handoffs/phone-warmup-fixes.md`.
