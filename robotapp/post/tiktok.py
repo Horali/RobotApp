@@ -328,6 +328,7 @@ class TikTokPoster(PosterFlowMixin):
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
+        self._begin_link_scope(spec)
         result = PostResult(spec.upload_id, spec.platform, FAILED)
         if self._is_publish_latched():
             result.outcome = UNSURE

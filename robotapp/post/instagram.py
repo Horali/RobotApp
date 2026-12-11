@@ -267,6 +267,7 @@ class InstagramPoster(PosterFlowMixin):
 
     # -- the whole post ----------------------------------------------------------------------------
     def post(self, spec: PostSpec, dry_run: bool = False) -> PostResult:
+        self._begin_link_scope(spec)
         self._expect_handle = spec.expect_handle
         self._auto_login_tried = False
         result = PostResult(spec.upload_id, spec.platform, FAILED)

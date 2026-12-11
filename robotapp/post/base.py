@@ -35,6 +35,43 @@ LINK_COPY_WAIT_S = 2.0
 LINK_COPY_POLL_S = 0.2
 
 
+_TIKTOK_VIDEO_ID = re.compile(r"/video/(\d+)")
+_INSTAGRAM_CODE = re.compile(r"/(?:reels?|p|tv)/([A-Za-z0-9_-]+)")
+_YOUTUBE_PATH_ID = re.compile(r"/(?:shorts|live|embed)/([A-Za-z0-9_-]+)")
+_YOUTUBE_QUERY_ID = re.compile(r"[?&]v=([A-Za-z0-9_-]+)")
+
+
+def link_key(link: str | None) -> str | None:
+    """What identifies a post in a link: the same post gives the same key, whatever the URL's decoration.
+
+    TikTok: the numeric video id. Instagram: the shortcode (case-sensitive). YouTube: the video id. Any other link:
+    host and path without the scheme, `www.`, query and fragment. Used to compare the link just read with the
+    clipboard's old link and with the links of earlier posts.
+    """
+    text = (link or "").strip()
+    if not text:
+        return None
+    m = re.match(r"^[a-z][a-z0-9+.-]*://([^/?#]+)([^?#]*)(.*)$", text, re.I)
+    if not m:
+        return text
+    host = m.group(1).lower()
+    path = m.group(2)
+    rest = m.group(3)
+    if host.endswith("tiktok.com"):
+        v = _TIKTOK_VIDEO_ID.search(path)
+        return f"tiktok:{v.group(1)}" if v else f"tiktok:{path.strip('/')}"
+    if host.endswith("instagram.com"):
+        v = _INSTAGRAM_CODE.search(path)
+        return f"instagram:{v.group(1)}" if v else f"instagram:{path.strip('/')}"
+    if host == "youtu.be" or host.endswith(".youtu.be"):
+        return f"youtube:{path.strip('/').split('/')[0]}"
+    if host.endswith("youtube.com"):
+        v = _YOUTUBE_PATH_ID.search(path) or _YOUTUBE_QUERY_ID.search(rest)
+        if v:
+            return f"youtube:{v.group(1)}"
+    return host.removeprefix("www.") + path.rstrip("/")
+
+
 def safe_elements(screen, reconnect=None):
     """Read `screen.elements()`, calling `reconnect()` once if a transient u2 disconnect occurs."""
     try:
@@ -189,24 +226,59 @@ class PosterFlowMixin:
         except Exception:  # noqa: BLE001
             return None
 
+    def _begin_link_scope(self, spec) -> None:
+        """Call at the start of `post()`: say which post is being read, so the journal check skips its own link."""
+        self._link_scope = (spec.platform, spec.upload_id)
+        self._journal_link_keys_cache = None
+
+    def _journal_link_keys(self) -> set[str]:
+        """Link keys of the posts the journal already holds as `posted` on this platform (other uploads only).
+
+        This is the memory that survives a restart and a secondary space: in a space (Users 10/11/12) u2 reads
+        the owner's clipboard, so a missed "Copy link" tap leaves yesterday's link for Chrome to paste. Read once
+        per post; an unreadable journal leaves the other checks in force (the press guard does not use this).
+        """
+        cached = getattr(self, "_journal_link_keys_cache", None)
+        if cached is not None:
+            return cached
+        keys: set[str] = set()
+        scope = getattr(self, "_link_scope", None)
+        reader = getattr(getattr(self, "journal", None), "posted_urls", None)
+        if scope and callable(reader):
+            platform, upload_id = scope
+            try:
+                keys = {k for k in (link_key(u) for u in reader(platform, exclude_upload_id=upload_id)) if k}
+            except Exception as exc:  # noqa: BLE001 - best effort: the in-memory and pre-copy checks still apply
+                log.warning("%s: could not read the posted links from the journal: %s", type(self).__name__, exc)
+        self._journal_link_keys_cache = keys
+        return keys
+
     def _link_is_fresh(self, link: str | None, old_link: str | None) -> bool:
-        """True when `link` is neither the clipboard's pre-copy link nor a link this job recorded earlier."""
+        """True when `link` is not the clipboard's pre-copy link, nor a link of an earlier post.
+
+        "Earlier post" means one recorded in this sitting (memory) or one the journal holds as `posted` for another
+        upload of this platform. Links are compared by their key (the video id), not as raw text.
+        """
         if not link:
             return False
-        norm = link.strip()
+        key = link_key(link)
         who = type(self).__name__
-        if old_link and norm == old_link.strip():
+        if old_link and key == link_key(old_link):
             log.warning("%s: the link read (%s) is the one on the clipboard before 'Copy link'; not recording it",
-                        who, norm)
+                        who, link.strip())
             return False
-        if norm in self._recorded_links():
+        if key in self._recorded_links():
             log.warning("%s: the link read (%s) was already recorded for an earlier post of this job; not recording it",
-                        who, norm)
+                        who, link.strip())
+            return False
+        if key in self._journal_link_keys():
+            log.warning("%s: the link read (%s) is already in the journal as another post's link; not recording it",
+                        who, link.strip())
             return False
         return True
 
     def _recorded_links(self) -> set[str]:
-        """Links recorded so far for this job. Kept on the sitting's journal object: one per sitting, so it
+        """Link keys recorded so far for this job. Kept on the sitting's journal object: one per sitting, so it
         lasts across the posts of a sitting and never leaks into another sitting."""
         holder = getattr(self, "journal", None)
         if holder is None:
@@ -221,7 +293,9 @@ class PosterFlowMixin:
         return store.setdefault(str(getattr(self, "job_id", "")), set())
 
     def _remember_link(self, link: str) -> str:
-        self._recorded_links().add(link.strip())
+        key = link_key(link)
+        if key:
+            self._recorded_links().add(key)
         return link
 
     def _accept_link(self, link: str | None, old_link: str | None) -> str | None:
