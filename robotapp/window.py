@@ -345,6 +345,17 @@ def default_lock_path() -> Path:
     return Path(base) / "PhoneLock" / "phone.lock"
 
 
+def low_integrity_lock_path() -> Path:
+    """The shared lock for a Low-integrity Python (2026-12-11).
+
+    The Codex sandbox gives the project folders a Low mandatory label, so the venv's python.exe runs at Low
+    integrity: it may read %LOCALAPPDATA% but not write there. AppData\\LocalLow is the folder Windows keeps
+    writable for Low processes, and every lock reader also checks it.
+    """
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base).parent / "LocalLow" / "PhoneLock" / "phone.lock"
+
+
 def default_fallback_lock_path() -> Path:
     env_data = os.environ.get("ROBOTAPP_DATA", "").strip()
     if env_data:
@@ -404,13 +415,15 @@ class PhoneLock:
         self.holder = holder
         self._primary = path or default_lock_path()
         self._fallback = default_fallback_lock_path() if (path is None and fallback is None) else fallback
+        self._low = low_integrity_lock_path() if path is None else None
         self.path = self._primary
         self.pid = os.getpid() if pid is None else int(pid)
 
     def _candidate_paths(self) -> list[Path]:
         paths = [self._primary]
-        if self._fallback is not None and self._fallback != self._primary:
-            paths.append(self._fallback)
+        for extra in (self._low, self._fallback):
+            if extra is not None and extra not in paths:
+                paths.append(extra)
         return paths
 
     @staticmethod
@@ -512,8 +525,11 @@ class PhoneLock:
                     raise
                 import logging
 
-                logging.getLogger("robotapp").warning(
-                    "cannot write the phone lock at %s; using %s instead", target, candidates[idx + 1]
+                nxt = candidates[idx + 1]
+                # Low integrity -> LocalLow is the expected path, not a problem: say it once, quietly.
+                level = logging.INFO if nxt == self._low else logging.WARNING
+                logging.getLogger("robotapp").log(
+                    level, "cannot write the phone lock at %s; using %s instead", target, nxt
                 )
         return None
 

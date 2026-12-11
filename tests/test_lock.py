@@ -90,8 +90,10 @@ def test_fallback_lock_shared_across_cli_take_status_acquire_and_release(tmp_pat
 
     real_open = os.open
 
+    low = tmp_path / "LocalLow" / "PhoneLock" / "phone.lock"
+
     def _deny_primary(path, flags, mode=0o777):
-        if os.fspath(path) == str(primary):
+        if os.fspath(path) in (str(primary), str(low)):
             raise PermissionError("sandboxed AppData")
         return real_open(path, flags, mode)
 
@@ -150,3 +152,26 @@ def test_lock_status_reports_free_for_stale_fallback_lock(tmp_path, monkeypatch,
     )
     assert cli.main(["lock", "status"]) == cli.EXIT_OK
     assert capsys.readouterr().out.strip() == "free"
+
+
+def test_low_integrity_python_takes_the_locallow_lock(tmp_path, monkeypatch) -> None:
+    """2026-12-11: a Low-integrity venv python cannot write %LOCALAPPDATA%; it uses AppData\\LocalLow."""
+    local_dir = tmp_path / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_dir))
+    monkeypatch.setenv("ROBOTAPP_DATA", str(tmp_path / "data"))
+    primary = local_dir / "PhoneLock" / "phone.lock"
+    real_open = os.open
+
+    def _deny_primary(path, flags, mode=0o777):
+        if os.fspath(path) == str(primary):
+            raise PermissionError("low integrity")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", _deny_primary)
+    lock = PhoneLock(holder="robotapp")
+    lock.acquire()
+    assert lock.path == tmp_path / "LocalLow" / "PhoneLock" / "phone.lock"
+    monkeypatch.setattr(os, "open", real_open)
+    with pytest.raises(LockHeld):
+        PhoneLock(holder="other").acquire(wait_s=0.05)
+    assert lock.release()
