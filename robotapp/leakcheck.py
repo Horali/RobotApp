@@ -68,22 +68,41 @@ def _dismiss_chrome_prompt(screen: Screen, elements: list[Element]) -> bool:
         button = find(elements, label)
         if button is not None:
             screen.tap(button)
-            time.sleep(1.0)
+            time.sleep(0.25)
             return True
     return False
 
 
 def dismiss_chrome_intro(screen: Screen, timeout_s: float = 6.0) -> int:
-    """Chrome's first-run screens (§4.2 step 11): up to three taps. Returns how many were dismissed."""
+    """Chrome's first-run screens (§4.2 step 11): up to three taps. Returns how many were dismissed.
+
+    Exits immediately when Chrome is already past first-run (non-empty non-intro UI) instead of
+    burning the full `timeout_s` waiting for a dialog that is not there.
+    """
+    from . import ui as ui_mod
+
     dismissed = 0
     for _ in range(3):
-        try:
-            elements = wait_for(screen, CHROME_FIRST_RUN, timeout_s=timeout_s)
-        except Exception:  # noqa: BLE001 - no intro is the normal case after the first time
-            return dismissed
-        if _dismiss_chrome_prompt(screen, elements):
+        deadline = ui_mod.time.monotonic() + timeout_s
+        delay = 0.12
+        elements: list[Element] = []
+        matched = False
+        while True:
+            try:
+                elements = screen.elements()
+            except Exception:  # noqa: BLE001
+                return dismissed
+            if CHROME_FIRST_RUN.matches(elements):
+                matched = True
+                break
+            if elements:
+                return dismissed
+            if ui_mod.time.monotonic() >= deadline:
+                return dismissed
+            ui_mod.time.sleep(delay)
+            delay = min(0.5, delay * 1.7)
+        if matched and _dismiss_chrome_prompt(screen, elements):
             dismissed += 1
-            time.sleep(0.5)
         else:
             return dismissed
     return dismissed

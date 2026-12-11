@@ -255,15 +255,20 @@ def enter_space(phone, user: int) -> None:
         except Exception as exc:  # noqa: BLE001 - best effort; switch_user may start it too
             log.warning("could not start user %s before switching: %s", user, exc)
     phone.switch_user(user)
-    for _ in range(15):
-        time.sleep(1.0)
+    deadline = time.monotonic() + 15.0
+    delay = 0.15
+    while True:
         if phone.current_user() == user:
-            time.sleep(2.0)  # let the launcher settle before uiautomator2 reads it
+            time.sleep(0.25)  # brief settle before wake/popup check
             _wake_screen(phone)
             _close_popups(phone)
             if user != 0:
                 silence_bloatware(phone, user)
             return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(delay)
+        delay = min(1.0, delay * 1.7)
     raise RobotError(f"could not switch the phone to user {user}")
 
 
@@ -296,13 +301,17 @@ def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> 
         try:
             if phone.current_user() != 0:
                 phone.switch_user(0)
-                for _ in range(10):
-                    time.sleep(1.0)
+                deadline = time.monotonic() + 10.0
+                delay = 0.12
+                while True:
                     if phone.current_user() == 0:
                         owner_front = True
                         break
-                else:
-                    owner_front = phone.current_user() == 0
+                    if time.monotonic() >= deadline:
+                        owner_front = False
+                        break
+                    time.sleep(delay)
+                    delay = min(0.8, delay * 1.7)
             else:
                 owner_front = True
         except Exception as exc:  # noqa: BLE001 - never mask the job's own result
@@ -324,11 +333,13 @@ def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> 
                             phone.shell(f"am stop-user -w -f {uid}", timeout=15)
                         except Exception:  # noqa: BLE001 - -w may not exist on minimal stubs
                             pass
+                settle_delay = 0.15
                 for _ in range(max(1, int(settle_polls))):
                     remaining = _running_secondary_users(phone)
                     if not remaining:
                         break
-                    time.sleep(1.0)
+                    time.sleep(settle_delay)
+                    settle_delay = min(0.8, settle_delay * 1.8)
             if remaining:
                 log.warning("secondary space(s) still running after leave_space: %s", remaining)
         except Exception as exc:  # noqa: BLE001 - never mask the job's own result
@@ -363,20 +374,26 @@ def _cleanup_space(
         log.warning("cleanup_space: ADB link dead past limit; skipping teardown commands so no in-flight upload is killed")
         return
     with _phone_cleanup(phone):
-        if user != 0:
-            for pkg in stop_packages:
-                if not pkg:
-                    continue
-                try:
-                    phone.force_stop(pkg, user)
-                except Exception:  # noqa: BLE001
-                    pass
+        from .adb import batch_shell
+
+        pre_cmds = [f"am force-stop --user {user} {pkg}" for pkg in stop_packages if user != 0 and pkg]
         if reset_stayon:
-            for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
-                try:
-                    phone.shell(cmd, timeout=10)
-                except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
-                    pass
+            pre_cmds.extend(["svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"])
+        if pre_cmds and batch_shell(phone, pre_cmds, timeout=15) is None:
+            if user != 0:
+                for pkg in stop_packages:
+                    if not pkg:
+                        continue
+                    try:
+                        phone.force_stop(pkg, user)
+                    except Exception:  # noqa: BLE001
+                        pass
+            if reset_stayon:
+                for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
+                    try:
+                        phone.shell(cmd, timeout=10)
+                    except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
+                        pass
         leave_space(phone)
         if restore_tz:
             try:
