@@ -114,6 +114,18 @@ class Phone(Protocol):
     def packages(self, user: int) -> list[str]: ...
 
 
+PUSH_SLOW_BPS = 40_000   # the slowest Wi-Fi adb measured (2026-12-11: 19.2 MB took 187 s, one try timed out)
+
+
+def push_timeout_s(local: Path) -> float:
+    """`adb push` time limit sized to the file: 300 s minimum, else 60 s + size at 40 KB/s."""
+    try:
+        size = Path(local).stat().st_size
+    except OSError:
+        return 300.0
+    return max(300.0, 60.0 + size / PUSH_SLOW_BPS)
+
+
 def _link_lost(text: str) -> bool:
     """adb's own words for "the phone is not there" (nothing was sent to it)."""
     t = text.lower()
@@ -389,7 +401,7 @@ class AdbPhone:
 
     def push(self, local: Path, remote: str) -> None:
         self.guard.check("copy a file to the phone")
-        self._run(["push", str(local), remote], timeout=300)
+        self._run(["push", str(local), remote], timeout=push_timeout_s(local))
 
     def pull(self, remote: str, local: Path) -> None:
         self.guard.check("copy a file from the phone")

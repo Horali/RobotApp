@@ -438,10 +438,14 @@ def push_video(
     remote_name = name or f"VID_{stamp}.mp4"
 
     if user_id != 0:
-        staged = _push_via_mediastore(phone, source, user_id, remote_name)
-        if staged:
-            _record_staged(user_id, remote_name)
-            return staged
+        # 2026-12-11: on a slow Wi-Fi link the first MediaStore try failed in silence and the browser fallback
+        # (slower) timed out too. A second MediaStore try comes before the browser.
+        for attempt in (1, 2):
+            staged = _push_via_mediastore(phone, source, user_id, remote_name)
+            if staged:
+                _record_staged(user_id, remote_name)
+                return staged
+            log.warning("MediaStore staging try %d of 2 failed for space %d", attempt, user_id)
         remote = _push_via_browser(phone, source, user_id, remote_name)
         _record_staged(user_id, remote_name)
         return remote
@@ -508,10 +512,12 @@ def _stage_via_mediastore(
             f"--projection _id --where \"_display_name='{remote_name}'\"",
             timeout=15,
         )
-    except Exception:  # noqa: BLE001 - fall back to browser download if MediaStore insert/query fails
+    except Exception as exc:  # noqa: BLE001 - fall back to browser download if MediaStore insert/query fails
+        log.warning("MediaStore insert/query failed for %s in space %d: %s", remote_name, user_id, exc)
         return None
     ids = re.findall(r"\b_id=(\d+)\b", out)
     if not ids:
+        log.warning("MediaStore insert gave no row for %s in space %d", remote_name, user_id)
         return None
     uri = f"{media_uri}/{ids[-1]}"
 
@@ -520,7 +526,7 @@ def _stage_via_mediastore(
     proj = "_id:_size:duration" if check_duration else "_id:_size"
     try:
         phone.push(local, tmp_remote)
-        phone.shell(f"content write --user {user_id} --uri {uri} < {tmp_remote}", timeout=180)
+        phone.shell(f"content write --user {user_id} --uri {uri} < {tmp_remote}", timeout=300)
         now_s = int(time.time())
         try:
             phone.shell(
@@ -551,8 +557,8 @@ def _stage_via_mediastore(
             if time.monotonic() >= deadline:
                 break
             time.sleep(1.0)
-    except Exception:  # noqa: BLE001 - clean up partial MediaStore row and fall back if applicable
-        pass
+    except Exception as exc:  # noqa: BLE001 - clean up partial MediaStore row and fall back if applicable
+        log.warning("MediaStore staging of %s in space %d failed: %s", remote_name, user_id, exc)
     finally:
         try:
             phone.shell(f"rm -f {tmp_remote}", timeout=15)
