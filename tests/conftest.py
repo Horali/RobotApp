@@ -41,3 +41,24 @@ def _isolate_prod_incidents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(incidents_mod, "save_incident", _guarded_save)
     monkeypatch.setattr(incidents_mod, "log_unknown_popup", _guarded_log)
+
+
+@pytest.fixture(autouse=True)
+def _safety_gates_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every post-Share safety gate is OFF in every test, whatever the developer's env or `.env` holds."""
+    from robotapp import gates
+    from robotapp.config import Settings
+
+    monkeypatch.setattr(gates, "_settings", Settings())
+
+
+@pytest.fixture
+def gate_on(monkeypatch: pytest.MonkeyPatch):
+    """`gate_on("fast_upload_watch")` switches one safety gate ON for the current test only."""
+    from robotapp import gates
+
+    def _on(name: str) -> None:
+        assert name in gates.GATE_NAMES, name
+        monkeypatch.setattr(gates._current(), name, True)
+
+    return _on
