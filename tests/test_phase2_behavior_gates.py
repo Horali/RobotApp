@@ -252,3 +252,23 @@ def test_fyp_niche_ratio_gate_and_instagram_warmup_spec_save_clamp() -> None:
     })
     assert ig_spec.targets["saves"] == 2  # floor(6 * 0.35)
     assert ig_spec.targets["comments"] == 0  # Days 1-2 zero comments
+
+
+def test_warmup_feed_that_does_not_move_presses_back_then_stops_cleanly() -> None:
+    """2026-12-11: 3 swipes on the same screen -> Back; still stuck after 2 Backs -> SessionCutoff(feed_stuck)."""
+    from robotapp.warmup.base import SessionCutoff
+
+    spec = WarmupSpec.from_json({
+        "proto": 1, "job_id": "stuck-1", "brand": "Speed", "brand_id": "b1", "user": 10,
+        "profile_id": "tt_prof", "platform": "tiktok", "day_index": 4, "targets": {"watch_time_s": 5},
+    })
+    screen = FakeScreen([Element(text="Profile page that never scrolls", bounds=(100, 900, 900, 980))])
+    backs: list[int] = []
+    screen.press_back = lambda: backs.append(1)
+    driver = WarmupSessionDriver(spec, FakePhone(guard=fake_warmup_guard()), screen, lambda e: None,
+                                 sleep=lambda _: None)
+    with pytest.raises(SessionCutoff) as stop:
+        for _ in range(20):
+            driver.swipe_next_feed_item()
+    assert stop.value.reason_code == "feed_stuck"
+    assert len(backs) == 2

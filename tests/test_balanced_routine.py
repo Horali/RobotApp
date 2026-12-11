@@ -249,8 +249,8 @@ def test_sitting_balanced_routine_first_vs_later_pre_browse_and_post_stay_upload
     assert calls[3]["minutes"] == (3.0, 5.0)
     assert calls[3]["has_upload_fn"] is True
     assert calls[3]["max_wait_minutes"] == 18.0
-    # 2026-12-11: post_stay goes back to the feed first (a poster without _back_to_feed is skipped).
-    assert feed_returns == ["tiktok"]
+    # 2026-12-11: pre_browse and post_stay go back to the feed first (a poster without _back_to_feed is skipped).
+    assert feed_returns == ["tiktok", "tiktok"]
 
 
 def test_engage_enforces_strict_max_wait_and_stop_at_and_logs(monkeypatch, caplog) -> None:

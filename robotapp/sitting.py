@@ -533,6 +533,14 @@ def _run_posts(
                                 fore_pkg = ""
                             if fore_pkg == package and waited_launch >= (4.5 if spec.platform == "tiktok" else 3.0):
                                 break
+                    # 2026-12-11: `am start` resumes the app's last page (a profile, an old video page), not
+                    # always the feed; browse only on the feed, as post_stay and the posters' own engage do.
+                    pre_back = getattr(poster, "_back_to_feed", None)
+                    if callable(pre_back):
+                        try:
+                            pre_back()
+                        except Exception as exc:  # noqa: BLE001 - engage still runs; its stuck guard stays
+                            log.warning("sitting: pre_browse could not return to the %s feed: %s", spec.platform, exc)
                     pre_kw: dict[str, object] = {
                         "stop_at": sitting.must_finish_by,
                         "screen": screen,

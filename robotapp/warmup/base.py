@@ -504,6 +504,45 @@ class WarmupSessionDriver:
             x1, y1 = plan.points[-1]
             self.phone.swipe(x0, y0, x1, y1, int(round(plan.duration_s * 1000)))
         self.sleep(max(0.35, self.human.post_tap_pause_s() * self.rng.uniform(0.8, 1.8)))
+        self._check_feed_moved()
+
+    # 2026-12-11: the posting robot swiped on non-feed screens ("screen did not change") and nobody noticed for
+    # minutes. Warmup had no check at all. 3 swipes on the same screen -> one Back press to leave the page;
+    # if the feed is still stuck after 2 such tries, end the session cleanly (`feed_stuck`).
+    FEED_STUCK_SWIPES = 3
+    FEED_STUCK_RECOVERIES = 2
+
+    def _feed_fingerprint(self) -> tuple[str, ...] | None:
+        try:
+            els = self.screen.elements()
+        except Exception:  # noqa: BLE001 - a missed read never counts as stuck
+            return None
+        words = sorted(
+            f"{e.text}|{e.desc}"
+            for e in els
+            if (e.text or e.desc) and not (e.resource_id or "").startswith("com.android.systemui:")
+        )
+        return tuple(words) or None
+
+    def _check_feed_moved(self) -> None:
+        fp = self._feed_fingerprint()
+        last = getattr(self, "_last_feed_fp", None)
+        self._last_feed_fp = fp
+        if fp is None or last is None or fp != last:
+            self._feed_stuck = 0
+            return
+        self._feed_stuck = getattr(self, "_feed_stuck", 0) + 1
+        log.warning("warmup: feed did not move after a swipe (%d/%d)", self._feed_stuck, self.FEED_STUCK_SWIPES)
+        if self._feed_stuck < self.FEED_STUCK_SWIPES:
+            return
+        self._feed_stuck = 0
+        self._feed_recoveries = getattr(self, "_feed_recoveries", 0) + 1
+        if self._feed_recoveries > self.FEED_STUCK_RECOVERIES:
+            raise SessionCutoff("feed_stuck", "the feed did not move after repeated swipes and Back presses")
+        log.warning("warmup: pressing Back to leave a page that does not scroll (try %d)", self._feed_recoveries)
+        self.screen.press_back()
+        self.sleep(1.0)
+        self._last_feed_fp = None
 
     def scroll_comment_sheet(self) -> float:
         """Scroll inside an open comment sheet for 5-15 s (1.2-2.0 s in test mode)."""
