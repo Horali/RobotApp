@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import gates
 from .adb import LINK_DEAD_LIMIT_S, AdbError, AdbLinkLostError, AdbPhone, Phone
 from .config import Settings
 from .engage import engage
@@ -932,7 +933,10 @@ def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit, *, battery=N
     just taken right before this call, pass it directly to `detect_non_recoverable()` to avoid a
     duplicate `dumpsys battery`.
     """
-    found = detect_non_recoverable(phone, [], spec.platform, battery=battery, check_screen=False)
+    # Risk 6: with `skip_screen_check_between_posts` OFF (default) the focused-window challenge/checkpoint
+    # check runs between posts, as on `main`. ON skips it (battery and heat only).
+    check_screen = not gates.enabled("skip_screen_check_between_posts")
+    found = detect_non_recoverable(phone, [], spec.platform, battery=battery, check_screen=check_screen)
     if found is None:
         return
     scope, kind, why = found
