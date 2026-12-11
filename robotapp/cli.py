@@ -151,6 +151,7 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post", s
         configured_serial=settings.serial,
         transports=pool,
         transport_cache=settings.data_dir / "transports.json",
+        persistent_socket=bool(getattr(settings, "adb_persistent_socket", False)),
     )
     if sync_wifi:
         phone.sync_wifi_if_needed()
