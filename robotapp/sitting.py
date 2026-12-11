@@ -647,6 +647,15 @@ def _run_posts(
                 try:
                     wake_screen_stealth(phone, user_id=user)
                     bring_app_to_front(phone, package, user)
+                    # 2026-12-11: post_stay swiped on the app's own post/upload/profile screen, not the feed,
+                    # so 3 swipes "did not change the screen" and the stay ended early (G2G YT 12:06, TT 12:19).
+                    # Go back to the feed first, the same way each platform does before its own engage step.
+                    back_to_feed = getattr(poster, "_back_to_feed", None)
+                    if callable(back_to_feed):
+                        try:
+                            back_to_feed()
+                        except Exception as exc:  # noqa: BLE001 - engage still runs; its stuck guard stays
+                            log.warning("sitting: post_stay could not return to the %s feed: %s", spec.platform, exc)
                     post_kw: dict[str, object] = {
                         "stop_at": sitting.must_finish_by,
                         "screen": screen,

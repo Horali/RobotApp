@@ -192,12 +192,17 @@ def test_sitting_balanced_routine_first_vs_later_pre_browse_and_post_stay_upload
         def post(self, spec, dry_run=False):
             return PostResult(spec.upload_id, spec.platform, POSTED, url="https://www.instagram.com/reel/IG1/")
 
+    feed_returns: list[str] = []
+
     class _TTPoster:
         def __init__(self, *a, **kw) -> None:
             pass
 
         def post(self, spec, dry_run=False):
             return PostResult(spec.upload_id, spec.platform, POSTED, url="https://www.tiktok.com/@a/video/123")
+
+        def _back_to_feed(self) -> None:
+            feed_returns.append("tiktok")
 
     monkeypatch.setattr(sitting_mod, "InstagramPoster", _IGPoster)
     monkeypatch.setattr(sitting_mod, "TikTokPoster", _TTPoster)
@@ -244,6 +249,8 @@ def test_sitting_balanced_routine_first_vs_later_pre_browse_and_post_stay_upload
     assert calls[3]["minutes"] == (3.0, 5.0)
     assert calls[3]["has_upload_fn"] is True
     assert calls[3]["max_wait_minutes"] == 18.0
+    # 2026-12-11: post_stay goes back to the feed first (a poster without _back_to_feed is skipped).
+    assert feed_returns == ["tiktok"]
 
 
 def test_engage_enforces_strict_max_wait_and_stop_at_and_logs(monkeypatch, caplog) -> None:
