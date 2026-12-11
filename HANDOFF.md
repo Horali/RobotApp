@@ -21,9 +21,10 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - GTA 6 Clips (`a71775cde9e44208b00c71b2be00fdce`) is off-limits.
 - Git: account Horali, Conventional Commits, no AI attribution, never commit data/ .env media .venv.
 
-## Current state (2026-12-10 12:10)
+## Current state (2026-12-11 15:30)
 - Live morning runs post from ClipMaker's tick (`tools/phone_robot.py`); rehearsals use
   `tools/robot_rehearsal.py <brand> --requeue` (outside 06:00-10:00 WIB only).
+- `2026-12-11` late run (override 11:00-14:00): 6 posts live; fixes after it (NOT yet proven live): lock in `AppData\LocalLow\PhoneLock` (venv python is Low integrity from the Codex sandbox label), `robot_watch` uses `ROBOTAPP_PREP_MODE` not BUILD MODE, adb push time sized to the clip + 2nd MediaStore try (`a26b6cb`), post_stay returns to the feed first (`f218da6`), stuck swipes log hash + caption (`b42bd47`).
 - `2026-12-10` transport, VPN, budget, and morning-run fixes (all landed + proven live on Infinix Android 13):
   - Multi-transport ADB auto-switch (<10 s USB <-> Wi-Fi <-> mDNS/`:5555`), persistent `data/transports.json` + identity-verified LAN `:5555` fallback, passwordless Android Settings Wi-Fi sync (`wifi_sync.py`, proven live `Kos gk atas -> Pribadi` with `0.6 s` link switch), and 2-min link-loss clean stop without force-stopping uploads (`b91ad98`, `b5819ce`).
   - VPN speed/leak lockscreen unlock, unreadable-probe retry before `pm clear`, fail-closed lockdown in `setup_vpn()`, `/proc/net/dev` TUN fallback (`9a8546f`). Space 12 VPN rebuilt & verified live (`up=true`, `lockdown=true`, US `65.195.107.138`, `93.1 KB/s`).
