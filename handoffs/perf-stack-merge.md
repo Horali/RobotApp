@@ -1,7 +1,7 @@
-Status: blocked
-Needs user: a supervised real post (user awake, watching the phone) before merge
-Updated: 2026-12-12 02:30
-Agent: Claude Code desktop, Opus 5.5, ClipMaker session (PR review)
+Status: active
+Needs user: no (a supervised real post comes later; see Next steps)
+Updated: 2026-12-12 03:20
+Agent: Claude Code desktop, Sonnet 5.5, side session of the ClipMaker PR review (rebase + safety fixes)
 
 ## Goal and why
 Merge the Neon perf stack (PRs #2-#9, tip `d4507c9`) safely. It cuts active sitting time ~36% and adb calls ~40%, but it rewrites the post-Share paths, which the dry runs never exercised (they stop before Share).
