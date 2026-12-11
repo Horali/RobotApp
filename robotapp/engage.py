@@ -735,11 +735,16 @@ def engage_detailed(
         if _fingerprints_same(last_fp, cur_fp):
             consecutive_stuck += 1
             stats.stuck_swipes = max(stats.stuck_swipes, consecutive_stuck)
+            d_prev, t_prev, _, _ = _fingerprint_meta(last_fp)
+            d_cur, t_cur, _, _ = _fingerprint_meta(cur_fp)
+            dist = (d_prev ^ d_cur).bit_count() if (d_prev is not None and d_cur is not None) else -1
             log.warning(
-                "engage: screen did not change after swipe %d (%d/%d)",
+                "engage: screen did not change after swipe %d (%d/%d) [dhash bits=%d, caption=%r]",
                 stats.swipes,
                 consecutive_stuck,
                 max_stuck_swipes,
+                dist,
+                (t_cur or "")[:60],
             )
             if max_stuck_swipes > 0 and consecutive_stuck >= max_stuck_swipes:
                 stats.stopped_reason = "screen_stuck"
