@@ -23,11 +23,11 @@ $env:ROBOTAPP_DATA = "$main\data"; $env:PYTHONPATH = $wt; Set-Location $wt
 & "$main\.venv\Scripts\python.exe" -c "import robotapp, robotapp.config as c; s=c.Settings.load(); print(robotapp.__file__, s.data_dir, s.db_path.exists())"
 & "$main\.venv\Scripts\python.exe" -m robotapp.cli post tiktok --user <space> --video <clip.mp4> --caption "..." --upload-id perf-check-<date>-tt
 ```
-Use `instagram` and `youtube` for the other two apps. Gates ON for Run B: set `$env:ROBOTAPP_<GATE>="1"` in the same shell. Never switch the branch of the main checkout.
+No worktree on the tip? `git -C $main worktree add $main\.claude\worktrees\perf-check origin/perf/post-share-safety`, then set `$wt` to it. Use `instagram` and `youtube` for the other two apps. Gates ON for Run B: set `$env:ROBOTAPP_<GATE>="1"` in the same shell. Never switch the branch of the main checkout.
 1. Run A, all gates OFF: one real post each on TikTok, Instagram, YouTube. Check, per app:
    a. Press: exactly one Post/Share/Upload tap; `journal.pressed` is true; no second tap.
    b. Upload watch: log beat "waiting for upload" about every 30 s; the watch ends when the upload is done.
-   c. Stale clipboard: before the post, copy an older link of that app on the phone. The recorded link must be the NEW post (open it on the profile). If the copy does not land, the result must be UNSURE with no link, never the old link.
+   c. Stale clipboard: on user 0, copy any older link of that app before the post. In a space, u2 cannot read the space's clipboard, so copy an older link that `robot.db` holds as `posted` for that platform (the journal check is what catches it there). The recorded link must be the NEW post (open it on the profile). If the copy does not land, the result must be UNSURE with no link, never the old link.
    d. Popup after Share (Add to desktop, a permission ask): time how long the robot needs to clear it. If none shows, pull the notification shade once during the upload and check the robot recovers.
    e. Note the time from Share to "upload confirmed" and the link read time.
 2. Run B (optional): turn ON one gate at a time, in this order, one real post each: `batched_upload_probe`, `skip_screen_check_between_posts`, `fast_upload_watch`, `youtube_chrome_link_fallback` (YouTube in a space only). Pass: checks a-e hold, a popup clears in under 15 s with `fast_upload_watch`, no wrong link.
@@ -35,6 +35,7 @@ Use `instagram` and `youtube` for the other two apps. Gates ON for Run B: set `$
 
 ## Open problems
 - Not run live: the link baseline read (`screen.clipboard()` before the tap) can be slow or empty on the real IME. If empty, the flow is main's flow plus the sitting and journal link checks.
+- Gap: in a space, a link left on the clipboard by an earlier post that ended UNSURE without a URL is in neither the journal nor the pre-copy read, so TikTok and YouTube accept it. Instagram's `shortcode_time` age check catches it. Not closed: needs a supervised look.
 - The journal link check rejects a true link that equals an older WRONG link stored in `robot.db` by the pre-fix code. Result: UNSURE with no link (safe). Look the post up by hand.
 - `adb_persistent_socket` stays OFF (needs one more clean pass + a supervised Pass 3).
 - The local branch `perf/sandwich-continuity-sanitize` in the T3 worktree is stale; origin is right. Do not edit T3 worktrees.
@@ -43,7 +44,7 @@ Use `instagram` and `youtube` for the other two apps. Gates ON for Run B: set `$
 - Risk 5 gates only the notification+netstats probe in `upload_watch.py`. Other `batch_shell` users (media staging, system guards, recovery) stay ON: they run before Share and the dry runs reached them.
 - Risk 6 finding: `_guard_phone` ignores brand-scope results (`scope != "phone"`), so skip or not gives the same stop decisions. The gate only restores main's extra focus read.
 - Fresh reads cover all guard sites of the 3 posters (open app, check handle/account/channel, press) and TikTok `_find_post`. Cost: about 2-3 extra reads per post. The Share/Upload button still comes from the earlier "find" step, as on main.
-- In a space (Users 10/11/12) u2 reads the owner clipboard, so a missed "Copy link" tap can paste yesterday's link in Chrome. The journal check (not the pre-copy baseline) catches that. Sitting memory lives on the journal object; poll time is 2.0 s (main: flat 1.5 s), one read in a space.
+- In a space (Users 10/11/12) u2 reads the owner clipboard, so a missed "Copy link" tap can paste yesterday's link in Chrome. The journal check (not the pre-copy baseline) catches that when the old link is recorded as `posted`. Sitting memory lives on the journal object; poll time is 2.0 s (main: flat 1.5 s), one read in a space.
 - Old flow tests held a fixed clipboard link: their fake screens now keep it empty until "Copy link". Tests force every gate OFF; use `gate_on("name")`.
 - Force-push rule: push the 8 branches with `--atomic` and one `--force-with-lease=<branch>:<sha>` each. Pipe tests to a file and print the exit code: a pipe into `tail` hides it.
 
