@@ -314,6 +314,7 @@ def test_tiktok_post_starts_driver_before_launch_and_routes_every_touch_via_driv
 
     monkeypatch.setattr("robotapp.engage.time.monotonic", fake_monotonic)
     monkeypatch.setattr("robotapp.engage.in_window", lambda _now=None: True)
+    monkeypatch.setattr("robotapp.engage.build_mode", lambda: True)
     monkeypatch.setattr(
         "robotapp.post.tiktok.engage",
         lambda ph, screen=None, **kw: engage(ph, minutes=(0.05, 0.05), screen=screen),

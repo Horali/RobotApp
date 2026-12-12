@@ -24,6 +24,136 @@ class PossiblePublish(AbortPost):
     """A resumed upload, upload notice, or unexpected post-screen exit may have published: never publish twice."""
 
 
+_DEFAULT_POLL_DELAYS: tuple[float, ...] = (0.08, 0.15, 0.25, 0.4, 0.6, 0.8)
+
+
+def safe_elements(screen, reconnect=None):
+    """Read `screen.elements()`, calling `reconnect()` once if a transient u2 disconnect occurs."""
+    try:
+        return list(screen.elements())
+    except Exception:  # noqa: BLE001 - transient uiautomator2 server drop
+        if callable(reconnect):
+            fresh = reconnect()
+            if fresh is not None:
+                screen = fresh
+            return list(screen.elements())
+        raise
+
+
+def poll_adaptive(
+    predicate,
+    *,
+    timeout_s: float,
+    clock=None,
+    sleep=None,
+    delays: tuple[float, ...] = _DEFAULT_POLL_DELAYS,
+):
+    """Poll `predicate()` with fast adaptive backoff until truthy or `timeout_s` expires."""
+    clk = clock or time.monotonic
+    slp = sleep or time.sleep
+    deadline = clk() + max(0.0, float(timeout_s))
+    step_idx = 0
+    while True:
+        val = predicate()
+        if val:
+            return val
+        now = clk()
+        if now >= deadline:
+            return val
+        delay = delays[min(step_idx, len(delays) - 1)]
+        step_idx += 1
+        slp(min(delay, deadline - now))
+
+
+def elements_key(elements) -> tuple[str, ...]:
+    """Canonical set of visible app text/desc labels for change detection (ignores live SystemUI ticks)."""
+    return tuple(
+        sorted(
+            {
+                (e.text or e.desc or "").strip().lower()
+                for e in (elements or ())
+                if (e.text or e.desc) and not (getattr(e, "resource_id", "") or "").startswith("com.android.systemui:")
+            }
+        )
+    )
+
+
+def poll_elements(
+    screen,
+    check,
+    *,
+    timeout_s: float,
+    reconnect=None,
+    filter_fn=None,
+    fallback_last: bool = False,
+    delays: tuple[float, ...] = _DEFAULT_POLL_DELAYS,
+):
+    """Poll UI elements adaptively until `check(els)` is truthy, optionally returning the last read."""
+    last: list = []
+
+    def _probe():
+        els = safe_elements(screen, reconnect)
+        if filter_fn is not None:
+            els = [e for e in els if filter_fn(e)]
+        last[:] = els
+        return check(els)
+
+    val = poll_adaptive(_probe, timeout_s=timeout_s, delays=delays)
+    return val if val else (list(last) if fallback_last else val)
+
+
+def poll_screen_change(
+    screen,
+    before_elements,
+    *,
+    match_fn=None,
+    timeout_s: float = 3.5,
+    reconnect=None,
+    delays: tuple[float, ...] = _DEFAULT_POLL_DELAYS,
+):
+    """Poll adaptively until `match_fn(cur)` holds or the screen's visible labels change."""
+    before_key = elements_key(before_elements)
+    return poll_elements(
+        screen,
+        lambda cur: cur if ((match_fn is not None and match_fn(cur)) or elements_key(cur) != before_key) else None,
+        timeout_s=timeout_s,
+        reconnect=reconnect,
+        delays=delays,
+    )
+
+
+class PosterFlowMixin:
+    """Shared screen-reconnect and StepRunner snapshot-handoff helpers for platform posters."""
+
+    def _reconnect_screen(self):
+        """Stage 2d: a dead uiautomator2 attach is replaced by a fresh one (the sitting supplies it)."""
+        reconnect = getattr(self, "reconnect_screen", None)
+        if reconnect is None:
+            return None
+        fresh = reconnect()
+        if fresh is not None:
+            self.screen = fresh
+        return self.screen
+
+    def _safe_elements(self):
+        return safe_elements(self.screen, self._reconnect_screen)
+
+    def _note_seen(self, elements) -> None:
+        """Share a verified fresh UI snapshot with the active StepRunner and the next step."""
+        self._cached_elements = list(elements) if elements is not None else None
+        runner = getattr(self, "_active_runner", None)
+        if runner is not None:
+            runner.note_seen(elements)
+
+    def _take_cached_elements(self):
+        els = getattr(self, "_cached_elements", None)
+        self._cached_elements = None
+        runner = getattr(self, "_active_runner", None)
+        if els is None and runner is not None:
+            els = runner.take_before_seen()
+        return els
+
+
 def detect_resumed_upload(
     phone,
     package: str,
@@ -95,26 +225,42 @@ def keyboard_visible(phone, elements) -> bool:
     return "mInputShown=true" in (out or "")
 
 
-def dismiss_keyboard_safely(screen, phone, *, stay_on_sig=None, sleep=time.sleep) -> bool:
+def dismiss_keyboard_safely(
+    screen,
+    phone,
+    *,
+    stay_on_sig=None,
+    sleep=time.sleep,
+    out_elements: list | None = None,
+) -> bool:
     """Hide the soft keyboard, falling back to Back ONLY while the keyboard is confirmed visible.
 
     Returns True if the keyboard is confirmed gone (or never up), False if pressing Back caused us
-    to leave ``stay_on_sig``.
+    to leave ``stay_on_sig``. When ``out_elements`` is supplied, it is populated with the last
+    verified screen elements so callers avoid an immediate duplicate UI dump.
     """
     try:
         screen.hide_keyboard()
     except Exception:  # noqa: BLE001
         pass
-    sleep(0.6)
+    sleep(0.15)
     for _ in range(2):
         els = screen.elements()
         if not keyboard_visible(phone, els):
+            if out_elements is not None:
+                out_elements[:] = els
             return True
         screen.press_back()
-        sleep(0.8)
-        if stay_on_sig is not None and not stay_on_sig.matches(screen.elements()):
+        sleep(0.25)
+        after = screen.elements()
+        if stay_on_sig is not None and not stay_on_sig.matches(after):
+            if out_elements is not None:
+                out_elements[:] = after
             return False
-    return not keyboard_visible(phone, screen.elements())
+    final = screen.elements()
+    if out_elements is not None:
+        out_elements[:] = final
+    return not keyboard_visible(phone, final)
 
 
 def tap_xy(screen, phone, x: int, y: int) -> None:

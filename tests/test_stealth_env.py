@@ -42,6 +42,8 @@ def test_timezone_stops_all_running_secondary_spaces_before_flip() -> None:
     assert phone.current == 0
 
     # Flip back to Jakarta also stops any running secondary Spaces first.
+    phone.start_user(10)
+    phone.start_user(12)
     phone.commands.clear()
     phone.current = 10
     assert tz_mod.to_jakarta(phone) == "Asia/Jakarta"

@@ -38,25 +38,62 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+def _resolve_data_root(repo_root: Path) -> Path:
+    """Resolve `data/detect` in this checkout, falling back read-only to the main git worktree if needed."""
+    if (repo_root / "data" / "detect").exists():
+        return repo_root
+    git_marker = repo_root / ".git"
+    if git_marker.is_file():
+        try:
+            text = git_marker.read_text(encoding="utf-8", errors="replace").strip()
+            if text.lower().startswith("gitdir:"):
+                gitdir = Path(text.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = (repo_root / gitdir).resolve()
+                if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                    main_root = gitdir.parent.parent.parent
+                    if (main_root / "data" / "detect").exists():
+                        return main_root
+        except OSError:
+            pass
+    return repo_root
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DATA_ROOT = _resolve_data_root(REPO_ROOT)
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 for extra in (
+    DATA_ROOT / "data" / "detect" / "ml-site",
     REPO_ROOT / "data" / "detect" / "ml-site",
+    DATA_ROOT / ".venv" / "Lib" / "site-packages",
     REPO_ROOT / ".venv" / "Lib" / "site-packages",
 ):
     if extra.exists() and str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
 import numpy as np
-from lightgbm import LGBMClassifier
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedGroupKFold
-from sklearn.neural_network import MLPClassifier
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+try:
+    from lightgbm import LGBMClassifier
+except ModuleNotFoundError:  # pragma: no cover - optional when only hardware checks run
+    LGBMClassifier = None  # type: ignore[assignment,misc]
+try:
+    from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    from sklearn.model_selection import StratifiedGroupKFold
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+except ModuleNotFoundError:  # pragma: no cover - optional when only hardware checks run
+    ExtraTreesClassifier = None  # type: ignore[assignment,misc]
+    RandomForestClassifier = None  # type: ignore[assignment,misc]
+    LogisticRegression = None  # type: ignore[assignment,misc]
+    roc_auc_score = None  # type: ignore[assignment,misc]
+    StratifiedGroupKFold = None  # type: ignore[assignment,misc]
+    MLPClassifier = None  # type: ignore[assignment,misc]
+    make_pipeline = None  # type: ignore[assignment,misc]
+    StandardScaler = None  # type: ignore[assignment,misc]
 
 warnings.filterwarnings("ignore")
 
@@ -201,7 +238,7 @@ def load_real_human_strokes(
     Per-user stroke selection uses uniform deterministic sampling when a user
     exceeds `max_strokes_per_user`, avoiding early-session bias.
     """
-    base_dir = REPO_ROOT / "data" / "detect" / "datasets"
+    base_dir = DATA_ROOT / "data" / "detect" / "datasets"
     by_user: dict[str, list[EvalStroke]] = {}
 
     if dataset == "bioident":
@@ -1016,15 +1053,22 @@ def evaluate_live_jsonl(jsonl_path: Path, *, human_jsonl_path: Path | None = Non
             blk = idx // 10
             matched_humans.append(EvalStroke(f"real_infinix_b{blk}", f"real_infinix_s{blk}", samples, "human", "infinix_human", d, SCREEN_W, SCREEN_H))
     else:
-        # Load direction-matched held-out humans (BioIdent + Touchalytics)
-        bio = load_real_human_strokes("bioident", eval_only=True, max_strokes_per_user=60)
-        ta = load_real_human_strokes("touchalytics", eval_only=True, max_strokes_per_user=60)
-        humans = bio + ta
+        # Load direction-matched held-out humans (BioIdent + Touchalytics) when local datasets exist.
+        try:
+            bio = load_real_human_strokes("bioident", eval_only=True, max_strokes_per_user=60)
+            ta = load_real_human_strokes("touchalytics", eval_only=True, max_strokes_per_user=60)
+            humans = bio + ta
+        except FileNotFoundError:
+            humans = []
         live_dirs = set(dir_counts.keys())
         matched_humans = [s for s in humans if s.direction in live_dirs] or humans
 
     out: dict[str, Any] = {"hardware_checks": hw_checks}
     live_users = {s.user_id for s in eval_live}
+    if not matched_humans:
+        out["note"] = "Local held-out human datasets not present; returning hardware checks only."
+        out["top_z_score_deviations"] = []
+        return out
     if len(eval_live) >= 10 and len(live_users) >= 2:
         out["eval_kinematics_only"] = evaluate_suite(
             matched_humans, eval_live, feature_mode="kinematics_only", label="LIVE_PROBE_KinematicsOnly"
