@@ -7,7 +7,7 @@ so they never see the jump: a force-stopped app gets no broadcasts and no push u
 
 from __future__ import annotations
 
-from .adb import Phone
+from .adb import Phone, batch_shell
 
 JAKARTA = "Asia/Jakarta"
 NEW_YORK = "America/New_York"
@@ -29,6 +29,21 @@ def disable_auto_detection(phone: Phone) -> None:
 
 def set_zone(phone: Phone, zone: str) -> str:
     """Set and verify. Also syncs OEM global timezone keys (family_timezone, roam_timezone)."""
+    batched = batch_shell(
+        phone,
+        [
+            f"cmd alarm set-timezone {zone}",
+            "getprop persist.sys.timezone",
+            f"settings put global family_timezone {zone} >/dev/null 2>&1",
+            f"settings put global roam_timezone {zone} >/dev/null 2>&1",
+        ],
+        timeout=15,
+    )
+    if batched is not None:
+        actual = batched[1].strip()
+        if actual != zone:
+            raise RuntimeError(f"the time zone did not change: asked for {zone}, phone says {actual}")
+        return actual
     phone.set_timezone(zone)
     actual = phone.timezone()
     if actual != zone:
@@ -74,6 +89,8 @@ def stop_secondary_spaces(phone: Phone) -> list[int]:
 
 
 def freeze_g2g(phone: Phone) -> None:
+    if batch_shell(phone, [f"am force-stop --user 0 {pkg}" for pkg in G2G_APPS], timeout=15) is not None:
+        return
     for package in G2G_APPS:
         try:
             phone.force_stop(package, user=0)
