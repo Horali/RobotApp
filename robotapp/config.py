@@ -36,6 +36,17 @@ def load_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _env_bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    cleaned = value.strip().lower()
+    if cleaned in ("1", "true", "yes", "on"):
+        return True
+    if cleaned in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 @dataclass
 class Settings:
     adb: Path = DEFAULT_ADB
@@ -45,6 +56,7 @@ class Settings:
     chameleon_token: str = ""
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
     screen_backend: str = "u2"
+    adb_persistent_socket: bool = False
     # The robot's own clock: the 06:00-10:00 WIB rule (PLAN §7.2, §9). Not configurable on purpose.
     window_start: str = "06:00"
     window_end: str = "10:00"
@@ -70,6 +82,7 @@ class Settings:
             chameleon_token=get("CHAMELEON_TOKEN") or "",
             data_dir=Path(data) if data else REPO_ROOT / "data",
             screen_backend=backend,
+            adb_persistent_socket=_env_bool(get("ROBOTAPP_ADB_PERSISTENT_SOCKET"), False),
         )
 
     @property
@@ -96,5 +109,6 @@ class Settings:
             "chameleon_url": self.chameleon_url,
             "chameleon_token": "set" if self.chameleon_token else "missing",
             "data_dir": str(self.data_dir),
+            "adb_persistent_socket": self.adb_persistent_socket,
             "window": f"{self.window_start}-{self.window_end} Asia/Jakarta",
         }
