@@ -59,11 +59,18 @@ class Element:
 
 @dataclass
 class Signature:
-    """What must be on screen for a step to be considered reached (`any_of` and `all_of` are substrings)."""
+    """What must be on screen for a step to be considered reached.
+
+    `any_of` and `all_of` are substrings of all the screen text. `none_of` is the opposite proof: exact
+    labels of the app's own elements (never the status bar or the nav bar) that mean "this is another
+    screen". 2026-12-12: the editor signature matched the For You feed because every feed video says
+    "Sound: ...", so a failed route looked like a reached editor and the post stopped one step later.
+    """
 
     name: str
     any_of: tuple[str, ...] = ()
     all_of: tuple[str, ...] = ()
+    none_of: tuple[str, ...] = ()
 
     def matches(self, elements: list[Element]) -> bool:
         haystack = " \u241f ".join(f"{e.text} \u241f {e.desc}" for e in elements).lower()
@@ -71,7 +78,17 @@ class Signature:
             return False
         if self.any_of and not any(needle.lower() in haystack for needle in self.any_of):
             return False
+        if self.none_of and self._shows_other_screen(elements):
+            return False
         return True
+
+    def _shows_other_screen(self, elements: list[Element]) -> bool:
+        for element in elements:
+            if (element.resource_id or "").startswith("com.android.systemui:"):
+                continue
+            if any(element.says(label) for label in self.none_of):
+                return True
+        return False
 
 
 class ScreenTimeout(RuntimeError):

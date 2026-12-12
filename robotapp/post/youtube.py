@@ -65,7 +65,9 @@ CREATE_SHEET = Signature("youtube create sheet", any_of=("Create a Short", "Uplo
 SHORTS_CAMERA = Signature("youtube shorts camera", any_of=("Import video from photo library", "Record button",
                                                           "Close camera"))
 GALLERY = Signature("youtube gallery", any_of=("Create from gallery", "Recents", "Next", "Create video"))
-EDITOR = Signature("youtube editor", any_of=("Swipe up to edit", "More tools", "Exit editor", "Next"))
+# "Next" is also a word on feeds and lists; the bottom tabs of the app's home are not an editor.
+EDITOR = Signature("youtube editor", any_of=("Swipe up to edit", "More tools", "Exit editor", "Next"),
+                   none_of=("Subscriptions", "Search watch history"))
 DETAILS = Signature(
     "youtube details",
     any_of=("Caption your Short", "Upload Short", "Save draft", "Add a title", "Describe your Short", "Edit thumbnail"),
@@ -1305,36 +1307,31 @@ class YouTubePoster(PosterFlowMixin):
             time.sleep(15.0)
         if cur_els is not None:
             self._cached_elements = cur_els
-        raw_you = self._open_you()
-        you_els = [x for x in raw_you if not _is_systemui(x)] if raw_you is not None else []
-        if not (find(you_els, "Your videos") is not None or find(you_els, "View channel") is not None):
-            you_els = self._poll_els(
-                lambda e: e if (find(e, "Your videos") is not None or find(e, "View channel") is not None) else None,
-                timeout_s=3.5,
-                non_sys=True,
-            )
-        videos = find(you_els, "Your videos")
-        if videos is None:
-            videos = next(
-                (e for e in you_els if e.clickable and e.says("View channel")),
-                find(you_els, "View channel"),
-            )
-        if videos is not None:
-            tapped_view_channel = videos.says("View channel")
-            self.screen.tap(videos)
-            els = self._poll_els(
-                lambda cur: cur
-                if (
-                    any(e.enabled and (e.desc or e.text or "").strip() == "More actions" for e in cur)
-                    or (not tapped_view_channel and any(e.says("Your videos") for e in cur))
-                    or (tapped_view_channel and not any(e.says("View channel") for e in cur) and cur)
+        self._open_you()
+        time.sleep(1.5)
+        videos = None
+        for look in range(3):
+            you_els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            videos = find(you_els, "Your videos")
+            if videos is None:
+                videos = next(
+                    (e for e in you_els if e.clickable and e.says("View channel")),
+                    find(you_els, "View channel"),
                 )
-                else None,
-                timeout_s=5.0,
-                non_sys=True,
-            )
-        else:
-            els = you_els
+            if videos is not None:
+                break
+            time.sleep(2.0)   # the You page fills in a moment after the tab opens
+        if videos is None:
+            # 2026-12-12 06:11: the You page had no channel entry yet, the old code went on, tapped a row of
+            # the watch history and a 24-minute video started playing. Never act on an unproven page.
+            raise RuntimeError("the You page has no 'View channel' / 'Your videos' entry")
+        self.screen.tap(videos)
+        time.sleep(3.5)
+        els = [e for e in self.screen.elements() if not _is_systemui(e)]
+        if find(els, "Search watch history") is not None:
+            self.screen.press_back()
+            time.sleep(1.0)
+            raise RuntimeError("the link read opened the watch history, not the channel")
         more_actions = sorted(
             (e for e in els if e.enabled and (e.desc or e.text or "").strip() == "More actions"),
             key=lambda e: (e.bounds[1], e.bounds[0]),

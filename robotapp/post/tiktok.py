@@ -150,8 +150,13 @@ def _is_camera(elements: list[Element]) -> bool:
     return has_cam and has_dur
 
 
+# The feed, the profile and the inbox say "Sound:", "Edit profile" and so on, so those words alone do not
+# prove an editor (2026-12-12 07:36: the For You feed passed as the editor and G2G TikTok never posted).
+_NOT_EDITOR = ("For You", "Following", "Inbox", "Shop", "Edit profile", "Share profile", "Add friends")
+
+
 class _EditorSignature(Signature):
-    """Matches TikTok's post-pick editor only — never Camera ('Add sound') or Gallery ('Next')."""
+    """Matches TikTok's post-pick editor only — never Camera ('Add sound'), Gallery ('Next') or the feed."""
 
     def matches(self, elements: list[Element]) -> bool:
         if _is_gallery(elements) or _is_camera(elements):
@@ -162,7 +167,7 @@ class _EditorSignature(Signature):
 HOME = Signature("tiktok home", any_of=("For You", "Following", "Inbox", "Profile"))
 CAMERA = Signature("tiktok camera", any_of=("Upload", "Add sound", "Flip", "Record"))
 GALLERY = Signature("tiktok gallery", any_of=("Videos", "Photos", "Select", "Next"))
-EDITOR = _EditorSignature("tiktok editor", any_of=("Next", "Add sound", "Edit", "Sound"))
+EDITOR = _EditorSignature("tiktok editor", any_of=("Next", "Add sound", "Edit", "Sound"), none_of=_NOT_EDITOR)
 POST_SCREEN = Signature("tiktok post screen", any_of=("Add description", "Who can watch", "Post", "Describe your video"))
 UPLOADED = Signature("tiktok uploaded", any_of=("Video uploaded", "Your video is being uploaded", "Uploading", "Posting"))
 PROFILE = Signature("tiktok profile", any_of=("Edit profile", "Followers", "Following"))
@@ -816,7 +821,14 @@ class TikTokPoster(PosterFlowMixin):
         """
         cached_els = self._take_cached_elements()
         if self.package != TIKTOK_US and spec.media_uri and self._share_video(spec):
-            return
+            if self._share_reached_editor():
+                return
+            # 2026-12-12 07:35: the share route ended on the For You feed (a Chrome tab had opened over
+            # TikTok on the way). Do not wait for an editor that is not coming: use the camera route.
+            log.warning("tiktok: the share route did not reach the editor; trying the camera's gallery")
+        # The share route can leave its own sheet (or a Play sheet) on screen, and the camera route
+        # then looked for the bottom bar inside it and failed (measured 2026-11-20). Back out until
+        # the bottom bar's own Create is there; only if that never happens, restart the app once.
         self._step(3, "create")
         for attempt in range(6):
             elements = cached_els if (attempt == 0 and cached_els is not None) else self.screen.elements()
@@ -860,8 +872,47 @@ class TikTokPoster(PosterFlowMixin):
         self._cached_elements = gal_els
         self._pick_video(spec)
 
+    def _share_reached_editor(self, timeout_s: float = 30.0) -> bool:
+        """After the share sheet's Video tap: True once the editor is up, False when the feed came back.
+
+        The editor needs a few seconds to load, so the feed is only believed after it stayed on screen for
+        three reads in a row and the first 8 s have passed. Play's sheet and other pop-ups are cleared
+        meanwhile. A False answer is safe: the caller goes on with the camera route, which presses nothing
+        that publishes.
+        """
+        start = time.monotonic()
+        deadline = start + timeout_s
+        feed_reads = 0
+        while time.monotonic() < deadline:
+            elements = self.screen.elements()
+            if self._handle_play_sheet(elements):
+                self._leave_play()
+                feed_reads = 0
+                continue
+            if EDITOR.matches(elements):
+                return True
+            if clear_blockers(self.screen, elements, ("Next", "Add sound", "Edit", "Sound"), platform="tiktok"):
+                feed_reads = 0
+                continue
+            if self._left_the_app():
+                feed_reads = 0
+                continue
+            if HOME.matches(elements) and not _is_gallery(elements) and not _is_camera(elements):
+                feed_reads += 1
+                if feed_reads >= 3 and time.monotonic() - start >= 8.0:
+                    return False
+            else:
+                feed_reads = 0
+            time.sleep(2.0)
+        return EDITOR.matches(self.screen.elements())
+
     def _wait_past_play(self, signature: Signature, timeout_s: float) -> list[Element]:
-        """Wait for `signature`, dismissing Play's 'TikTok needs additional files' sheet whenever it appears."""
+        """Wait for `signature`, dismissing Play's 'TikTok needs additional files' sheet whenever it appears.
+
+        The sheet came back mid-flow on 2026-11-20 and covered the editor for the whole 60 s wait;
+        the tap that dismisses it is the only way forward (the app is installed from the APK, so Play
+        keeps offering the extra modules).
+        """
         deadline = time.monotonic() + timeout_s
         delays = (0.1, 0.2, 0.35, 0.55, 0.85, 1.2)
         step_idx = 0
@@ -897,7 +948,8 @@ class TikTokPoster(PosterFlowMixin):
             return False
         if not focus or self.package in focus:
             return False
-        if re.search(r"Recents|Overview|launcher|NexusLauncher|Launcher", focus, re.I):
+        # A browser tab on top of TikTok (an ad or a share link opened Chrome, 2026-12-12 07:35) is also "left".
+        if re.search(r"Recents|Overview|launcher|NexusLauncher|Launcher|com\.android\.chrome|org\.chromium", focus, re.I):
             log.warning("tiktok: left the app (%s): going back", focus[:100])
             self.screen.press_back()
             if not poll_adaptive(lambda: self.package in (self.phone.focused_window() or ""), timeout_s=1.5):
@@ -1509,7 +1561,11 @@ class TikTokPoster(PosterFlowMixin):
     def _open_profile(self) -> list[Element]:
         self._cached_elements = self._take_cached_elements()
         if not self._tap_nav("Profile"):
-            self._tap_desc("Profile")
+            # 2026-12-12 08:29: the phone sat on TikTok's Search page, which has no bottom bar, and the
+            # link read ended on "'Profile' is not on screen". Go back to the feed first, then look again.
+            self._back_to_feed()
+            if not self._tap_nav("Profile"):
+                self._tap_desc("Profile")
         profile_els = wait_for(self.screen, PROFILE, 20)
         if not self._video_tiles(profile_els):
             polled = poll_elements(self.screen, lambda cur: cur if self._video_tiles(cur) else None, timeout_s=1.5)

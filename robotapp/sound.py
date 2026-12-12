@@ -20,8 +20,10 @@ log = logging.getLogger("robotapp")
 # The audio panel, whichever app: a list of sounds and a way to close it.
 AUDIO_PANEL = Signature("audio panel", any_of=("Sounds", "Trending", "Add sound", "Search sounds", "Use"))
 VOLUME_PANEL = Signature("volume panel", any_of=("Original sound", "Volume", "Music volume", "Sound volume"))
-TIKTOK_EDITOR = Signature("tiktok editor", any_of=("Next", "Add sound", "Edit", "Sound"))
-IG_EDITOR = Signature("instagram editor", any_of=("Next", "Edit", "Audio", "Audio mixer"))
+TIKTOK_EDITOR = Signature("tiktok editor", any_of=("Next", "Add sound", "Edit", "Sound"),
+                          none_of=("For You", "Following", "Inbox", "Shop", "Edit profile", "Share profile"))
+IG_EDITOR = Signature("instagram editor", any_of=("Next", "Edit", "Audio", "Audio mixer"),
+                      none_of=("Your story", "Home Feed", "Edit profile", "Share profile"))
 
 
 def _first_sound(elements: list[Element]) -> Element | None:

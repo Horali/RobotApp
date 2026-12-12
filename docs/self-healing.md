@@ -296,3 +296,17 @@ Each fix covers every platform (TikTok, Instagram, YouTube), every space and eve
 | `the clip never reached the space's Downloads` (12 min lost) | On slow Wi-Fi adb the MediaStore stage failed in silence, then the slower Chrome fallback timed out | `adb push` time = 60 s + size at 40 KB/s (300 s min); `content write` 300 s; every failure logged; a quick failure (<120 s) gets a 2nd MediaStore try before Chrome, a slow one goes straight to Chrome. Same retry for profile images |
 | `screen did not change after swipe` -> `screen_stuck` | pre_browse and post_stay swiped on the app's resumed or own post/upload/profile page, not the feed; warmup had no check | pre_browse and post_stay call the platform's `_back_to_feed` first (post_stay skips it after a latch refusal and brings the app back to the front after). Warmup: 3 same screens -> one Back; still stuck after 2 Backs -> `SessionCutoff("feed_stuck")` (an infra stop in ClipMaker). Stuck warnings log the hash distance and caption |
 | A missed morning | Owner away | One-day override file `window_override.json` (owner's order only; see ClipMaker `docs/decisions.md`) |
+
+## 10. Morning-Run Fixes (2026-12-12)
+
+7 of 8 accounts posted. One post (G2G TikTok) and three links failed for the same family of reasons: a screen check that was too loose, and no way back to a known screen. Each fix covers TikTok, Instagram and YouTube.
+
+| Fault seen | Root cause | Self-healing now |
+|---|---|---|
+| G2G TikTok: `the 'Next' button is not on screen` (07:36, 07:48) | `EDITOR` matched the For You feed: every feed video says `Sound: ...`, and the share route had ended on the feed after a Chrome tab (m.facebook.com) opened over TikTok. The step "pick video" passed on a feed, so no retry ran. | `Signature.none_of` (exact labels of the app's own elements, never the status bar). `EDITOR` of TikTok, Instagram, YouTube and the sound-panel copies reject the feed, profile, inbox and history pages. |
+| Same | The share route had no way back to the camera route | `_share_reached_editor`: if the feed stays up 3 reads after 8 s, the camera route runs. `_left_the_app` also backs out of a Chrome tab. |
+| TikTok link read: `'Profile' is not on screen` (Speed 08:29) | The phone sat on TikTok's Search page (no bottom bar) and the read gave up after one Back | `_open_profile` calls `_back_to_feed` before it looks again. |
+| YouTube link read: `waited 20s for 'share sheet'` (Timmy 06:11) | The You page had no channel entry yet, the code went on, tapped a row of the watch history and a 24 min video played | The read waits for `View channel` / `Your videos`, never acts on an unproven page, and backs out of the watch history. |
+| Instagram link read: `device '...:5555' not found` (Speed 08:52) | One 9 s relink round failed, the link came back 10 s later | `AdbPhone._relink_rounds`: up to 3 rounds while the 2 min limit is not reached. A "not found" command never reached the phone, so a retry cannot repeat an action. |
+
+Open: single `screen did not change` stops in pre_browse (6 in the run, `dhash bits=0` with a fixed caption) are not explained yet. The Chrome tab that opened over G2G TikTok at 07:35 has no known trigger.
