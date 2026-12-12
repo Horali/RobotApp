@@ -68,7 +68,9 @@ LOGIN = Signature("instagram login", any_of=("Log in", "Log in with Facebook", "
 PROFILE = Signature("instagram profile", any_of=("Edit profile", "Followers", "Following", "Posts"))
 REEL_CAMERA = Signature("instagram reel camera", any_of=("REEL", "POST", "Preview", "Gallery"))
 GALLERY = Signature("instagram gallery", any_of=("Select", "Gallery", "Recents", "Next"))
-EDITOR = Signature("instagram editor", any_of=("Next", "Edit", "Trim", "Audio"))
+# A Reels feed says "Original audio" and a profile says "Edit profile": neither is the editor.
+EDITOR = Signature("instagram editor", any_of=("Next", "Edit", "Trim", "Audio"),
+                   none_of=("Your story", "Home Feed", "Edit profile", "Share profile"))
 # Only the caption field's own hint marks the share screen. "Caption"/"Share" alone are wrong here:
 # the editor has a "Captions" (subtitles) button, which matched and sent the caption into nothing
 # (measured 2026-11-21).

@@ -216,7 +216,7 @@ class AdbPhone:
             err_text = done.stderr.decode("utf-8", "replace")
             if done.returncode != 0 and _link_lost(err_text):
                 self._mark_link_lost()
-                if self._relink():
+                if self._relink_rounds():
                     command = [str(self.adb), "-s", self.serial, *args]
                     with binary_path.open("wb") as fh:
                         done = subprocess.run(command, stdout=fh, stderr=subprocess.PIPE, timeout=timeout)
@@ -237,7 +237,7 @@ class AdbPhone:
             # so one retry cannot repeat an action. Rebuild `command` in case `_relink` switched
             # `self.serial` (e.g. dead Wi-Fi port -> USB, :5555, or mDNS).
             self._mark_link_lost()
-            if self._relink():
+            if self._relink_rounds():
                 command = [str(self.adb), "-s", self.serial, *args]
                 done = subprocess.run(command, capture_output=True, timeout=timeout)
                 out = done.stdout.decode("utf-8", "replace")
@@ -251,6 +251,22 @@ class AdbPhone:
             raise AdbError(command, done.returncode, combined)
         self._mark_link_ok()
         return out
+
+    RELINK_ROUNDS = 3
+
+    def _relink_rounds(self) -> bool:
+        """`_relink` again while the link stays down but the 2-minute limit is not reached.
+
+        2026-12-12 08:52: one 9 s round failed, the link came back 10 s later and the Instagram link read had
+        already given up ("device not found"). A command that failed with "not found" never reached the
+        phone, so trying again after another round cannot repeat an action.
+        """
+        for _ in range(self.RELINK_ROUNDS):
+            if self._relink():
+                return True
+            if self.link_dead_exceeded():
+                break
+        return False
 
     def _relink(self, wait_s: float = 9.0) -> bool:
         """Recover a dropped adb link within ~10 s across the full transport pool (USB <-> Wi-Fi <-> mDNS).

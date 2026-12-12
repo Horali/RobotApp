@@ -19,7 +19,7 @@ from robotapp.ui import Element
 
 def _base_elements() -> list[Element]:
     return [
-        Element(text="For You", bounds=(0, 2200, 200, 2300)),
+        Element(text="Profile", bounds=(0, 2200, 200, 2300)),
         Element(desc="Create", bounds=(480, 2200, 600, 2320), clickable=True),
         Element(text="Upload", bounds=(900, 2100, 1050, 2200), clickable=True),
         Element(text="Videos", bounds=(0, 200, 200, 300), clickable=True),
@@ -27,7 +27,7 @@ def _base_elements() -> list[Element]:
         Element(text="Next", bounds=(900, 2200, 1050, 2320), clickable=True),
         Element(text="Add description", bounds=(100, 1800, 900, 1900), clickable=True),
         Element(text="Post", bounds=(900, 2200, 1050, 2320), clickable=True),
-        Element(text="Edit profile", bounds=(100, 300, 400, 350)),
+        Element(text="Followers", bounds=(100, 300, 400, 350)),
     ]
 
 
