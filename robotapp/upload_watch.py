@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
+from . import gates
 from .adb import batch_shell
 from .window import WIB
 
@@ -694,12 +695,18 @@ class UploadProgressTracker:
                     if st.detail and not detail:
                         detail = st.detail
         else:
-            # Fast path: batch `dumpsys notification` + `dumpsys netstats` into ONE shell round-trip.
+            # Risk 5: batching `dumpsys notification` + `dumpsys netstats` into ONE shell round-trip is new in the
+            # perf stack and never ran after a real Share. It stays OFF by default (`batched_upload_probe`): the
+            # two reads are then separate shell calls, as on `main`.
             dump = ""
+            use_batch = gates.enabled("batched_upload_probe")
             if phone is not None and pkg_list:
                 hint = self._tx_source_hint[0]
-                uids = resolve_package_uids(phone, pkg_list, user=user, cache=uid_cache) if tx_reader is None else set()
-                if tx_reader is None and uids and hint in (None, "netstats"):
+                uids = (
+                    resolve_package_uids(phone, pkg_list, user=user, cache=uid_cache)
+                    if (use_batch and tx_reader is None) else set()
+                )
+                if use_batch and tx_reader is None and uids and hint in (None, "netstats"):
                     batched = batch_shell(
                         phone,
                         [

@@ -60,7 +60,10 @@ class _StateMachineU2Device:
         self.states = states
         self.state = "home"
         self.posted = False
-        self.clipboard = clipboard_text
+        # Empty until "Copy link" is tapped, like a real phone: the poster reads it BEFORE the tap too and
+        # must not record a link that was already there (risk 3, 2026-12-12 review).
+        self._copied_text = clipboard_text
+        self.clipboard = ""
         self.typed_texts: list[str] = []
         self.stopped = 0
         self.started = 0
@@ -117,6 +120,7 @@ class _StateMachineU2Device:
                 self.state = "share_sheet"
         elif self.state == "share_sheet":
             if x <= 350 and 1900 <= y <= 2200:
+                self.clipboard = self._copied_text
                 self.state = "video_page"
 
     def window_size(self) -> tuple[int, int]:

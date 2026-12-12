@@ -227,6 +227,35 @@ class Journal:
             for r in rows
         ]
 
+    def posted_urls(
+        self,
+        platform: str | None,
+        *,
+        exclude_upload_id: str | None = None,
+        limit: int = 500,
+    ) -> list[str]:
+        """The links of the posts already recorded as `posted` on `platform`, newest first, in any job.
+
+        The link read uses this to refuse a link that belongs to an earlier post (a stale clipboard, or a
+        secondary space where u2 cannot see the real clipboard). `exclude_upload_id` is the post being read now:
+        its own earlier link is not "an earlier post".
+        """
+        rows = self.db.execute(
+            "SELECT upload_id, detail FROM journal WHERE event = ? AND platform IS ? ORDER BY id DESC LIMIT ?",
+            (POSTED, platform, int(limit)),
+        ).fetchall()
+        urls: list[str] = []
+        for row in rows:
+            if exclude_upload_id is not None and row["upload_id"] == exclude_upload_id:
+                continue
+            try:
+                url = (json.loads(row["detail"] or "{}") or {}).get("url")
+            except ValueError:
+                continue
+            if isinstance(url, str) and url.strip():
+                urls.append(url.strip())
+        return urls
+
     def outcome(self, job_id: str, upload_id: str | None) -> str | None:
         for event in (UNSURE, POSTED, FAILED):
             if self.has(job_id, event, upload_id):

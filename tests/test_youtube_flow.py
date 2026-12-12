@@ -199,7 +199,9 @@ class ScriptedScreen:
         return 1080, 2400
 
     def clipboard(self) -> str | None:
-        return self._clipboard
+        # Empty until "Copy link" is tapped, like a real phone: the poster reads it BEFORE the tap too and
+        # must not record a link that was already there (risk 3, 2026-12-12 review).
+        return self._clipboard if "Copy link" in self.taps else None
 
     def focused_text(self) -> str | None:
         return self.typed[-1] if self.typed else None

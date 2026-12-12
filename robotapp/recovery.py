@@ -67,42 +67,62 @@ def _has(words: str, needles: tuple[str, ...]) -> bool:
     return any(n in words for n in needles)
 
 
-def detect_non_recoverable(phone: Any, seen: list[Element], platform: str | None = None, *,
-                           min_battery: int = MIN_BATTERY, max_temp_c: float = MAX_TEMP_C) -> tuple[str, str, str] | None:
+def detect_non_recoverable(
+    phone: Any,
+    seen: list[Element],
+    platform: str | None = None,
+    *,
+    min_battery: int = MIN_BATTERY,
+    max_temp_c: float = MAX_TEMP_C,
+    battery: Battery | None = None,
+    check_screen: bool = True,
+) -> tuple[str, str, str] | None:
     """(scope, kind, why) for a state recovery must not touch, or None. Link-loss, battery and heat first.
 
     The phone is asked before the screen: heat and a flat battery stop every brand, and asking costs one
     `dumpsys battery`. A transient unreadable phone is not a stop (Guard 0.5 reconnects it), but once
     all transports stay offline past 2 minutes (`link_dead_exceeded()`), stop the sitting cleanly.
+    Callers that just took a fresh `battery` reading can pass `battery=...` (and `check_screen=False`
+    when only phone-scope guards apply) to avoid a duplicate `dumpsys battery` round-trip.
     """
     if getattr(phone, "link_dead_exceeded", lambda: False)():
         dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
         return "phone", "adb_lost", f"no ADB link worked for {int(dead_s)} s across all transports"
-    battery = None
     focus_low = ""
-    batched = batch_shell(
-        phone,
-        ["dumpsys battery", "dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'"],
-        timeout=15,
-    )
-    if batched is not None:
-        out_bat = batched[0]
-        m_lvl = re.search(r"level:\s*(\d+)", out_bat)
-        m_tmp = re.search(r"temperature:\s*(\d+)", out_bat)
-        m_st = re.search(r"status:\s*(\d+)", out_bat)
-        if m_lvl and m_tmp:
-            battery = Battery(int(m_lvl.group(1)), int(m_tmp.group(1)) / 10.0, m_st.group(1) if m_st else "?")
-        focus_low = (batched[1].splitlines()[0] if batched[1].strip() else "").lower()
-    else:
-        try:
-            battery = phone.battery()
-        except AdbLinkLostError as exc:
-            return "phone", "adb_lost", f"no ADB link worked for {int(exc.dead_s)} s across all transports"
-        except Exception:  # noqa: BLE001 - a transient dead adb link is Guard 0.5's job
-            if getattr(phone, "link_dead_exceeded", lambda: False)():
-                dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
-                return "phone", "adb_lost", f"no ADB link worked for {int(dead_s)} s across all transports"
-            battery = None
+    if battery is None:
+        batched = (
+            batch_shell(
+                phone,
+                ["dumpsys battery", "dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'"],
+                timeout=15,
+            )
+            if check_screen
+            else None
+        )
+        if batched is not None:
+            out_bat = batched[0]
+            m_lvl = re.search(r"level:\s*(\d+)", out_bat)
+            m_tmp = re.search(r"temperature:\s*(\d+)", out_bat)
+            m_st = re.search(r"status:\s*(\d+)", out_bat)
+            if m_lvl and m_tmp:
+                battery = Battery(int(m_lvl.group(1)), int(m_tmp.group(1)) / 10.0, m_st.group(1) if m_st else "?")
+            focus_low = (batched[1].splitlines()[0] if batched[1].strip() else "").lower()
+        else:
+            try:
+                battery = phone.battery()
+            except AdbLinkLostError as exc:
+                return "phone", "adb_lost", f"no ADB link worked for {int(exc.dead_s)} s across all transports"
+            except Exception:  # noqa: BLE001 - a transient dead adb link is Guard 0.5's job
+                if getattr(phone, "link_dead_exceeded", lambda: False)():
+                    dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
+                    return "phone", "adb_lost", f"no ADB link worked for {int(dead_s)} s across all transports"
+                battery = None
+            if check_screen:
+                try:
+                    focus_low = (getattr(phone, "focused_window", lambda: "")() or "").lower()
+                except Exception:  # noqa: BLE001
+                    focus_low = ""
+    elif check_screen:
         try:
             focus_low = (getattr(phone, "focused_window", lambda: "")() or "").lower()
         except Exception:  # noqa: BLE001
@@ -112,6 +132,8 @@ def detect_non_recoverable(phone: Any, seen: list[Element], platform: str | None
             return "phone", "battery", f"battery at {battery.level} % (needs {min_battery} % or more)"
         if battery.temperature_c >= max_temp_c:
             return "phone", "heat", f"phone at {battery.temperature_c:.1f} C (needs under {max_temp_c} C)"
+    if not check_screen:
+        return None
     if "challengeactivity" in focus_low or "checkpoint" in focus_low:
         return "brand", "captcha", "app challenge/checkpoint screen is in front"
     words = screen_words(seen)

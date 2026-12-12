@@ -7,6 +7,7 @@ button is never pressed again).
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -14,6 +15,8 @@ from pathlib import Path
 
 from ..errors import AbortPost
 from ..upload_watch import UploadStatus, read_upload_notifications
+
+log = logging.getLogger("robotapp")
 
 POSTED = "posted"
 UNSURE = "unsure_after_post"
@@ -25,6 +28,48 @@ class PossiblePublish(AbortPost):
 
 
 _DEFAULT_POLL_DELAYS: tuple[float, ...] = (0.08, 0.15, 0.25, 0.4, 0.6, 0.8)
+
+# After "Copy link" the link read polls until the clipboard holds a NEW link, for up to this long. `main` waited a flat
+# 1.5 s; the perf stack cut that to 0.15 s and could record the previous post's link (risk 3, 2026-12-12 review).
+LINK_COPY_WAIT_S = 2.0
+LINK_COPY_POLL_S = 0.2
+
+
+_TIKTOK_VIDEO_ID = re.compile(r"/video/(\d+)")
+_INSTAGRAM_CODE = re.compile(r"/(?:reels?|p|tv)/([A-Za-z0-9_-]+)")
+_YOUTUBE_PATH_ID = re.compile(r"/(?:shorts|live|embed)/([A-Za-z0-9_-]+)")
+_YOUTUBE_QUERY_ID = re.compile(r"[?&]v=([A-Za-z0-9_-]+)")
+
+
+def link_key(link: str | None) -> str | None:
+    """What identifies a post in a link: the same post gives the same key, whatever the URL's decoration.
+
+    TikTok: the numeric video id. Instagram: the shortcode (case-sensitive). YouTube: the video id. Any other link:
+    host and path without the scheme, `www.`, query and fragment. Used to compare the link just read with the
+    clipboard's old link and with the links of earlier posts.
+    """
+    text = (link or "").strip()
+    if not text:
+        return None
+    m = re.match(r"^[a-z][a-z0-9+.-]*://([^/?#]+)([^?#]*)(.*)$", text, re.I)
+    if not m:
+        return text
+    host = m.group(1).lower()
+    path = m.group(2)
+    rest = m.group(3)
+    if host.endswith("tiktok.com"):
+        v = _TIKTOK_VIDEO_ID.search(path)
+        return f"tiktok:{v.group(1)}" if v else f"tiktok:{path.strip('/')}"
+    if host.endswith("instagram.com"):
+        v = _INSTAGRAM_CODE.search(path)
+        return f"instagram:{v.group(1)}" if v else f"instagram:{path.strip('/')}"
+    if host == "youtu.be" or host.endswith(".youtu.be"):
+        return f"youtube:{path.strip('/').split('/')[0]}"
+    if host.endswith("youtube.com"):
+        v = _YOUTUBE_PATH_ID.search(path) or _YOUTUBE_QUERY_ID.search(rest)
+        if v:
+            return f"youtube:{v.group(1)}"
+    return host.removeprefix("www.") + path.rstrip("/")
 
 
 def safe_elements(screen, reconnect=None):
@@ -152,6 +197,144 @@ class PosterFlowMixin:
         if els is None and runner is not None:
             els = runner.take_before_seen()
         return els
+
+    def _fresh_elements(self):
+        """A brand-new `screen.elements()` read, never a cached or StepRunner snapshot.
+
+        The press (Post / Share / Upload) and `_guard_no_prior_publish` must look at the screen as it is now. A
+        cached snapshot can be seconds old, and the guard exists to catch an upload or a published post that such
+        a snapshot does not show (the 2026-12-08 double publish).
+        """
+        self._cached_elements = None
+        runner = getattr(self, "_active_runner", None)
+        if runner is not None:
+            runner.take_before_seen()   # drop the hand-off snapshot so no later step reuses it either
+        return self._safe_elements()
+
+    # --- reading the link after "Copy link" (risk 3): never record a stale link ---------------------------------
+
+    def _link_baseline(self, extract) -> str | None:
+        """The link on the clipboard right before "Copy link", or None. Best effort; call it BEFORE the tap."""
+        try:
+            value = self.screen.clipboard()
+        except Exception:  # noqa: BLE001 - an unreadable clipboard means there is no old link to compare with
+            return None
+        if not value:
+            return None
+        try:
+            return extract(value)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _begin_link_scope(self, spec) -> None:
+        """Call at the start of `post()`: say which post is being read, so the journal check skips its own link."""
+        self._link_scope = (spec.platform, spec.upload_id)
+        self._journal_link_keys_cache = None
+
+    def _journal_link_keys(self) -> set[str]:
+        """Link keys of the posts the journal already holds as `posted` on this platform (other uploads only).
+
+        This is the memory that survives a restart and a secondary space: in a space (Users 10/11/12) u2 reads
+        the owner's clipboard, so a missed "Copy link" tap leaves yesterday's link for Chrome to paste. Read once
+        per post; an unreadable journal leaves the other checks in force (the press guard does not use this).
+        """
+        cached = getattr(self, "_journal_link_keys_cache", None)
+        if cached is not None:
+            return cached
+        keys: set[str] = set()
+        scope = getattr(self, "_link_scope", None)
+        reader = getattr(getattr(self, "journal", None), "posted_urls", None)
+        if scope and callable(reader):
+            platform, upload_id = scope
+            try:
+                keys = {k for k in (link_key(u) for u in reader(platform, exclude_upload_id=upload_id)) if k}
+            except Exception as exc:  # noqa: BLE001 - best effort: the in-memory and pre-copy checks still apply
+                log.warning("%s: could not read the posted links from the journal: %s", type(self).__name__, exc)
+        self._journal_link_keys_cache = keys
+        return keys
+
+    def _link_is_fresh(self, link: str | None, old_link: str | None) -> bool:
+        """True when `link` is not the clipboard's pre-copy link, nor a link of an earlier post.
+
+        "Earlier post" means one recorded in this sitting (memory) or one the journal holds as `posted` for another
+        upload of this platform. Links are compared by their key (the video id), not as raw text.
+        """
+        if not link:
+            return False
+        key = link_key(link)
+        who = type(self).__name__
+        if old_link and key == link_key(old_link):
+            log.warning("%s: the link read (%s) is the one on the clipboard before 'Copy link'; not recording it",
+                        who, link.strip())
+            return False
+        if key in self._recorded_links():
+            log.warning("%s: the link read (%s) was already recorded for an earlier post of this job; not recording it",
+                        who, link.strip())
+            return False
+        if key in self._journal_link_keys():
+            log.warning("%s: the link read (%s) is already in the journal as another post's link; not recording it",
+                        who, link.strip())
+            return False
+        return True
+
+    def _recorded_links(self) -> set[str]:
+        """Link keys recorded so far for this job. Kept on the sitting's journal object: one per sitting, so it
+        lasts across the posts of a sitting and never leaks into another sitting."""
+        holder = getattr(self, "journal", None)
+        if holder is None:
+            holder = self
+        store = getattr(holder, "_robotapp_recorded_links", None)
+        if not isinstance(store, dict):
+            store = {}
+            try:
+                setattr(holder, "_robotapp_recorded_links", store)
+            except Exception:  # noqa: BLE001 - no place to keep it: the pre-copy comparison still applies
+                return set()
+        return store.setdefault(str(getattr(self, "job_id", "")), set())
+
+    def _remember_link(self, link: str) -> str:
+        key = link_key(link)
+        if key:
+            self._recorded_links().add(key)
+        return link
+
+    def _accept_link(self, link: str | None, old_link: str | None) -> str | None:
+        """`link` when it is fresh (and then remembered), else None."""
+        if self._link_is_fresh(link, old_link):
+            return self._remember_link(link)  # type: ignore[arg-type]
+        return None
+
+    def _poll_fresh_clipboard(
+        self,
+        extract,
+        old_link: str | None,
+        *,
+        timeout_s: float | None = None,
+        interval_s: float = LINK_COPY_POLL_S,
+    ) -> tuple[str | None, bool]:
+        """Read the clipboard until it holds a NEW link. Returns `(link, stale_seen)`.
+
+        `stale_seen` is True when the clipboard only ever showed an old link (the copy did not land). In a
+        secondary space u2 reads the owner's clipboard, not the space's: one read only, the callers' other
+        readers (paste in Chrome / search box) take over.
+        """
+        if timeout_s is None:
+            timeout_s = 0.0 if getattr(self, "user", 0) else LINK_COPY_WAIT_S
+        deadline = time.monotonic() + timeout_s
+        stale_seen = False
+        while True:
+            try:
+                value = self.screen.clipboard()
+            except Exception:  # noqa: BLE001
+                value = None
+            link = extract(value) if value else None
+            if link:
+                if self._link_is_fresh(link, old_link):
+                    return self._remember_link(link), False
+                stale_seen = True
+            if time.monotonic() >= deadline:
+                return None, stale_seen
+            time.sleep(interval_s)
 
 
 def detect_resumed_upload(
