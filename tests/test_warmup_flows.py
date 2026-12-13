@@ -513,6 +513,26 @@ def test_tiktok_tap_nav_skips_systemui_and_yt_cards_accept_action_menu_and_long_
     assert "Best VTuber Shorts Moments" in cards[0].text
 
 
+@pytest.mark.parametrize(
+    ("stamp", "use_override", "value", "expected"),
+    [
+        (None, False, None, False),
+        ("", False, None, False),
+        ("1", False, None, True),
+        ("1", True, False, False),
+        (None, True, True, False),
+    ],
+)
+def test_seed_and_steer_defaults_to_stamped_plans(stamp, use_override, value, expected) -> None:
+    body = {
+        "proto": 1, "job_id": "job", "user": 11, "profile_id": "profile",
+        "platform": "youtube", "plan_version": stamp,
+    }
+    if use_override:
+        body["seed_and_steer"] = value
+    assert WarmupSpec.from_json(body).seed_and_steer is expected
+
+
 def test_off_niche_streak_five_triggers_mid_session_research() -> None:
     spec = _spec(
         "tiktok",

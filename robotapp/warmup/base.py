@@ -117,6 +117,7 @@ class WarmupSpec:
     gates: list[str] = field(default_factory=list)
     like_stick_path: Path | None = None
     first_post_checks: dict | None = None
+    seed_and_steer: bool = False
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -193,6 +194,7 @@ class WarmupSpec:
         stop_file = Path(stop_raw) if stop_raw else None
         raw_tz = str(body.get("time_zone") or "").strip()
         tz = raw_tz or ("Asia/Jakarta" if user == 0 else "America/New_York")
+        stamped = bool(str(body.get("plan_version") or "").strip())
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
@@ -222,6 +224,7 @@ class WarmupSpec:
             gates=[str(g).strip() for g in (body.get("gates") or []) if str(g).strip()],
             like_stick_path=Path(str(body["like_stick_path"])) if body.get("like_stick_path") else None,
             first_post_checks=body["first_post_checks"] if isinstance(body.get("first_post_checks"), dict) else None,
+            seed_and_steer=stamped and body.get("seed_and_steer", True) is True,
         )
 
 
@@ -322,6 +325,7 @@ class WarmupSessionDriver:
         *,
         ensure_vpn: Callable[[], bool] | None = None,
         shots_dir: Path | None = None,
+        search_ledger_path: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         wall_clock: Callable[[], datetime] | None = None,
@@ -333,6 +337,7 @@ class WarmupSessionDriver:
         self.emit = emit
         self.ensure_vpn = ensure_vpn
         self.shots_dir = shots_dir
+        self.search_ledger_path = search_ledger_path
         self.clock = clock
         self.sleep = sleep
         guard_clock = getattr(getattr(phone, "guard", None), "_clock", None)
