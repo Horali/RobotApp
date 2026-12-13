@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -39,6 +40,17 @@ from .plan import (
     stable_target_id,
 )
 from .profile_setup import setup_tiktok_profile
+from .seed_steer import (
+    MAX_SEED_PHASE_S,
+    SeedTarget,
+    find_profile_follow_button,
+    find_with_ocr_fallback,
+    handles_equal,
+    live_search_allowed,
+    reserve_live_search,
+    run_seed_phase,
+    strip_bidi,
+)
 
 log = logging.getLogger("robotapp")
 
@@ -50,6 +62,8 @@ class TikTokWarmup:
 
     def __init__(self, driver: WarmupSessionDriver, journal: Journal | None = None) -> None:
         self.driver = driver
+        self._seed_attempted: set[str] = set()
+        self._seeded = False
         self.spec = driver.spec
         self.phone = driver.phone
         self.screen = driver.screen
@@ -97,7 +111,9 @@ class TikTokWarmup:
                 setup_tiktok_profile(self.driver, self.poster)
                 self._return_to_foryou()
 
-            if spec.anchor_query or spec.search_queries:
+            if spec.seed_and_steer:
+                self._run_seed_phase()
+            elif spec.anchor_query or spec.search_queries:
                 query = spec.anchor_query or spec.search_queries[0]
                 self._search_steer(query, off_niche=False)
 
@@ -180,46 +196,117 @@ class TikTokWarmup:
                 continue
             break
 
-    def _search_steer(self, query: str, *, off_niche: bool = False, max_videos: int | None = None) -> None:
-        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+    def _dismiss_overlays(self) -> None:
         self._dismiss_play_sheet()
-        els = filter_app_elements(self.screen.elements())
-        width, height = self.screen.size()
-        search_btn = (
+        labels = ("don't allow", "while using", "not now", "dismiss", "no thanks", "close", "skip")
+        for _ in range(2):
+            app = filter_app_elements(self.screen.elements())
+            btn = next(
+                (
+                    e
+                    for e in app
+                    if e.enabled
+                    and e.clickable
+                    and not (e.resource_id or "").startswith("com.android.systemui:")
+                    and any(w in f"{e.text} {e.desc}".lower() for w in labels)
+                ),
+                None,
+            )
+            if btn is None:
+                break
+            self.driver.safe_tap(btn)
+            self.driver.sleep(0.8)
+
+    def _find_search_button(self, els: list[Element], width: int, height: int) -> Element | None:
+        app = filter_app_elements(els)
+        return (
             next(
                 (
-                    e for e in els
+                    e
+                    for e in app
                     if e.enabled
                     and e.bounds[1] < height * 0.25
                     and e.bounds[0] >= width * 0.70
-                    and (e.resource_id.endswith((":id/kf7", ":id/vpr")) or e.says("Search") or "search" in (e.desc or "").lower())
+                    and (e.resource_id.endswith((":id/kfv", ":id/kf7", ":id/vpr")) or e.says("Search") or "search" in (e.desc or "").lower())
                 ),
                 None,
             )
             or next(
                 (
-                    e for e in els
+                    e
+                    for e in app
                     if e.enabled and e.clickable and e.bounds[1] < height * 0.25 and "search" in f"{e.text} {e.desc}".lower()
                 ),
                 None,
             )
+            or next(
+                (
+                    e
+                    for e in app
+                    if e.enabled
+                    and (e.resource_id.endswith((":id/f3x", ":id/vp6")) or (e.clickable and height * 0.75 <= e.bounds[1] < height * 0.92 and "search" in f"{e.text} {e.desc}".lower()))
+                ),
+                None,
+            )
         )
-        if search_btn is None:
-            log.info("tiktok warmup: search button not found; skipping search")
-            self.driver.emit_search(query, ok=False, off_niche=off_niche)
-            return
-        self.driver.safe_tap(search_btn)
-        self.driver.sleep(1.8)
-        self._dismiss_play_sheet()
+
+    def _enter_search_and_submit(self, query: str) -> list[Element] | None:
+        width, height = self.screen.size()
+        self._dismiss_overlays()
+        cur_app = filter_app_elements(self.screen.elements())
+        already_in_search = any(
+            e.enabled
+            and e.bounds[1] < height * 0.25
+            and (e.resource_id.endswith((":id/i3_", ":id/i2t", ":id/d39")) or "clear search" in (e.desc or "").lower())
+            for e in cur_app
+        )
+        if not already_in_search:
+            search_btn: Element | None = None
+            for attempt in range(3):
+                self._dismiss_overlays()
+                search_btn, _, _ = find_with_ocr_fallback(
+                    self.screen,
+                    lambda f_els: self._find_search_button(f_els, width, height),
+                    filter_fn=filter_app_elements,
+                )
+                if search_btn is not None:
+                    break
+                self._return_to_foryou()
+                if attempt < 2:
+                    self.driver.sleep(0.6)
+            if search_btn is None:
+                log.info("tiktok warmup: search button not found; skipping search")
+                self.driver.emit({"t": "search_btn_missing", "app": "tiktok", "query": query})
+                return None
+            if not self.driver.safe_tap(search_btn):
+                return None
+            self.driver.sleep(1.8)
+            self._dismiss_overlays()
+
         s_els = filter_app_elements(self.screen.elements())
+        clear_btn = next(
+            (
+                e
+                for e in s_els
+                if e.enabled
+                and e.bounds[1] < height * 0.25
+                and (e.resource_id.endswith(":id/d39") or "clear search" in (e.desc or "").lower())
+            ),
+            None,
+        )
+        if clear_btn is not None and self.driver.safe_tap(clear_btn):
+            self.driver.sleep(0.8)
+            s_els = filter_app_elements(self.screen.elements())
+
         edit_box = next(
             (
-                e for e in s_els
+                e
+                for e in s_els
                 if e.enabled
                 and e.bounds[1] < height * 0.22
                 and (
-                    e.resource_id.endswith(":id/i2t")
-                    or (e.clickable and e.bounds[0] <= width * 0.35 and e.bounds[2] >= width * 0.45)
+                    e.resource_id.endswith((":id/i3_", ":id/i2t"))
+                    or (e.clickable and e.bounds[0] <= width * 0.35 and e.bounds[2] >= width * 0.45 and "search" not in (e.desc or "").lower())
                 )
             ),
             None,
@@ -227,17 +314,25 @@ class TikTokWarmup:
         if edit_box is not None:
             self.driver.safe_tap(edit_box)
             self.driver.sleep(0.5)
-        if hasattr(self.screen, "clear_field"):
-            try:
-                self.screen.clear_field()
-            except Exception:  # noqa: BLE001
-                pass
-        self.screen.set_text(query)
+        try:
+            self.screen.type_text(query, index=0)
+        except (TimeoutError, ScreenTimeout, RuntimeError) as exc:
+            if (
+                not hasattr(self.screen, "state")
+                and callable(getattr(self.phone, "shell", None))
+                and re.fullmatch(r"[A-Za-z0-9._ -]+", query or "")
+            ):
+                log.warning("tiktok warmup: type_text failed (%s); falling back to adb input text", exc)
+                self.phone.shell(f"input text {query.strip().replace(' ', '%s')}", timeout=15)
+            else:
+                raise
         self.driver.sleep(0.8)
+
         submit_els = filter_app_elements(self.screen.elements())
         submit_btn = next(
             (
-                e for e in submit_els
+                e
+                for e in submit_els
                 if e.enabled
                 and e.clickable
                 and e.bounds[0] >= width * 0.70
@@ -251,13 +346,208 @@ class TikTokWarmup:
         else:
             self.driver.submit_search()
         self.driver.pause(2.5)
-        self._dismiss_play_sheet()
+        self._dismiss_overlays()
+        return filter_app_elements(self.screen.elements())
+
+    def _run_seed_phase(self) -> bool:
+        seeded = run_seed_phase(self.driver, self._seed_creator, self._seed_attempted)
+        self._seeded |= seeded
+        return seeded
+
+    def _tap_user_row(self, row: Element, width: int) -> None:
+        tap_xy = getattr(self.screen, "tap_xy", None)
+        if callable(tap_xy):
+            tap_x = min(int(width * 0.42), row.bounds[0] + max(40, int((row.bounds[2] - row.bounds[0]) * 0.35)))
+            tap_y = (row.bounds[1] + row.bounds[3]) // 2
+            tap_xy(tap_x, tap_y)
+        else:
+            self.driver.safe_tap(row)
+
+    def _verify_creator_profile_handle(self, expected_handle: str) -> str:
+        _, height = self.screen.size()
+
+        def _find_handle(els: list[Element]) -> str | None:
+            ta5 = next((e for e in els if e.resource_id.endswith(":id/ta5") and strip_bidi(e.text).startswith("@")), None)
+            if ta5 is not None:
+                return strip_bidi(ta5.text)
+            at_el = next((e for e in els if e.bounds[1] < height * 0.40 and strip_bidi(e.text or e.desc).startswith("@")), None)
+            if at_el is not None:
+                return strip_bidi(at_el.text or at_el.desc)
+            return None
+
+        found, _, _ = find_with_ocr_fallback(self.screen, _find_handle, filter_fn=filter_app_elements)
+        return found or ("" if expected_handle else "")
+
+    def _seed_creator(self, target: SeedTarget, *, seed_deadline_t: float) -> bool:
+        allowed, why = reserve_live_search(
+            self.phone, "tiktok", target.query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+        )
+        if not allowed:
+            log.info("tiktok seed search skipped by budget (%s)", why)
+            return False
+
+        self.driver.emit({"t": "seed_search_attempt", "app": "tiktok", "expected": target.handle})
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": target.query})
+
+        res_els = self._enter_search_and_submit(target.query)
+        if res_els is None:
+            self.driver.emit_search(target.query, ok=False, off_niche=False)
+            return False
 
         width, height = self.screen.size()
-        res_els: list[Element] = []
+        users_tab = next(
+            (e for e in res_els if e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")),
+            None,
+        )
+        if users_tab is None:
+            users_tab, res_els, _ = find_with_ocr_fallback(
+                self.screen,
+                lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")), None),
+                filter_fn=filter_app_elements,
+            )
+        if users_tab is None:
+            self._return_to_foryou()
+            return False
+
+        if not self.driver.safe_tap(users_tab):
+            self._return_to_foryou()
+            return False
+        self.driver.sleep(2.0)
+
+        opened_ok = False
+        for scroll_try in range(3):
+            u_els = filter_app_elements(self.screen.elements())
+            user_labels = [
+                e for e in u_els
+                if e.resource_id.endswith(":id/tv_username") and height * 0.16 < e.bounds[1] < height * 0.88
+            ]
+            cand = next((e for e in user_labels if handles_equal(e.text, target.handle)), None)
+
+            if cand is not None:
+                self._tap_user_row(cand, width)
+                self.driver.sleep(2.2)
+                actual = self._verify_creator_profile_handle(target.handle)
+                if target.handle and not handles_equal(actual, target.handle):
+                    log.warning("tiktok seed: wrong profile %r (expected %r); backing out", actual, target.handle)
+                    self.driver.emit({"t": "seed_profile", "app": "tiktok", "expected": target.handle, "actual": actual, "ok": False, "wrong_profile": True})
+                    self.screen.press_back()
+                    self.driver.sleep(1.2)
+                    break
+                self.driver.emit({"t": "seed_profile", "app": "tiktok", "expected": target.handle, "actual": actual, "ok": True, "wrong_profile": False})
+                opened_ok = True
+                break
+
+            if scroll_try < 2 and hasattr(self.screen, "swipe_curve"):
+                plan = self.driver.human.curve_swipe(
+                    (width * 0.5, height * 0.72),
+                    (width * 0.5, height * 0.28),
+                    width=width,
+                    height=height,
+                    duration_s=0.55,
+                )
+                self.screen.swipe_curve(plan)
+                self.driver.sleep(1.5)
+
+        if not opened_ok:
+            self.driver.emit_search(target.query, ok=False, off_niche=False)
+            self._return_to_foryou()
+            return False
+
+        self.driver.emit_search(target.query, ok=True, off_niche=False)
+        cp_els = filter_app_elements(self.screen.elements())
+        vtab = next((e for e in cp_els if e.enabled and e.says("Videos") and height * 0.35 <= e.bounds[1] <= height * 0.65), None)
+        if vtab is not None and not vtab.selected:
+            self.driver.safe_tap(vtab)
+            self.driver.sleep(1.5)
+            cp_els = filter_app_elements(self.screen.elements())
+
+        tiles = sorted(
+            [
+                e for e in cp_els
+                if e.enabled and e.clickable and e.bounds[1] > height * 0.40
+                and e.area >= (width * height) * 0.03 and not e.resource_id.endswith(":id/lrm")
+            ],
+            key=lambda e: (e.bounds[1], e.bounds[0]),
+        )
+        if not tiles or not self.driver.safe_tap(tiles[0]):
+            self._return_to_foryou()
+            return False
+        self.driver.sleep(2.0)
+
+        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+        want_count = 1 if self.spec.test_mode else self.driver.rng.randint(3, 4)
+        watched_full = 0
+        for idx in range(want_count):
+            if self.driver.clock() >= seed_deadline_t or (target_watch_s > 0 and self.driver.watch_s >= target_watch_s):
+                break
+            cur = filter_app_elements(self.screen.elements())
+            self.driver.check_environment(cur)
+            item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
+            watch_s = min(item["est_len_s"], max(0.0, seed_deadline_t - self.driver.clock()))
+            if watch_s <= 0:
+                break
+            full_watch = watch_s >= item["est_len_s"]
+            self.driver.watch_slice_loop(watch_s)
+            self.driver.videos_seen += 1
+            watched_full += int(full_watch)
+            self.driver.emit(
+                {
+                    "t": "seed_watch",
+                    "app": "tiktok",
+                    "handle": target.handle,
+                    "kind": "video",
+                    "full_watch": full_watch,
+                    "length_source": item["len_src"],
+                    "watch_s": round(watch_s, 2),
+                }
+            )
+            if idx + 1 < want_count and self.driver.clock() < seed_deadline_t:
+                self.driver.swipe_next_feed_item()
+
+        if watched_full >= 1 and self.spec.day_index > 1 and self.driver.remaining("follows") > 0 and self.driver.can_write("follow"):
+            self.screen.press_back()
+            self.driver.sleep(1.2)
+            p_els = filter_app_elements(self.screen.elements())
+            follow_btn, already = find_profile_follow_button(p_els, platform="tiktok")
+            handle_key = norm_handle(target.handle)
+            if not already and follow_btn is not None and handles_equal(self._verify_creator_profile_handle(target.handle), target.handle) and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
+                if self.driver.safe_tap(follow_btn):
+                    self.driver.sleep(1.2)
+                    self.driver.emit_engagement(
+                        "follow",
+                        f"handle:@{handle_key}",
+                        target_kind="channel",
+                        author_handle=handle_key,
+                    )
+        self.driver.end_item()
+        self._return_to_foryou()
+        return watched_full > 0
+
+    def _search_steer(self, query: str, *, off_niche: bool = False, max_videos: int | None = None) -> None:
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+        if self.spec.seed_and_steer:
+            allowed, _ = reserve_live_search(self.phone, "tiktok", query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock())
+            if not allowed:
+                return
+        res_els = self._enter_search_and_submit(query)
+        if res_els is None:
+            self.driver.emit_search(query, ok=False, off_niche=off_niche)
+            return
+        self._watch_search_videos(query, res_els, off_niche=off_niche, max_videos=max_videos)
+
+    def _watch_search_videos(
+        self,
+        query: str,
+        res_els: list[Element],
+        *,
+        off_niche: bool,
+        max_videos: int | None,
+    ) -> bool:
+        width, height = self.screen.size()
         tiles: list[Element] = []
         for attempt in range(3):
-            res_els = filter_app_elements(self.screen.elements())
+            if attempt > 0:
+                res_els = filter_app_elements(self.screen.elements())
             videos_tab = find_exact(res_els, "Videos")
             if videos_tab is not None:
                 self.driver.safe_tap(videos_tab)
@@ -274,11 +564,11 @@ class TikTokWarmup:
                 break
             if attempt < 2:
                 self.driver.sleep(1.5)
-                self._dismiss_play_sheet()
+                self._dismiss_overlays()
         if not tiles:
             self.driver.emit_search(query, ok=False, off_niche=off_niche)
             self._return_to_foryou()
-            return
+            return False
         self.driver.safe_tap(tiles[0])
         self.driver.sleep(2.0)
         self.driver.emit_search(query, ok=True, off_niche=off_niche)
@@ -318,16 +608,31 @@ class TikTokWarmup:
             if idx + 1 < count:
                 self.driver.swipe_next_feed_item()
         self._return_to_foryou()
+        return True
 
     @staticmethod
-    def _on_foryou(els: list[Element]) -> bool:
+    def _tiktok_live_kind(app_els: list[Element]) -> str:
         from ..engage import is_live_overlay_text
 
+        parts: list[str] = []
+        for e in app_els:
+            if e.resource_id.endswith((":id/title", ":id/desc")):
+                continue
+            txt = f"{e.text} {e.desc}".strip()
+            if not txt:
+                continue
+            low = txt.lower()
+            if "read or add comments" in low:
+                continue
+            parts.append(txt)
+        return is_live_overlay_text(" ".join(parts))
+
+    @classmethod
+    def _on_foryou(cls, els: list[Element]) -> bool:
         app = filter_app_elements(els)
         if any(e.says("Edit profile") or e.says("Videos") for e in app):
             return False
-        words = " ".join(f"{e.text} {e.desc}" for e in app)
-        if is_live_overlay_text(words) == "live_room":
+        if cls._tiktok_live_kind(app) == "live_room":
             return False
         return any(e.says("For You") for e in app)
 
@@ -336,7 +641,8 @@ class TikTokWarmup:
             els = self.screen.elements()
             if self._on_foryou(els):
                 return
-            if PROFILE.matches(els) and self.poster._tap_nav("Home"):
+            is_own_prof = any(e.says("Edit profile") or e.resource_id.endswith(":id/ta5") for e in filter_app_elements(els))
+            if (is_own_prof or (PROFILE.matches(els) and not any(e.says("For You") for e in els))) and self.poster._tap_nav("Home"):
                 for _ in range(3):
                     self.driver.sleep(1.0)
                     if self._on_foryou(self.screen.elements()):
@@ -362,6 +668,7 @@ class TikTokWarmup:
         queries = [q for q in self.spec.search_queries if q.strip()]
         re_q_idx = 1 if len(queries) > 1 else 0
         seen_fyp_texts: list[str] = []
+        seen_feed_keys: set[str] = set()
 
         for _ in range(_MAX_ITERS):
             if self.driver.watch_s >= target_watch_s:
@@ -378,9 +685,7 @@ class TikTokWarmup:
             if combined:
                 seen_fyp_texts.append(combined)
 
-            from ..engage import is_live_overlay_text
-
-            live_kind = is_live_overlay_text(" ".join(f"{e.text} {e.desc}" for e in app_els))
+            live_kind = self._tiktok_live_kind(app_els)
             if live_kind == "live_room":
                 log.info("tiktok warmup: exiting LIVE room")
                 self.screen.press_back()
@@ -432,6 +737,18 @@ class TikTokWarmup:
             creator = f_creator or creator
             caption = f_caption or caption
             combined = f"{creator} {caption}".strip()
+            feed_key = f"{norm_handle(creator)}|{' '.join(caption.lower().split())}"
+            if combined and feed_key not in seen_feed_keys:
+                seen_feed_keys.add(feed_key)
+                self.driver.emit(
+                    {
+                        "t": "feed_item",
+                        "app": "tiktok",
+                        "creator": creator,
+                        "caption": caption,
+                        "after_seed": self._seeded,
+                    }
+                )
             matched = self.driver.is_niche_text(combined)
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("tiktok", creator, caption)
@@ -444,13 +761,24 @@ class TikTokWarmup:
                         max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S),
                     )
 
-            if off_streak >= 5 and re_searches < 2 and queries and self.driver.watch_s < target_watch_s:
-                re_q = queries[re_q_idx % len(queries)]
-                re_q_idx += 1
-                re_searches += 1
-                off_streak = 0
-                self._search_steer(re_q, off_niche=False, max_videos=1 if self.spec.test_mode else 2)
-                continue
+            if off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
+                may_reseed = self.spec.seed_and_steer and live_search_allowed(
+                    self.phone, "tiktok", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+                )[0]
+                if may_reseed:
+                    re_searches += 1
+                    off_streak = 0
+                    self._run_seed_phase()
+                    self._return_to_foryou()
+                    continue
+                if not self.spec.seed_and_steer and queries:
+                    re_searches += 1
+                    off_streak = 0
+                    re_q = queries[re_q_idx % len(queries)]
+                    re_searches += 1
+                    off_streak = 0
+                    self._search_steer(re_q, off_niche=False, max_videos=1 if self.spec.test_mode else 2)
+                    continue
 
             if not off_searched and off_quota > 0:
                 shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
@@ -701,11 +1029,10 @@ class TikTokWarmup:
                 caption_parts.append(t)
         return creator, " ".join(caption_parts).strip()
 
-    @staticmethod
-    def _is_ad_or_live(els: list[Element]) -> bool:
-        from ..engage import is_live_overlay_text
-
-        words = " ".join(f"{e.text} {e.desc}".lower() for e in els)
-        if is_live_overlay_text(words):
+    @classmethod
+    def _is_ad_or_live(cls, els: list[Element]) -> bool:
+        app = filter_app_elements(els)
+        if cls._tiktok_live_kind(app):
             return True
+        words = " ".join(f"{e.text} {e.desc}".lower() for e in app if not e.resource_id.endswith((":id/title", ":id/desc")))
         return any(m in words for m in ("tap to watch live", "live now", "sponsored", "shop now", "learn more"))
