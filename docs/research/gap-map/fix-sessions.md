@@ -130,3 +130,18 @@ Moved from `handoffs/warmup-research-gaps.md` on 2026-12-13 (task file cap). Ses
 - The UI uses the configured house handle. The CLI can identify the signed-in channel by profile ID or handle. Unstamped accounts keep their prior route.
 - All 134 targeted pytest cases and the standalone upload script passed with time limits. The upload tests used fake requests.
 - Restart needed for the ClipMaker UI and Chameleon bridge.
+
+## S10 corrections (2026-12-14, from the re-audit `reaudit-2026-12-14.md`)
+
+- **TT-ENV-4 is partial, not fixed.** The 3-accounts-per-phone limit counts stamped TikTok profiles only. The phone already holds 4 TikTok accounts (users 0, 10, 11, 12), 3 unstamped, so a new batch can pass. S6 and S4 notes above that list it as fixed are stale.
+- **TT-ENV-3 is partial.** A proxy shared with another brand is only a warning (`ENV_BLOCK_SHARED_PROXY` is False). vtubers, Speed and Timmy share proxy `dbe4201d`.
+- **The 14-day profile edit freeze exists.** ClipMaker `514694b` added `warmup_db.profile_edit_freeze_until`, wired in `tools/phone_warmup.py` and `laptop_session.py`. The S1 note "no 14-day edit freeze code" is stale.
+- **vtubers Instagram checkpoint #11 was resolved 2026-12-14 01:10** (the screen check showed the logged-in profile, handle `horalixscripts8`). The S3 and S3b notes "IG paused on checkpoint #11" are stale.
+
+## S10 done (2026-12-14)
+
+- RobotApp `784cd5e` (YT-WATCH-1): the YouTube seed phase watched long-form 25-40 s, hard-coded in `_seed_channel`. It now uses `plan_long_watch_s` (3-5.5 min) and a 15 min YouTube seed cap (`MAX_YT_SEED_PHASE_S`). TikTok and Instagram keep the 5.5 min cap. If the day budget is small, the watch shrinks to fit.
+- RobotApp `caf12e4` + ClipMaker `be2ecb8` (TT-NICHE-4, TT-SEARCH-1, TT-WATCH-2): a stamped plan keeps `niche_searches` and `off_niche_videos` through `resolve_day_targets`, and `build_warmup_spec` sends them as `targets.niche_searches` and `targets.off_niche`. RobotApp caps niche searches per session (a seed phase or search steer counts 1; re-seeds too). With a plan number sent, `off_niche` is exact (no default 2-3). A stamped light visit sends 0 searches (RobotApp also defaults stamped `light` to 0). Old plans (no `plan_version`) send and read nothing new.
+- Left: a day already resolved before this change (vtubers TikTok day 1) has no numbers in `resolved_json`, so it keeps the old behavior. IG and YouTube presets have no search count, so they are not capped.
+- Tests: RobotApp 16 new (`tests/test_s10_plan_numbers.py`) + warmup, seedbench, replay, flows, browse, gates, recovery files all pass; ClipMaker 4 new + phone warmup, light, S6, gates, db pass. Known failure unchanged: `test_s1_plan_foundation::test_no_profile_edit_in_the_checkpoint_calm` (fixed date, fails without this change too).
+- Restart needed: **yes** for the Chameleon bridge and ClipMaker `ui_background.py` (the spec builder changed). RobotApp starts a new process for each job. Restart before 2026-12-15 00:00 WIB.
