@@ -356,6 +356,25 @@ def whitelist_doze(phone: Phone, package: str = SFA_PACKAGE) -> bool:
         return False
 
 
+def keep_active(phone: Phone, user: int, packages: tuple[str, ...] = (SFA_PACKAGE,)) -> list[str]:
+    """[NFP] Put the apps a sitting depends on in the ACTIVE standby bucket of their own space. Best effort.
+
+    2026-12-13: the VPN app and Instagram sat in bucket 5 (RESTRICTED): Android throttles the background work of such an
+    app (the upload after the press, the VPN service) and kills it first. Only `user`'s copy is touched, never another
+    space, and nothing is installed or granted: it is the same call the system makes when a person opens the app.
+    """
+    done: list[str] = []
+    for package in packages:
+        if not package:
+            continue
+        try:
+            phone.shell(f"am set-standby-bucket --user {int(user)} {package} active", timeout=15)
+            done.append(package)
+        except Exception as exc:  # noqa: BLE001 - an app that is not installed in this space, or a hiccup
+            log.info("standby bucket: %s in user %s not set: %s", package, user, str(exc)[:120])
+    return done
+
+
 def always_on(phone: Phone, user: int, package: str = SFA_PACKAGE) -> dict[str, str]:
     """Always-on VPN + block connections without VPN, per user. The system may ignore a plain `settings put`;
     the caller verifies and falls back to the Settings screen (§4.2 step 9)."""

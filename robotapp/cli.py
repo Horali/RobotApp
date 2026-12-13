@@ -1918,6 +1918,12 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             )
         else:
             log.info("sitting start: checking the space VPN")
+            if not isinstance(phone, FakePhone) and sitting.user:
+                from .post.tiktok import tiktok_package
+                from .vpn import SFA_PACKAGE, keep_active
+
+                keep_active(phone, sitting.user, (SFA_PACKAGE, "com.google.android.youtube", "com.instagram.android",
+                                                  sitting.tiktok_package or tiktok_package(sitting.user)))
             if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
                 emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
                 return EXIT_ERROR

@@ -302,3 +302,13 @@ def test_a_cooling_that_did_not_help_is_not_repeated_for_the_next_post(rig, monk
     sitting_module.run(sitting, phone, FakeScreen(), journal, None, ev.append, dry_run=True,
                        incidents_dir=tmp_path / "incidents", cool_space=cool)
     assert len(cooled) == 1, str(ev)[:900]
+
+
+def test_the_apps_of_a_sitting_are_put_in_the_active_standby_bucket_of_their_own_space_only():
+    from robotapp import vpn
+
+    phone = FakePhone(guard=fake_guard())
+    done = vpn.keep_active(phone, 11, (vpn.SFA_PACKAGE, "com.instagram.android", ""))
+    assert done == [vpn.SFA_PACKAGE, "com.instagram.android"]
+    assert phone.commands.count(f"am set-standby-bucket --user 11 {vpn.SFA_PACKAGE} active") == 1
+    assert all("--user 11 " in c for c in phone.commands if "set-standby-bucket" in c)
