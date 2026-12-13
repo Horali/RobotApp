@@ -20,6 +20,7 @@ import logging
 import os
 import random
 import re
+import sqlite3
 import sys
 import time
 import uuid
@@ -2057,6 +2058,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     from .warmup.base import SessionCutoff
     from .warmup.fake_screen import FakeWarmupScreen
     from .warmup.first_post import collect as collect_first_post
+    from .warmup.search_budget import default_ledger_path
 
     body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
     spec = WarmupSpec.from_json(body, force_test_mode=bool(getattr(args, "test_mode", False)))
@@ -2069,8 +2071,21 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         spec.job_id,
         "warmup",
         brand=spec.brand,
-        payload={"platform": spec.platform, "profile_id": spec.profile_id, "user": spec.user},
+        payload={"platform": spec.platform, "profile_id": spec.profile_id, "user": spec.user, "brand_id": spec.brand_id},
     )
+    seed_events: list[dict] = []
+    seed_event_types = {
+        "seed_search_attempt", "seed_profile", "seed_watch", "seed_phase_done", "search_btn_missing", "feed_item",
+    }
+    audit_seed = spec.seed_and_steer and not (is_fake or spec.test_mode or build_mode())
+
+    def warmup_emit(event: dict) -> None:
+        emit(event)
+        if audit_seed:
+            if event["t"] == "warmup_done":
+                seed_events.append({key: event[key] for key in ("t", "outcome", "watch_s")})
+            elif event["t"] in seed_event_types:
+                seed_events.append(event)
 
     package = ""
     try:
@@ -2115,9 +2130,10 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             spec,
             phone,
             screen,
-            emit,
+            warmup_emit,
             ensure_vpn=vpn_ok,
             shots_dir=settings.shots_dir,
+            search_ledger_path=None if is_fake else default_ledger_path(settings.data_dir),
             sleep=(lambda _s: None) if is_fake else time.sleep,
         )
         if spec.platform == "tiktok":
@@ -2141,7 +2157,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         event = result.as_event()
         if evidence is not None:
             event["first_post_evidence"] = evidence
-        emit(event)
+        warmup_emit(event)
         return EXIT_OK if result.ok else EXIT_ERROR
     except NeedsHuman as stop:
         emit({
@@ -2154,6 +2170,11 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
     finally:
+        if seed_events:
+            try:
+                journal.mark(spec.job_id, "warmup_seed_evidence", platform=spec.platform, detail={"events": seed_events})
+            except sqlite3.Error:
+                log.warning("warmup: seed evidence could not be saved for %s", spec.job_id)
         _cleanup_space(
             phone,
             screen=screen,
