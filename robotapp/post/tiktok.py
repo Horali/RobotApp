@@ -45,6 +45,7 @@ from .base import (
     detect_resumed_upload,
     ensure_input_driver_started,
     heal_vpn_interval,
+    link_author_ok,
     poll_adaptive,
     poll_elements,
     tap_xy,
@@ -432,6 +433,7 @@ class TikTokPoster(PosterFlowMixin):
             press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press post", elements=press_els,
                                          video=spec.video, wait_if_active=False)
+            self._pressed_epoch = time.time()
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)
@@ -651,7 +653,10 @@ class TikTokPoster(PosterFlowMixin):
 
     # -- steps -------------------------------------------------------------------------------------
     def _open(self) -> None:
+        from .base import wake_if_asleep
         from .permissions import grant_all
+
+        wake_if_asleep(self.phone)
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         if self.already_open:
@@ -1520,6 +1525,23 @@ class TikTokPoster(PosterFlowMixin):
             time.sleep(min(delay, max(0.05, hard_deadline - now)))
 
     def _read_link(self) -> str | None:
+        """The link of the post just made. Public profile first ([NFP] second path), then the phone's own menus."""
+        handle = getattr(self, "_link_handle", "") or getattr(self, "_probe_handle", "")
+        if handle and not getattr(self, "_skip_web_link", False):
+            from .. import weblink
+
+            if getattr(self, "_probe_mode", False):
+                pressed = None
+            else:
+                pressed = getattr(self, "_pressed_epoch", None)
+            web = weblink.tiktok_post_link(handle, pressed, wait_s=(0.0 if pressed is None else 90.0))
+            if web:
+                log.info("tiktok: link read from the public profile of @%s: %s", handle, web)
+                return web
+            log.info("tiktok: the public profile of @%s gave no new video; reading the link on the phone", handle)
+        return self._read_link_on_phone()
+
+    def _read_link_on_phone(self) -> str | None:
         """Profile → newest published video → Share → Copy link, then read the clipboard (§6.4 step 11)."""
         profile_els = self._open_profile()
         self._open_newest_video(profile_els=profile_els)
@@ -1558,7 +1580,14 @@ class TikTokPoster(PosterFlowMixin):
         else:
             raise RuntimeError("'Copy link' is not in the share sheet")
         time.sleep(0.15)
-        return self._clipboard(old_link)
+        link = self._clipboard(old_link)
+        # [NFP] prove the copied link is a video of THIS account (a stray feed video has another author)
+        proven = link_author_ok(link, getattr(self, "_link_handle", "") or getattr(self, "_probe_handle", ""))
+        if link and proven is False:
+            log.warning("tiktok: the link read (%s) is a video of another account, not %s; not recording it",
+                        link, getattr(self, "_link_handle", "") or getattr(self, "_probe_handle", ""))
+            raise RuntimeError("the video that was opened is not this account's own video")
+        return link
 
     def _open_profile(self) -> list[Element]:
         self._cached_elements = self._take_cached_elements()
@@ -1578,7 +1607,18 @@ class TikTokPoster(PosterFlowMixin):
     def _open_newest_video(self, profile_els: list[Element] | None = None) -> None:
         """Tap the newest *published* video, proving each tap landed on a video page."""
         candidates = self._video_tiles(profile_els)
-        for tile in candidates[:4]:
+        for index in range(min(4, len(candidates))):
+            tile = candidates[index]
+            if index:
+                # [NFP] 2026-12-13 bench: after a failed tile the Back landed on the For You feed and the next "tile"
+                # tap hit a stranger's video (its link was read as the account's own). Prove the profile again.
+                again = self.screen.elements()
+                if not PROFILE.matches(again):
+                    again = self._open_profile()
+                fresh = self._video_tiles(again)
+                if index >= len(fresh):
+                    break
+                tile = fresh[index]
             self.screen.tap(tile)
             if self._wait_video_page(self.VIDEO_PAGE_WAIT_S):
                 return

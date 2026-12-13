@@ -552,7 +552,10 @@ class YouTubePoster(PosterFlowMixin):
 
     # -- steps -------------------------------------------------------------------------------------
     def _open(self) -> None:
+        from .base import wake_if_asleep
         from .permissions import grant_all
+
+        wake_if_asleep(self.phone)
 
         grant_all(self.phone, self.package, self.user)
         if self.already_open:

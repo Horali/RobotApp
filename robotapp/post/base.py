@@ -41,6 +41,56 @@ _YOUTUBE_PATH_ID = re.compile(r"/(?:shorts|live|embed)/([A-Za-z0-9_-]+)")
 _YOUTUBE_QUERY_ID = re.compile(r"[?&]v=([A-Za-z0-9_-]+)")
 
 
+_TT_SHORT = re.compile(r"^https?://(?:(?:www|vm|vt)\.)?tiktok\.com/(?:t/)?[A-Za-z0-9]{6,}/?(?:[?#].*)?$", re.I)
+
+
+def resolve_short_link(url: str, timeout_s: float = 12.0) -> str | None:
+    """[NFP] Follow a public TikTok short link (tiktok.com/t/XXXX, vm.tiktok.com/XXXX) to its video URL, or None.
+
+    TikTok gives a NEW short code every time "Copy link" is tapped, so two reads of one video never share a key.
+    The short link redirects (public, no login) to `/@user/video/<id>`: that id identifies the post.
+    """
+    import urllib.request
+
+    req = urllib.request.Request(url.strip(), headers={"User-Agent": "Mozilla/5.0 (Linux; Android 13)"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 - a public link, no credentials
+            return resp.geturl()
+    except Exception:  # noqa: BLE001 - offline / blocked: the caller treats "unknown" as unknown, never as equal
+        return None
+
+
+def link_author_ok(link: str | None, handle: str | None) -> bool | None:
+    """[NFP] Is `link` a video of `handle`? True / False, or None when it cannot be proven (offline, no handle).
+
+    TikTok only: the short link is followed to `/@author/video/<id>`. A link of ANOTHER author is a stray video from
+    the For You feed (the 2026-12-13 bench read `@cortis_bighit`'s video as the account's newest post).
+    """
+    h = (handle or "").strip().lstrip("@").lower()
+    if not link or not h or not link.strip().lower().startswith(("http://", "https://")):
+        return None
+    low = link.strip()
+    m = re.search(r"tiktok\.com/@([^/?#]+)/video/", low, re.I)
+    if m is None and _TT_SHORT.match(low):
+        final = resolve_short_link(low)
+        m = re.search(r"tiktok\.com/@([^/?#]+)/video/", final or "", re.I)
+    if m is None:
+        return None
+    return m.group(1).lower() == h
+
+
+def link_identity(link: str | None) -> str | None:
+    """`link_key`, except a TikTok short link is followed to its video id so two copies of one post compare equal."""
+    key = link_key(link)
+    if link and _TT_SHORT.match(link.strip()):
+        final = resolve_short_link(link)
+        if final:
+            resolved = link_key(final)
+            if resolved and resolved.startswith("tiktok:") and "/" not in resolved[7:]:
+                return resolved
+    return key
+
+
 def link_key(link: str | None) -> str | None:
     """What identifies a post in a link: the same post gives the same key, whatever the URL's decoration.
 
@@ -253,18 +303,29 @@ class PosterFlowMixin:
             url = self._read_link()
             out["url"] = url
             out["ok"] = bool(url) and url_matches_platform(getattr(self, "platform", None) or _platform_of(self), url)
+            if not url:
+                out["error"] = "the link read returned nothing (no exception)"
             if expected and url:
-                out["match"] = link_key(url) == link_key(expected)
+                same = link_key(url) == link_key(expected)
+                out["match"] = same or link_identity(url) == link_identity(expected)
         except Exception as exc:  # noqa: BLE001 - a probe never raises: the bench records why it failed
             out["error"] = f"{type(exc).__name__}: {exc}"[:300]
         finally:
             self._probe_mode = False
             out["s"] = round(time.monotonic() - began, 1)
+            if not out["ok"]:
+                try:
+                    self._shot("nfp-probe-fail")
+                    texts = [(e.text or e.desc) for e in self.screen.elements() if (e.text or e.desc)][:30]
+                    out["screen"] = texts
+                except Exception:  # noqa: BLE001
+                    pass
         return out
 
     def _begin_link_scope(self, spec) -> None:
         """Call at the start of `post()`: say which post is being read, so the journal check skips its own link."""
         self._link_scope = (spec.platform, spec.upload_id)
+        self._link_handle = (getattr(spec, "expect_handle", "") or "").strip().lstrip("@").lower()
         self._journal_link_keys_cache = None
 
     def _journal_link_keys(self) -> set[str]:
@@ -296,6 +357,10 @@ class PosterFlowMixin:
         upload of this platform. Links are compared by their key (the video id), not as raw text.
         """
         if not link:
+            return False
+        if link.strip().lower().startswith(("http://", "https://")) and not is_post_link(_platform_of(self), link):
+            log.warning("%s: the link read (%s) is not the link of a post (a profile or home page?); not recording it",
+                        type(self).__name__, link.strip())
             return False
         if getattr(self, "_probe_mode", False):
             return True  # [NFP] the probe reads an OLD post's link on purpose; the caller checks it against the journal
@@ -505,6 +570,30 @@ def bring_app_to_front(phone, package: str | None, user: int) -> None:
         phone.start_app(package, user)
 
 
+def wake_if_asleep(phone) -> bool:
+    """[NFP] Wake the display when it is off before a poster opens its app (a dark screen reads as "no home screen").
+
+    2026-12-13 bench: with the screen off the dump shows only the lock-screen notifications and the poster waited
+    90 s for a home screen that could not appear. The check is one cheap `dumpsys` read; it never wakes a screen
+    that is already on. Best effort: never raises.
+    """
+    try:
+        out = (phone.shell("dumpsys power | grep -E 'mWakefulness=|Display Power: state='", timeout=10) or "").lower()
+    except Exception:  # noqa: BLE001
+        return False
+    if not any(m in out for m in ("wakefulness=asleep", "wakefulness=dozing", "state=off", "state=doze")):
+        return False
+    log.info("the screen was off before opening the app: waking it")
+    try:
+        from ..spaces import wake_screen_stealth
+
+        wake_screen_stealth(phone)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not wake the screen: %s", exc)
+        return False
+    return True
+
+
 def heal_vpn_interval(
     phone,
     package: str | None,
@@ -561,19 +650,33 @@ def split_caption(caption: str) -> tuple[str, list[str]]:
     return re.sub(r"[ \t]*#\w+", "", caption or "").strip(), tags
 
 
+_POST_LINK = {
+    # [NFP] a post's OWN link, not any page of the platform (the bench saw an Instagram PROFILE link accepted)
+    "instagram": re.compile(r"^https?://(?:www\.)?instagram\.com/(?:[^/?#]+/)?(?:reel|reels|p|tv)/[A-Za-z0-9_-]{6,}", re.I),
+    "youtube": re.compile(
+        r"^https?://(?:(?:www|m)\.)?(?:youtube\.com/(?:shorts/[A-Za-z0-9_-]{6,}|watch\?(?:[^#]*&)?v=[A-Za-z0-9_-]{6,})"
+        r"|youtu\.be/[A-Za-z0-9_-]{6,})", re.I),
+    "tiktok": re.compile(
+        r"^https?://(?:(?:www|m|vm|vt)\.)?tiktok\.com/(?:@[^/?#]+/video/\d+|t/[A-Za-z0-9]+|v/\d+|[A-Za-z0-9]{6,}/?(?:[?#].*)?$)",
+        re.I),
+}
+
+
+def is_post_link(platform: str, url: str | None) -> bool:
+    """True when `url` is the link of ONE post of `platform` (a reel/shorts/video link), not a profile or home page."""
+    rx = _POST_LINK.get(platform)
+    return bool(url and rx and rx.match(url.strip()))
+
+
 def url_matches_platform(platform: str, url: str | None) -> bool:
-    """True when `url` is an http(s) URL matching `platform` (or not an http(s) URL in synthetic stubs)."""
+    """True when `url` is a post link of `platform` (or not an http(s) URL in synthetic stubs / empty)."""
     if not url:
         return True
     low = url.strip().lower()
     if not (low.startswith("http://") or low.startswith("https://")):
         return True
-    if platform == "tiktok":
-        return "tiktok.com/" in low
-    if platform == "instagram":
-        return "instagram.com/" in low
-    if platform == "youtube":
-        return "youtube.com/" in low or "youtu.be/" in low
+    if platform in _POST_LINK:
+        return is_post_link(platform, url)
     return True
 
 

@@ -559,7 +559,10 @@ class InstagramPoster(PosterFlowMixin):
         log.warning("instagram: no audio could be added; posting without it")
 
     def _open(self) -> None:
+        from .base import wake_if_asleep
         from .permissions import grant_all
+
+        wake_if_asleep(self.phone)
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         if self.already_open:
@@ -1390,18 +1393,10 @@ class InstagramPoster(PosterFlowMixin):
     ) -> tuple[bool, str | None]:
         """Try one untried menu/share opener on a Reel viewer (including Unicode '…'). Returns (opened, url)."""
         app_seen = [e for e in seen if not (e.resource_id or "").startswith("com.android.systemui:")]
-        # 2026-11-30 / 2026-12-10: Instagram's Reels viewer uses Unicode ellipsis "…" (\u2026),
-        # "More options", "More", "Options", or the paper-plane "Share" sheet for "Copy link".
-        raw_candidates = [
-            find_exact(app_seen, "\u2026"),
-            find_exact(app_seen, "..."),
-            find(app_seen, "More options"),
-            find_exact(app_seen, "More"),
-            find_exact(app_seen, "Options"),
-            find_exact(app_seen, "Share"),
-            find(app_seen, "Send post"),
-            find(app_seen, "Share"),
-        ]
+        # [NFP] 2026-12-13 bench: the old list tapped the caption's "more" (find_exact "More") and, back on the profile,
+        # "Options" -> "Share profile" -> "Copy link", which saved the PROFILE link. Openers are now taken only on a
+        # Reel viewer, paper-plane first, and never "More"/"Options"/"Share profile".
+        raw_candidates = self._reel_viewer_openers(app_seen)
         candidates: list[Element] = []
         seen_keys: set[tuple[str, str, tuple[int, int, int, int]]] = set()
         for cand in raw_candidates:
@@ -1476,20 +1471,33 @@ class InstagramPoster(PosterFlowMixin):
             els = self._safe_elements()
         return els
 
-    @staticmethod
-    def _has_reel_opener(elements: list[Element]) -> bool:
+    @classmethod
+    def _is_reel_viewer(cls, app_els: list[Element]) -> bool:
+        """False on the profile page (its "Options" -> "Share profile" saved a PROFILE link on 2026-12-13)."""
+        words = " ".join(f"{e.text} {e.desc}" for e in app_els).lower()
+        if "edit profile" in words or "share profile" in words or cls._on_profile_page(app_els):
+            return False
+        return True
+
+    @classmethod
+    def _reel_viewer_openers(cls, app_seen: list[Element]) -> list[Element | None]:
+        if not cls._is_reel_viewer(app_seen):
+            return []
+        def starts(prefix: str) -> Element | None:
+            return next((e for e in app_seen if e.enabled and (e.desc or "").lower().startswith(prefix)), None)
+        return [
+            starts("send post"),
+            starts("more actions for this post"),
+            starts("more options"),
+            find_exact(app_seen, "\u2026"),
+            find_exact(app_seen, "..."),
+            find_exact(app_seen, "Share"),
+        ]
+
+    @classmethod
+    def _has_reel_opener(cls, elements: list[Element]) -> bool:
         app_seen = [e for e in elements if not (e.resource_id or "").startswith("com.android.systemui:")]
-        return (
-            SHARE_SHEET.matches(app_seen)
-            or find_exact(app_seen, "\u2026") is not None
-            or find_exact(app_seen, "...") is not None
-            or find(app_seen, "More options") is not None
-            or find_exact(app_seen, "More") is not None
-            or find_exact(app_seen, "Options") is not None
-            or find_exact(app_seen, "Share") is not None
-            or find(app_seen, "Send post") is not None
-            or find(app_seen, "Share") is not None
-        )
+        return SHARE_SHEET.matches(app_seen) or any(c is not None for c in cls._reel_viewer_openers(app_seen))
 
     def _read_link(self) -> str | None:
         """Copy link directly if already on the post-share own-Reel viewer, else Profile -> Reels -> newest."""
