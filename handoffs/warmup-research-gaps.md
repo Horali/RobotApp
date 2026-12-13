@@ -1,7 +1,7 @@
 # Warmup vs research gaps
-Status: waiting
-Needs user: ask for the S1 prompt (open points answered)
-Updated: 2026-12-13 15:30
+Status: active
+Needs user: no
+Updated: 2026-12-13 17:25
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -25,7 +25,9 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   quick-skip off-niche. Re-seed after about 5 off-niche in a row. The laptop IG worker already does a version
   (seed reel + DEEP_DIVE_REELS 3-4 + OFF_STREAK_SEARCH 6); the phone has no profile path yet.
 
-## Session plan (prompts not written yet; owner asks for them one by one)
+## Session plan (owner 17:20: start them; normal = Sonnet high, high importance = Opus medium, S3 = Neon orchestrator + /delusional)
+- Wave 1 started 2026-12-13 17:25: S1 + S2 (Opus medium). Briefs: `docs/briefs/warmup-fix-s1-plan.md`, `warmup-fix-s2-watch.md`.
+  The parent thread starts Wave 2 (S3 Neon, S5 + S6 Sonnet high) when both report done.
 - S1 Plan foundation (ClipMaker warmup_db + presets, RobotApp profile_setup.py): new enrollments get the current
   preset with a version stamp; clear plan names; first post on the `post: true` day (TT-PLAN-2); one session/day
   rule; drop Google steps; IG post-login settle (IG-PLAN-4); one profile field per day reaches the phone
