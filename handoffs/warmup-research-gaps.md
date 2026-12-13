@@ -64,6 +64,40 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   RESTART NEEDED: the Chameleon bridge and ClipMaker `ui_background.py` still run the old code (started 12-13
   01:59/06:19); restart them before 2026-12-15 00:00 WIB (vtubers day 2, first profile field).
 - S3 partial (offline done, live pending charger, 2026-12-13): Draft PR `#12` (`explore/warmup-seed-steer`, `30f6499`..`ae9d02c`), full pytest pass (`834` tests), `seedbench --n 20` `79.5-82.5%` niche, `9/9` replays, `--mode build|live|history`, OCR fallback, 2 YT long-form + 2 Shorts; live targets await Infinix charger (`192.168.1.8:5555`, `0%`, IG `#11` paused).
+- S5 done (2026-12-13): commits `0ce8fdb` (niche watching in engage), `3f63793` (surface helper + sitting wiring + tests), plus the
+  browse proof tool commit. Switch: sitting JSON `upload_sandwich.browse_surface` (`new`/`old` or per platform) and
+  `browse_niche_skip`; env `ROBOTAPP_BROWSE_SURFACE`, `ROBOTAPP_BROWSE_NICHE_SKIP`, `ROBOTAPP_BROWSE_IN_DRY_RUN`. Default OLD
+  (Home) and niche skip OFF: no live proof yet (the phone lock was held / robot phone off). For S7, outside 05:30-10:00 WIB with
+  the lock free and the space VPN up: `python tools/browse_proof.py --platform instagram tiktok youtube --minutes 0.8`
+  (RobotApp folder, base Python + PYTHONPATH recipe in HANDOFF; user 11 only, no writes, no post). Pass = each app prints
+  `proof=selected` (or `label`) with `fallback=False` and engage `niche={...}` shows quick_skips. Then set
+  `DEFAULT_SURFACES = NEW_SURFACE` and `DEFAULT_NICHE_SKIP = True` in `robotapp/browse_surface.py`. Left: IG-FEED-1 day mix (warmup,
+  not S5), YT-FEED-3 (laptop worker, S8), search/long-form in YT-FEED-2 (deliberate deviation: balanced routine is a feed scroll).
+- S6 done (2026-12-13), ClipMaker commits `d0ef097` `579b9ed` `7b1a389` `761235d` `47597e4` `207e264` `44847aa`. Rules apply to
+  STAMPED plans (`plan_version` set) and new brands only; old rows take the old path (tests prove it). Numbers + research lines:
+  `ClipMaker/pace_recovery_numbers.py`. Logic: `phone_posts.py` (`stamped_pace`, `verdict`, `pace`), `warmup_recovery.py`,
+  `warmup_db.warmup_mode/safety_caps`. Decisions: ClipMaker `docs/decisions.md` "posting pace, recovery tiers and environment (S6)".
+  **Flag contract for runners (RobotApp must read it; ClipMaker only writes it):** file `%LOCALAPPDATA%\PhoneLock\recovery_flags.json`
+  (same folder as `window_override.json`). Written atomically every 10 min by `tools/phone_robot.tick` and at once by `record_stop`. Missing
+  or broken file = no block. Times are UTC ISO strings. Keys under `profiles` are ClipMaker `profile_id`; only stamped profiles with an open
+  window appear. Shape: `{"version":1,"updated_at":iso,"profiles":{"<profile_id>":{"platform","brand_id","reason":"action_block|reverted_like|ip_change|needs_human",
+  "raised_at":iso|null,"writes_blocked_until":iso|null,"uploads_blocked_until":iso|null,"cap_factor":1.0|0.5,"cap_factor_until":iso|null,"needs_human":null|"needs_human: ..."}}}`.
+  Runner rule: before `*_blocked_until` do NO like/save/follow/comment/post/upload for that profile; until `cap_factor_until` multiply every write
+  cap by `cap_factor`; if `needs_human` is set, start no work for the profile. ClipMaker already enforces posting + warmup targets itself, so the
+  file is a second guard. Humans: `.venv/Scripts/python warmup_recovery.py env-ok|status-ok|stop|rebind <profile_id> "<note>"` (ClipMaker folder).
+  **Gap status.** Fixed (commit): ALL-REC-2 (Tier 2 clock needs a person's env-ok record; `207e264`), ALL-REC-3 (retire after 3 failed tests 44 h apart; rewarm 15-20 min + 3-5 likes in the verdict),
+  ALL-REC-4 (48 h stop then 50% caps: posting, warmup targets, flag file; `761235d`/`207e264`), IG-POST-3, TT-POST-4, YT-POST-2 (stamped pace; `d0ef097`),
+  ALL-ENV-1 + TT-ENV-3 + TT-ENV-4 (device/IP binding, needs_human pause, max 3 stamped TikTok accounts per phone; `761235d`), IG-POST-6 (breaker needs env-ok + status-ok).
+  Partial: ALL-REC-5 (status/proxy/originality checks are records a person writes; 7-day blackout covers the 72 h freeze; raw-camera test and fraud-score lookup left),
+  ALL-REC-4 (runners must still read the file; reverted-like is only recorded by `stop`, no detector), ALL-REC-3 (phone_warmup light visit length still 10-15 min: it should read `rewarm_minutes`),
+  TT-ENV-3 (a proxy shared with another brand is a warning only; `ENV_BLOCK_SHARED_PROXY`; vtubers shares Speed's and Timmy's).
+  Already fixed elsewhere: ALL-REC-6 (RobotApp `login_policy.check_login_allowed`: one login, device-move refusal, stop on CAPTCHA, 2 tries a day; the ClipMaker caller runs `login` without `--force`),
+  ALL-REC-10 (S2 write cap). Deliberate deviation (owner): ALL-REC-1 (4-day soft rest), ALL-REC-7 (waiver; for stamped accounts it never lifts a recovery block), ALL-REC-8 (light IG likes),
+  IG-POST-1, TT-POST-1, YT-POST-1 (balanced routine), IG-POST-2, TT-POST-3, YT-POST-3 (06:00-10:00 WIB window), TT-ENV-1 (space VPN tunnel). Research silent: ALL-REC-9.
+  Left (not my files): IG-POST-4, YT-POST-6 (first-post clip rules in `campaign_posts.py`), IG-POST-5, YT-POST-7 (no delete flow; latch exists), TT-POST-2, TT-POST-5 (robot upload code),
+  YT-POST-4, YT-POST-5 (`upload.py` has no age gate; auto uploads of a young stamped channel are not refused), ALL-ENV-2, TT-ENV-2 (locale/GPS/SIM read-back needs the phone),
+  YT-POST-8 (not verifiable offline), YT-POST-9 (history, not code). Tests: `tests/test_s6_recovery.py` (39). Old failures unchanged: `test_balanced_scheduler`(1), `test_phone_robot_rule6`(1), `test_phone_robot_stdout`(2), `test_upload`.
+  Dry run on a copy of the live DB: the 3 vtubers profiles bind with no pause, IG `checkpoint` pause kept. RESTART NEEDED (bridge + `ui_background.py`) to load S1 + S6; the recovery pass then writes the new tables and the flag file.
 - Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
 
 ## Decisions and lessons (keep)
