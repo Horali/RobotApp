@@ -63,7 +63,7 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   YT channel creation/country/banner by hand, no 14-day edit freeze code. Lessons: ClipMaker `docs/decisions.md`.
   RESTART NEEDED: the Chameleon bridge and ClipMaker `ui_background.py` still run the old code (started 12-13
   01:59/06:19); restart them before 2026-12-15 00:00 WIB (vtubers day 2, first profile field).
-- S3 partial (offline done, live pending charger, 2026-12-13): Draft PR `#12` (`explore/warmup-seed-steer`, `30f6499`..`8a53621`), full pytest pass (`822` tests), `seedbench --n 20` `79.5-82.5%` niche & `9/9` replays; live targets await phone charger (`0%`, `45.1C`, IG `#11` paused).
+- S3 partial (offline done, live pending charger, 2026-12-13): Draft PR `#12` (`explore/warmup-seed-steer`, `30f6499`..`ae9d02c`), full pytest pass (`834` tests), `seedbench --n 20` `79.5-82.5%` niche, `9/9` replays, `--mode build|live|history`, OCR fallback, 2 YT long-form + 2 Shorts; live targets await Infinix charger (`192.168.1.8:5555`, `0%`, IG `#11` paused).
 - Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
 
 ## Decisions and lessons (keep)
