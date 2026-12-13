@@ -44,3 +44,10 @@ PRS IN TWO PHASES: one exploration PR per repo may be large; it is proof the win
 
 REPORT: at the end write docs/warmup-seed-steer-report.md: baseline, result per target, the PRs, what failed and why, and the real floor where a target could not be met, with evidence (UI dumps, logs, the saved captions). Add a short "S3 done" note under "Session plan" in handoffs/warmup-research-gaps.md.
 ```
+
+## Amendment (parent, 2026-12-13, sent to the running S3 thread)
+1. At most 6 live searches per app per WIB day on vtubers (inspection included), at least 20 min apart. Target 1 is
+   counted over several days; use the offline replay between live tries.
+2. One full warmup session per account per night. The S3 night run IS vtubers' warmup session: never a second one.
+3. vtubers plans (S1): IG mvp 6-day (paused on checkpoint #11: no IG full sessions while paused), TT lean 5-day,
+   YT aged 5-day. Day 1 = no writes.
