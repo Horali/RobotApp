@@ -1,8 +1,8 @@
 # Never-fail posting (exploration, [NFP])
 
-Status: blocked
-Needs user: plug the robot phone (Infinix, space 11) into a charger: battery 28 %, drops 15-40 %/h, robot guard stops at 30 %
-Updated: 2026-12-13 18:20
+Status: active
+Needs user: no (adb port/ip of the phone changes when wireless debugging toggles; owner re-enables it)
+Updated: 2026-12-14 04:15
 Agent: Claude Code (Sonnet 5.5, high), session started from local_bd0719c0
 Touches: ClipMaker (read only: tools/phone_robot.py builds the sitting; nothing changed there)
 
@@ -17,7 +17,7 @@ Hard guards: phone only until 05:30 WIB, space 11 only, vtubers only, max 3 real
 - Measure built: `python -m robotapp.nfp.replay` (17 classes; 16 pass last run, rerun), `tools/nfp_catalogue.py`, `python -m robotapp.nfp.bench --template docs/never-fail-posting/vtubers_template.json --until-streak 30` (waits while battery <36 % unless charging, or the phone lock is held; stop file `data/nfp/STOP`), `python -m robotapp.nfp.probe <platform>`.
 - Best clean sitting so far: 8.7-12 min (baseline 14.5 min dry, 19.5 with link probe). Streak 0 of 30 (best 1).
 - Fixed: IG profile link, TT stranger video, web-first links (yt-dlp), dark screen, VPN gate (never relaunches over Play sheet), vpn speed noise, cooling (42 C trigger, stops when flat), IG grid wait (unproven).
-- Phone: 28 % and not charging at 18:08. Another session (warmup ui_probe) took the phone lock at 18:08.
+- Real posts (BUILD MODE, vtubers, space 11): r1 YT posted (LZzXS3_lHvE), IG failed before press (VPN lost), TT press did not register (unsure, never re-pressed); r2 IG posted. r3 running 04:14, r4 planned ~04:45, stop 05:30. Files: `tools/nfp_build_real.py`, `data/nfp/real-N.json/.out`.
 
 ## Next steps
 1. Finish the replay map (`robotapp/nfp/replay.py`) so all 16 classes pass; run the full pytest.
