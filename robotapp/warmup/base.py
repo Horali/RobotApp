@@ -116,6 +116,7 @@ class WarmupSpec:
     time_zone: str = ""
     gates: list[str] = field(default_factory=list)
     like_stick_path: Path | None = None
+    first_post_checks: dict | None = None
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -220,6 +221,7 @@ class WarmupSpec:
             time_zone=tz,
             gates=[str(g).strip() for g in (body.get("gates") or []) if str(g).strip()],
             like_stick_path=Path(str(body["like_stick_path"])) if body.get("like_stick_path") else None,
+            first_post_checks=body["first_post_checks"] if isinstance(body.get("first_post_checks"), dict) else None,
         )
 
 

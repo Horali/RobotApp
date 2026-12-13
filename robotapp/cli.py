@@ -2054,7 +2054,9 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     """Run one native Android account warmup session inside 00:00-05:00 WIB (never posts)."""
     from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
+    from .warmup.base import SessionCutoff
     from .warmup.fake_screen import FakeWarmupScreen
+    from .warmup.first_post import collect as collect_first_post
 
     body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
     spec = WarmupSpec.from_json(body, force_test_mode=bool(getattr(args, "test_mode", False)))
@@ -2128,8 +2130,18 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         if is_fake:
             worker.poster._open = lambda: None  # skip real-phone splash sleep in fake integration runs
         result = worker.run()
+        evidence = None
+        if spec.first_post_checks is not None and result.outcome == "done":
+            try:
+                evidence = collect_first_post(worker, spec.first_post_checks.get("expected_likes") or [])
+                result.battery_temp_c = driver.last_battery_temp_c
+            except SessionCutoff as stop:
+                result = driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
         journal.set_state(spec.job_id, "done" if result.ok else "failed")
-        emit(result.as_event())
+        event = result.as_event()
+        if evidence is not None:
+            event["first_post_evidence"] = evidence
+        emit(event)
         return EXIT_OK if result.ok else EXIT_ERROR
     except NeedsHuman as stop:
         emit({
