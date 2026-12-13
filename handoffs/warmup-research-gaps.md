@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: no
-Updated: 2026-12-13 22:11
+Updated: 2026-12-13 22:36
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -29,9 +29,9 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
 Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Codex gpt-6.2-sol high; S3 stays Neon. Briefs: `docs/briefs/warmup-fix-s*.md`.
 - Done: S1 plan, S2 watch, S5 browse (new surface OFF until S7 live proof), S6 recovery/pace.
 - S3 seed-and-steer (Neon, draft PR #12, branch `explore/warmup-seed-steer`): offline only; live TT + YT run 2026-12-14 00:00-04:55 WIB.
-- S8 laptop parity: Sonnet paused 22:40 (half edit saved as ClipMaker `data/s8-paused-warmup_worker_tiktok.patch`), resumed on Sol high.
+- S8 laptop parity: DONE on Sol (ClipMaker `b8cda12` `9050cb6` `6598c1b`); S4 gate hooks in `ClipMaker/laptop_session.py` (all `not_checked`).
 - Next: S4 gates (Sol high) after S3 reports; S7 final proof (Sol high + a separate Sol re-audit) last.
-- 2026-12-13 21:55: bridge + ui_background restarted (S1 + S6 code live). S8 may need another restart.
+- Bridge restarted 21:55 (S1 + S6) and 22:34 (S8); ui_background restarted 21:55. vtubers YT re-signed in by owner 22:30.
 - Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
 
 ## Decisions and lessons (keep)
