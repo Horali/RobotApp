@@ -328,6 +328,7 @@ def _run_posts(
     publish_latch: set[str] = set()
     seen_urls: set[str] = set()
     pruned = False
+    futile_cool_c: float | None = None   # [NFP] the temperature a cooling that did not help ended at
     for index, spec in enumerate(sitting.posts, start=1):
         package: str | None = None
         emit({"t": "step", "job": sitting.job_id, "post": spec.upload_id, "n": index, "of": len(sitting.posts), "name": "start"})
@@ -371,12 +372,22 @@ def _run_posts(
                 cool_space is not None
                 and bat.temperature_c >= cool_trigger_c
                 and (not dry_run or (index > 1 and user != 0))
+                # [NFP] 2026-12-13: a cooling that left the phone as hot as it was (a warm room, a case) only cost the
+                # space's VPN and a rebuild. Do not repeat it until the phone is a full degree hotter than it was then.
+                and (futile_cool_c is None or bat.temperature_c >= futile_cool_c + 1.0)
             )
             if should_cool:
                 cooled = True
                 new_screen = cool_space()
                 if new_screen is not None:
                     screen = new_screen
+                try:
+                    after_c = phone.battery().temperature_c
+                except Exception:  # noqa: BLE001 - the guard below reads the phone again
+                    after_c = None
+                if after_c is not None and after_c >= bat.temperature_c - 0.5:
+                    futile_cool_c = after_c
+                    emit({"t": "info", "name": "cooling did not help", "temp_c": after_c})
                 if dry_run and last_remote:
                     refreshed = find_media_uri(phone, user, last_remote)
                     if refreshed:

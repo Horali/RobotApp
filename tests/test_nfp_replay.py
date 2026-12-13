@@ -17,12 +17,13 @@ from types import SimpleNamespace
 import pytest
 
 from robotapp import weblink
-from robotapp.fake import FakePhone, fake_guard
+from robotapp.fake import FakePhone, FakeScreen, fake_guard
 from robotapp.journal import Journal
 from robotapp.nfp import bench
 from robotapp.nfp.classes import CLASSES, classify
 from robotapp.post import base, instagram as ig, tiktok as tt
 from robotapp.ui import Element
+from tests.test_sitting_rule6 import inside_the_window, rig  # noqa: F401 - fixtures used below
 
 
 def el(text: str = "", desc: str = "", bounds=(0, 0, 100, 100), clickable: bool = True) -> Element:
@@ -262,3 +263,30 @@ def test_cooling_keeps_waiting_while_the_phone_still_falls_and_ends_at_the_targe
     cli._cool_secondary_space(phone, 11, None, events.append, poll_s=0.0, sleep=lambda s: None)
     assert phone.temp_c <= 38.8
     assert not any("no longer cooling" in str(e.get("name")) for e in events)
+
+
+def test_a_cooling_that_did_not_help_is_not_repeated_for_the_next_post(rig, monkeypatch):
+    """[NFP] 2026-12-13: the phone stayed at 44 C after each cooling; each one cost the VPN and a rebuild."""
+    from robotapp import cli, sitting as sitting_module
+    from robotapp.post.base import PostResult
+    from tests import test_sitting_rule6 as rule6
+
+    tmp_path, journal = rig
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    sitting = rule6._sitting(tmp_path, platforms=("tiktok", "youtube", "instagram"))
+    phone = FakePhone(guard=fake_guard())
+    phone.battery_temp = 440
+    phone.current = 10
+    phone.user_rows = ["Users:", "\tUserInfo{0:Owner:c13} running", "\tUserInfo{10:Speed Clips:410} running"]
+    for i, plat in enumerate(("tiktok", "youtube", "instagram")):
+        rule6._Poster.script[f"up{i}"] = PostResult(f"up{i}", plat, "dry_run")
+    ev: list[dict] = []
+    cooled: list[int] = []
+
+    def cool():
+        cooled.append(1)
+        return None
+
+    sitting_module.run(sitting, phone, FakeScreen(), journal, None, ev.append, dry_run=True,
+                       incidents_dir=tmp_path / "incidents", cool_space=cool)
+    assert len(cooled) == 1, str(ev)[:900]
