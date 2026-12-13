@@ -2,31 +2,38 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-13 18:02
+Updated: 2026-12-13 18:22
 Agent: T3 Code, Gemini Orchestrator (Neon), 8c9db7b0
 Touches: ClipMaker (read-only so far)
 
 ## Goal and why
-Make phone warmup turn a fresh account feed into a niche feed on Instagram, TikTok, and YouTube via seed-and-steer search (`docs/briefs/warmup-fix-s3-goal-prompt.md`).
-Targets: >=95% search success (0 wrong profiles, TT 0 missing search button in 30 tries), >=70% niche in next 20 feed items, all past search failures as passing replay tests, seed phase <=6 min/app.
+Turn a fresh `vtubers` (`a3fbbea9`, User 11) feed into >=70% niche feed via never-failing seed-and-steer search (`docs/briefs/warmup-fix-s3-goal-prompt.md`).
+Targets: >=95% search success over multiple days (0 wrong profiles; TT 0 missing search btn in 30 tries), >=70% niche in next 20 feed items, all past search failures as passing replay tests, seed phase <=6 min/app.
+
+## Safety rules (Parent amendment 2026-12-13)
+- Max **6 live searches per app per WIB day** on `vtubers` (BUILD MODE inspection included), **>=20 min apart**; iterate offline via XML replay between live checks. Budget ledger: `data/sst-tmp/live_search_ledger.json` (today 2026-12-13: TT `1/6` at 18:11 WIB, YT `0/6`, IG `0/6`).
+- **One full warmup session per account per night**, coordinated with ClipMaker S1 (`warmup.db` `warmup_sessions` / `phone_warmup.py`); never 2 full sessions in 1 night; never touch other brands.
+- `vtubers` plans (S1, activated `2026-12-13 18:06 WIB`): IG `instagram_mvp_6day` (**paused checkpoint #11 — NO IG full sessions while paused**), TT `tiktok_lean_5day` (Day 1 open), YT `youtube_aged_5day` (Day 1 open). **Day 1 = 0 writes.**
 
 ## Current state
-- Worktree: `C:\Users\child\PROJECTS\RobotApp-sst`, branch `explore/warmup-seed-steer` from `origin/main` (`32ef1a2`), `data/` junction to main `data/`.
-- Pytest triage: warmup tests 53/53 pass in `RobotApp-sst`; the 1 failure seen on `main` (`test_cli_fake_keyboard_calibrate_and_clean_traces`) was live `PhoneLock` held by NFP (passes with isolated `LOCALAPPDATA`).
-- Phase 2 BUILD MODE UI dump & VTuber handle verification queued on User 11 (`vtubers`) once `PhoneLock` is free.
+- Worktree `C:\Users\child\PROJECTS\RobotApp-sst` (`explore/warmup-seed-steer` from `32ef1a2`), `data/` junctioned to main `data/`.
+- `search_budget.py` + tests enforce 6/day & 20m gap (`ui_probe.py` defaults: 1 search/app, `--ig-status-only`).
+- Captured 6 TT XMLs (`tests/fixtures/warmup_search/`): confirmed own TT `@vtubersclips70`, Search icon `:id/kfv`, input `:id/i3_`, clear `:id/d39`, Users rows `tv_username` (strip Unicode `Cf` bidi) avoiding `ufr` Follow, verified `@suisei_hosimati_hololive`.
+- Live YT/IG probes paused at `18:14 WIB`: phone `battery=24%` (discharging), `temp=44.4C` (`>=44C`).
 
 ## Next steps
-1. Capture real BUILD MODE UI XML dumps for TikTok, YouTube, and Instagram search/profile screens on User 11 (`vtubers`), and verify real VTuber + clip/fan-page handles on profile screens.
-2. Freeze niche list, build `robotapp.warmup.seedbench` + offline replay tests for all past search failures, and record `docs/warmup-seed-steer-baseline.md`.
-3. Implement seed-and-steer per app, verify in BUILD MODE + live 00:00-04:55 WIB runs until targets pass.
+1. Wait for phone charge (`>=26%`) & cool (`<44C`); capture 1 YT + 1 IG-status-only BUILD MODE dump (`<=1` search/app).
+2. Freeze niche keyword list (`creators.py`), build `robotapp.warmup.seedbench` + offline replay tests for all Dec 5 search failures, measure baseline (`docs/warmup-seed-steer-baseline.md`).
+3. Implement creator-route seed-and-steer per app (`tiktok.py`, `youtube.py`, `instagram.py`), verify via replay + rate-limited live checks.
 
 ## Open problems
-- IG `@vtubersclips90` (`499b269e`) has open `checkpoint` flag #11 (Dec 5); check live status safely and stop IG if challenged.
-- `PhoneLock` currently shared with NFP (`pid 65324`) and S5 active on `RobotApp` main; always wait politely for lock.
+- IG `499b269e` paused on `checkpoint` #11 (`ChallengeActivity` Dec 5); Space 11 UI note vs DB (`horalixscripts8` vs `vtubersclips90`).
+- TT `idx=1` `device.send_keys` timed out (30s) in `ui_probe.py`; TT `tiktok.py` uses `set_text` (`allow_typos=True`) and missing `:id/kfv`.
+- Phone uncharged (`24%`) / hot (`44.4C`).
 
 ## Decisions and lessons
-- Run tests with `TMP`/`TEMP` in `data/sst-tmp` and isolated `LOCALAPPDATA` so live `PhoneLock` does not break CLI fake tests.
-- Dec 5 TikTok `"search button not found"` (6x) co-occurred with blocked `SystemUI Home` taps fixed in `6375f91` (unverified live).
+- Run tests with `TMP`/`TEMP`, `PYTHONPYCACHEPREFIX`, and `LOCALAPPDATA` under `data/sst-tmp` (Low-integrity `.venv` `WinError 5` outside `data/`, and avoids NFP `PhoneLock`).
+- TT `Users` row 0 starts at `y=408` (`0.174*h`), below `0.22*h`; strip Unicode `Cf` chars from `tv_username`; tap left side (`x<0.70*w`) away from Follow `ufr`.
 
 ## Where to look
-- `robotapp/warmup/{instagram,tiktok,youtube,creators,rules,plan,base}.py`, `docs/briefs/warmup-fix-s3-goal-prompt.md`.
+- `handoffs/warmup-seed-steer.md`, `robotapp/warmup/{search_budget,ui_probe,tiktok,youtube,instagram,creators}.py`, `tests/fixtures/warmup_search/`.
