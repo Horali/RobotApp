@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: no
-Updated: 2026-12-14 00:08
+Updated: 2026-12-14 01:00
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -28,7 +28,8 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
 ## Session plan (detail and every done note: `docs/research/gap-map/fix-sessions.md`; add done notes THERE)
 Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Codex gpt-6.2-sol high; S3 stays Neon. Briefs: `docs/briefs/warmup-fix-s*.md`.
 - Done: S1 plan, S2 watch, S5 browse (new surface OFF until S7 live proof), S6 recovery/pace.
-- S3 seed-and-steer (Neon, draft PR #12, branch `explore/warmup-seed-steer`): offline only; live TT + YT run started 2026-12-13 22:40 WIB (owner one-night exception to the 00:00 start; ends 04:55).
+- S3 night 1 live (vtubers, 0 writes): TT search right profile, 3 seeds 2.5 min, feed niche 0/20; YT search backed out (no @handle, fixed offline f9db24d), feed 0/20; IG off. Ran on Gemini Flash, not Neon.
+- S3b (Sol high): land PR #12 on main in small steps, wired into nightly runners for stamped plans. Brief `docs/briefs/warmup-fix-s3b-land.md`.
 - S8 laptop parity: DONE on Sol (ClipMaker `b8cda12` `9050cb6` `6598c1b`); S4 gate hooks in `ClipMaker/laptop_session.py` (all `not_checked`).
 - S4 gates: DONE on Sol (results table `warmup_first_post_gates`; note in fix-sessions.md). Bridge + ui_background restarted 2026-12-14 00:07.
 - Next: S7 final proof (Sol high + a separate Sol re-audit) last.
