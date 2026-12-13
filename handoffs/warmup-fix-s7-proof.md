@@ -1,8 +1,8 @@
 # Warmup fix S7: final proof
 Status: waiting
-Needs user: reconnect Infinix ADB (plug USB or toggle Wireless Debugging on Pribadi 192.168.1.52) for live browse_proof + phone gate reads; restart ClipMaker bridge + ui_background for warmup_gates.py fix
-Updated: 2026-12-14 01:21
-Agent: T3 Code, Gemini Orchestrator (Neon), S7
+Needs user: reconnect Infinix ADB by USB or turn on Wireless Debugging on Pribadi (192.168.1.52)
+Updated: 2026-12-14 01:55
+Agent: T3 Code, GPT-6.2 Sol, S7
 Touches: ClipMaker
 
 ## Goal and why
@@ -12,18 +12,18 @@ Prove S1-S6, S3b, and S8 warmup fixes end-to-end on `vtubers` (`a3fbbea9`, Andro
 - **A.1 Fake night + sitting (`629a121`):** 3 direct `cli --fake warmup` runs passed (`IG 1230s/0w`, `TT 1095s/3w`, `YT 920s/0w`); `phone_warmup run-once --fake` on copy DB passed IG settle check, 3x Day 1, and TT Day 2 (`max_fields=1` avatar). Fixed `cli.py cmd_sitting` `--fake` skipping `ensure_vpn`/cooling (`111/111` tests in 8 files, CLI `--fake sitting` rc=0).
 - **A.2 Browse proof:** NOT RUN; defaults in `robotapp/browse_surface.py` stay OFF (`home`, `niche_skip=False`). `vpn-check --user 11` ran `wifi_sync` (`Kos gk atas` -> `Pribadi`, `192.168.1.52`) at `01:11:28 WIB`, dropping `192.168.1.8:36377` with Wireless Debugging off on `Pribadi`.
 - **A.3 Gates (`ClipMaker 9c359e6`):** Fixed `warmup_gates.py` ignoring pre-activation Nov `uploads` rows (`profile_for_gate`, `schedule_repeat`, `notify_pending`; `22/22` gate tests + `23` phone_warmup + `5` posting_gate + `47` bridge + `3` RobotApp gate tests passed; pre-existing clock flake in `test_s1_plan_foundation::test_no_profile_edit_in_the_checkpoint_calm` past `00:30 WIB`). Copy-DB proof wrote 7 rows in `warmup_first_post_gates` and queued `NeedsHuman` once on `unreadable` (`notify_pending=2, repeat=0`). Live `PhoneGateReader` blocked by offline phone.
-- **A.4 Laptop S8:** `21/21` `test_s8_laptop_workers.py` passed; `run_s7_laptop.py` fake-page proof passed real playback watch %, frozen-video block, seek rejection, caps (15w/1c/40m/1 field/1 session per WIB day/IG calm+settle), and flag reads (`recovery_flags.json`, `needs_human`, `writes_blocked_until`, `0.5` factor, fail-open).
-- **Restart needed:** YES — restart ClipMaker `bridge` + `ui_background.py` (to load `9c359e6` and inspect why 2 pairs of `ui_background.py` are running).
+- **A.4 Laptop S8:** `21/21` `test_s8_laptop_workers.py` passed. The fake pages supplied playback positions and verified the watch calculation, frozen-video block, and seek rejection. Caps held (15 writes, 1 comment, 40 min, 1 field and 1 session per WIB day). The flag tests checked the live file read and simulated stops and half caps.
+- **ADB recheck (01:55 WIB):** PhoneLock free. No Infinix USB or mDNS device. Pribadi replied to ping, but port 5555 refused the ADB connection. Both old endpoints timed out. See `transport-recheck.log`.
+- **S7 restart needed:** No. Both ClipMaker processes restarted at 01:23 WIB, after `9c359e6`. There is one UI parent and child pair. Later S9 ClipMaker code landed after this restart.
 
 ## Next steps
-1. After Infinix USB/Wireless Debugging reconnect on `Pribadi`: run `vpn-check --user 11` (rebuild once if down), `tools/browse_proof.py --platform instagram tiktok youtube --minutes 0.8` (flip `browse_surface.py` defaults only if all 3 pass), and read-only `PhoneGateReader` on User 11.
+1. After Infinix USB or Wireless Debugging reconnects, verify the device and wait for the phone lock. Disable `wifi_sync` for this check. Check the User 11 VPN, then run `tools/browse_proof.py --platform instagram tiktok youtube --minutes 0.8` and read-only `PhoneGateReader` in the allowed window. Flip `browse_surface.py` defaults only if all three pass. Check the real handle before saving gate rows.
 2. Part B (after 2026-12-15 00:00-04:55 WIB run): inspect `warmup_sessions`/logs, compare next-20 feed niche % vs Night 1, update `docs/research/gap-map/README.md`, leave commit/evidence list for Sol re-audit.
 
 ## Open problems
 - Infinix ADB offline on `Pribadi` (`192.168.1.52`); `wifi_sync` switching SSIDs drops Wireless Debugging when `:5555` is closed.
 - Chameleon `custombrowser.db` pins all 3 `vtubers` profiles to dead proxy `7d8a1a48` (`health=fail`) vs `warmup.db` `dbe4201d` (`ok`).
-- Phone IG space 11 handle is `horalixscripts8` while DB `account_handle` says `vtubersclips90`; `first_post` checks normalize both.
-- Duplicate `tools/ui_background.py` launcher pairs running since `00:45:05-06`.
+- Phone IG space 11 showed `horalixscripts8` while DB `account_handle` says `vtubersclips90`. `first_post` requires a match before it accepts account evidence.
 
 ## Decisions and lessons
 - Ran all 3 S8 laptop workers in fake-page mode (safest): TT/YT already ran S3 Night 1; IG `499b269e` was in settle until `08:06 WIB` with dead Chameleon proxy `7d8a1a48`.
