@@ -65,6 +65,21 @@ BRANDS: dict[str, dict[str, Any]] = {
         ],
         "keywords": ("vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips"),
         "gaming": False,
+        "platform_seeds": {
+            "tiktok": [
+                {"name": "hololive", "handle": "suisei_hosimati_hololive", "role": "related"},
+                {"name": "hololive", "handle": "hololive_official", "role": "related"},
+            ],
+            "youtube": [
+                {
+                    "name": "hololive", "handle": "hololive", "role": "related",
+                    "verified_title": "hololive ホロライブ - VTuber Group",
+                },
+            ],
+            "instagram": [
+                {"name": "hololive", "handle": "hololive_official", "role": "related"},
+            ],
+        },
     },
 }
 
@@ -136,12 +151,27 @@ def is_niche(text: str, brand: str, extra_keywords: set[str] | list[str] | None 
     return bool(terms) and bool(niche_match(text, terms))
 
 
-def seed_creators(brand: str) -> list[dict[str, str]]:
-    """Seed creators for seed-and-steer search: main streamer, then fan pages, then related creators."""
+_PLATFORM_ALIASES = {"ig": "instagram", "instagram": "instagram", "tt": "tiktok", "tiktok": "tiktok", "yt": "youtube", "youtube": "youtube"}
+
+
+def seed_creators(brand: str, *, platform: str = "") -> list[dict[str, Any]]:
+    """Seed creators for seed-and-steer search: optional platform seeds, then main, fan pages, and related."""
     entry = _brand_entry(brand)
     if entry is None:
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
+    norm_plat = _PLATFORM_ALIASES.get((platform or "").strip().lower(), "")
+    if norm_plat:
+        plat_map = entry.get("platform_seeds") or {}
+        for c in plat_map.get(norm_plat, ()):
+            out.append(
+                {
+                    "name": str(c.get("name") or ""),
+                    "handle": norm_handle(str(c.get("handle") or "")),
+                    "role": str(c.get("role") or "related"),
+                    "verified_title": str(c.get("verified_title") or ""),
+                }
+            )
     for role, items in (("main", [entry["main"]]), ("fan_page", entry["fan_pages"]), ("related", entry["related"])):
         for c in items:
             out.append({"name": str(c.get("name") or ""), "handle": norm_handle(str(c.get("handle") or "")), "role": role})
