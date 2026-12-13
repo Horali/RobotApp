@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--until-streak", type=int, default=0, help="stop once this many clean sittings in a row")
     ap.add_argument("--timeout-min", type=float, default=40.0)
     ap.add_argument("--platforms", default="", help="dev loop: only these platforms, e.g. instagram (a streak needs all three)")
-    ap.add_argument("--min-battery", type=int, default=36, help="wait (no sitting) below this level unless charging")
+    ap.add_argument("--min-battery", type=int, default=34, help="wait (no sitting) below this level, charging or not")
     args = ap.parse_args(argv)
     if args.summary:
         recs = [json.loads(x) for x in Path(args.summary).read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -301,8 +301,8 @@ def main(argv: list[str] | None = None) -> int:
             print("stop: the file data/nfp/STOP exists (a graceful stop between two sittings)", flush=True)
             break
         state = battery_state()
-        if state and state[0] < args.min_battery and not state[1]:
-            # A flat battery is a physical stop (the robot's own guard is 30 %), not a posting failure: wait for a
+        if state and state[0] < args.min_battery:
+            # (charging or not, the robot guard stops a sitting under 30 %) A flat battery is a physical stop (the robot's own guard is 30 %), not a posting failure: wait for a
             # charger instead of starting a sitting that the guard would stop and the streak would count.
             print(f"waiting: battery {state[0]} % and not charging (needs {args.min_battery} %)", flush=True)
             time.sleep(300)
