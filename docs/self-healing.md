@@ -326,8 +326,12 @@ Not a bug: the 05:30-06:00 `BUILD MODE` warnings come from ClipMaker's night-shi
 
 Lesson (manual requeue): a row put back to `queued` by hand must also clear `sent_at` and `started_at`. A stale `sent_at` makes `phone_posts.expire_out` mark it "UNSURE: claimed over 20 min ago" after 20 minutes. Check the journal first: `post_pressed` absent = safe to requeue.
 
+Added for diagnosis (2026-12-13, owner's order "just make it log"):
+- VPN: `ensure_vpn` and `setup_vpn` now write `vpn not ready (user N): up=... lockdown=... sfa_alive=... detail=...`, each rebuild try, and `the VPN did not come up` to the log file (not only to stdout). Grep `vpn not ready|vpn rebuild|VPN did not come up`.
+- Foreign app in front: `post/base.trace_foreign_front` logs the resumed activity, `launchedFromPackage`, `dat=` and `cmp=` once a minute when another app (Chrome over TikTok, 12-12 07:35) covers a poster. Grep `foreign app in front`.
+
 Open:
 - Why the Speed space VPN died at about 08:45 and four rebuilds failed. Read the next `event:` lines in the log.
-- G2G YouTube 2026-12-13: the journal says posted (07:19) but the video is not in the public channel list (yt-dlp). It may be Private or still processing. The owner must look in YouTube Studio. Speed Instagram: the owner must look at the account.
-- Single `screen did not change` stops in engage, and the Chrome tab over G2G TikTok on 12-12, are still unexplained.
+- G2G YouTube 2026-12-13: the journal says posted (07:19) but the video is not in the public channel list (yt-dlp, 12:50). It may be Private or still processing; the Chameleon profile `71ec1838` is signed out of Google, so Studio could not be read (owner logs in). Speed Instagram 2026-12-13: the Chameleon profile `983e746b` shows no new Reel (newest is `Dg1KiDFSblq` of 12-12): the share most likely never happened. Do not requeue that row (journal has `post_pressed`).
+- Single `screen did not change` stops in engage, and the Chrome tab over G2G TikTok on 12-12, are still unexplained (the new `foreign app in front` log line will name the launcher).
 - TikTok and YouTube waits were not changed: no draft-discard Back was seen there.
