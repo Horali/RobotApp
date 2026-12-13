@@ -292,6 +292,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"stop: {now_wib():%H:%M} WIB is too close to the live window (05:30-10:00); "
                   f"a sitting takes about {avg:.0f} min", flush=True)
             break
+        if (out_dir / "STOP").exists():
+            print("stop: the file data/nfp/STOP exists (a graceful stop between two sittings)", flush=True)
+            break
         state = battery_state()
         if state and state[0] < args.min_battery and not state[1]:
             # A flat battery is a physical stop (the robot's own guard is 30 %), not a posting failure: wait for a
