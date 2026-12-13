@@ -21,6 +21,7 @@ from robotapp.warmup.replay_screen import (
     run_replay_scenario,
     strip_bidi,
 )
+from robotapp.errors import NeedsHuman
 from robotapp.warmup import seedbench
 from robotapp.warmup.search_budget import WIB, can_live_search, record_live_search
 from robotapp.warmup.seed_steer import MAX_SEED_PHASE_S, SeedTarget, creator_query_from_text, pick_seed_targets
@@ -380,3 +381,50 @@ def test_metrics_from_events_parity_with_replay_screen(app: str, runner_cls, exp
     scored = seedbench.score_metrics_runs(app, [ev_m])
     assert scored["search_success_pct"] == 100.0
     assert scored["feed_niche_pct"] >= 70.0
+
+
+def test_youtube_real_signin_modal_raises_needs_human_with_zero_taps() -> None:
+    signin_els = load_xml_elements(FIXTURES_ROOT / "warmup_search" / "yt_u11_signin_problem.xml")
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=900)
+    s = XmlReplayScreen("youtube", clock=c, expected_seed_handles=["hololive"], start_screen="home")
+    s.elements = lambda *, force_ocr=False: signin_els  # type: ignore[assignment]
+    p.screen_ref = s
+    d = ReplayWarmupDriver(sp, p, s, c)
+    yt = YouTubeWarmup(d)
+    yt.poster._open = lambda: None  # type: ignore[method-assign]
+
+    with pytest.raises(NeedsHuman, match="problem signing in"):
+        yt.run()
+    assert s.metrics.taps == []
+    assert not any(ev.get("t") == "search" for ev in d.events)
+
+
+def test_tiktok_typing_timeout_falls_back_to_adb_input_text() -> None:
+    c = SimClock()
+    p = ReplayPhone("tiktok", c)
+    shell_cmds: list[str] = []
+    orig_shell = p.shell
+
+    def _recording_shell(cmd: str, timeout: int = 60) -> str:
+        shell_cmds.append(cmd)
+        if cmd.startswith("input text "):
+            s.query = cmd[len("input text "):].replace("%s", " ")
+        return orig_shell(cmd, timeout=timeout)
+
+    p.shell = _recording_shell  # type: ignore[method-assign]
+    sp = build_vtubers_spec("tiktok", queries=["vtuber clips"], day_index=1, watch_time_s=600)
+    s = XmlReplayScreen("tiktok", clock=c, expected_seed_handles=["suisei_hosimati_hololive"], start_screen="home")
+
+    def _timeout_type(*_args, **_kwargs) -> None:
+        raise TimeoutError("send text keys took more than 30s")
+
+    s.type_text = _timeout_type  # type: ignore[method-assign]
+    p.screen_ref = s
+    d = ReplayWarmupDriver(sp, p, s, c)
+    tk = TikTokWarmup(d)
+
+    res_els = tk._enter_search_and_submit("vtuber clips")
+    assert res_els is not None
+    assert any(cmd == "input text vtuber%sclips" for cmd in shell_cmds)

@@ -58,6 +58,19 @@ def extract_youtube_handle(elements: list[Element], height: int = 2400) -> str |
     return None
 
 
+def _check_youtube_signin_block(elements: list[Element]) -> None:
+    """Stop cleanly on YouTube sign-in error modal instead of tapping 'Sign In' or burning searches."""
+    texts = [f"{e.text} {e.desc}".strip().lower() for e in filter_app_elements(elements) if (e.text or e.desc)]
+    has_problem = any("problem signing in" in t for t in texts)
+    has_signin_btn = any("sign in" in t for t in texts)
+    if has_problem and has_signin_btn:
+        raise NonRecoverableStop(
+            "YouTube account sign-in error ('There was a problem signing in to your account'); human re-sign-in required",
+            scope="brand",
+            kind="logged_out",
+        )
+
+
 class YouTubeWarmup:
     """Native YouTube warmup: channel check -> Search + long-form watch -> Shorts feed."""
 
@@ -84,7 +97,9 @@ class YouTubeWarmup:
         try:
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "youtube"})
             self.poster._open()
-            self.driver.check_environment(self.screen.elements())
+            open_els = self.screen.elements()
+            _check_youtube_signin_block(open_els)
+            self.driver.check_environment(open_els)
 
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "check channel", "platform": "youtube"})
             channel, yt_handle = self._read_you_channel_and_handle()
@@ -387,6 +402,7 @@ class YouTubeWarmup:
             return False
 
         width, height = self.screen.size()
+        _check_youtube_signin_block(self.screen.elements())
         search_btn = self._find_search_button_with_ocr()
         if search_btn is None or not self.driver.safe_tap(search_btn):
             note_live_search(self.phone, "youtube", target.query, ok=False)

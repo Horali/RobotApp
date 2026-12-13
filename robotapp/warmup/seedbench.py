@@ -494,6 +494,7 @@ def append_live_run(
         "seed_phase_s": float(metrics.seed_phase_s),
         "total_watch_s": float(metrics.total_watch_s),
         "search_btn_missing": int(metrics.search_btn_missing),
+        "needs_human": bool(metrics.needs_human),
         "typed_queries": list(metrics.typed_queries),
     }
     with runs_path.open("a", encoding="utf-8") as fh:
@@ -532,6 +533,7 @@ def load_live_runs(runs_path: Path, app: str) -> list[ReplayMetrics]:
                 seed_phase_s=float(row.get("seed_phase_s") or 0.0),
                 total_watch_s=float(row.get("total_watch_s") or 0.0),
                 search_btn_missing=int(row.get("search_btn_missing") or 0),
+                needs_human=bool(row.get("needs_human", False)),
             )
         )
     return out
@@ -645,6 +647,7 @@ def _execute_phone_run(
     from .. import timezone
     from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbPhone
     from ..cli import _cleanup_space, _wake_screen, emit, ensure_vpn, enter_space, resolve_transports, screen_for
+    from ..errors import NeedsHuman
     from ..post.instagram import INSTAGRAM
     from ..post.tiktok import TIKTOK_US
     from ..post.youtube import YOUTUBE
@@ -730,7 +733,7 @@ def _execute_phone_run(
             except OSError:
                 pass
             ev_t = str(ev.get("t") or "")
-            if ev_t in ("seed_profile", "seed_phase_done", "search_btn_missing"):
+            if ev_t in ("seed_profile", "seed_phase_done", "search_btn_missing", "needs_human"):
                 tag = ev_t
             elif ev_t == "step" and ev.get("name") == "search":
                 tag = "search"
@@ -753,7 +756,17 @@ def _execute_phone_run(
         spec = _build_live_day1_spec(app)
         driver = WarmupSessionDriver(spec, phone, screen, _on_event)
         runner_cls = {"tiktok": TikTokWarmup, "youtube": YouTubeWarmup, "instagram": InstagramWarmup}[app]
-        res = runner_cls(driver).run()
+        try:
+            res = runner_cls(driver).run()
+        except NeedsHuman as exc:
+            _on_event({"t": "needs_human", "app": app, "reason": str(exc)})
+            m = metrics_from_events(app, events, scenario="live_warmup")
+            m.total_watch_s = max(m.total_watch_s, float(getattr(driver, "watch_s", 0.0)))
+            m.status = "needs_human"
+            m.needs_human = True
+            m.reason = str(exc)
+            m.reason_code = str(getattr(exc, "kind", "") or "needs_human")
+            return m
         m = metrics_from_events(app, events, scenario="live_warmup")
         m.total_watch_s = max(m.total_watch_s, float(getattr(driver, "watch_s", 0.0)))
         m.status = str(getattr(res, "outcome", "done"))

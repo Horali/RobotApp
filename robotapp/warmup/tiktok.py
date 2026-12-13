@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -313,7 +314,18 @@ class TikTokWarmup:
         if edit_box is not None:
             self.driver.safe_tap(edit_box)
             self.driver.sleep(0.5)
-        self.screen.type_text(query, index=0)
+        try:
+            self.screen.type_text(query, index=0)
+        except (TimeoutError, ScreenTimeout, RuntimeError) as exc:
+            if (
+                not hasattr(self.screen, "state")
+                and callable(getattr(self.phone, "shell", None))
+                and re.fullmatch(r"[A-Za-z0-9._\-\s]+", query or "")
+            ):
+                log.warning("tiktok warmup: type_text failed (%s); falling back to adb input text", exc)
+                self.phone.shell(f"input text {query.strip().replace(' ', '%s')}", timeout=15)
+            else:
+                raise
         self.driver.sleep(0.8)
 
         submit_els = filter_app_elements(self.screen.elements())
