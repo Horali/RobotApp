@@ -28,7 +28,7 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
 ## Session plan (detail and every done note: `docs/research/gap-map/fix-sessions.md`; add done notes THERE)
 Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Codex gpt-6.2-sol high; S3 stays Neon. Briefs: `docs/briefs/warmup-fix-s*.md`.
 - Done: S1 plan, S2 watch, S5 browse (new surface OFF until S7 live proof), S6 recovery/pace.
-- S3 seed-and-steer (Neon, draft PR #12, branch `explore/warmup-seed-steer`): offline only; live TT + YT run 2026-12-14 00:00-04:55 WIB.
+- S3 seed-and-steer (Neon, draft PR #12, branch `explore/warmup-seed-steer`): offline only; live TT + YT run started 2026-12-13 22:40 WIB (owner one-night exception to the 00:00 start; ends 04:55).
 - S8 laptop parity: DONE on Sol (ClipMaker `b8cda12` `9050cb6` `6598c1b`); S4 gate hooks in `ClipMaker/laptop_session.py` (all `not_checked`).
 - Next: S4 gates (Sol high) after S3 reports; S7 final proof (Sol high + a separate Sol re-audit) last.
 - Bridge restarted 21:55 (S1 + S6) and 22:34 (S8); ui_background restarted 21:55. vtubers YT re-signed in by owner 22:30.
