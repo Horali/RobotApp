@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: no
-Updated: 2026-12-13 18:15
+Updated: 2026-12-13 21:56
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -98,6 +98,8 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   YT-POST-4, YT-POST-5 (`upload.py` has no age gate; auto uploads of a young stamped channel are not refused), ALL-ENV-2, TT-ENV-2 (locale/GPS/SIM read-back needs the phone),
   YT-POST-8 (not verifiable offline), YT-POST-9 (history, not code). Tests: `tests/test_s6_recovery.py` (39). Old failures unchanged: `test_balanced_scheduler`(1), `test_phone_robot_rule6`(1), `test_phone_robot_stdout`(2), `test_upload`.
   Dry run on a copy of the live DB: the 3 vtubers profiles bind with no pause, IG `checkpoint` pause kept. RESTART NEEDED (bridge + `ui_background.py`) to load S1 + S6; the recovery pass then writes the new tables and the flag file.
+- 2026-12-13 21:55: bridge + ui_background restarted by the parent (S1 + S6 code live; recovery tables created).
+  S8 started (Sonnet high, brief `docs/briefs/warmup-fix-s8-laptop.md`). S4 starts after S3 reports.
 - Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
 
 ## Decisions and lessons (keep)
