@@ -1838,6 +1838,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
         phone, _ = build(args, settings, sync_wifi=False)
     else:
         phone, _ = build(args, settings)
+    is_fake = bool(getattr(args, "fake", False))
     log.info("sitting start: phone found (%.1fs)", time.monotonic() - started)
     _wake_screen(phone)
     screen = screen_for(phone, settings)
@@ -1876,7 +1877,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir,
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
-                cool_space=None if args.dry_run else (lambda: _cool_screen_off(phone, emit)),
+                cool_space=None if (args.dry_run or is_fake) else (lambda: _cool_screen_off(phone, emit)),
                 skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
                 reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
             ).run(sitting, dry_run=args.dry_run)
@@ -1902,57 +1903,68 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
                 cool_space=(
-                    (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
-                    if args.dry_run
-                    else (lambda: _cool_screen_off(phone, emit))
+                    None
+                    if is_fake
+                    else (
+                        (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
+                        if args.dry_run
+                        else (lambda: _cool_screen_off(phone, emit))
+                    )
                 ),
                 skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
                 reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
             )
         else:
-            log.info("sitting start: checking the space VPN")
-            if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
-                emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
-                return EXIT_ERROR
-            if not isinstance(phone, FakePhone):
-                from .vpn import MIN_VPN_UPLOAD_KBPS, ensure_vpn_speed
+            vpn_ok = lambda: True  # noqa: E731
+            if not is_fake:
+                log.info("sitting start: checking the space VPN")
+                if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
+                    emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
+                    return EXIT_ERROR
+                if not isinstance(phone, FakePhone):
+                    from .vpn import MIN_VPN_UPLOAD_KBPS, ensure_vpn_speed
 
-                speed_ok, kbps = ensure_vpn_speed(
-                    phone,
-                    screen,
-                    sitting.user,
-                    sitting.proxy_id,
-                    emit,
-                    rebuild=lambda: setup_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
-                )
-                if not speed_ok:
-                    measured = f"{kbps:.1f} KB/s" if kbps is not None else "unreadable"
-                    why = (
-                        f"space {sitting.user} VPN upload speed is {measured} "
-                        f"(below {MIN_VPN_UPLOAD_KBPS:.0f} KB/s floor even after 1 rebuild): skipping brand"
+                    speed_ok, kbps = ensure_vpn_speed(
+                        phone,
+                        screen,
+                        sitting.user,
+                        sitting.proxy_id,
+                        emit,
+                        rebuild=lambda: setup_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
                     )
-                    emit({
-                        "t": "needs",
-                        "kind": "human",
-                        "scope": "brand",
-                        "reason_code": "vpn_slow",
-                        "brand": sitting.brand,
-                        "user": sitting.user,
-                        "upload_kbps": kbps,
-                        "floor_kbps": MIN_VPN_UPLOAD_KBPS,
-                        "why": why,
-                    })
-                    return EXIT_NEEDS
+                    if not speed_ok:
+                        measured = f"{kbps:.1f} KB/s" if kbps is not None else "unreadable"
+                        why = (
+                            f"space {sitting.user} VPN upload speed is {measured} "
+                            f"(below {MIN_VPN_UPLOAD_KBPS:.0f} KB/s floor even after 1 rebuild): skipping brand"
+                        )
+                        emit({
+                            "t": "needs",
+                            "kind": "human",
+                            "scope": "brand",
+                            "reason_code": "vpn_slow",
+                            "brand": sitting.brand,
+                            "user": sitting.user,
+                            "upload_kbps": kbps,
+                            "floor_kbps": MIN_VPN_UPLOAD_KBPS,
+                            "why": why,
+                        })
+                        return EXIT_NEEDS
+                vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit)  # noqa: E731
             results = run_sitting(
                 sitting, phone, screen, journal, chameleon, emit, shots_dir=settings.shots_dir,
                 dry_run=args.dry_run,
-                vpn_ok=lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
+                vpn_ok=vpn_ok,
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
                 cool_space=(
-                    (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
-                    if args.dry_run
-                    else (lambda: _cool_screen_off(phone, emit))
+                    None
+                    if is_fake
+                    else (
+                        (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
+                        if args.dry_run
+                        else (lambda: _cool_screen_off(phone, emit))
+                    )
                 ),
                 skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
                 reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
