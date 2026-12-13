@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
-Needs user: no
-Updated: 2026-12-14 00:50
+Needs user: turn on Infinix Wireless debugging (adb lost 01:11 after vpn-check moved wifi to "Pribadi" 192.168.1.52); fix vtubers Chameleon proxy 7d8a1a48 -> dbe4201d; confirm IG handle (horalixscripts8 vs vtubersclips90)
+Updated: 2026-12-14 01:50
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -36,6 +36,9 @@ Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Code
 - Next: S7 final proof (Sol high + a separate Sol re-audit) last.
 - Bridge restarted 21:55 (S1 + S6) and 22:34 (S8); ui_background restarted 21:55. vtubers YT re-signed in by owner 22:30.
 - vtubers IG 499b269e: checkpoint flag #11 (Dec 5 "Confirm you're human") resolved 2026-12-14 01:10 after a screen check showed the logged-in profile (handle horalixscripts8); profile resumed. Backup `ClipMaker/data/warmup.db.bak-ig-checkpoint-2026-12-14`.
+- 2026-12-14 01:30: Antigravity quota hit (resets ~03:50) and Codex out of credits. Re-audit stopped (nothing written): rerun on Neon after reset.
+  S9 leftovers: committed RobotApp d9c9c1c (recovery flags in warmup + posting), ClipMaker c4ff343, 514694b; the YT upload age gate was unfinished: saved as ClipMaker `data/s9-paused-upload-gate.patch`, files restored. Live tests pass (111 RobotApp, 38 ClipMaker; the 1 failure is a test with a fixed date).
+  S7 Part A done (fake runs, gates, laptop pass; browse proof blocked by adb). Bridge restarted 01:23.
 - Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
 
 ## Decisions and lessons (keep)
