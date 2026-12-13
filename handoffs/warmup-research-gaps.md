@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
-Needs user: confirm Speed skip_warmup_days_check_until 2027-12-31 (note says 2026-12-13)
-Updated: 2026-12-14 03:40
+Needs user: no (next: S7 Part B after the 2026-12-15 00:00-04:55 night)
+Updated: 2026-12-14 03:50
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -42,6 +42,7 @@ Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Code
 - S9b done (YT upload age gate, ClipMaker bb2dae3); bridge + ui restarted 02:08. Re-audit done (Sonnet): `docs/research/gap-map/reaudit-2026-12-14.md` (59 fixed, 43 partial, 7 open). S10 (Sonnet high) fixes YT long-form watch + lost preset numbers; brief `docs/briefs/warmup-fix-s10-reaudit-fixes.md`.
 - S10 done (YT long-form 3-5.5 min, plan search/off-niche numbers reach the phone). Bridge + ui restarted 03:23. Infinix adb back at 192.168.1.52:34421 (03:23). Browse proof still to run (S7 Part B, phone lock was held by the NFP bench).
 - 2026-12-14 03:40 (owner): vtubers Chameleon profiles (IG/TT/YT) moved to the New York proxy `dbe4201d` (us-ps-2-newyork; Virginia 7d8a1a48 was failing). vtubers IG warmup handle set to `horalixscripts8` (the account signed in on user 11; owner: any test account is fine, horalixscripts8 is also the sign-up/login test account). TikTok stays `vtubersclips70`, YouTube `vtubersclips90`. Backup `ClipMaker/data/warmup.db.bak-ig-handle-2026-12-14`.
+- Owner 2026-12-14: Speed `skip_warmup_days_check_until` 2027-12-31 is intended as "until I say stop"; leave it.
 - Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
 
 ## Decisions and lessons (keep)
