@@ -27,6 +27,8 @@ from .profile_setup import setup_youtube_profile
 from .seed_steer import (
     MAX_SEED_PHASE_S,
     SeedTarget,
+    find_profile_follow_button,
+    find_with_ocr_fallback,
     handles_equal,
     live_search_allowed,
     note_live_search,
@@ -202,14 +204,18 @@ class YouTubeWarmup:
             out.append(e)
         return out
 
+    def _find_search_button_with_ocr(self) -> Element | None:
+        _, height = self.screen.size()
+        btn, _, _ = find_with_ocr_fallback(
+            self.screen,
+            lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")), None),
+            filter_fn=filter_app_elements,
+        )
+        return btn
+
     def _run_search_query(self, query: str) -> list[Element]:
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
-        els = filter_app_elements(self.screen.elements())
-        _, height = self.screen.size()
-        search_btn = next(
-            (e for e in els if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")),
-            None,
-        )
+        search_btn = self._find_search_button_with_ocr()
         if search_btn is None:
             self.driver.emit_search(query, ok=False)
             return []
@@ -341,7 +347,8 @@ class YouTubeWarmup:
         self.poster._back_to_feed()
 
     def _run_seed_phase(self) -> bool:
-        seed_deadline = self.driver.clock() + MAX_SEED_PHASE_S
+        seed_start = self.driver.clock()
+        seed_deadline = seed_start + MAX_SEED_PHASE_S
         targets = pick_seed_targets(
             self.driver.brand_ref(),
             "youtube",
@@ -360,7 +367,16 @@ class YouTubeWarmup:
                     self._seed_used_handles.add(target.handle)
                     seeded_handles.append(target.handle)
                 break
-        self.driver.emit({"t": "seed_phase_done", "app": "youtube", "ok": bool(seeded_handles), "seeded_handles": seeded_handles})
+        seed_phase_s = round(max(0.0, self.driver.clock() - seed_start), 2)
+        self.driver.emit(
+            {
+                "t": "seed_phase_done",
+                "app": "youtube",
+                "ok": bool(seeded_handles),
+                "seeded_handles": seeded_handles,
+                "seed_phase_s": seed_phase_s,
+            }
+        )
         return bool(seeded_handles)
 
     def _seed_channel(self, target: SeedTarget, *, seed_deadline_t: float) -> bool:
@@ -370,9 +386,8 @@ class YouTubeWarmup:
             log.info("youtube seed search skipped by budget (%s)", why)
             return False
 
-        els = filter_app_elements(self.screen.elements())
         width, height = self.screen.size()
-        search_btn = next((e for e in els if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")), None)
+        search_btn = self._find_search_button_with_ocr()
         if search_btn is None or not self.driver.safe_tap(search_btn):
             note_live_search(self.phone, "youtube", target.query, ok=False)
             self.driver.emit_search(target.query, ok=False)
@@ -386,6 +401,12 @@ class YouTubeWarmup:
 
         res_els = filter_app_elements(self.screen.elements())
         ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None)
+        if ch_chip is None:
+            ch_chip, res_els, _ = find_with_ocr_fallback(
+                self.screen,
+                lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None),
+                filter_fn=filter_app_elements,
+            )
         if ch_chip is None:
             self._return_to_home()
             return False
@@ -422,18 +443,21 @@ class YouTubeWarmup:
                     self.driver.safe_tap(cand)
                 self.driver.sleep(2.2)
 
-                cp_els = filter_app_elements(self.screen.elements())
-                yt_handle = extract_youtube_handle(cp_els, height)
-                if not yt_handle:
-                    at_cand = next(
+                def _find_yt_handle(cp_list: list[Element]) -> str | None:
+                    h = extract_youtube_handle(cp_list, height)
+                    if h:
+                        return h
+                    at_c = next(
                         (
                             strip_bidi(e.text or e.desc)
-                            for e in cp_els
+                            for e in cp_list
                             if e.bounds[1] < height * 0.65 and strip_bidi(e.text or e.desc).startswith("@")
                         ),
                         "",
                     )
-                    yt_handle = at_cand
+                    return at_c or None
+
+                yt_handle, _, _ = find_with_ocr_fallback(self.screen, _find_yt_handle, filter_fn=filter_app_elements)
                 if target.handle and not handles_equal(yt_handle or "", target.handle):
                     log.warning("youtube seed: wrong channel %r (expected %r); backing out", yt_handle, target.handle)
                     self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": target.handle, "actual": yt_handle or "", "ok": False, "wrong_profile": True})
@@ -461,26 +485,49 @@ class YouTubeWarmup:
             return False
 
         self.driver.emit_search(target.query, ok=True)
-        # 1) Watch 1 channel long-form video within seed time budget
+        # 1) Watch up to 2 channel long-form videos within seed time budget
+        watched_full = 0
+        long_watched = 0
+        max_long = 1 if self.spec.test_mode else 2
         cp_els = filter_app_elements(self.screen.elements())
         vtab = next((e for e in cp_els if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Videos")), None)
         if vtab is not None and self.driver.clock() < seed_deadline_t and self.driver.safe_tap(vtab):
             self.driver.sleep(1.5)
-            v_els = filter_app_elements(self.screen.elements())
-            vcards = self._video_cards(v_els, width, height) or [
-                e for e in v_els
-                if e.enabled and e.clickable and height * 0.25 <= e.bounds[1] <= height * 0.85 and e.area >= (width * height) * 0.04
-            ]
-            if vcards and self.driver.safe_tap(vcards[0]):
+            for v_idx in range(max_long):
+                if v_idx > 0 and (seed_deadline_t - self.driver.clock()) <= 110.0:
+                    break
+                v_els = filter_app_elements(self.screen.elements())
+                vcards = self._video_cards(v_els, width, height) or [
+                    e for e in v_els
+                    if e.enabled and e.clickable and height * 0.25 <= e.bounds[1] <= height * 0.85 and e.area >= (width * height) * 0.04
+                ]
+                if len(vcards) <= v_idx or not self.driver.safe_tap(vcards[v_idx]):
+                    break
                 self.driver.sleep(2.0)
                 self._skip_preroll_if_present()
-                rem_long = max(12.0, min(75.0, seed_deadline_t - self.driver.clock() - 90.0))
-                self.driver.begin_item("niche", est_len_s=rem_long, len_src="seed", long_form=True)
-                self.driver.watch_slice_loop(rem_long)
+                if self.spec.test_mode:
+                    watch_s = 6.0
+                else:
+                    rem_budget = max(12.0, seed_deadline_t - self.driver.clock() - (110.0 if v_idx == 0 else 80.0))
+                    want_long = self.driver.rng.uniform(25.0, 40.0)
+                    watch_s = min(want_long, rem_budget)
+                self.driver.begin_item("niche", est_len_s=watch_s, len_src="seed", long_form=True)
+                self.driver.watch_slice_loop(watch_s)
                 self.driver.videos_seen += 1
+                long_watched += 1
+                watched_full += 1
+                self.driver.emit(
+                    {
+                        "t": "seed_watch",
+                        "app": "youtube",
+                        "handle": target.handle,
+                        "kind": "long",
+                        "watch_s": round(watch_s, 2),
+                    }
+                )
                 self._back_to_channel(target.handle)
 
-        # 2) Open channel Shorts tab and watch 3 Shorts in full inside remaining seed budget
+        # 2) Open channel Shorts tab and watch remaining full Shorts so total = 3..4 within seed budget
         cp_els = filter_app_elements(self.screen.elements())
         stab = next((e for e in cp_els if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Shorts")), None)
         if stab is not None and self.driver.clock() < seed_deadline_t and self.driver.safe_tap(stab):
@@ -496,7 +543,7 @@ class YouTubeWarmup:
             )
             if stiles and self.driver.safe_tap(stiles[0]):
                 self.driver.sleep(1.8)
-                want_shorts = 1 if self.spec.test_mode else 3
+                want_shorts = 1 if self.spec.test_mode else max(1, 4 - long_watched)
                 for idx in range(want_shorts):
                     if self.driver.clock() >= seed_deadline_t:
                         break
@@ -512,11 +559,52 @@ class YouTubeWarmup:
                         test_mode=self.spec.test_mode,
                     )
                     rem_s = max(5.0, seed_deadline_t - self.driver.clock())
-                    self.driver.watch_slice_loop(min(dur, rem_s))
+                    watch_s = min(dur, rem_s)
+                    self.driver.begin_item("niche", est_len_s=dur, len_src="seed")
+                    self.driver.watch_slice_loop(watch_s)
                     self.driver.videos_seen += 1
+                    watched_full += 1
+                    self.driver.emit(
+                        {
+                            "t": "seed_watch",
+                            "app": "youtube",
+                            "handle": target.handle,
+                            "kind": "short",
+                            "watch_s": round(watch_s, 2),
+                        }
+                    )
                     if idx + 1 < want_shorts and self.driver.clock() < seed_deadline_t:
                         self.driver.swipe_next_feed_item()
 
+        if watched_full >= 1 and self.spec.day_index > 1 and self.driver.remaining("subscribes") > 0 and self.driver.can_write("subscribe"):
+            for _ in range(3):
+                p_els = filter_app_elements(self.screen.elements())
+                sub_btn, already = find_profile_follow_button(p_els, platform="youtube")
+                if sub_btn is not None or already:
+                    break
+                home_tab = next(
+                    (e for e in p_els if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Home")),
+                    None,
+                )
+                if home_tab is not None and self.driver.safe_tap(home_tab):
+                    self.driver.sleep(1.0)
+                else:
+                    self.screen.press_back()
+                    self.driver.sleep(1.0)
+            p_els = filter_app_elements(self.screen.elements())
+            sub_btn, already = find_profile_follow_button(p_els, platform="youtube")
+            ch_key = norm_handle(target.handle)
+            if not already and sub_btn is not None and ch_key and not self.driver.has_engaged("subscribe", f"handle:@{ch_key}"):
+                if self.driver.safe_tap(sub_btn):
+                    self.driver.sleep(1.2)
+                    self.driver.emit_engagement(
+                        "subscribe",
+                        f"handle:@{ch_key}",
+                        target_kind="channel",
+                        author_handle=ch_key,
+                    )
+
+        self.driver.end_item()
         self._return_to_home()
         return True
 
@@ -554,6 +642,7 @@ class YouTubeWarmup:
         re_searches = 0
         queries = [q for q in self.spec.search_queries if q.strip()]
         re_q_idx = 1 if len(queries) > 1 else 0
+        seen_shorts_keys: set[str] = set()
 
         for _ in range(60):
             if self.driver.watch_s >= total_target_s:
@@ -598,6 +687,18 @@ class YouTubeWarmup:
             creator = f_creator or creator
             title = f_title or title
             combined = f"{creator} {title}".strip()
+            feed_key = f"{norm_handle(creator)}|{' '.join(title.lower().split())}"
+            if combined and feed_key not in seen_shorts_keys:
+                seen_shorts_keys.add(feed_key)
+                self.driver.emit(
+                    {
+                        "t": "feed_item",
+                        "app": "youtube",
+                        "creator": creator,
+                        "caption": title,
+                        "after_seed": bool(self._seed_used_handles),
+                    }
+                )
             matched = self.driver.is_niche_text(combined)
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("youtube", creator, title)

@@ -9,10 +9,11 @@ import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..config import Settings
 from ..window import WIB, build_mode, now_wib
+from .creators import niche_terms
 from .plan import niche_match
 from .replay_screen import REPLAY_SCENARIOS, ReplayMetrics, norm_handle_text, run_replay_scenario
 from .search_budget import can_live_search, default_ledger_path
@@ -329,26 +330,46 @@ def run_benchmark(
     out_dir: Path,
     ledger_path: Path,
     db_path: Path = DEFAULT_CLIPMAKER_WARMUP_DB,
+    live_executor: Callable[[str, str], ReplayMetrics] | None = None,
+    runs_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run seedbench across requested apps and write JSON + caption audit artifacts."""
     verify_frozen_niche_list()
     norm_brand = check_allowed_brand(brand)
     if n < 1:
         raise ValueError("--n must be >= 1")
+    if mode in ("build", "live") and n != 1:
+        raise ValueError(f"--mode {mode} requires --n 1 (Amendment #1 >=20m gap & Amendment #2 1 session/night)")
 
-    run_id = datetime.now(WIB).strftime("%Y%m%d-%H%M%S")
+    now_dt = datetime.now(WIB)
+    run_id = now_dt.strftime("%Y%m%d-%H%M%S")
+    ts_wib = now_dt.isoformat()
+    runs_file = runs_path or (out_dir / "live_runs.jsonl")
     per_app: dict[str, Any] = {}
 
     for app in apps:
-        if mode != "offline":
-            check_live_execution_guards(app, mode=mode, ledger_path=ledger_path, db_path=db_path)
-            raise RuntimeError(
-                f"--mode {mode} is guarded cleanly; execute phone probes via ui_probe or warmup CLI directly"
-            )
-
-        scenario = _DEFAULT_FEED_SCENARIO[app]
-        runs = [run_replay_scenario(app, scenario, seed=i) for i in range(n)]
         cap_file = out_dir / f"{run_id}_{app}_captions.jsonl"
+        if mode == "offline":
+            scenario = _DEFAULT_FEED_SCENARIO[app]
+            runs = [run_replay_scenario(app, scenario, seed=i) for i in range(n)]
+        elif mode == "history":
+            runs = load_live_runs(runs_file, app)
+        elif mode in ("build", "live"):
+            check_live_execution_guards(app, mode=mode, ledger_path=ledger_path, db_path=db_path)
+            executor = live_executor or (
+                lambda target_app, run_mode: _execute_phone_run(
+                    target_app,
+                    mode=run_mode,
+                    out_dir=out_dir,
+                    ledger_path=ledger_path,
+                )
+            )
+            m = executor(app, mode)
+            append_live_run(runs_file, app, mode, m, run_id=run_id, ts_wib=ts_wib)
+            runs = [m]
+        else:
+            raise ValueError(f"unsupported mode {mode!r}")
+
         per_app[app] = score_metrics_runs(app, runs, captions_path=cap_file)
 
     report = {
@@ -360,11 +381,304 @@ def run_benchmark(
         "frozen_niche_sha256": FROZEN_VTUBERS_SHA256,
         "apps": per_app,
     }
+    if mode in ("build", "live", "history"):
+        report["live_runs_file"] = str(runs_file)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / f"{run_id}_summary.json"
     summary_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     report["summary_file"] = str(summary_path)
     return report
+
+
+def metrics_from_events(
+    app: str,
+    events: list[dict[str, Any]],
+    *,
+    scenario: str = "live",
+    seed_idx: int = 0,
+) -> ReplayMetrics:
+    """Convert structured WarmupSessionDriver/probe events into normalized ReplayMetrics."""
+    m = ReplayMetrics(app=app, scenario=f"{scenario}#{seed_idx}" if seed_idx else scenario, status="done")
+    expected: list[str] = []
+    feed_all: list[dict[str, Any]] = []
+    feed_after_seed: list[dict[str, Any]] = []
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        ev_type = str(ev.get("t") or "")
+        if ev_type == "seed_profile":
+            exp = norm_handle_text(str(ev.get("expected") or ""))
+            act = norm_handle_text(str(ev.get("actual") or ""))
+            if exp and exp not in expected:
+                expected.append(exp)
+            if ev.get("wrong_profile"):
+                m.wrong_profile_opens.append(act or "unknown")
+            elif ev.get("ok"):
+                opened = act or exp
+                if opened:
+                    m.opened_profile_handles.append(opened)
+        elif ev_type == "seed_phase_done":
+            if ev.get("seed_phase_s") is not None:
+                m.seed_phase_s = float(ev["seed_phase_s"])
+            for raw_h in ev.get("seeded_handles") or ():
+                h = norm_handle_text(str(raw_h))
+                if h and h not in expected:
+                    expected.append(h)
+                if h and ev.get("ok") and not m.opened_profile_handles:
+                    m.opened_profile_handles.append(h)
+        elif ev_type == "seed_watch":
+            m.seed_videos_watched_full += 1
+            m.total_watch_s += float(ev.get("watch_s") or 0.0)
+        elif ev_type == "search_btn_missing":
+            m.search_btn_missing += 1
+        elif ev_type == "step" and ev.get("name") == "search" and ev.get("query"):
+            m.typed_queries.append({"text": str(ev["query"]), "method": "runner", "allow_typos": False})
+        elif ev_type == "search" and ev.get("query") and not any(
+            q.get("text") == str(ev["query"]) for q in m.typed_queries
+        ):
+            m.typed_queries.append({"text": str(ev["query"]), "method": "runner", "allow_typos": False})
+        elif ev_type == "feed_item":
+            item = {
+                "creator": str(ev.get("creator") or ""),
+                "caption": str(ev.get("caption") or ""),
+                "watch_s": float(ev.get("watch_s") or 0.0),
+            }
+            feed_all.append(item)
+            if ev.get("after_seed"):
+                feed_after_seed.append(item)
+        elif ev_type == "result" and ev.get("outcome"):
+            m.status = str(ev["outcome"])
+
+    m.expected_seed_handles = expected
+    chosen_feed = feed_after_seed if feed_after_seed else feed_all
+    m.feed_items_seen = chosen_feed[:20]
+    return m
+
+
+def append_live_run(
+    runs_path: Path,
+    app: str,
+    mode: str,
+    metrics: ReplayMetrics,
+    *,
+    run_id: str,
+    ts_wib: str,
+) -> None:
+    """Append one persisted live/build ReplayMetrics record to JSONL for multi-day tracking."""
+    runs_path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "run_id": run_id,
+        "ts_wib": ts_wib,
+        "app": app,
+        "mode": mode,
+        "scenario": metrics.scenario,
+        "status": metrics.status,
+        "reason": metrics.reason,
+        "reason_code": metrics.reason_code,
+        "expected_seed_handles": list(metrics.expected_seed_handles),
+        "opened_profile_handles": list(metrics.opened_profile_handles),
+        "wrong_profile_opens": list(metrics.wrong_profile_opens),
+        "seed_videos_watched_full": int(metrics.seed_videos_watched_full),
+        "feed_items_seen": list(metrics.feed_items_seen),
+        "seed_phase_s": float(metrics.seed_phase_s),
+        "total_watch_s": float(metrics.total_watch_s),
+        "search_btn_missing": int(metrics.search_btn_missing),
+        "typed_queries": list(metrics.typed_queries),
+    }
+    with runs_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def load_live_runs(runs_path: Path, app: str) -> list[ReplayMetrics]:
+    """Load all persisted ReplayMetrics runs for `app` from JSONL."""
+    if not runs_path.exists():
+        return []
+    target_app = _APP_ALIASES.get(app.lower(), app.lower())
+    out: list[ReplayMetrics] = []
+    for line in runs_path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if _APP_ALIASES.get(str(row.get("app") or "").lower(), str(row.get("app") or "").lower()) != target_app:
+            continue
+        out.append(
+            ReplayMetrics(
+                app=target_app,
+                scenario=str(row.get("scenario") or row.get("mode") or "live"),
+                status=str(row.get("status") or "done"),
+                reason=str(row.get("reason") or ""),
+                reason_code=str(row.get("reason_code") or ""),
+                typed_queries=list(row.get("typed_queries") or []),
+                opened_profile_handles=list(row.get("opened_profile_handles") or []),
+                expected_seed_handles=list(row.get("expected_seed_handles") or []),
+                wrong_profile_opens=list(row.get("wrong_profile_opens") or []),
+                seed_videos_watched_full=int(row.get("seed_videos_watched_full") or 0),
+                feed_items_seen=list(row.get("feed_items_seen") or []),
+                seed_phase_s=float(row.get("seed_phase_s") or 0.0),
+                total_watch_s=float(row.get("total_watch_s") or 0.0),
+                search_btn_missing=int(row.get("search_btn_missing") or 0),
+            )
+        )
+    return out
+
+
+def _assert_robot_phone(phone: Any, configured_serial: str = "") -> None:
+    """Hard guard refusing non-robot phones such as Samsung S25 (192.168.1.67 / SM_*)."""
+    del configured_serial
+    serial = str(getattr(phone, "serial", "") or "")
+    if serial.startswith("192.168.1.67"):
+        raise RuntimeError(f"Hard Guard: refused non-robot phone serial {serial}")
+    model = str(phone.shell("getprop ro.product.model", timeout=10) or "").strip()
+    maker = str(phone.shell("getprop ro.product.manufacturer", timeout=10) or "").strip()
+    if model.upper().startswith(("SM_", "SM-")) or maker.lower() == "samsung":
+        raise RuntimeError(f"Hard Guard: refused Samsung device {maker} {model} ({serial})")
+
+
+def _build_live_day1_spec(app: str) -> Any:
+    from .base import WarmupSpec
+    from .ui_probe import VTUBERS_BRAND_ID, VTUBERS_PROXY_ID, VTUBERS_USER
+
+    handle = "vtubersclips70" if app == "tiktok" else "vtubersclips90"
+    anchor = "hololive"
+    return WarmupSpec.from_json(
+        {
+            "proto": 1,
+            "job_id": f"seedbench-{app}-{datetime.now(WIB):%Y%m%d%H%M%S}",
+            "brand": "vtubers Clips",
+            "brand_id": VTUBERS_BRAND_ID,
+            "user": VTUBERS_USER,
+            "proxy_id": VTUBERS_PROXY_ID,
+            "profile_id": _PROFILE_IDS[app],
+            "platform": app,
+            "account_handle": handle,
+            "day_index": 1,
+            "targets": {
+                "watch_time_s": 1200,
+                "likes": 0,
+                "saves": 0,
+                "follows": 0,
+                "subscribes": 0,
+                "comments": 0,
+                "off_niche_videos": 0,
+            },
+            "search_queries": ["hololive", "NIJISANJI", "vtuber clips"],
+            "anchor_query": anchor,
+            "niche_keywords": sorted(niche_terms("vtubers")),
+            "own_handles": ["vtubersclips70", "vtubersclips90"],
+            "test_mode": False,
+        }
+    )
+
+
+def _execute_phone_run(
+    app: str,
+    *,
+    mode: str,
+    settings: Settings | None = None,
+    out_dir: Path,
+    ledger_path: Path,
+) -> ReplayMetrics:
+    """Acquire PhoneLock, verify safe thermal/battery + User 11 space, and run 1 build/live check."""
+    from .. import timezone
+    from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbPhone
+    from ..cli import _cleanup_space, _wake_screen, emit, ensure_vpn, enter_space, resolve_transports, screen_for
+    from ..post.instagram import INSTAGRAM
+    from ..post.tiktok import TIKTOK_US
+    from ..post.youtube import YOUTUBE
+    from ..secrets import Chameleon
+    from ..spaces import restore_stock_ime
+    from ..window import PhoneLock, WindowGuard
+    from .base import WarmupSessionDriver
+    from .instagram import InstagramWarmup
+    from .tiktok import TikTokWarmup
+    from .ui_probe import (
+        VTUBERS_PROXY_ID,
+        VTUBERS_USER,
+        _probe_instagram,
+        _probe_tiktok,
+        _probe_youtube,
+        _wait_phone_lock,
+    )
+    from .youtube import YouTubeWarmup
+
+    cfg = settings or Settings.load()
+    lock = PhoneLock(holder="seedbench", fallback=cfg.data_dir / "phone.lock")
+    _wait_phone_lock(lock, max_wait_s=60.0)
+    phone = None
+    screen = None
+    try:
+        serial, pool = resolve_transports(cfg, emit_event=False)
+        phone = AdbPhone(
+            cfg.adb,
+            serial,
+            guard=WindowGuard(mode="warmup"),
+            usb_serial=cfg.usb_serial,
+            configured_serial=cfg.serial,
+            transports=pool,
+            transport_cache=cfg.data_dir / "transports.json",
+        )
+        _assert_robot_phone(phone, cfg.serial or "")
+        phone.sync_wifi_if_needed()
+        bat = phone.battery()
+        if bat.temperature_c >= MAX_TEMP_C or bat.temperature_c >= ABORT_TEMP_C:
+            raise RuntimeError(f"thermal_pause: {bat.temperature_c:.1f} C")
+        if bat.level < 25:
+            raise RuntimeError(f"battery_low: {bat.level}%")
+
+        screen = screen_for(phone, cfg, platform=app)
+        chameleon = Chameleon(cfg.chameleon_url, cfg.chameleon_token)
+        timezone.to_us(phone, timezone.NEW_YORK)
+        _wake_screen(phone)
+        enter_space(phone, VTUBERS_USER)
+        restore_stock_ime(phone, VTUBERS_USER)
+        if not ensure_vpn(phone, screen, chameleon, cfg, VTUBERS_USER, VTUBERS_PROXY_ID, emit):
+            raise RuntimeError("space 11 VPN failed to wake/rebuild")
+        try:
+            screen.detach()
+        except Exception:
+            pass
+
+        if mode == "build":
+            probe_dir = cfg.data_dir / "sst-tmp" / "warmup_search"
+            rep: dict[str, Any] = {}
+            if app == "tiktok":
+                _probe_tiktok(phone, screen, probe_dir, rep, queries=("hololive",), ledger_path=ledger_path)
+            elif app == "youtube":
+                _probe_youtube(phone, screen, probe_dir, rep, queries=("hololive",), ledger_path=ledger_path)
+            else:
+                _probe_instagram(phone, screen, probe_dir, rep, status_only=True, queries=("hololive",), ledger_path=ledger_path)
+            app_rep = rep.get(app) or {}
+            m = ReplayMetrics(app=app, scenario="build_probe", status=str(app_rep.get("status") or "ok"))
+            for q_prof in (app_rep.get("profiles") or {}).values():
+                if isinstance(q_prof, dict) and q_prof.get("opened_handle"):
+                    m.opened_profile_handles.append(norm_handle_text(str(q_prof["opened_handle"])))
+            return m
+
+        events: list[dict[str, Any]] = []
+        spec = _build_live_day1_spec(app)
+        driver = WarmupSessionDriver(spec, phone, screen, events.append)
+        runner_cls = {"tiktok": TikTokWarmup, "youtube": YouTubeWarmup, "instagram": InstagramWarmup}[app]
+        res = runner_cls(driver).run()
+        m = metrics_from_events(app, events, scenario="live_warmup")
+        m.status = str(getattr(res, "outcome", "done"))
+        m.reason = str(getattr(res, "reason", None) or "")
+        m.reason_code = str(getattr(res, "reason_code", None) or "")
+        return m
+    finally:
+        if phone is not None:
+            _cleanup_space(
+                phone,
+                screen=screen,
+                restore_tz=True,
+                stop_packages=(TIKTOK_US, YOUTUBE, INSTAGRAM),
+                user=VTUBERS_USER,
+            )
+        lock.release()
 
 
 def format_report(report: dict[str, Any]) -> str:
@@ -390,8 +704,8 @@ def format_report(report: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="robotapp.warmup.seedbench", description="S3 seed-and-steer measure")
     parser.add_argument("--app", required=True, help="ig|tt|yt|all or comma-separated subset")
-    parser.add_argument("--mode", default="offline", choices=("offline", "build", "live"))
-    parser.add_argument("--n", type=int, default=5, help="Runs per app")
+    parser.add_argument("--mode", default="offline", choices=("offline", "build", "live", "history"))
+    parser.add_argument("--n", type=int, default=5, help="Runs per app (1 for build/live; ignored by history)")
     parser.add_argument("--brand", default="vtubers", help="Hard-guarded to vtubers only")
     parser.add_argument("--out-dir", default="", help="Output directory (defaults under data/sst-tmp/seedbench)")
     parser.add_argument("--clipmaker-db", default=str(DEFAULT_CLIPMAKER_WARMUP_DB))

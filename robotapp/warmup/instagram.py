@@ -31,6 +31,8 @@ from .seed_steer import (
     MAX_SEED_PHASE_S,
     SeedTarget,
     creator_query_from_text,
+    find_profile_follow_button,
+    find_with_ocr_fallback,
     handles_equal,
     live_search_allowed,
     note_live_search,
@@ -131,25 +133,31 @@ class InstagramWarmup:
 
     def _enter_search_and_submit(self, query: str) -> list[Element] | None:
         if not self.poster._tap_nav("Search and explore"):
-            els = filter_app_elements(self.screen.elements())
-            btn = find(els, "Search and explore") or find(els, "Search")
+            btn, _, _ = find_with_ocr_fallback(
+                self.screen,
+                lambda f_els: find(f_els, "Search and explore") or find(f_els, "Search"),
+                filter_fn=filter_app_elements,
+            )
             if btn is None:
                 return None
             self.driver.safe_tap(btn)
         self.driver.pause(1.5)
-        els = filter_app_elements(self.screen.elements())
         _, height = self.screen.size()
-        box = next(
-            (
-                e for e in els
-                if e.enabled
-                and e.bounds[1] < height * 0.25
-                and (
-                    e.resource_id.endswith((":id/action_bar_search_edit_text", ":id/search_bar_text", ":id/search_edit_text"))
-                    or "search" in f"{e.text} {e.desc}".lower()
-                )
+        box, els, _ = find_with_ocr_fallback(
+            self.screen,
+            lambda f_els: next(
+                (
+                    e for e in f_els
+                    if e.enabled
+                    and e.bounds[1] < height * 0.25
+                    and (
+                        e.resource_id.endswith((":id/action_bar_search_edit_text", ":id/search_bar_text", ":id/search_edit_text"))
+                        or "search" in f"{e.text} {e.desc}".lower()
+                    )
+                ),
+                None,
             ),
-            None,
+            filter_fn=filter_app_elements,
         )
         if box is not None:
             self.driver.safe_tap(box)
@@ -175,7 +183,8 @@ class InstagramWarmup:
         return res_els
 
     def _run_seed_phase(self) -> bool:
-        seed_deadline = self.driver.clock() + MAX_SEED_PHASE_S
+        seed_start = self.driver.clock()
+        seed_deadline = seed_start + MAX_SEED_PHASE_S
         targets = pick_seed_targets(
             self.driver.brand_ref(),
             "instagram",
@@ -194,7 +203,16 @@ class InstagramWarmup:
                     self._seed_used_handles.add(target.handle)
                     seeded_handles.append(target.handle)
                 break
-        self.driver.emit({"t": "seed_phase_done", "app": "instagram", "ok": bool(seeded_handles), "seeded_handles": seeded_handles})
+        seed_phase_s = round(max(0.0, self.driver.clock() - seed_start), 2)
+        self.driver.emit(
+            {
+                "t": "seed_phase_done",
+                "app": "instagram",
+                "ok": bool(seeded_handles),
+                "seeded_handles": seeded_handles,
+                "seed_phase_s": seed_phase_s,
+            }
+        )
         return bool(seeded_handles)
 
     def _seed_creator(self, target: SeedTarget, *, seed_deadline_t: float) -> bool:
@@ -220,6 +238,12 @@ class InstagramWarmup:
 
         width, height = self.screen.size()
         acc_tab = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Accounts")), None)
+        if acc_tab is None:
+            acc_tab, res_els, _ = find_with_ocr_fallback(
+                self.screen,
+                lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Accounts")), None),
+                filter_fn=filter_app_elements,
+            )
         if acc_tab is None:
             return self._watch_search_reels(clean_q, res_els, off_niche=False, max_reels=None)
 
@@ -260,16 +284,20 @@ class InstagramWarmup:
                     self.driver.safe_tap(cand)
                 self.driver.sleep(2.2)
 
-                cp_els = filter_app_elements(self.screen.elements())
-                bar_title = next(
-                    (
-                        strip_bidi(e.text or e.desc)
-                        for e in cp_els
-                        if (e.resource_id.endswith(":id/action_bar_title") or (e.bounds[1] < height * 0.35 and strip_bidi(e.text or "").startswith("@")))
-                        and strip_bidi(e.text or e.desc)
-                    ),
-                    "",
-                )
+                def _find_bar_title(cp_list: list[Element]) -> str | None:
+                    title = next(
+                        (
+                            strip_bidi(e.text or e.desc)
+                            for e in cp_list
+                            if (e.resource_id.endswith(":id/action_bar_title") or (e.bounds[1] < height * 0.35 and strip_bidi(e.text or "").startswith("@")))
+                            and strip_bidi(e.text or e.desc)
+                        ),
+                        "",
+                    )
+                    return title or None
+
+                found_title, _, _ = find_with_ocr_fallback(self.screen, _find_bar_title, filter_fn=filter_app_elements)
+                bar_title = found_title or ""
                 if target.handle and not handles_equal(bar_title, target.handle):
                     log.warning("instagram seed: wrong profile %r (expected %r); backing out", bar_title, target.handle)
                     self.driver.emit({"t": "seed_profile", "app": "instagram", "expected": target.handle, "actual": bar_title, "ok": False, "wrong_profile": True})
@@ -324,6 +352,7 @@ class InstagramWarmup:
         self.driver.sleep(2.0)
 
         want_count = 1 if self.spec.test_mode else self.driver.rng.randint(3, 4)
+        watched_full = 0
         for idx in range(want_count):
             if self.driver.clock() >= seed_deadline_t:
                 break
@@ -339,10 +368,48 @@ class InstagramWarmup:
                 test_mode=self.spec.test_mode,
             )
             rem_s = max(5.0, seed_deadline_t - self.driver.clock())
-            self.driver.watch_slice_loop(min(dur, rem_s))
+            watch_s = min(dur, rem_s)
+            self.driver.begin_item("niche", est_len_s=dur, len_src="seed")
+            self.driver.watch_slice_loop(watch_s)
             self.driver.videos_seen += 1
+            watched_full += 1
+            self.driver.emit(
+                {
+                    "t": "seed_watch",
+                    "app": "instagram",
+                    "handle": target.handle,
+                    "kind": "reel",
+                    "watch_s": round(watch_s, 2),
+                }
+            )
             if idx + 1 < want_count and self.driver.clock() < seed_deadline_t:
                 self.driver.swipe_next_feed_item()
+
+        if watched_full >= 1 and self.spec.day_index > 1 and self.driver.remaining("follows") > 0 and self.driver.can_write("follow"):
+            for _ in range(2):
+                self.screen.press_back()
+                self.driver.sleep(1.0)
+                p_els = filter_app_elements(self.screen.elements())
+                follow_btn, already = find_profile_follow_button(p_els, platform="instagram")
+                if follow_btn is not None or already:
+                    break
+            p_els = filter_app_elements(self.screen.elements())
+            follow_btn, already = find_profile_follow_button(p_els, platform="instagram")
+            handle_key = norm_handle(target.handle)
+            if not already and follow_btn is not None and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
+                if self.driver.safe_tap(follow_btn):
+                    self.driver.sleep(1.2)
+                    after = filter_app_elements(self.screen.elements())
+                    if self._action_blocked(after):
+                        raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+                    self.driver.emit_engagement(
+                        "follow",
+                        f"handle:@{handle_key}",
+                        target_kind="channel",
+                        author_handle=handle_key,
+                    )
+
+        self.driver.end_item()
         self._open_reels_tab()
         return True
 
@@ -449,6 +516,7 @@ class InstagramWarmup:
         re_searches = 0
         queries = [q for q in self.spec.search_queries if q.strip()]
         re_q_idx = 1 if len(queries) > 1 else 0
+        seen_reel_keys: set[str] = set()
 
         for _ in range(_MAX_ITERS):
             if self.driver.watch_s >= target_watch_s:
@@ -505,6 +573,18 @@ class InstagramWarmup:
             creator = f_creator or creator
             caption = f_caption or caption
             combined = f"{creator} {caption}".strip()
+            feed_key = f"{norm_handle(creator)}|{' '.join(caption.lower().split())}"
+            if combined and feed_key not in seen_reel_keys:
+                seen_reel_keys.add(feed_key)
+                self.driver.emit(
+                    {
+                        "t": "feed_item",
+                        "app": "instagram",
+                        "creator": creator,
+                        "caption": caption,
+                        "after_seed": bool(self._seed_used_handles),
+                    }
+                )
             matched = self.driver.is_niche_text(combined)
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)

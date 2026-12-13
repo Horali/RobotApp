@@ -21,6 +21,7 @@ from robotapp.warmup.replay_screen import (
     run_replay_scenario,
     strip_bidi,
 )
+from robotapp.warmup import seedbench
 from robotapp.warmup.search_budget import WIB, can_live_search, record_live_search
 from robotapp.warmup.seed_steer import MAX_SEED_PHASE_S, SeedTarget, creator_query_from_text, pick_seed_targets
 from robotapp.warmup.tiktok import TikTokWarmup
@@ -240,3 +241,142 @@ def test_seed_rotation_no_creator_searched_twice(tmp_path: Path) -> None:
 def test_day_one_seed_zero_writes(app: str, scenario: str) -> None:
     m = run_replay_scenario(app, scenario, seed=0)
     assert m.forbidden_write_taps == []
+
+
+@pytest.mark.parametrize(
+    ("app", "runner_cls", "expected_handle", "hidden"),
+    [
+        ("tiktok", TikTokWarmup, "suisei_hosimati_hololive", ("Search", "Users")),
+        ("youtube", YouTubeWarmup, "hololive", ("Search", "Channels")),
+        ("instagram", InstagramWarmup, "hololive_official", ("Search", "Accounts")),
+    ],
+)
+def test_ocr_fallback_recovers_missing_search_and_tabs(
+    app: str,
+    runner_cls,
+    expected_handle: str,
+    hidden: tuple[str, ...],
+) -> None:
+    c = SimClock()
+    p = ReplayPhone(app, c)
+    sp = build_vtubers_spec(app, queries=["hololive"], day_index=1, watch_time_s=600)
+    s = XmlReplayScreen(
+        app,
+        clock=c,
+        expected_seed_handles=[expected_handle],
+        start_screen="home",
+        hide_without_ocr=hidden,
+    )
+    p.screen_ref = s
+    d = ReplayWarmupDriver(sp, p, s, c)
+    runner = runner_cls(d)
+    target = SeedTarget(query="hololive", handle=expected_handle)
+    if app == "youtube":
+        ok = runner._seed_channel(target, seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+    else:
+        ok = runner._seed_creator(target, seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+    assert ok
+    assert s.ocr_reads >= 2
+    assert s.metrics.opened_profile_handles == [expected_handle]
+    assert s.metrics.seed_videos_watched_full >= 3
+
+
+def test_youtube_seed_watches_two_long_form_and_two_shorts() -> None:
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=1200)
+    s = XmlReplayScreen(
+        "youtube",
+        clock=c,
+        expected_seed_handles=["hololive"],
+        start_screen="home",
+    )
+    p.screen_ref = s
+    d = ReplayWarmupDriver(sp, p, s, c)
+    d.rng.seed(0)
+    yt = YouTubeWarmup(d)
+    yt._seed_used_handles = set()
+    ok = yt._run_seed_phase()
+    assert ok
+    long_evs = [ev for ev in d.events if ev.get("t") == "seed_watch" and ev.get("kind") == "long"]
+    short_evs = [ev for ev in d.events if ev.get("t") == "seed_watch" and ev.get("kind") == "short"]
+    done_ev = next(ev for ev in d.events if ev.get("t") == "seed_phase_done")
+    assert len(long_evs) == 2
+    assert len(short_evs) == 2
+    assert s.metrics.seed_videos_watched_full == 4
+    assert float(done_ev["seed_phase_s"]) <= MAX_SEED_PHASE_S
+
+
+@pytest.mark.parametrize(
+    ("app", "runner_cls", "expected_handle", "target_key"),
+    [
+        ("tiktok", TikTokWarmup, "suisei_hosimati_hololive", "follows"),
+        ("youtube", YouTubeWarmup, "hololive", "subscribes"),
+        ("instagram", InstagramWarmup, "hololive_official", "follows"),
+    ],
+)
+def test_day_one_no_follow_vs_day_two_follow_after_seed_watch(
+    app: str,
+    runner_cls,
+    expected_handle: str,
+    target_key: str,
+) -> None:
+    # Day 1: zero writes even if profile button is visible
+    c1 = SimClock()
+    p1 = ReplayPhone(app, c1)
+    sp1 = build_vtubers_spec(app, queries=["hololive"], day_index=1, watch_time_s=1200)
+    s1 = XmlReplayScreen(app, clock=c1, expected_seed_handles=[expected_handle], allow_writes=False)
+    p1.screen_ref = s1
+    d1 = ReplayWarmupDriver(sp1, p1, s1, c1)
+    r1 = runner_cls(d1)
+    t = SeedTarget(query="hololive", handle=expected_handle)
+    assert (r1._seed_channel(t, seed_deadline_t=c1.now() + MAX_SEED_PHASE_S) if app == "youtube" else r1._seed_creator(t, seed_deadline_t=c1.now() + MAX_SEED_PHASE_S))
+    assert d1.writes == 0
+    assert s1.followed_profiles == set()
+    assert s1.metrics.forbidden_write_taps == []
+
+    # Day 2+: writes allowed after full seed watch -> follows/subscribes exact profile
+    c2 = SimClock()
+    p2 = ReplayPhone(app, c2)
+    sp2 = build_vtubers_spec(app, queries=["hololive"], day_index=2, watch_time_s=1200)
+    sp2.targets[target_key] = 2
+    s2 = XmlReplayScreen(app, clock=c2, expected_seed_handles=[expected_handle], allow_writes=True)
+    p2.screen_ref = s2
+    d2 = ReplayWarmupDriver(sp2, p2, s2, c2)
+    r2 = runner_cls(d2)
+    assert (r2._seed_channel(t, seed_deadline_t=c2.now() + MAX_SEED_PHASE_S) if app == "youtube" else r2._seed_creator(t, seed_deadline_t=c2.now() + MAX_SEED_PHASE_S))
+    assert d2.writes == 1
+    assert expected_handle in s2.followed_profiles
+    assert any(
+        ev.get("t") == "engagement" and ev.get("action_type") in ("follow", "subscribe") and ev.get("author_handle") == expected_handle
+        for ev in d2.events
+    )
+
+
+@pytest.mark.parametrize(
+    ("app", "runner_cls", "expected_handle"),
+    [
+        ("tiktok", TikTokWarmup, "suisei_hosimati_hololive"),
+        ("youtube", YouTubeWarmup, "hololive"),
+        ("instagram", InstagramWarmup, "hololive_official"),
+    ],
+)
+def test_metrics_from_events_parity_with_replay_screen(app: str, runner_cls, expected_handle: str) -> None:
+    c = SimClock()
+    p = ReplayPhone(app, c)
+    sp = build_vtubers_spec(app, queries=["hololive"], day_index=1, watch_time_s=1200)
+    s = XmlReplayScreen(app, clock=c, expected_seed_handles=[expected_handle], start_screen="home")
+    p.screen_ref = s
+    d = ReplayWarmupDriver(sp, p, s, c)
+    d.rng.seed(0)
+    runner_cls(d).run()
+
+    ev_m = seedbench.metrics_from_events(app, d.events, scenario="event_parity")
+    assert ev_m.opened_profile_handles == s.metrics.opened_profile_handles
+    assert ev_m.wrong_profile_opens == []
+    assert ev_m.seed_videos_watched_full == s.metrics.seed_videos_watched_full
+    assert 0.0 < ev_m.seed_phase_s <= MAX_SEED_PHASE_S
+    assert len(ev_m.feed_items_seen) == 20
+    scored = seedbench.score_metrics_runs(app, [ev_m])
+    assert scored["search_success_pct"] == 100.0
+    assert scored["feed_niche_pct"] >= 70.0

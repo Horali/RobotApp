@@ -119,3 +119,131 @@ def test_seedbench_offline_all_apps_end_to_end(tmp_path: Path) -> None:
         cap_file = Path(m["captions_file"])
         assert cap_file.exists()
         assert len(cap_file.read_text(encoding="utf-8").splitlines()) == 40
+
+
+def _make_clean_warmup_db(db_file: Path) -> None:
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE warmup_profiles (profile_id TEXT PRIMARY KEY, paused_reason TEXT)")
+    conn.execute("CREATE TABLE warmup_sessions (id TEXT PRIMARY KEY, profile_id TEXT, started_at TEXT, watch_s INTEGER)")
+    conn.execute("INSERT INTO warmup_profiles VALUES ('499b269e-a0d8-4ce6-8f1a-eb3de59fa8aa', 'checkpoint')")
+    conn.execute("INSERT INTO warmup_profiles VALUES ('6e1be5de-9641-45ad-be1d-6d0eb779b4a4', NULL)")
+    conn.execute("INSERT INTO warmup_profiles VALUES ('9e2426be-b12f-4926-8c00-eb63f9ddb402', NULL)")
+    conn.commit()
+    conn.close()
+
+
+def test_seedbench_build_and_live_modes_and_history(monkeypatch, tmp_path: Path) -> None:
+    db_file = tmp_path / "warmup.db"
+    _make_clean_warmup_db(db_file)
+    out_dir = tmp_path / "bench"
+    ledger = tmp_path / "ledger.json"
+
+    with pytest.raises(ValueError, match="requires --n 1"):
+        seedbench.run_benchmark(
+            apps=["tiktok"],
+            mode="live",
+            n=2,
+            brand="vtubers",
+            out_dir=out_dir,
+            ledger_path=ledger,
+            db_path=db_file,
+        )
+
+    monkeypatch.setenv("ROBOTAPP_BUILD_MODE", "0")
+    monkeypatch.setattr(seedbench, "now_wib", lambda: datetime(2026, 12, 13, 18, 0, tzinfo=WIB))
+    with pytest.raises(RuntimeError, match="ROBOTAPP_BUILD_MODE=1"):
+        seedbench.run_benchmark(
+            apps=["tiktok"],
+            mode="build",
+            n=1,
+            brand="vtubers",
+            out_dir=out_dir,
+            ledger_path=ledger,
+            db_path=db_file,
+        )
+
+    def _fake_exec(app: str, mode: str) -> ReplayMetrics:
+        return ReplayMetrics(
+            app=app,
+            scenario=f"stub_{mode}",
+            expected_seed_handles=["hololive"],
+            opened_profile_handles=["hololive"],
+            typed_queries=[{"text": "hololive", "method": "runner", "allow_typos": False}],
+            seed_videos_watched_full=4,
+            seed_phase_s=140.0,
+            feed_items_seen=[
+                {
+                    "index": i,
+                    "creator": "@hololive" if i < 16 else "@dailykitchen",
+                    "caption": "#vtuber clip" if i < 16 else "cooking",
+                    "watch_s": 10.0,
+                }
+                for i in range(20)
+            ],
+        )
+
+    # Empty history first: clean zeroed metrics without division-by-zero
+    empty_hist = seedbench.run_benchmark(
+        apps=["tiktok"],
+        mode="history",
+        n=1,
+        brand="vtubers",
+        out_dir=out_dir,
+        ledger_path=ledger,
+        db_path=db_file,
+    )
+    assert empty_hist["apps"]["tiktok"]["runs"] == 0
+    assert empty_hist["apps"]["tiktok"]["feed_niche_pct"] == 0.0
+
+    # Simulate 3 multi-day live runs inside 00:00-04:55 WIB
+    monkeypatch.setattr(seedbench, "now_wib", lambda: datetime(2026, 12, 14, 1, 15, tzinfo=WIB))
+    for _ in range(3):
+        seedbench.run_benchmark(
+            apps=["tiktok"],
+            mode="live",
+            n=1,
+            brand="vtubers",
+            out_dir=out_dir,
+            ledger_path=ledger,
+            db_path=db_file,
+            live_executor=_fake_exec,
+        )
+
+    hist = seedbench.run_benchmark(
+        apps=["tiktok"],
+        mode="history",
+        n=1,
+        brand="vtubers",
+        out_dir=out_dir,
+        ledger_path=ledger,
+        db_path=db_file,
+    )
+    m = hist["apps"]["tiktok"]
+    assert m["runs"] == 3
+    assert m["search_success_pct"] == 100.0
+    assert m["feed_items_evaluated"] == 60
+    assert m["feed_niche_pct"] == 80.0
+    assert (out_dir / "live_runs.jsonl").exists()
+    assert Path(m["captions_file"]).exists()
+
+
+def test_assert_robot_phone_rejects_samsung_and_wrong_serial() -> None:
+    class _FakeDev:
+        def __init__(self, serial: str, model: str, maker: str) -> None:
+            self.serial = serial
+            self._model = model
+            self._maker = maker
+
+        def shell(self, cmd: str, timeout: int = 10) -> str:
+            if "ro.product.model" in cmd:
+                return self._model
+            if "ro.product.manufacturer" in cmd:
+                return self._maker
+            return ""
+
+    with pytest.raises(RuntimeError, match="Hard Guard"):
+        seedbench._assert_robot_phone(_FakeDev("192.168.1.67:44433", "SM_S936B", "samsung"))
+    with pytest.raises(RuntimeError, match="Samsung"):
+        seedbench._assert_robot_phone(_FakeDev("192.168.1.99:5555", "SM-S936B", "Samsung"))
+    # Infinix robot phone should pass cleanly regardless of DHCP IP change
+    seedbench._assert_robot_phone(_FakeDev("192.168.1.8:5555", "Infinix X6850", "Infinix"), "192.168.1.52:5555")

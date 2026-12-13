@@ -8,10 +8,14 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Callable, TypeVar
 
 from ..config import Settings
+from ..ui import Element
 from .creators import seed_creators
 from .search_budget import WIB, can_live_search, default_ledger_path, normalize_app, record_live_search
+
+_T = TypeVar("_T")
 
 MAX_SEED_PHASE_S = 330.0  # 5.5 min hard cap so seed phase stays <= 6.0 min
 SEED_VIDEOS_TARGET = (3, 5)
@@ -217,3 +221,71 @@ def open_profile_deeplink(
         return False
     shell(f"am start --user {int(user)} -a android.intent.action.VIEW -d '{url}' {pkg}", timeout=15)
     return True
+
+
+def find_with_ocr_fallback(
+    screen: Any,
+    finder: Callable[[list[Element]], _T | None],
+    *,
+    filter_fn: Callable[[list[Element]], list[Element]] | None = None,
+) -> tuple[_T | None, list[Element], bool]:
+    """Run `finder` on normal accessibility elements first, falling back to `force_ocr=True` on miss."""
+    raw = screen.elements()
+    els = filter_fn(raw) if filter_fn else list(raw)
+    hit = finder(els)
+    if hit is not None:
+        return hit, els, False
+    try:
+        raw_ocr = screen.elements(force_ocr=True)
+    except TypeError:
+        return None, els, False
+    ocr_els = filter_fn(raw_ocr) if filter_fn else list(raw_ocr)
+    ocr_hit = finder(ocr_els)
+    return ocr_hit, ocr_els, ocr_hit is not None
+
+
+def find_profile_follow_button(els: list[Element], *, platform: str) -> tuple[Element | None, bool]:
+    """Return `(button_el, already_followed)` for Follow/Subscribe on a verified creator profile."""
+    if platform == "youtube":
+        if any(e.enabled and e.says("Subscribed") for e in els):
+            return None, True
+        btn = next(
+            (
+                e
+                for e in els
+                if e.enabled and (e.says("Subscribe") or (e.desc or "").strip().lower().startswith("subscribe to "))
+            ),
+            None,
+        )
+        return btn, False
+
+    if platform == "instagram":
+        if any(e.enabled and (e.says("Following") or e.says("Requested")) for e in els):
+            return None, True
+        btn = next(
+            (
+                e
+                for e in els
+                if e.enabled
+                and (e.resource_id.endswith(":id/profile_header_follow_button") or e.says("Follow") or e.says("Follow back"))
+            ),
+            None,
+        )
+        return btn, False
+
+    # TikTok: ignore `:id/tf5` stat counter labels ("0 Following | Followers | Likes")
+    non_stats = [e for e in els if not e.resource_id.endswith(":id/tf5")]
+    if any(e.enabled and (e.says("Following") or e.says("Friends") or e.says("Requested")) for e in non_stats):
+        return None, True
+    btn = next(
+        (
+            e
+            for e in non_stats
+            if e.enabled
+            and (e.resource_id.endswith(":id/fvz") or e.says("Follow") or e.says("Follow back"))
+        ),
+        None,
+    )
+    return btn, False
+
+

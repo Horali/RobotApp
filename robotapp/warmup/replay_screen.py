@@ -313,6 +313,7 @@ class XmlReplayScreen(FakeScreen):
         allow_writes: bool = False,
         own_handle: str = "vtubersclips70",
         force_wrong_profile: str = "",
+        hide_without_ocr: tuple[str, ...] | list[str] = (),
     ) -> None:
         super().__init__()
         self.app = app
@@ -323,6 +324,9 @@ class XmlReplayScreen(FakeScreen):
         self.allow_writes = allow_writes
         self.own_handle = own_handle.lstrip("@")
         self.force_wrong_profile = norm_handle_text(force_wrong_profile)
+        self.hide_without_ocr = {s.strip().lower() for s in hide_without_ocr if s and s.strip()}
+        self.ocr_reads = 0
+        self.followed_profiles: set[str] = set()
         self._size = (1080, 2340)
         self.query = ""
         self.feed_idx = 0
@@ -580,13 +584,43 @@ class XmlReplayScreen(FakeScreen):
             Element(desc="Profile", resource_id="com.instagram.android:id/profile_tab", bounds=(864, 2196, 1080, 2340), clickable=True),
         ]
 
-    def elements(self) -> list[Element]:
+    def elements(self, *, force_ocr: bool = False) -> list[Element]:
+        if force_ocr:
+            self.ocr_reads += 1
         if self.app == "tiktok":
-            self.current = self._elements_for_tiktok()
+            raw = self._elements_for_tiktok()
         elif self.app == "youtube":
-            self.current = self._elements_for_youtube()
+            raw = self._elements_for_youtube()
         else:
-            self.current = self._elements_for_instagram()
+            raw = self._elements_for_instagram()
+
+        cur_handle = norm_handle_text(self.current_profile_handle)
+        if self.screen_state == "creator_profile" and cur_handle and cur_handle in self.followed_profiles:
+            raw = [
+                Element(
+                    text=("Following" if (e.says("Follow") or e.says("Follow back")) and not e.resource_id.endswith(":id/tf5") else ("Subscribed" if e.says("Subscribe") else e.text)),
+                    desc=("Subscribed" if (e.desc or "").strip().lower().startswith("subscribe to ") else e.desc),
+                    resource_id=e.resource_id,
+                    bounds=e.bounds,
+                    clickable=e.clickable,
+                    enabled=e.enabled,
+                    selected=e.selected,
+                )
+                for e in raw
+            ]
+
+        if self.hide_without_ocr and not force_ocr:
+            raw = [
+                e
+                for e in raw
+                if not any(
+                    e.says(tok)
+                    or (tok == "search" and "search" in f"{e.text} {e.desc}".lower())
+                    for tok in self.hide_without_ocr
+                )
+            ]
+
+        self.current = raw
         self.last_xml = self.dump_xml()
         return self.current
 
@@ -728,6 +762,22 @@ class XmlReplayScreen(FakeScreen):
             self.metrics.forbidden_write_taps.append(element.text or element.desc or rid)
             return
 
+        if (
+            self.allow_writes
+            and self.screen_state == "creator_profile"
+            and not rid.endswith((":id/ufr", ":id/row_search_user_follow_button", ":id/tf5"))
+            and (
+                element.says("Follow")
+                or element.says("Follow back")
+                or element.says("Subscribe")
+                or label.startswith("subscribe to ")
+            )
+        ):
+            h = norm_handle_text(self.current_profile_handle)
+            if h:
+                self.followed_profiles.add(h)
+            return
+
         if element.says("Profile") and element.bounds[1] >= int(self._size[1] * 0.85):
             self.screen_state = "profile_own"
             return
@@ -796,6 +846,9 @@ class XmlReplayScreen(FakeScreen):
                     self.screen_state = "long_watch"
                     return
             if self.screen_state in ("creator_profile", "creator_videos", "creator_shorts"):
+                if element.says("Home") and element.bounds[1] < int(self._size[1] * 0.72):
+                    self.screen_state = "creator_profile"
+                    return
                 if element.says("Videos"):
                     self.screen_state = "creator_videos"
                     return
