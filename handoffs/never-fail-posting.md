@@ -1,8 +1,8 @@
 # Never-fail posting (exploration, [NFP])
 
-Status: active
-Needs user: no (real posts on vtubers use BUILD MODE outside 06:00-10:00 on the owner's goal prompt; see Decisions)
-Updated: 2026-12-13 16:35
+Status: blocked
+Needs user: plug the robot phone (Infinix, space 11) into a charger: battery 28 %, drops 15-40 %/h, robot guard stops at 30 %
+Updated: 2026-12-13 18:20
 Agent: Claude Code (Sonnet 5.5, high), session started from local_bd0719c0
 Touches: ClipMaker (read only: tools/phone_robot.py builds the sitting; nothing changed there)
 
@@ -13,10 +13,11 @@ Targets: (1) every past failure class has a passing replay test; (2) 30 live dry
 Hard guards: phone only until 05:30 WIB, space 11 only, vtubers only, max 3 real posts/platform/day, 30 min apart, never merge.
 
 ## Current state
-- Worktree: `C:\Users\child\PROJECTS\RobotApp-nfp`, branch `explore/never-fail-posting` (code, tests, docs). `data/` there is a junction to the main `data/`.
-- Measures built: `python -m robotapp.nfp.replay` (per-class pass/fail), `python tools/nfp_catalogue.py`, `python -m robotapp.nfp.bench --template docs/never-fail-posting/vtubers_template.json --n 30` (live), `python -m robotapp.nfp.probe <platform> --n N` (dev loop for the link read).
-- Baseline: `docs/never-fail-posting/baseline.md` (16 classes; sitting 14.5 min; link probe: 0 of 3 platforms pass).
-- Fixed so far (all in the branch): IG saved a PROFILE link; TikTok read a STRANGER's video; strict post-link check; TikTok + YouTube links read from the public profile (yt-dlp) first; app opened on a dark screen; VPN checked right before every press.
+- PR (draft, [NFP], not to merge): https://github.com/Horali/RobotApp/pull/11 ; worktree `C:\Users\child\PROJECTS\RobotApp-nfp`, branch `explore/never-fail-posting` (pushed).
+- Measure built: `python -m robotapp.nfp.replay` (17 classes; 16 pass last run, rerun), `tools/nfp_catalogue.py`, `python -m robotapp.nfp.bench --template docs/never-fail-posting/vtubers_template.json --until-streak 30` (waits while battery <36 % unless charging, or the phone lock is held; stop file `data/nfp/STOP`), `python -m robotapp.nfp.probe <platform>`.
+- Best clean sitting so far: 8.7-12 min (baseline 14.5 min dry, 19.5 with link probe). Streak 0 of 30 (best 1).
+- Fixed: IG profile link, TT stranger video, web-first links (yt-dlp), dark screen, VPN gate (never relaunches over Play sheet), vpn speed noise, cooling (42 C trigger, stops when flat), IG grid wait (unproven).
+- Phone: 28 % and not charging at 18:08. Another session (warmup ui_probe) took the phone lock at 18:08.
 
 ## Next steps
 1. Finish the replay map (`robotapp/nfp/replay.py`) so all 16 classes pass; run the full pytest.
