@@ -189,3 +189,28 @@ def test_mdns_tcp_5555_service_matches_usb_serial(fake_adb) -> None:
     )
     assert r.reconnect("192.168.1.8:5555", usb_serial="0953925324001286") == "192.168.1.52:5555"
     assert not any("192.168.1.6:5555" in call for call in fake.calls)
+
+
+def test_switch_transport_takes_an_online_wifi_transport_of_the_same_model(tmp_path) -> None:
+    """[NFP] 2026-12-14: Wireless debugging came back on a new ip:port that no pool, cache or mDNS list held."""
+    r = Reconnector(tmp_path / "adb.exe", expected_model="Infinix_X6815D")
+    r.devices = lambda: {"192.168.1.6:35405": "device", "192.168.1.8:43661": "device"}
+    r.devices_long = lambda: {
+        "192.168.1.6:35405": {"state": "device", "model": "SM_S936B"},   # the owner's other phone: never taken
+        "192.168.1.8:43661": {"state": "device", "model": "Infinix_X6815D"},
+    }
+    r.mdns_services = lambda: []
+    found, pool = r.switch_transport("0953925324001286", pool=["192.168.1.52:34421"], budget_s=3.0)
+    assert found == "192.168.1.8:43661"
+    assert pool[0] == "192.168.1.8:43661"
+
+
+def test_switch_transport_never_takes_another_model(tmp_path) -> None:
+    r = Reconnector(tmp_path / "adb.exe", expected_model="Infinix_X6815D")
+    r.devices = lambda: {"192.168.1.6:35405": "device"}
+    r.devices_long = lambda: {"192.168.1.6:35405": {"state": "device", "model": "SM_S936B"}}
+    r.mdns_services = lambda: []
+    r.connect = lambda *a, **k: False
+    r.reconnect_offline = lambda *a, **k: None
+    found, _ = r.switch_transport("0953925324001286", pool=[], budget_s=2.0)
+    assert found != "192.168.1.6:35405"

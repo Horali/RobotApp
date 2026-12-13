@@ -537,7 +537,7 @@ class Reconnector:
         Returns `(chosen_serial_or_empty, updated_pool)`.
         """
         deadline = self._clock() + max(2.0, float(budget_s))
-        cached, _ = load_transport_cache(self.cache_path)
+        cached, cached_model = load_transport_cache(self.cache_path)
         ordered_pool = _dedupe(
             [
                 usb_serial,
@@ -556,6 +556,16 @@ class Reconnector:
             if devs.get(cand) == "device":
                 self.remember([cand])
                 return cand, _dedupe([cand, *ordered_pool])
+
+        # 1b. [NFP] 2026-12-14: Wireless debugging came back on a NEW ip:port that no pool, cache or mDNS list held,
+        # while `adb devices -l` already showed it as "device". Take an online Wi-Fi transport that is THIS model.
+        want_model = (self.expected_model or cached_model or "").strip().lower()
+        if want_model:
+            for serial, meta in self.devices_long().items():
+                if (serial != failed_serial and is_wifi_serial(serial) and meta.get("state") == "device"
+                        and str(meta.get("model") or "").strip().lower() == want_model):
+                    self.remember([serial])
+                    return serial, _dedupe([serial, *ordered_pool])
 
         # 2. If any known transport (or failed_serial) is "offline", poke adb once and re-check.
         if any(devs.get(c) == "offline" for c in ordered_pool) and self._clock() < deadline:
