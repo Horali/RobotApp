@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: no
-Updated: 2026-12-13 17:25
+Updated: 2026-12-13 17:49
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -28,7 +28,8 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
 ## Session plan (owner 17:20: start them; normal = Sonnet high, high importance = Opus medium, S3 = Neon orchestrator + /delusional)
 - Wave 1 started 2026-12-13 17:25: S1 + S2 (Opus medium). Briefs: `docs/briefs/warmup-fix-s1-plan.md`, `warmup-fix-s2-watch.md`.
   The parent thread starts Wave 2 (S3 Neon, S5 + S6 Sonnet high) when both report done.
-  S3 prompt ready: `docs/briefs/warmup-fix-s3-goal-prompt.md` (Neon orchestrator, branch explore/warmup-seed-steer, tag [SST]).
+  Wave 2a started after S2 done: S3 (Neon orchestrator, /goal) + S5 (Sonnet high, brief `docs/briefs/warmup-fix-s5-browse.md`).
+  S6 waits for S1 (both edit ClipMaker warmup_db). S3 prompt: `docs/briefs/warmup-fix-s3-goal-prompt.md` (Neon orchestrator, branch explore/warmup-seed-steer, tag [SST]).
 - S1 Plan foundation (ClipMaker warmup_db + presets, RobotApp profile_setup.py): new enrollments get the current
   preset with a version stamp; clear plan names; first post on the `post: true` day (TT-PLAN-2); one session/day
   rule; drop Google steps; IG post-login settle (IG-PLAN-4); one profile field per day reaches the phone
