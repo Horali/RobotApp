@@ -19,10 +19,20 @@ from .plan import (
     parse_duration_s,
     plan_item_watch,
     plan_long_watch_s,
+    plan_short_watch_s,
     should_read_comments,
     stable_target_id,
 )
 from .profile_setup import setup_youtube_profile
+from .seed_steer import (
+    MAX_SEED_PHASE_S,
+    SeedTarget,
+    handles_equal,
+    live_search_allowed,
+    note_live_search,
+    pick_seed_targets,
+    strip_bidi,
+)
 
 log = logging.getLogger("robotapp")
 
@@ -90,9 +100,14 @@ class YouTubeWarmup:
             if total_watch_s <= 0:
                 return self.driver.build_result("done")
 
-            # Half Search + long-form watching, half Shorts feed (or both shortened in test_mode)
+            # Half Search + long-form watching, half Shorts feed (or seed-channel route first)
+            self._seed_used_handles: set[str] = set()
             long_target_s = total_watch_s * 0.50 if (spec.anchor_query or spec.search_queries) else 0.0
-            if long_target_s > 0:
+            if not hasattr(self.screen, "state"):
+                seeded = self._run_seed_phase()
+                if not seeded and long_target_s > 0:
+                    self._search_and_watch_long(long_target_s)
+            elif long_target_s > 0:
                 self._search_and_watch_long(long_target_s)
 
             if self.driver.watch_s < total_watch_s:
@@ -257,7 +272,7 @@ class YouTubeWarmup:
 
         width, _ = self.screen.size()
         total_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
-        max_videos = 1 if self.spec.test_mode else 2
+        max_videos = 1 if self.spec.test_mode else 4
         for card in cards[:max_videos]:
             if self.driver.watch_s >= phase_target_s:
                 break
@@ -302,6 +317,208 @@ class YouTubeWarmup:
                         est_left = max(1.0, (total_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if total_watch_s > self.driver.watch_s else 2.0
                         self._maybe_engage_watch(watch_els, tid, creator, title, est_left=est_left)
             self.poster._back_to_feed()
+
+    def _back_to_channel(self, expected_handle: str) -> None:
+        _, height = self.screen.size()
+        for _ in range(3):
+            self.screen.press_back()
+            self.driver.sleep(1.0)
+            els = filter_app_elements(self.screen.elements())
+            if any(
+                height * 0.08 <= e.bounds[1] <= height * 0.72 and (e.says("Videos") or e.says("Shorts"))
+                for e in els
+            ) or (expected_handle and any(handles_equal(strip_bidi(e.text or e.desc), expected_handle) for e in els)):
+                return
+
+    def _return_to_home(self) -> None:
+        _, height = self.screen.size()
+        for _ in range(6):
+            els = filter_app_elements(self.screen.elements())
+            if any(e.enabled and e.bounds[1] > height * 0.85 and (e.says("Shorts") or e.says("Home")) for e in els):
+                return
+            self.screen.press_back()
+            self.driver.sleep(1.0)
+        self.poster._back_to_feed()
+
+    def _run_seed_phase(self) -> bool:
+        seed_deadline = self.driver.clock() + MAX_SEED_PHASE_S
+        targets = pick_seed_targets(
+            self.driver.brand_ref(),
+            "youtube",
+            spec_queries=self.spec.search_queries or ([self.spec.anchor_query] if self.spec.anchor_query else ()),
+            used_handles=self._seed_used_handles,
+        )
+        if not targets and (self.spec.anchor_query or self.spec.search_queries):
+            q = (self.spec.anchor_query or self.spec.search_queries[0]).strip()
+            targets = [SeedTarget(query=q, handle="", role="spec")]
+        seeded_handles: list[str] = []
+        for target in targets:
+            if self.driver.clock() >= seed_deadline:
+                break
+            if self._seed_channel(target, seed_deadline_t=seed_deadline):
+                if target.handle:
+                    self._seed_used_handles.add(target.handle)
+                    seeded_handles.append(target.handle)
+                break
+        self.driver.emit({"t": "seed_phase_done", "app": "youtube", "ok": bool(seeded_handles), "seeded_handles": seeded_handles})
+        return bool(seeded_handles)
+
+    def _seed_channel(self, target: SeedTarget, *, seed_deadline_t: float) -> bool:
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": target.query})
+        allowed, why = live_search_allowed(self.phone, "youtube")
+        if not allowed:
+            log.info("youtube seed search skipped by budget (%s)", why)
+            return False
+
+        els = filter_app_elements(self.screen.elements())
+        width, height = self.screen.size()
+        search_btn = next((e for e in els if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")), None)
+        if search_btn is None or not self.driver.safe_tap(search_btn):
+            note_live_search(self.phone, "youtube", target.query, ok=False)
+            self.driver.emit_search(target.query, ok=False)
+            return False
+        self.driver.pause(1.2)
+        self.screen.type_text(target.query, index=0)
+        self.driver.pause(0.55)
+        self.driver.submit_search()
+        self.driver.pause(2.5)
+        note_live_search(self.phone, "youtube", target.query, ok=True)
+
+        res_els = filter_app_elements(self.screen.elements())
+        ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None)
+        if ch_chip is None:
+            self._return_to_home()
+            return False
+        self.driver.safe_tap(ch_chip)
+        self.driver.sleep(2.0)
+
+        opened_ok = False
+        for scroll_try in range(3):
+            ch_els = filter_app_elements(self.screen.elements())
+            cands = [
+                e for e in ch_els
+                if e.enabled
+                and e.clickable
+                and height * 0.16 <= e.bounds[1] <= height * 0.85
+                and e.area >= (width * height) * 0.04
+                and not any(bad in f"{e.text} {e.desc}".lower() for bad in ("subscribe", "sponsored", "action menu", "search"))
+            ]
+            cand: Element | None = None
+            if target.handle:
+                want = target.handle.lower()
+                for c in sorted(cands, key=lambda e: e.bounds[1]):
+                    label = strip_bidi(f"{c.text} {c.desc}").lower()
+                    if f"@{want}" in label or want in label:
+                        cand = c
+                        break
+            elif cands:
+                cand = sorted(cands, key=lambda e: e.bounds[1])[0]
+
+            if cand is not None:
+                tap_xy = getattr(self.screen, "tap_xy", None)
+                if callable(tap_xy):
+                    tap_xy(min(int(width * 0.42), cand.bounds[0] + 150), (cand.bounds[1] + cand.bounds[3]) // 2)
+                else:
+                    self.driver.safe_tap(cand)
+                self.driver.sleep(2.2)
+
+                cp_els = filter_app_elements(self.screen.elements())
+                yt_handle = extract_youtube_handle(cp_els, height)
+                if not yt_handle:
+                    at_cand = next(
+                        (
+                            strip_bidi(e.text or e.desc)
+                            for e in cp_els
+                            if e.bounds[1] < height * 0.65 and strip_bidi(e.text or e.desc).startswith("@")
+                        ),
+                        "",
+                    )
+                    yt_handle = at_cand
+                if target.handle and not handles_equal(yt_handle or "", target.handle):
+                    log.warning("youtube seed: wrong channel %r (expected %r); backing out", yt_handle, target.handle)
+                    self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": target.handle, "actual": yt_handle or "", "ok": False, "wrong_profile": True})
+                    self.screen.press_back()
+                    self.driver.sleep(1.0)
+                    break
+                self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": target.handle, "actual": yt_handle or "", "ok": True, "wrong_profile": False})
+                opened_ok = True
+                break
+
+            if scroll_try < 2 and hasattr(self.screen, "swipe_curve"):
+                plan = self.driver.human.curve_swipe(
+                    (width * 0.5, height * 0.72),
+                    (width * 0.5, height * 0.28),
+                    width=width,
+                    height=height,
+                    duration_s=0.55,
+                )
+                self.screen.swipe_curve(plan)
+                self.driver.sleep(1.5)
+
+        if not opened_ok:
+            self.driver.emit_search(target.query, ok=False)
+            self._return_to_home()
+            return False
+
+        self.driver.emit_search(target.query, ok=True)
+        # 1) Watch 1 channel long-form video within seed time budget
+        cp_els = filter_app_elements(self.screen.elements())
+        vtab = next((e for e in cp_els if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Videos")), None)
+        if vtab is not None and self.driver.clock() < seed_deadline_t and self.driver.safe_tap(vtab):
+            self.driver.sleep(1.5)
+            v_els = filter_app_elements(self.screen.elements())
+            vcards = self._video_cards(v_els, width, height) or [
+                e for e in v_els
+                if e.enabled and e.clickable and height * 0.25 <= e.bounds[1] <= height * 0.85 and e.area >= (width * height) * 0.04
+            ]
+            if vcards and self.driver.safe_tap(vcards[0]):
+                self.driver.sleep(2.0)
+                self._skip_preroll_if_present()
+                rem_long = max(12.0, min(75.0, seed_deadline_t - self.driver.clock() - 90.0))
+                self.driver.begin_item("niche", est_len_s=rem_long, len_src="seed", long_form=True)
+                self.driver.watch_slice_loop(rem_long)
+                self.driver.videos_seen += 1
+                self._back_to_channel(target.handle)
+
+        # 2) Open channel Shorts tab and watch 3 Shorts in full inside remaining seed budget
+        cp_els = filter_app_elements(self.screen.elements())
+        stab = next((e for e in cp_els if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Shorts")), None)
+        if stab is not None and self.driver.clock() < seed_deadline_t and self.driver.safe_tap(stab):
+            self.driver.sleep(1.5)
+            s_els = filter_app_elements(self.screen.elements())
+            stiles = sorted(
+                [
+                    e for e in s_els
+                    if e.enabled and e.clickable and e.bounds[1] >= height * 0.16 and e.area >= (width * height) * 0.03
+                    and not e.says("Shorts") and not e.says("Videos") and not e.says("Home")
+                ],
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
+            if stiles and self.driver.safe_tap(stiles[0]):
+                self.driver.sleep(1.8)
+                want_shorts = 1 if self.spec.test_mode else 3
+                for idx in range(want_shorts):
+                    if self.driver.clock() >= seed_deadline_t:
+                        break
+                    cur = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(cur)
+                    dur, _ = plan_short_watch_s(
+                        self.driver.human,
+                        is_niche=True,
+                        off_niche_owed=0,
+                        skipped_prev=False,
+                        skips_so_far=0,
+                        seen_so_far=idx,
+                        test_mode=self.spec.test_mode,
+                    )
+                    rem_s = max(5.0, seed_deadline_t - self.driver.clock())
+                    self.driver.watch_slice_loop(min(dur, rem_s))
+                    self.driver.videos_seen += 1
+                    if idx + 1 < want_shorts and self.driver.clock() < seed_deadline_t:
+                        self.driver.swipe_next_feed_item()
+
+        self._return_to_home()
+        return True
 
     def _skip_preroll_if_present(self) -> None:
         for _ in range(3):
@@ -390,14 +607,35 @@ class YouTubeWarmup:
                     )
 
             if off_streak >= 5 and re_searches < 2 and queries and self.driver.watch_s < total_target_s:
-                re_q = queries[re_q_idx % len(queries)]
-                re_q_idx += 1
                 re_searches += 1
                 off_streak = 0
-                self.poster._back_to_feed()
-                self._search_and_watch_long(total_target_s, query_override=re_q)
-                if not self._open_shorts_tab():
-                    break
+                if hasattr(self.screen, "state"):
+                    re_q = queries[re_q_idx % len(queries)]
+                    re_q_idx += 1
+                    self.poster._back_to_feed()
+                    self._search_and_watch_long(total_target_s, query_override=re_q)
+                    if not self._open_shorts_tab():
+                        break
+                else:
+                    allowed, _why = live_search_allowed(self.phone, "youtube")
+                    if allowed:
+                        self.poster._back_to_feed()
+                        extra = pick_seed_targets(
+                            self.driver.brand_ref(),
+                            "youtube",
+                            spec_queries=queries,
+                            used_handles=self._seed_used_handles,
+                        )
+                        if extra:
+                            t_re = extra[0]
+                            if self._seed_channel(t_re, seed_deadline_t=self.driver.clock() + MAX_SEED_PHASE_S) and t_re.handle:
+                                self._seed_used_handles.add(t_re.handle)
+                        else:
+                            re_q = queries[re_q_idx % len(queries)]
+                            re_q_idx += 1
+                            self._search_and_watch_long(total_target_s, query_override=re_q)
+                        if not self._open_shorts_tab():
+                            break
                 continue
 
             if self.driver.watch_s < total_target_s:

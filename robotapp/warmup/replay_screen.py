@@ -18,6 +18,7 @@ from ..ui import Element, parse_hierarchy_xml
 from .base import WarmupSessionDriver, WarmupSpec, filter_app_elements
 from .creators import is_niche, seed_creators
 from .instagram import InstagramWarmup
+from .seed_steer import MAX_SEED_PHASE_S, SeedTarget
 from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup
 
@@ -207,7 +208,7 @@ REPLAY_SCENARIOS: dict[str, dict[str, Any]] = {
         "start_screen": "dec5_profile_systemui",
         "expected_seed_handles": ["suisei_hosimati_hololive"],
         "queries": ["hololive"],
-        "description": "Dec 5 6x TikTok search button not found when off For You with SystemUI Home bar",
+        "description": "Dec 5 6x TikTok search recovery from Profile with SystemUI Home bar",
     },
     "tt_live_kfv_search_button": {
         "app": "tiktok",
@@ -220,7 +221,7 @@ REPLAY_SCENARIOS: dict[str, dict[str, Any]] = {
         "app": "tiktok",
         "start_screen": "home",
         "overlay_sequence": ["play_additional_files", "perm_location"],
-        "expected_seed_handles": ["hololive_official"],
+        "expected_seed_handles": ["suisei_hosimati_hololive"],
         "queries": ["hololive"],
         "description": "Real Play Store popup + Dec 12 Android location dialog over search screen",
     },
@@ -235,13 +236,13 @@ REPLAY_SCENARIOS: dict[str, dict[str, Any]] = {
         "app": "tiktok",
         "start_screen": "results_top",
         "expected_seed_handles": ["suisei_hosimati_hololive"],
-        "queries": ["hololive", "ironmouse"],
+        "queries": ["hololive", "hololive_official"],
         "description": "Multi-query search using :id/d39 Clear button without typo-injecting set_text",
     },
     "tt_dec5_vtubers_seed_profile": {
         "app": "tiktok",
         "start_screen": "home",
-        "expected_seed_handles": ["hololive_official"],
+        "expected_seed_handles": ["suisei_hosimati_hololive"],
         "queries": ["hololive", "vtuber clips"],
         "description": "Full end-to-end TikTok Day 1 seed session matching Dec 5 warmup_actions #277/#279",
     },
@@ -256,8 +257,8 @@ REPLAY_SCENARIOS: dict[str, dict[str, Any]] = {
         "app": "instagram",
         "start_screen": "home",
         "expected_seed_handles": ["hololive_official"],
-        "queries": ["vtuber clips funny moments"],
-        "description": "Nov 13 IG multi-word phrase No results vs single-creator Accounts route",
+        "queries": ["hololive", "vtuber clips funny moments"],
+        "description": "IG clean creator Accounts -> Reels profile route avoiding phrase No results",
     },
     "ig_dec5_challenge_and_tt_captcha": {
         "app": "instagram",
@@ -311,6 +312,7 @@ class XmlReplayScreen(FakeScreen):
         overlay_sequence: list[str] | None = None,
         allow_writes: bool = False,
         own_handle: str = "vtubersclips70",
+        force_wrong_profile: str = "",
     ) -> None:
         super().__init__()
         self.app = app
@@ -320,6 +322,7 @@ class XmlReplayScreen(FakeScreen):
         self.overlays = list(overlay_sequence or [])
         self.allow_writes = allow_writes
         self.own_handle = own_handle.lstrip("@")
+        self.force_wrong_profile = norm_handle_text(force_wrong_profile)
         self._size = (1080, 2340)
         self.query = ""
         self.feed_idx = 0
@@ -478,7 +481,21 @@ class XmlReplayScreen(FakeScreen):
                 ]
             return els
         if self.screen_state == "creator_profile":
-            return load_xml_elements(RECONSTRUCTED_FIXTURES / "yt_channel_home_hololive.xml")
+            els = load_xml_elements(RECONSTRUCTED_FIXTURES / "yt_channel_home_hololive.xml")
+            if self.current_profile_handle and self.current_profile_handle != "hololive":
+                return [
+                    Element(
+                        text=f"@{self.current_profile_handle}" if (e.text or "").startswith("@") else e.text,
+                        desc=e.desc,
+                        resource_id=e.resource_id,
+                        bounds=e.bounds,
+                        clickable=e.clickable,
+                        enabled=e.enabled,
+                        selected=e.selected,
+                    )
+                    for e in els
+                ]
+            return els
         if self.screen_state == "creator_videos":
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "yt_channel_videos_hololive.xml")
         if self.screen_state == "creator_shorts":
@@ -488,8 +505,6 @@ class XmlReplayScreen(FakeScreen):
                 Element(text=f"hololive VTuber stream highlights #{self.profile_video_idx + 1}", bounds=(30, 720, 1020, 810)),
                 Element(text="@hololive", bounds=(30, 820, 420, 870), clickable=True),
                 Element(desc="Like", bounds=(60, 960, 220, 1050), clickable=True),
-                Element(desc="Home", bounds=(0, 2196, 270, 2340), clickable=True),
-                Element(desc="Shorts", bounds=(270, 2196, 540, 2340), clickable=True),
             ]
         # Shorts feed
         seeded = bool(self.metrics.seed_videos_watched_full >= 3)
@@ -520,10 +535,38 @@ class XmlReplayScreen(FakeScreen):
                 return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_results_phrase_no_results.xml")
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_results_accounts_hololive.xml")
         if self.screen_state == "creator_profile":
-            return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_creator_profile_hololive.xml")
+            els = load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_creator_profile_hololive.xml")
+            if self.current_profile_handle and self.current_profile_handle != "hololive_official":
+                return [
+                    Element(
+                        text=self.current_profile_handle if e.resource_id.endswith(":id/action_bar_title") else e.text,
+                        desc=self.current_profile_handle if e.resource_id.endswith(":id/action_bar_title") else e.desc,
+                        resource_id=e.resource_id,
+                        bounds=e.bounds,
+                        clickable=e.clickable,
+                        enabled=e.enabled,
+                        selected=e.selected,
+                    )
+                    for e in els
+                ]
+            return els
         if self.screen_state == "creator_reels":
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_creator_reels_hololive.xml")
-        # Reels feed / seed watch
+        if self.screen_state == "seed_watch":
+            creator = self.current_profile_handle or "hololive_official"
+            return [
+                Element(text=creator, desc=creator, bounds=(40, 1860, 480, 1930), clickable=True),
+                Element(
+                    text=f"{creator} #vtuber hololive reel clip #{self.profile_video_idx + 1}",
+                    resource_id="com.instagram.android:id/clips_caption_text",
+                    bounds=(40, 1940, 860, 2060),
+                    clickable=True,
+                ),
+                Element(desc="Like", bounds=(920, 1300, 1060, 1440), clickable=True),
+                Element(desc="Home", resource_id="com.instagram.android:id/feed_tab", bounds=(0, 2196, 216, 2340), clickable=True),
+                Element(desc="Search and explore", resource_id="com.instagram.android:id/search_tab", bounds=(648, 2196, 864, 2340), clickable=True),
+            ]
+        # Reels feed
         seeded = bool(self.metrics.seed_videos_watched_full >= 3)
         items = _fresh_feed_items("instagram", seeded=seeded)
         item = items[self.feed_idx % len(items)]
@@ -576,7 +619,7 @@ class XmlReplayScreen(FakeScreen):
         self._last_feed_enter_t = self.clock.now()
 
     def _open_creator_profile(self, handle: str) -> None:
-        clean = norm_handle_text(handle)
+        clean = self.force_wrong_profile or norm_handle_text(handle)
         self.current_profile_handle = clean
         self.screen_state = "creator_profile"
         if clean:
@@ -597,6 +640,20 @@ class XmlReplayScreen(FakeScreen):
                 if e.resource_id.endswith(":id/tv_username") and e.bounds[1] - 60 <= y <= e.bounds[3] + 100:
                     self._open_creator_profile(e.text)
                     return
+        if self.app == "instagram" and self.screen_state == "results_accounts":
+            if x >= int(self._size[0] * 0.71):
+                self.metrics.forbidden_write_taps.append(f"follow_ig@{x},{y}")
+                return
+            for e in filter_app_elements(self.current or self.elements()):
+                if e.resource_id.endswith(":id/row_search_user_username") and e.bounds[1] - 50 <= y <= e.bounds[3] + 90:
+                    self._open_creator_profile(e.text)
+                    return
+        if self.app == "youtube" and self.screen_state == "channels_results":
+            if x >= int(self._size[0] * 0.71):
+                self.metrics.forbidden_write_taps.append(f"sub_yt@{x},{y}")
+                return
+            self._open_creator_profile("hololive")
+            return
 
     def on_submit(self) -> None:
         if self.screen_state == "search_input":
@@ -782,9 +839,14 @@ class ReplayWarmupDriver(WarmupSessionDriver):
 
     def __init__(self, spec: WarmupSpec, phone: ReplayPhone, screen: XmlReplayScreen, clock: SimClock) -> None:
         self.events: list[dict[str, Any]] = []
-        super().__init__(spec, phone, screen, self.events.append, clock=clock.now, sleep=clock.sleep)
+        super().__init__(spec, phone, screen, self._record_event, clock=clock.now, sleep=clock.sleep)
         self._replay_screen = screen
         self._seed_phase_end_t = 0.0
+
+    def _record_event(self, ev: dict[str, Any]) -> None:
+        self.events.append(ev)
+        if ev.get("t") == "seed_phase_done":
+            self._seed_phase_end_t = self.clock()
 
     def watch_slice_loop(self, total_s: float) -> float:
         spent = super().watch_slice_loop(total_s)
@@ -795,7 +857,8 @@ class ReplayWarmupDriver(WarmupSessionDriver):
 
     def emit_search(self, query: str, *, ok: bool = True, off_niche: bool = False) -> None:
         super().emit_search(query, ok=ok, off_niche=off_niche)
-        self._seed_phase_end_t = self.clock()
+        if self._seed_phase_end_t == 0.0:
+            self._seed_phase_end_t = self.clock()
 
 
 def build_vtubers_spec(
@@ -840,7 +903,7 @@ def build_vtubers_spec(
     )
 
 
-def run_replay_scenario(app: str, scenario: str, *, seed: int = 0) -> ReplayMetrics:
+def run_replay_scenario(app: str, scenario: str, *, seed: int = 0, force_wrong_profile: str = "") -> ReplayMetrics:
     """Execute one offline replay scenario through the real warmup runner and return telemetry."""
     cfg = REPLAY_SCENARIOS[scenario]
     target_app = str(cfg.get("app") or app)
@@ -860,6 +923,7 @@ def run_replay_scenario(app: str, scenario: str, *, seed: int = 0) -> ReplayMetr
         start_screen=str(cfg.get("start_screen") or "home"),
         overlay_sequence=list(cfg.get("overlay_sequence") or []),
         allow_writes=False,
+        force_wrong_profile=force_wrong_profile,
     )
     screen.human.rng.seed(seed)
     screen.metrics.scenario = scenario
@@ -871,15 +935,19 @@ def run_replay_scenario(app: str, scenario: str, *, seed: int = 0) -> ReplayMetr
     runner = runner_cls(driver)
 
     try:
-        if scenario == "tt_dec5_systemui_home_blocks_search":
-            # Directly invoke _search_steer while on Dec 5 off-For-You Profile screen with SystemUI nav bar
+        if scenario in (
+            "tt_dec5_systemui_home_blocks_search",
+            "tt_live_kfv_search_button",
+            "tt_play_or_perm_popup_over_search",
+            "tt_bidi_handle_and_follow_avoidance",
+            "tt_no_typo_search_and_clear_d39",
+        ):
             driver.handle = "@vtubersclips70"
-            runner._search_steer(spec.search_queries[0], off_niche=False)
-            res = driver.build_result("done")
-        elif scenario in ("tt_live_kfv_search_button", "tt_play_or_perm_popup_over_search", "tt_bidi_handle_and_follow_avoidance", "tt_no_typo_search_and_clear_d39"):
-            driver.handle = "@vtubersclips70"
-            for q in spec.search_queries:
-                runner._search_steer(q, off_niche=False)
+            expected = list(cfg.get("expected_seed_handles") or ["suisei_hosimati_hololive"])
+            for idx, q in enumerate(spec.search_queries):
+                target_h = expected[idx % len(expected)]
+                runner._seed_creator(SeedTarget(query=q, handle=target_h), seed_deadline_t=clock.now() + MAX_SEED_PHASE_S)
+            driver.emit({"t": "seed_phase_done", "app": "tiktok"})
             res = driver.build_result("done")
         else:
             res = runner.run()

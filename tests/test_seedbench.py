@@ -111,8 +111,11 @@ def test_seedbench_offline_all_apps_end_to_end(tmp_path: Path) -> None:
     for app in ("instagram", "tiktok", "youtube"):
         m = report["apps"][app]
         assert m["runs"] == 2
-        expected_floor = 24 if app == "tiktok" else 40
-        assert m["feed_items_evaluated"] >= expected_floor
+        assert m["feed_items_evaluated"] == 40
+        assert m["search_success_pct"] == 100.0
+        assert m["wrong_profiles_opened"] == 0
+        assert m["seed_videos_watched_full_mean"] >= 3.0
+        assert m["seed_phase_min"] <= 6.0
         cap_file = Path(m["captions_file"])
         assert cap_file.exists()
-        assert len(cap_file.read_text(encoding="utf-8").splitlines()) == m["feed_items_evaluated"]
+        assert len(cap_file.read_text(encoding="utf-8").splitlines()) == 40
