@@ -35,6 +35,7 @@ from ..upload_watch import (
 )
 from ..window import WIB
 from .base import (
+    trace_foreign_front,
     PossiblePublish,
     PostResult,
     PostSpec,
@@ -948,6 +949,7 @@ class TikTokPoster(PosterFlowMixin):
             return False
         if not focus or self.package in focus:
             return False
+        trace_foreign_front(self.phone, focus[:100], self.package, "(tiktok)")
         # A browser tab on top of TikTok (an ad or a share link opened Chrome, 2026-12-12 07:35) is also "left".
         if re.search(r"Recents|Overview|launcher|NexusLauncher|Launcher|com\.android\.chrome|org\.chromium", focus, re.I):
             log.warning("tiktok: left the app (%s): going back", focus[:100])

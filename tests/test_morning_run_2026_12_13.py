@@ -193,3 +193,32 @@ def test_an_event_is_logged_when_stdout_is_closed(monkeypatch, caplog):
     with caplog.at_level("INFO", logger="robotapp"):
         cli.emit({"t": "info", "name": "vpn not up", "detail": "sfa dead"})
     assert any("vpn not up" in r.getMessage() and "sfa dead" in r.getMessage() for r in caplog.records)
+
+
+# -- the two things to read next time --------------------------------------------------------------------
+def test_a_foreign_app_in_front_is_traced_once_a_minute(monkeypatch, caplog):
+    from robotapp.post import base
+
+    clock = Clock()
+    monkeypatch.setattr(base, "time", clock)
+    monkeypatch.setattr(base, "_last_front_trace", -1000.0)
+    asked: list[str] = []
+    phone = SimpleNamespace(shell=lambda cmd, timeout=20: asked.append(cmd) or
+                            "mResumedActivity: com.android.chrome/.Main launchedFromPackage=com.facebook.katana")
+    with caplog.at_level("WARNING", logger="robotapp"):
+        base.trace_foreign_front(phone, "com.android.chrome", "com.zhiliaoapp.musically", "(tiktok)")
+        base.trace_foreign_front(phone, "com.android.chrome", "com.zhiliaoapp.musically", "(tiktok)")
+    assert len(asked) == 1
+    assert any("launchedFromPackage=com.facebook.katana" in r.getMessage() for r in caplog.records)
+
+
+def test_a_vpn_that_is_not_ready_is_written_to_the_log(monkeypatch, caplog):
+    from robotapp import cli, vpn
+
+    monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: {
+        "up": False, "always_on_app": "x", "lockdown": True, "sfa_alive": False, "detail": "no VPN network"})
+    monkeypatch.setattr(vpn, "whitelist_doze", lambda *a, **k: None)
+    phone = SimpleNamespace(start_app=lambda *a, **k: None)
+    with caplog.at_level("WARNING", logger="robotapp"):
+        cli.ensure_vpn(phone, None, None, None, 10, "", lambda e: None, wait_s=0.0, sleep=lambda s: None)
+    assert any("vpn not ready" in r.getMessage() and "no VPN network" in r.getMessage() for r in caplog.records)

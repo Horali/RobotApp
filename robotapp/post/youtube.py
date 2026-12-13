@@ -35,6 +35,7 @@ from ..upload_watch import (
 )
 from ..window import WIB
 from .base import (
+    trace_foreign_front,
     PossiblePublish,
     PostResult,
     PostSpec,
@@ -605,6 +606,8 @@ class YouTubePoster(PosterFlowMixin):
             return True
         if not package:
             return True
+        if package != self.package:
+            trace_foreign_front(self.phone, package, self.package, "(youtube)")
         return package == self.package
 
     def _clear_dialog(self, elements: list[Element]) -> bool:

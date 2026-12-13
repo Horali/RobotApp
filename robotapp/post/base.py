@@ -489,6 +489,34 @@ def heal_vpn_interval(
     return time.monotonic()
 
 
+_last_front_trace = 0.0
+
+
+def trace_foreign_front(phone, package: str | None, wanted: str | None, where: str = "") -> None:
+    """Log WHO put another app in front of the poster (read-only; at most once a minute).
+
+    2026-12-12 07:35: a Chrome tab (m.facebook.com) opened over G2G TikTok and nobody knows what launched it.
+    The next time, the log says which activity is on top, which app launched it and the link it was given.
+    """
+    global _last_front_trace
+    now = time.monotonic()
+    if now - _last_front_trace < 60.0:
+        return
+    _last_front_trace = now
+    try:
+        out = phone.shell(
+            "dumpsys activity activities | grep -E 'mResumedActivity|mFocusedApp|launchedFromPackage|"
+            "dat=|cmp=|callingPackage' | head -n 14",
+            timeout=20,
+        )
+    except Exception as exc:  # noqa: BLE001 - a trace must never break the post
+        log.warning("foreign app in front (%s over %s) %s: could not read who launched it: %s",
+                    package, wanted, where, exc)
+        return
+    log.warning("foreign app in front (%s over %s) %s: %s", package, wanted, where,
+                " | ".join(line.strip() for line in (out or "").splitlines() if line.strip())[:900])
+
+
 def split_caption(caption: str) -> tuple[str, list[str]]:
     """ClipMaker's own split (phone_posts.split_tags): the text, then the hashtags typed one by one."""
     tags = re.findall(r"#\w+", caption or "")

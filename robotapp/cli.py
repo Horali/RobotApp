@@ -713,6 +713,7 @@ def setup_vpn(
                 time.sleep(1.0)
             emit({"t": "info", "name": "profile import", "fetched": served["done"], "url_host": import_url.split("/")[2]})
             if not served["done"]:
+                log.warning("setup_vpn: the phone did not fetch the SFA profile on user %d", user)
                 return False, "the phone did not fetch the profile (SFA would not open the link?)"
         return True, None
 
@@ -748,6 +749,7 @@ def setup_vpn(
             time.sleep(1.0)
         if not state.get("up"):
             emit({"t": "info", "name": "vpn not up", "detail": state.get("detail")})
+            log.warning("setup_vpn: the VPN did not come up on user %d after %ss: %s", user, wait_s, state.get("detail"))
             return state
         always_on(phone, user)
         locked_up = True
@@ -1772,6 +1774,9 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         emit({"t": "info", "name": "vpn ok", "user": user})
         return True
     emit({"t": "warning", "name": "vpn not ready", "user": user, **state})
+    log.warning("vpn not ready (user %s): up=%s always_on=%s lockdown=%s sfa_alive=%s detail=%s", user,
+                state.get("up"), state.get("always_on_app"), state.get("lockdown"), state.get("sfa_alive"),
+                state.get("detail"))
     if not proxy_id:
         emit({"t": "warning", "name": "vpn", "reason": "the sitting gives no proxy_id: cannot rebuild the VPN"})
         return bool(state.get("up"))
@@ -1783,9 +1788,12 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             state = rebuild()
         except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
             emit({"t": "error", "name": "vpn rebuild", "try": attempt, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            log.error("vpn rebuild try %d failed (user %s): %s: %s", attempt, user, type(exc).__name__, str(exc)[:300])
             state = {"up": False}
             continue
         emit({"t": "vpn", "try": attempt, **state})
+        log.info("vpn rebuild try %d (user %s): up=%s detail=%s", attempt, user, state.get("up"),
+                 state.get("detail") or state.get("reason"))
         if state.get("up"):
             return True
     return False
