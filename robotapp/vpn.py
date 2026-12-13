@@ -734,6 +734,8 @@ def ensure_vpn_speed(
     floor_kbps: float = MIN_VPN_UPLOAD_KBPS,
     measure=None,
     rebuild=None,
+    sleep=time.sleep,
+    settle_s: float = 20.0,
 ) -> tuple[bool, float | None]:
     """Verify space VPN upload throughput >= `floor_kbps`; retry probe once if unreadable, else rebuild once (A3)."""
     from .leakcheck import CHROME
@@ -802,6 +804,17 @@ def ensure_vpn_speed(
     emit({"t": "info", "name": "vpn speed", "user": user, "upload_kbps": kbps2, "floor_kbps": floor_kbps, "attempt": 2})
     if kbps2 is not None and kbps2 >= floor_kbps:
         return True, kbps2
+    # [NFP] 2026-12-13: one short probe is noisy (54 KB/s, then a probe that "loaded" but never answered, on a proxy
+    # that serves 400 KB/s). The floor stays: a space is released only by a reading at or above it. But the
+    # brand is skipped only after two more probes, spaced out, also miss it.
+    for extra in (3, 4):
+        sleep(settle_s)
+        kbps3 = probe()
+        emit({"t": "info", "name": "vpn speed", "user": user, "upload_kbps": kbps3, "floor_kbps": floor_kbps,
+              "attempt": extra})
+        if kbps3 is not None and kbps3 >= floor_kbps:
+            return True, kbps3
+        kbps2 = kbps3
     return False, kbps2
 
 

@@ -73,6 +73,9 @@ _c("home_not_reached", FAILED, ALL, r"did not reach its home screen",
    "fixed-unproven")
 _c("g2g_check", FAILED, (YT, TT), r"gNg check failed|g2g check failed|\dg\d check failed",
    "The G2G brand check refused the sitting.", "Guard (by design).", "guarded")
+_c("vpn_slow", FAILED, ALL, r"VPN upload speed|vpn_slow",
+   "The space's VPN upload probe read under 60 KB/s (or got no answer) once after one rebuild; the brand was skipped on noise (2026-12-13 17:10, proxy fine at 400 KB/s).",
+   "Two more spaced probes after the rebuild; the floor itself is unchanged.", "fixed-unproven")
 _c("transport_offline", FAILED, ALL, r"device offline|not found|transport",
    "adb dropped.", "Relink rounds.", "environment")
 _c("tt_gallery_length", FAILED, (TT,), r"gallery shows",

@@ -98,6 +98,10 @@ REPLAY_MAP: dict[str, tuple[str, ...]] = {
         "tests/test_g2g.py::test_the_g2g_check_refuses_a_vpn_in_the_owner_user",
         "tests/test_g2g_vpn_check.py::test_a_tunnel_in_the_owner_user_fails",
     ),
+    "vpn_slow": (
+        "tests/test_vpn_speed.py::test_a_noisy_probe_after_the_rebuild_does_not_skip_the_brand_if_a_later_probe_meets_the_floor",
+        "tests/test_vpn_speed.py::test_ensure_vpn_speed_fails_after_one_rebuild_when_still_slow",
+    ),
     "transport_offline": (
         "tests/test_adb_relink.py::test_offline_is_retried_once_after_a_relink",
         M12 + "test_a_dropped_link_gets_more_than_one_relink_round",
