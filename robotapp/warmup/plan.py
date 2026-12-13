@@ -161,6 +161,15 @@ def off_niche_quota(day_index: int, rng: random.Random, test_mode: bool = False)
     return 1 if test_mode else rng.randint(*OFF_NICHE_VIDEOS)
 
 
+def resolve_off_niche_quota(spec, rng: random.Random) -> int:
+    """Off-niche items owed today. A stamped plan that sets its numbers (``niche_searches`` sent) uses
+    ``targets["off_niche"]`` exactly; otherwise the default quota applies and a plan number can only raise it."""
+    planned = int(spec.targets.get("off_niche") or 0)
+    if spec.niche_searches is not None:
+        return planned
+    return max(planned, off_niche_quota(spec.day_index, rng, spec.test_mode))
+
+
 def off_niche_shortfall(quota: int, seen: int, accumulated_s: float, target_s: float) -> int:
     """Shortfall to top up via broad search once 70 % of watch time has accumulated."""
     if quota <= seen or target_s <= 0 or accumulated_s < OFF_NICHE_SEARCH_AT * target_s:

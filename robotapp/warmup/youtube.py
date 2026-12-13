@@ -283,6 +283,8 @@ class YouTubeWarmup:
         return cards
 
     def _search_and_watch_long(self, phase_target_s: float, *, query_override: str | None = None) -> None:
+        if not self.driver.take_niche_search():
+            return
         if query_override is not None:
             candidates = [query_override]
         else:
@@ -372,6 +374,8 @@ class YouTubeWarmup:
         self.poster._back_to_feed()
 
     def _run_seed_phase(self) -> bool:
+        if not self.driver.take_niche_search():
+            return False
         seeded = run_seed_phase(
             self.driver, self._seed_channel, self._seed_attempted, max_phase_s=MAX_YT_SEED_PHASE_S,
         )
@@ -711,7 +715,7 @@ class YouTubeWarmup:
                     )
 
             if off_streak >= 5 and re_searches < 2 and self.driver.watch_s < total_target_s:
-                may_reseed = self.spec.seed_and_steer and live_search_allowed(
+                may_reseed = self.spec.seed_and_steer and self.driver.niche_search_left() and live_search_allowed(
                     self.phone, "youtube", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
                 )[0]
                 if may_reseed:
@@ -722,7 +726,7 @@ class YouTubeWarmup:
                     if not self._open_shorts_tab():
                         break
                     continue
-                if not self.spec.seed_and_steer and queries:
+                if not self.spec.seed_and_steer and queries and self.driver.niche_search_left():
                     re_searches += 1
                     off_streak = 0
                     re_q = queries[re_q_idx % len(queries)]

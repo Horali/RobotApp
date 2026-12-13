@@ -119,6 +119,9 @@ class WarmupSpec:
     like_stick_path: Path | None = None
     first_post_checks: dict | None = None
     seed_and_steer: bool = False
+    # S10: day-plan cap on niche searches (a seed phase or a search steer each count 1). None = no cap (old plans).
+    niche_searches: int | None = None
+    light: bool = False
     recovery_flag_path: Path | None = None
 
     @classmethod
@@ -197,6 +200,12 @@ class WarmupSpec:
         raw_tz = str(body.get("time_zone") or "").strip()
         tz = raw_tz or ("Asia/Jakarta" if user == 0 else "America/New_York")
         stamped = bool(str(body.get("plan_version") or "").strip())
+        light = bool(body.get("light"))
+        niche_searches: int | None = None
+        if stamped and raw_targets.get("niche_searches") is not None:
+            niche_searches = max(0, int(raw_targets["niche_searches"]))
+        elif stamped and light:
+            niche_searches = 0  # a stamped light visit is passive: the plan gave no search
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
@@ -227,6 +236,8 @@ class WarmupSpec:
             like_stick_path=Path(str(body["like_stick_path"])) if body.get("like_stick_path") else None,
             first_post_checks=body["first_post_checks"] if isinstance(body.get("first_post_checks"), dict) else None,
             seed_and_steer=stamped and body.get("seed_and_steer", True) is True,
+            niche_searches=niche_searches,
+            light=light,
             recovery_flag_path=Path(str(body["recovery_flag_path"])) if body.get("recovery_flag_path") else None,
         )
 
@@ -360,6 +371,7 @@ class WarmupSessionDriver:
         self.comments_read = 0
         self.comments_liked = 0
         self.searches = 0
+        self.niche_searches_started = 0
         self.off_niche_videos = 0
         self.profile_setup_ok: bool | None = None
         self.handle: str | None = None
@@ -519,6 +531,19 @@ class WarmupSessionDriver:
         self.writes_refused[why] = self.writes_refused.get(why, 0) + 1
         log.debug("warmup: %s refused (%s)", action, why)
         return False
+
+    def niche_search_left(self) -> bool:
+        """True while the day plan still allows a niche search (always true when the plan sets no cap)."""
+        cap = self.spec.niche_searches
+        return cap is None or self.niche_searches_started < cap
+
+    def take_niche_search(self) -> bool:
+        """Count one niche search (seed phase or search steer). False, and nothing counted, when the plan cap is used."""
+        if not self.niche_search_left():
+            log.info("warmup: niche search skipped, the day plan allows %s", self.spec.niche_searches)
+            return False
+        self.niche_searches_started += 1
+        return True
 
     def can_write(self, action: str) -> bool:
         """True when one more ``action`` (like | save | follow | subscribe | comment | comment_like) is allowed now.

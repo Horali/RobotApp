@@ -16,7 +16,7 @@ from .plan import (
     is_own_account,
     likes_owed,
     norm_handle,
-    off_niche_quota,
+    resolve_off_niche_quota,
     off_niche_shortfall,
     pick_off_niche_query,
     plan_item_watch,
@@ -186,6 +186,8 @@ class InstagramWarmup:
         return res_els
 
     def _run_seed_phase(self) -> bool:
+        if not self.driver.take_niche_search():
+            return False
         seeded = run_seed_phase(self.driver, self._seed_creator, self._seed_attempted)
         self._seeded |= seeded
         return seeded
@@ -378,6 +380,8 @@ class InstagramWarmup:
         return watched_full > 0
 
     def _search_steer(self, query: str, *, off_niche: bool = False, max_reels: int | None = None) -> None:
+        if not off_niche and not self.driver.take_niche_search():
+            return
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         if self.spec.seed_and_steer:
             allowed, _ = reserve_live_search(self.phone, "instagram", query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock())
@@ -477,7 +481,7 @@ class InstagramWarmup:
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         if target_watch_s <= 0:
             return
-        off_quota = max(int(self.spec.targets.get("off_niche") or 0), off_niche_quota(self.spec.day_index, self.driver.rng, self.spec.test_mode))
+        off_quota = resolve_off_niche_quota(self.spec, self.driver.rng)
         skip_streak = 0
         off_searched = False
         off_streak = 0
@@ -562,7 +566,7 @@ class InstagramWarmup:
                     )
 
             if off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
-                may_reseed = self.spec.seed_and_steer and live_search_allowed(
+                may_reseed = self.spec.seed_and_steer and self.driver.niche_search_left() and live_search_allowed(
                     self.phone, "instagram", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
                 )[0]
                 if may_reseed:
@@ -571,7 +575,7 @@ class InstagramWarmup:
                     self._run_seed_phase()
                     self._open_reels_tab()
                     continue
-                if not self.spec.seed_and_steer and queries:
+                if not self.spec.seed_and_steer and queries and self.driver.niche_search_left():
                     re_searches += 1
                     off_streak = 0
                     re_q = queries[re_q_idx % len(queries)]
