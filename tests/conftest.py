@@ -44,6 +44,12 @@ def _isolate_prod_incidents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.fixture(autouse=True)
+def _no_public_web_link_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """[NFP] Posters read links from the public profile with yt-dlp; a test must never reach the network."""
+    monkeypatch.setenv("ROBOTAPP_NO_WEBLINK", "1")
+
+
+@pytest.fixture(autouse=True)
 def _safety_gates_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every post-Share safety gate is OFF in every test, whatever the developer's env or `.env` holds."""
     from robotapp import gates

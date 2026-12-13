@@ -316,7 +316,8 @@ class YouTubePoster(PosterFlowMixin):
             self._run(runner, "visibility", self._set_visibility, expect_before=DETAILS, budget=2, keep=_DETAILS_KEEP,
                       reuse_seen=True)
             # Before the press: the Upload button must be on screen (self-healing §4 rule 2).
-            upload_btn = self._run(runner, "find upload", lambda: self._wait_exact("Upload Short"),
+            upload_btn = self._run(runner, "find upload",
+                                   lambda: (self._vpn_gate(), self._wait_exact("Upload Short"))[1],
                                    expect_before=DETAILS, budget=1, keep=_DETAILS_KEEP, reuse_seen=True)
         except NeedsHuman:
             raise
@@ -352,6 +353,7 @@ class YouTubePoster(PosterFlowMixin):
             press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press upload", elements=press_els,
                                          video=spec.video, wait_if_active=False)
+            self._pressed_epoch = time.time()
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)
@@ -1291,6 +1293,22 @@ class YouTubePoster(PosterFlowMixin):
             time.sleep(min(delay, max(0.05, hard_deadline - now)))
 
     def _read_link(self) -> str | None:
+        """The link of the Short just posted. [NFP] The public channel page first, then the phone's own menus."""
+        handle = getattr(self, "_link_handle", "") or getattr(self, "_probe_handle", "")
+        if handle and not getattr(self, "_skip_web_link", False):
+            from .. import weblink
+
+            probing = getattr(self, "_probe_mode", False)
+            known = set() if probing else (self._journal_link_keys() | self._recorded_links())
+            pressed = None if probing else getattr(self, "_pressed_epoch", None)
+            web = weblink.youtube_post_link(handle, known, pressed, wait_s=(0.0 if pressed is None else 90.0))
+            if web:
+                log.info("youtube: link read from the public channel of @%s: %s", handle, web)
+                return self._remember_link(web) if not probing else web
+            log.info("youtube: the public channel of @%s gave no new Short; reading the link on the phone", handle)
+        return self._read_link_on_phone()
+
+    def _read_link_on_phone(self) -> str | None:
         """You -> View channel / Your videos -> More actions -> Share -> Copy link.
 
         Measured 2026-11-23 (YouTube 21.46 on Android 13, secondary user 11):

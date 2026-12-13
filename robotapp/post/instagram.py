@@ -312,7 +312,8 @@ class InstagramPoster(PosterFlowMixin):
             self._run(runner, "caption", lambda: self._write_caption(spec), expect_before=CAPTION, budget=2,
                       keep=_CAPTION_KEEP, reuse_seen=True)
             # Before the press: the Share button must be found and enabled (self-healing §4 rule 2).
-            share_btn = self._run(runner, "find share", self._find_share, expect_before=CAPTION, budget=1,
+            share_btn = self._run(runner, "find share", lambda: (self._vpn_gate(), self._find_share())[1],
+                                  expect_before=CAPTION, budget=1,
                                   keep=_CAPTION_KEEP, unknown_dismiss=False)
         except NeedsHuman:
             raise

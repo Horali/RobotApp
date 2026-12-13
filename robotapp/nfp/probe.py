@@ -98,9 +98,9 @@ def main(argv: list[str] | None = None) -> int:
     }[args.platform]()
     trace = settings.data_dir / "nfp" / f"trace-{args.platform}.txt"
     _install_trace(screen, trace)
-    if args.platform == "tiktok":
+    if args.platform in ("tiktok", "youtube"):
         poster._probe_handle = next((str(x.get("account_handle") or "") for x in tmpl["posts"]
-                                     if x["platform"] == "tiktok"), "")
+                                     if x["platform"] == args.platform), "")
     ok_n = 0
     try:
         for i in range(1, args.n + 1):

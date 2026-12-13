@@ -283,6 +283,28 @@ class PosterFlowMixin:
         except Exception:  # noqa: BLE001
             return None
 
+    def _vpn_gate(self) -> None:
+        """[NFP] The last check before a press: the space's VPN must be up (healed now if not).
+
+        2026-12-13 Speed Instagram: the VPN died, four rebuilds failed, and Share had already been pressed: the
+        upload never left the phone and the post ended UNSURE. A VPN that is down BEFORE the press costs nothing
+        (nothing is pressed yet, the sitting rebuilds it or stops with `failed_before_post`). The app is brought
+        back to the front afterwards. Raises when the VPN cannot be brought up.
+        """
+        ensure = getattr(self, "ensure_vpn", None)
+        if ensure is None or not getattr(self, "user", 0):
+            return
+        ok = True
+        try:
+            ok = ensure()
+        finally:
+            try:
+                bring_app_to_front(self.phone, self.package, self.user)
+            except Exception:  # noqa: BLE001 - the step proof that follows notices a lost app
+                pass
+        if ok is False:
+            raise RuntimeError("the space's VPN is down and could not be rebuilt: not pressing (nothing was pressed)")
+
     def probe_link(self, expected: str | None = None) -> dict:
         """[NFP] Read the link of the newest post on the profile WITHOUT posting anything (a dry-run bench step).
 
@@ -652,13 +674,14 @@ def split_caption(caption: str) -> tuple[str, list[str]]:
 
 _POST_LINK = {
     # [NFP] a post's OWN link, not any page of the platform (the bench saw an Instagram PROFILE link accepted)
-    "instagram": re.compile(r"^https?://(?:www\.)?instagram\.com/(?:[^/?#]+/)?(?:reel|reels|p|tv)/[A-Za-z0-9_-]{6,}", re.I),
+    "instagram": re.compile(r"^https?://(?:[a-z0-9-]+\.)?instagram\.com/(?:[^/?#]+/)?(?:reel|reels|p|tv)/[A-Za-z0-9_-]{2,}", re.I),
     "youtube": re.compile(
-        r"^https?://(?:(?:www|m)\.)?(?:youtube\.com/(?:shorts/[A-Za-z0-9_-]{6,}|watch\?(?:[^#]*&)?v=[A-Za-z0-9_-]{6,})"
-        r"|youtu\.be/[A-Za-z0-9_-]{6,})", re.I),
+        r"^https?://(?:[a-z0-9-]+\.)?(?:youtube\.com/(?:shorts/[A-Za-z0-9_-]{3,}|watch\?(?:[^#]*&)?v=[A-Za-z0-9_-]{3,})"
+        r"|youtu\.be/[A-Za-z0-9_-]{3,})", re.I),
     "tiktok": re.compile(
-        r"^https?://(?:(?:www|m|vm|vt)\.)?tiktok\.com/(?:@[^/?#]+/video/\d+|t/[A-Za-z0-9]+|v/\d+|[A-Za-z0-9]{6,}/?(?:[?#].*)?$)",
-        re.I),
+        r"^https?://(?:[a-z0-9-]+\.)?tiktok\.com/(?:@[^/?#]+/video/\d+|t/[A-Za-z0-9]+|v/\d+"
+        r"|(?!(?:explore|foryou|following|live|search|upload|messages|discover|tag|music|login|signup)(?:[/?#]|$))"
+        r"[A-Za-z0-9]+/?(?:[?#].*)?$)", re.I),
 }
 
 

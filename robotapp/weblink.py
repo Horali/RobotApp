@@ -42,6 +42,10 @@ def _env() -> dict:
 
 
 def _ytdlp() -> list[str] | None:
+    import os
+
+    if os.environ.get("ROBOTAPP_NO_WEBLINK") == "1":  # tests and offline runs: never reach the network
+        return None
     exe = shutil.which("yt-dlp") or shutil.which("yt-dlp.exe")
     return [exe] if exe else None
 
@@ -57,7 +61,7 @@ def tiktok_newest(handle: str, count: int = 5, timeout_s: float = 60.0) -> list[
             [*cmd, "--flat-playlist", "--playlist-end", str(count), "-J", f"https://www.tiktok.com/@{h}"],
             capture_output=True, text=True, timeout=timeout_s, encoding="utf-8", errors="replace", env=_env(),
         )
-        body = json.loads(out.stdout or "{}")
+        body = json.loads(out.stdout or "{}") or {}
     except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
         log.warning("weblink: could not list @%s on TikTok: %s", h, exc)
         return []
@@ -83,6 +87,65 @@ def tiktok_post_link(handle: str, pressed_epoch: float | None, wait_s: float = 9
         for row in rows:
             if pressed_epoch is None or (row["ts"] and row["ts"] >= pressed_epoch - slack_s):
                 return row["url"]
+        if clock() >= deadline:
+            return None
+        sleep(interval_s)
+
+
+# --- YouTube ---------------------------------------------------------------------------------------------------
+
+def youtube_newest_ids(handle: str, count: int = 4, timeout_s: float = 60.0) -> list[str]:
+    """The newest public Shorts of a channel handle, newest first (video ids). [] when unreadable."""
+    h = (handle or "").strip().lstrip("@")
+    cmd = _ytdlp()
+    if not h or not cmd:
+        return []
+    try:
+        out = subprocess.run(
+            [*cmd, "--flat-playlist", "--playlist-end", str(count), "-J", f"https://www.youtube.com/@{h}/shorts"],
+            capture_output=True, text=True, timeout=timeout_s, encoding="utf-8", errors="replace", env=_env(),
+        )
+        body = json.loads(out.stdout or "{}") or {}
+    except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
+        log.warning("weblink: could not list @%s on YouTube: %s", h, exc)
+        return []
+    return [str(e.get("id")) for e in (body.get("entries") or []) if e.get("id")]
+
+
+def youtube_video_info(video_id: str, timeout_s: float = 60.0) -> dict:
+    """`{timestamp, uploader_id, channel}` of one public video, or {}."""
+    cmd = _ytdlp()
+    if not cmd:
+        return {}
+    try:
+        out = subprocess.run(
+            [*cmd, "-J", "--skip-download", f"https://www.youtube.com/shorts/{video_id}"],
+            capture_output=True, text=True, timeout=timeout_s, encoding="utf-8", errors="replace", env=_env(),
+        )
+        body = json.loads(out.stdout or "{}") or {}
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        return {}
+    return {k: body.get(k) for k in ("timestamp", "uploader_id", "channel", "title")}
+
+
+def youtube_post_link(handle: str, known_keys: set[str], pressed_epoch: float | None, wait_s: float = 90.0,
+                      interval_s: float = 12.0, slack_s: float = 180.0, sleep=time.sleep, clock=time.time) -> str | None:
+    """The link of the Short the press published: the newest public one that no earlier post of this account owns.
+
+    `known_keys` are `link_key`s (`youtube:<id>`) of the links already recorded. With `pressed_epoch` the video must
+    also have been uploaded after the press (minus slack). Polls up to `wait_s`.
+    """
+    deadline = clock() + wait_s
+    while True:
+        for vid in youtube_newest_ids(handle):
+            if f"youtube:{vid}" in known_keys:
+                continue
+            if pressed_epoch is None:
+                return f"https://youtube.com/shorts/{vid}"
+            info = youtube_video_info(vid)
+            ts = info.get("timestamp")
+            if ts and ts >= pressed_epoch - slack_s:
+                return f"https://youtube.com/shorts/{vid}"
         if clock() >= deadline:
             return None
         sleep(interval_s)

@@ -396,7 +396,8 @@ class TikTokPoster(PosterFlowMixin):
             self._run(runner, "settings", self._ensure_public, expect_before=POST_SCREEN, budget=1,
                       keep=_POST_KEEP, reuse_seen=True)
             # Before the press: the keyboard must be down and Post visible/enabled (self-healing §4 rule 2).
-            self._run(runner, "find post", self._find_post, expect_before=POST_SCREEN, budget=1,
+            self._run(runner, "find post", lambda: (self._vpn_gate(), self._find_post())[1],
+                      expect_before=POST_SCREEN, budget=1,
                       keep=_POST_KEEP, unknown_dismiss=False, reuse_seen=True)
         except NeedsHuman:
             raise
