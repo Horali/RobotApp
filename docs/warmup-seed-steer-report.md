@@ -3,8 +3,8 @@
 Branch: `explore/warmup-seed-steer` (worktree `C:\Users\child\PROJECTS\RobotApp-sst`, from `origin/main` `32ef1a2`)  
 Brand: `vtubers` (`a3fbbea9b9fb493bb1473577aa94ad95`), Android User `11` only  
 Frozen `niche_terms('vtubers')` SHA-256: `cb07e085f5725c6c3542f97bb4b6f772261b0f4522af91c8cbcd2de31a08ff36`  
-Draft Exploration PR: _Pending PR creation (updated in next commit)_  
-Commits before this report: `30f6499`, `9ddeb8b`, `fe345e6` (plus main-branch handoffs `767486f`, `57fde11`)
+Draft Exploration PR: https://github.com/Horali/RobotApp/pull/12  
+Commits before this report: `30f6499`, `9ddeb8b`, `fe345e6`, `a0cfac4` (plus main-branch handoffs `767486f`, `57fde11`)
 
 ## 1. Summary
 
@@ -24,7 +24,8 @@ Command: `python -m robotapp.warmup.seedbench --app all --mode offline --n <N>`
 | YouTube | Baseline (`20261213-184338`, `n=5`) | `0.00%` | `0` | `-` | `0.00` | `16.00%` (16/100) | `15.32 min` | `0/1` |
 | YouTube | Post-Phase-4 (`20261213-185323`, `n=20`) | `100.00%` | `0` | `-` | `4.00` | `81.00%` (400 items) | `3.32 min` | `1/1` |
 
-Post-Phase-4 targeted warmup pytest suite (`8` files): **`89 passed in 14.39s`** (`0` failed, `0` xfailed), improved from baseline `76 passed, 5 xfailed`.
+Post-Phase-4 targeted warmup pytest suite (`8` files): **`89 passed in 14.39s`** (`0` failed, `0` xfailed), improved from baseline `76 passed, 5 xfailed`.  
+Full `pytest -q` suite (`10m1s`): exited `0` (`822` dot markers at `[100%]`).
 
 ## 3. Target-by-Target Scorecard
 
