@@ -19,6 +19,8 @@ from pathlib import Path
 
 from . import gates
 from .adb import LINK_DEAD_LIMIT_S, AdbError, AdbLinkLostError, AdbPhone, Phone
+from .browse_niche import make_niche_browse
+from .browse_surface import OLD as BROWSE_OLD, BrowseConfig, start_browse
 from .config import Settings
 from .engage import engage
 from .errors import NeedsHuman, NonRecoverableStop, RobotError
@@ -87,6 +89,7 @@ class Sitting:
     hold_minutes: float = 0.0
     budget_minutes: float | None = None
     budget_info: dict = field(default_factory=dict)
+    browse_raw: dict = field(default_factory=dict)  # `upload_sandwich.browse_surface` / `browse_niche_skip` (S5 switches)
 
     @classmethod
     def from_json(cls, body: dict) -> "Sitting":
@@ -122,6 +125,11 @@ class Sitting:
         first_pre_browse = (max(0.0, float(raw_first_pre[0])), max(0.0, float(raw_first_pre[1])))
         post_stay = (max(0.0, float(raw_post[0])), max(0.0, float(raw_post[1])))
         pre_max_likes = max(0, int(sandwich.get("pre_browse_max_likes") or body.get("pre_browse_max_likes") or 0))
+        browse_raw = (
+            {k: sandwich[k] for k in ("browse_surface", "browse_niche_skip") if k in sandwich}
+            if isinstance(sandwich, dict)
+            else {}
+        )
         post_wait_upload = bool(sandwich.get("post_stay_wait_upload") or body.get("post_stay_wait_upload") or False)
         finish = body.get("must_finish_by")
         deadline = datetime.fromisoformat(finish.replace("Z", "+00:00")) if finish else None
@@ -156,6 +164,7 @@ class Sitting:
             hold_minutes=float((body.get("hold") or {}).get("max_minutes") or 0),
             budget_minutes=budget_minutes,
             budget_info=budget_info,
+            browse_raw=browse_raw,
         )
 
 
@@ -317,6 +326,11 @@ def _run_posts(
     skip_poster_engage_with_post_stay: bool = False,
     reuse_prebrowse_app: bool = False,
 ) -> list[PostResult]:
+    try:
+        browse_cfg = BrowseConfig.resolve(sitting.browse_raw)
+    except Exception as exc:  # noqa: BLE001 - a bad switch value must not stop a sitting: the old browse runs
+        log.warning("browse: switches unreadable (%s); using the old browse", exc)
+        browse_cfg = BrowseConfig()
     last_video: str | None = None
     last_remote: str | None = None
     last_media_uri: str | None = None
@@ -561,7 +575,8 @@ def _run_posts(
             if index == 1 and sitting.first_pre_browse_minutes[1] > 0
             else sitting.pre_browse_minutes
         )
-        if not dry_run and raw_pre[1] > 0:
+        browse_now = (not dry_run) or browse_cfg.in_dry_run
+        if browse_now and raw_pre[1] > 0:
             bounded_pre = bounded_sandwich_minutes(
                 raw_pre,
                 datetime.now(WIB),
@@ -613,12 +628,10 @@ def _run_posts(
                         )
                     # 2026-12-11: `am start` resumes the app's last page (a profile, an old video page), not
                     # always the feed; browse only on the feed, as post_stay and the posters' own engage do.
-                    pre_back = getattr(poster, "_back_to_feed", None)
-                    if callable(pre_back):
-                        try:
-                            pre_back()
-                        except Exception as exc:  # noqa: BLE001 - engage still runs; its stuck guard stays
-                            log.warning("sitting: pre_browse could not return to the %s feed: %s", spec.platform, exc)
+                    pre_surface = start_browse(
+                        poster, screen, spec.platform, browse_cfg,
+                        phase="pre_browse", emit=emit, job=sitting.job_id, post=spec.upload_id,
+                    )
                     pre_kw: dict[str, object] = {
                         "stop_at": sitting.must_finish_by,
                         "screen": screen,
@@ -630,12 +643,24 @@ def _run_posts(
                         # Balanced routine (05-opus-reply §4): 0-2 safe center double-tap likes; no follows/comments.
                         pre_kw["max_likes"] = sitting.pre_browse_max_likes
                         pre_kw["allow_comment_drawer"] = False
+                    pre_niche = make_niche_browse(sitting.brand, spec.platform, browse_cfg.niche_skip)
+                    if pre_niche is not None:
+                        pre_kw["niche"] = pre_niche
                     try:
                         engage(phone, bounded_pre, **pre_kw)
                     except TypeError:
                         pre_kw.pop("platform", None)
                         pre_kw.pop("package", None)
+                        pre_kw.pop("niche", None)
                         engage(phone, bounded_pre, **pre_kw)
+                    if reuse_prebrowse_app and pre_surface.reached != BROWSE_OLD:
+                        # The poster expects the Home feed (IG `_open_reel_camera`): leave the browse surface first.
+                        back_home = getattr(poster, "_back_to_feed", None)
+                        if callable(back_home):
+                            try:
+                                back_home()
+                            except Exception as exc:  # noqa: BLE001
+                                log.warning("sitting: could not return to the %s feed after pre_browse: %s", spec.platform, exc)
                     # When explicitly enabled (`reuse_prebrowse_app`, default OFF), keep the running
                     # app session alive straight into posting instead of force-stopping and cold-restarting.
                     if reuse_prebrowse_app:
@@ -652,7 +677,7 @@ def _run_posts(
                     sitting.brand,
                     spec.platform,
                 )
-        elif not dry_run:
+        elif browse_now:
             log.info(
                 "sitting: pre_browse disabled for %s %s (minutes=%s)",
                 sitting.brand,
@@ -710,7 +735,8 @@ def _run_posts(
         if result.outcome == UNSURE and package and package not in unsure_pkgs:
             unsure_pkgs.append(package)
         post_stay_upload_done = [False]
-        if not dry_run and result.outcome in (POSTED, UNSURE) and sitting.post_stay_minutes[1] > 0:
+        stay_now = (not dry_run and result.outcome in (POSTED, UNSURE)) or (dry_run and browse_cfg.in_dry_run)
+        if stay_now and sitting.post_stay_minutes[1] > 0:
             bounded_post = bounded_sandwich_minutes(
                 sitting.post_stay_minutes,
                 datetime.now(WIB),
@@ -744,13 +770,12 @@ def _run_posts(
                     # so 3 swipes "did not change the screen" and the stay ended early (G2G YT 12:06, TT 12:19).
                     # Go back to the feed first, the same way each platform does before its own engage step.
                     # Not after a latch refusal: then no upload runs and the screen is an unposted editor.
-                    back_to_feed = getattr(poster, "_back_to_feed", None)
                     latch_refused = "already pressed" in str(result.reason or "").lower()
-                    if callable(back_to_feed) and not latch_refused:
-                        try:
-                            back_to_feed()
-                        except Exception as exc:  # noqa: BLE001 - engage still runs; its stuck guard stays
-                            log.warning("sitting: post_stay could not return to the %s feed: %s", spec.platform, exc)
+                    if callable(getattr(poster, "_back_to_feed", None)) and not latch_refused:
+                        start_browse(
+                            poster, screen, spec.platform, browse_cfg,
+                            phase="post_stay", emit=emit, job=sitting.job_id, post=spec.upload_id,
+                        )
                         # Back presses may drop to the launcher; a background space pauses uploads, so come back.
                         bring_app_to_front(phone, package, user)
                     post_kw: dict[str, object] = {
@@ -818,11 +843,15 @@ def _run_posts(
                         post_kw["allow_comment_drawer"] = False
                         post_kw["upload_done_fn"] = _upload_done
                         post_kw["max_wait_minutes"] = cap_min
+                    post_niche = make_niche_browse(sitting.brand, spec.platform, browse_cfg.niche_skip)
+                    if post_niche is not None:
+                        post_kw["niche"] = post_niche
                     try:
                         engage(phone, bounded_post, **post_kw)
                     except TypeError:
                         post_kw.pop("platform", None)
                         post_kw.pop("package", None)
+                        post_kw.pop("niche", None)
                         engage(phone, bounded_post, **post_kw)
                     log.info("sitting: post_stay done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - post-stay failure must not erase a posted result
