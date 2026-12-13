@@ -101,6 +101,7 @@ def now_wib() -> datetime:
 # ClipMaker reads the same file. Any other date, a bad file or no file keeps 06:00-10:00 (never a standing switch).
 # Every other hard stop (publish latch, journal claims, battery/heat, CAPTCHA pause) is unchanged.
 _override_warned: set[str] = set()
+_warmup_override_warned: set[str] = set()
 
 
 def window_override_path() -> Path:
@@ -195,7 +196,52 @@ def warmup_window_bounds(day: date | None = None) -> tuple[datetime, datetime]:
 def in_warmup_window(moment: datetime | None = None) -> bool:
     moment = moment or now_wib()
     start, end = warmup_window_bounds(moment.date())
-    return start <= moment < end
+    return (start <= moment < end) or (warmup_window_override(moment) is not None)
+
+
+def warmup_window_override(moment: datetime | None = None) -> tuple[datetime, datetime] | None:
+    """Warmup-only dated override from `window_override.json['warmup']`; never alters posting."""
+    m = (moment or now_wib()).astimezone(WIB)
+    if 5 <= m.hour < 10 and (m.hour > 5 or m.minute >= 30):
+        return None
+    paths = (
+        window_override_path(),
+        low_integrity_lock_path().parent / "window_override.json",
+    )
+    path = next((p for p in paths if p.exists()), None)
+    if path is None:
+        return None
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        cfg = body.get("warmup") if isinstance(body, dict) else None
+        if not isinstance(cfg, dict):
+            return None
+        start = datetime.fromisoformat(str(cfg["start"]))
+        until = datetime.fromisoformat(str(cfg["until"]))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=WIB)
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=WIB)
+        start = start.astimezone(WIB)
+        until = until.astimezone(WIB)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not (start < until) or (until - start) > timedelta(hours=8):
+        return None
+    if not (start <= m < until):
+        return None
+    key = f"{start.isoformat()}->{until.isoformat()}"
+    if key not in _warmup_override_warned:
+        _warmup_override_warned.add(key)
+        import logging
+
+        logging.getLogger("robotapp").warning(
+            "WINDOW OVERRIDE (warmup) for %s to %s WIB (%s).",
+            f"{start:%Y-%m-%d %H:%M}",
+            f"{until:%Y-%m-%d %H:%M}",
+            path,
+        )
+    return start, until
 
 
 def warmup_start_allowed(moment: datetime | None = None) -> bool:
@@ -209,20 +255,27 @@ def warmup_active_allowed(moment: datetime | None = None) -> bool:
     """Running warmup sessions hard-stop at 04:55 WIB to cool before 06:00."""
     moment = moment or now_wib()
     start, _ = warmup_window_bounds(moment.date())
-    return start <= moment < datetime.combine(moment.date(), WARMUP_HARD_STOP, WIB)
+    return (start <= moment < datetime.combine(moment.date(), WARMUP_HARD_STOP, WIB)) or (
+        warmup_window_override(moment) is not None
+    )
 
 
 def warmup_seconds_left(moment: datetime | None = None) -> float:
-    """Seconds until the 04:55 WIB hard stop, or 0.0 outside the active warmup window."""
-    moment = moment or now_wib()
-    if not warmup_active_allowed(moment):
-        return 0.0
+    """Seconds until the 04:55 WIB hard stop (or active warmup override end), or 0.0 outside."""
+    moment = (moment or now_wib()).astimezone(WIB)
+    ov = warmup_window_override(moment)
+    start, _ = warmup_window_bounds(moment.date())
     cutoff = datetime.combine(moment.date(), WARMUP_HARD_STOP, WIB)
-    return max(0.0, (cutoff - moment).total_seconds())
+    rem_std = (cutoff - moment).total_seconds() if start <= moment < cutoff else 0.0
+    rem_ov = (ov[1] - moment).total_seconds() if ov is not None else 0.0
+    return max(0.0, rem_std, rem_ov)
 
 
 def describe_warmup(moment: datetime | None = None) -> str:
     moment = moment or now_wib()
+    ov = warmup_window_override(moment)
+    if ov is not None:
+        return f"inside warmup override until {ov[1]:%H:%M} WIB"
     if in_warmup_window(moment):
         _, end = warmup_window_bounds(moment.date())
         return f"inside the warmup window, {(end - moment).total_seconds() / 60:.0f} min left"

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..config import Settings
-from ..window import WIB, build_mode, now_wib
+from ..window import WIB, build_mode, now_wib, warmup_active_allowed, warmup_seconds_left
 from .creators import niche_terms
 from .plan import niche_match
 from .replay_screen import REPLAY_SCENARIOS, ReplayMetrics, norm_handle_text, run_replay_scenario
@@ -191,9 +191,10 @@ def check_live_execution_guards(
     if mode == "build" and not build_mode():
         raise RuntimeError("Hard Guard #2: ROBOTAPP_BUILD_MODE=1 required for --mode build")
     if mode == "live":
-        in_window = (0 <= cur.hour < 4) or (cur.hour == 4 and cur.minute <= 55)
-        if not in_window:
-            raise RuntimeError(f"Hard Guard #2: live full run only permitted 00:00-04:55 WIB (now {cur:%H:%M})")
+        if not warmup_active_allowed(cur):
+            raise RuntimeError(
+                f"Hard Guard #2: live full run only permitted 00:00-04:55 WIB or under dated warmup window_override.json (now {cur:%H:%M})"
+            )
 
     ok_db, why_db = check_warmup_db_live_guard(app, mode=mode, db_path=db_path, now=cur)
     if not ok_db:
@@ -586,12 +587,9 @@ def _wait_phone_lock_for_mode(
             return
         except LockHeld as exc:
             cur = now_fn().astimezone(WIB)
-            if mode == "live" and (
-                cur.hour > LIVE_WAIT_CUTOFF_HOUR
-                or (cur.hour == LIVE_WAIT_CUTOFF_HOUR and cur.minute >= LIVE_WAIT_CUTOFF_MIN)
-            ):
+            if mode == "live" and warmup_seconds_left(cur) < 20 * 60:
                 raise TimeoutError(
-                    f"live warmup wait aborted at {cur:%H:%M} WIB (past {LIVE_WAIT_CUTOFF_HOUR:02d}:{LIVE_WAIT_CUTOFF_MIN:02d} cutoff)"
+                    f"live warmup wait aborted at {cur:%H:%M} WIB (<20m left before warmup cutoff)"
                 ) from exc
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"PhoneLock still held after {max_wait_s:.0f}s: {exc}") from exc

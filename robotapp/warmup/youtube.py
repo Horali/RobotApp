@@ -416,30 +416,14 @@ class YouTubeWarmup:
         note_live_search(self.phone, "youtube", target.query, ok=True)
 
         res_els = filter_app_elements(self.screen.elements())
-        ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None)
-        if ch_chip is None:
-            ch_chip, res_els, _ = find_with_ocr_fallback(
-                self.screen,
-                lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None),
-                filter_fn=filter_app_elements,
-            )
-        if ch_chip is None:
-            self._return_to_home()
-            return False
-        self.driver.safe_tap(ch_chip)
-        self.driver.sleep(2.0)
+        filtered_channels = self._open_channel_filter(res_els, height)
+        if not filtered_channels:
+            res_els = filter_app_elements(self.screen.elements())
 
         opened_ok = False
         for scroll_try in range(3):
-            ch_els = filter_app_elements(self.screen.elements())
-            cands = [
-                e for e in ch_els
-                if e.enabled
-                and e.clickable
-                and height * 0.16 <= e.bounds[1] <= height * 0.85
-                and e.area >= (width * height) * 0.04
-                and not any(bad in f"{e.text} {e.desc}".lower() for bad in ("subscribe", "sponsored", "action menu", "search"))
-            ]
+            ch_els = res_els if (scroll_try == 0 and not filtered_channels) else filter_app_elements(self.screen.elements())
+            cands = [e for e in ch_els if self._is_channel_candidate(e, width, height, filtered_channels=filtered_channels)]
             cand: Element | None = None
             if target.handle:
                 want = target.handle.lower()
@@ -453,11 +437,18 @@ class YouTubeWarmup:
 
             if cand is not None:
                 tap_xy = getattr(self.screen, "tap_xy", None)
-                if callable(tap_xy):
+                if callable(tap_xy) and cand.area >= (width * height) * 0.04:
                     tap_xy(min(int(width * 0.42), cand.bounds[0] + 150), (cand.bounds[1] + cand.bounds[3]) // 2)
                 else:
                     self.driver.safe_tap(cand)
                 self.driver.sleep(2.2)
+
+                cp_raw = filter_app_elements(self.screen.elements())
+                if self._is_server_error_screen(cp_raw):
+                    log.warning("youtube seed: server error opening channel candidate; backing out")
+                    self.screen.press_back()
+                    self.driver.sleep(1.0)
+                    break
 
                 def _find_yt_handle(cp_list: list[Element]) -> str | None:
                     h = extract_youtube_handle(cp_list, height)
@@ -563,7 +554,7 @@ class YouTubeWarmup:
                 for idx in range(want_shorts):
                     if self.driver.clock() >= seed_deadline_t:
                         break
-                    cur = filter_app_elements(self.screen.elements())
+                    cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                     self.driver.check_environment(cur)
                     dur, _ = plan_short_watch_s(
                         self.driver.human,
@@ -663,7 +654,7 @@ class YouTubeWarmup:
         for _ in range(60):
             if self.driver.watch_s >= total_target_s:
                 break
-            app_els = filter_app_elements(self.screen.elements())
+            app_els = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
             self.driver.check_environment(app_els)
             creator, title = self._extract_shorts_meta(app_els)
             if "sponsored" in f"{creator} {title}".lower():
@@ -922,17 +913,150 @@ class YouTubeWarmup:
         creator = next((t for t in clean[1:] if len(t) <= 45), "")
         return title, creator
 
+    _SHORTS_META_IGNORE = frozenset({
+        "please wait",
+        "vpn on.",
+        "ringer silent.",
+        "subscribe",
+        "subscribed",
+        "like",
+        "dislike",
+        "comments",
+        "share",
+        "remix",
+        "home",
+        "shorts",
+        "create",
+        "you",
+    })
+
+    @staticmethod
+    def _is_server_error_screen(els: list[Element]) -> bool:
+        for e in els:
+            if e.resource_id.endswith(":id/error_full_view"):
+                return True
+            if e.resource_id.endswith(":id/error_message_text") and (
+                "problem with the server" in f"{e.text} {e.desc}".lower() or "[400]" in f"{e.text} {e.desc}"
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _is_channel_candidate(e: Element, width: int, height: int, *, filtered_channels: bool) -> bool:
+        if not (e.enabled and e.clickable and height * 0.16 <= e.bounds[1] <= height * 0.85):
+            return False
+        label = strip_bidi(f"{e.text} {e.desc}")
+        if not label:
+            return False
+        low = label.lower()
+        if any(bad in low for bad in ("subscribe", "sponsored", "action menu", "search", "navigate up", "more options", "clear")):
+            return False
+        if low.startswith("go to channel "):
+            return True
+        if not filtered_channels and ("- play video" in low or low.endswith("play video")):
+            return False
+        return e.area >= (width * height) * 0.04
+
+    def _open_channel_filter(self, res_els: list[Element], height: int) -> bool:
+        """Apply YouTube's Channels filter via chip, More options -> Search filters, or OCR."""
+        ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None)
+        if ch_chip is not None and self.driver.safe_tap(ch_chip):
+            self.driver.sleep(2.0)
+            return True
+
+        more_btn = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")), None)
+        if more_btn is not None and self.driver.safe_tap(more_btn):
+            self.driver.sleep(1.0)
+            menu_els = filter_app_elements(self.screen.elements())
+            filters_btn = next(
+                (e for e in menu_els if e.enabled and (e.says("Search filters") or e.says("Filters"))),
+                None,
+            )
+            if filters_btn is None or not self.driver.safe_tap(filters_btn):
+                self.screen.press_back()
+                self.driver.sleep(0.8)
+                return False
+            self.driver.sleep(1.0)
+            sheet_els = filter_app_elements(self.screen.elements())
+            channel_opt = next((e for e in sheet_els if e.enabled and e.says("Channel")), None)
+            if channel_opt is None:
+                type_btn = (
+                    next((e for e in sheet_els if e.enabled and e.clickable and e.says("All")), None)
+                    or next((e for e in sheet_els if e.enabled and e.says("All")), None)
+                    or next((e for e in sheet_els if e.enabled and e.clickable and e.says("Type")), None)
+                    or next((e for e in sheet_els if e.enabled and e.says("Type")), None)
+                )
+                if type_btn is not None and self.driver.safe_tap(type_btn):
+                    self.driver.sleep(0.8)
+                    sheet_els = filter_app_elements(self.screen.elements())
+                    channel_opt = next((e for e in sheet_els if e.enabled and e.says("Channel")), None)
+            if channel_opt is not None and self.driver.safe_tap(channel_opt):
+                self.driver.sleep(0.8)
+                apply_els = filter_app_elements(self.screen.elements())
+                apply_btn = next((e for e in apply_els if e.enabled and e.says("Apply")), None)
+                if apply_btn is not None and self.driver.safe_tap(apply_btn):
+                    self.driver.sleep(2.0)
+                    return True
+            for _ in range(2):
+                cur = filter_app_elements(self.screen.elements())
+                if any(
+                    e.resource_id.endswith(":id/search_query")
+                    or (e.bounds[1] < height * 0.25 and e.says("More options"))
+                    for e in cur
+                ):
+                    break
+                self.screen.press_back()
+                self.driver.sleep(0.8)
+            return False
+
+        ch_chip, _, _ = find_with_ocr_fallback(
+            self.screen,
+            lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None),
+            filter_fn=filter_app_elements,
+        )
+        if ch_chip is not None and self.driver.safe_tap(ch_chip):
+            self.driver.sleep(2.0)
+            return True
+        return False
+
+    def _wait_shorts_ready(self, els: list[Element]) -> list[Element]:
+        """Wait briefly for the YouTube Shorts loading spinner to settle on real devices."""
+        if self.spec.test_mode:
+            return els
+        for _ in range(3):
+            if not any(
+                e.resource_id.endswith(":id/reel_playback_loading_spinner") or e.says("Please Wait")
+                for e in els
+            ):
+                break
+            self.driver.sleep(1.5)
+            els = filter_app_elements(self.screen.elements())
+        return els
+
     def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()
         creator = ""
         title_parts: list[str] = []
         for e in els:
-            t = (e.text or "").strip()
-            d = (e.desc or "").strip()
-            if not creator and t.startswith("@"):
-                creator = t
-            elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.85:
-                val = t or d
-                if val.lower() not in ("subscribe", "subscribed"):
-                    title_parts.append(val)
+            if e.resource_id.endswith(":id/reel_playback_loading_spinner"):
+                continue
+            t = _EMAIL_RE.sub("", strip_bidi(e.text or "")).strip()
+            d = _EMAIL_RE.sub("", strip_bidi(e.desc or "")).strip()
+            if not creator and height * 0.08 <= e.bounds[1] and e.bounds[3] <= height * 0.90:
+                for raw_val in (t, d):
+                    if raw_val.startswith("@") and len(raw_val) > 1:
+                        creator = raw_val.split()[0]
+                        break
+            val = t or d
+            if creator and val.startswith(creator):
+                val = val[len(creator):].strip(" -|·")
+            if (
+                val
+                and val != creator
+                and val.lower() not in self._SHORTS_META_IGNORE
+                and e.bounds[0] < width * 0.78
+                and height * 0.55 <= e.bounds[1] <= height * 0.88
+                and val not in title_parts
+            ):
+                title_parts.append(val)
         return creator, " ".join(title_parts).strip()

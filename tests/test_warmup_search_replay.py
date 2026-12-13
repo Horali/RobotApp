@@ -22,6 +22,7 @@ from robotapp.warmup.replay_screen import (
     strip_bidi,
 )
 from robotapp.errors import NeedsHuman
+from robotapp.ui import Element
 from robotapp.warmup import seedbench
 from robotapp.warmup.search_budget import WIB, can_live_search, record_live_search
 from robotapp.warmup.seed_steer import MAX_SEED_PHASE_S, SeedTarget, creator_query_from_text, pick_seed_targets
@@ -428,3 +429,244 @@ def test_tiktok_typing_timeout_falls_back_to_adb_input_text() -> None:
     res_els = tk._enter_search_and_submit("vtuber clips")
     assert res_els is not None
     assert any(cmd == "input text vtuber%sclips" for cmd in shell_cmds)
+
+
+def test_youtube_extract_shorts_meta_reads_litho_desc_and_ignores_chrome() -> None:
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=600)
+    s = XmlReplayScreen("youtube", clock=c, expected_seed_handles=["hololive"], start_screen="home")
+    s.width, s.height = 1080, 2460
+    p.screen_ref = s
+    yt = YouTubeWarmup(ReplayWarmupDriver(sp, p, s, c))
+
+    els = [
+        Element(
+            desc="Please Wait",
+            resource_id="com.google.android.youtube:id/reel_playback_loading_spinner",
+            bounds=(468, 1080, 612, 1224),
+        ),
+        Element(desc="VPN on.", bounds=(747, 21, 795, 87)),
+        Element(desc="Ringer silent.", bounds=(801, 21, 838, 87)),
+        Element(desc="user@example.com notification", bounds=(272, 30, 320, 78)),
+        Element(desc="@hololive", bounds=(36, 1730, 420, 1800), clickable=True),
+        Element(desc="Gawr Gura funny karaoke clip", bounds=(36, 1830, 760, 1960)),
+        Element(desc="Subscribe", bounds=(450, 1730, 650, 1800), clickable=True),
+        Element(desc="Like", bounds=(900, 1500, 1040, 1600), clickable=True),
+        Element(desc="Share", bounds=(900, 1800, 1040, 1900), clickable=True),
+        Element(desc="Home", bounds=(0, 2196, 270, 2340), clickable=True),
+        Element(desc="Shorts", bounds=(270, 2196, 540, 2340), clickable=True),
+        Element(desc="You", bounds=(810, 2196, 1080, 2340), clickable=True),
+    ]
+    creator, title = yt._extract_shorts_meta(els)
+    assert creator == "@hololive"
+    assert title == "Gawr Gura funny karaoke clip"
+
+
+def test_youtube_wait_shorts_ready_polls_past_loading_spinner() -> None:
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=600)
+    s = XmlReplayScreen("youtube", clock=c, expected_seed_handles=["hololive"], start_screen="home")
+    s.width, s.height = 1080, 2460
+    p.screen_ref = s
+    d = ReplayWarmupDriver(sp, p, s, c)
+    yt = YouTubeWarmup(d)
+
+    spinner = [
+        Element(
+            desc="Please Wait",
+            resource_id="com.google.android.youtube:id/reel_playback_loading_spinner",
+            bounds=(468, 1080, 612, 1224),
+        )
+    ]
+    ready = [
+        Element(desc="@hololive", bounds=(36, 1730, 420, 1800), clickable=True),
+        Element(desc="Suisei karaoke clip", bounds=(36, 1830, 760, 1960)),
+    ]
+    frames = [spinner, spinner, ready]
+    idx = 0
+
+    def _next_els(*, force_ocr: bool = False) -> list[Element]:
+        nonlocal idx
+        cur = frames[min(idx, len(frames) - 1)]
+        idx += 1
+        return cur
+
+    s.elements = _next_els  # type: ignore[assignment]
+    t0 = c.now()
+    res_els = yt._wait_shorts_ready(filter_app_elements(s.elements()))
+    assert c.now() - t0 == pytest.approx(3.0)
+    assert yt._extract_shorts_meta(res_els) == ("@hololive", "Suisei karaoke clip")
+
+
+def test_youtube_seed_uses_more_options_search_filters_and_skips_empty_card() -> None:
+    live_results = load_xml_elements(FIXTURES_ROOT / "warmup_search" / "yt_results_hololive_live.xml")
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=900)
+    s = XmlReplayScreen("youtube", clock=c, expected_seed_handles=["hololive"], start_screen="home")
+    s.width, s.height = 1080, 2460
+    p.screen_ref = s
+
+    stage = "home"
+    stages_seen: list[str] = []
+    results_live_taps: list[tuple[int, int]] = []
+    orig_elements = s.elements
+    orig_tap = s.tap
+    orig_tap_xy = s.tap_xy
+
+    def _elements(*, force_ocr: bool = False) -> list[Element]:
+        if stage == "results_live":
+            return live_results
+        if stage == "more_menu":
+            return [Element(text="Search filters", bounds=(520, 260, 1020, 380), clickable=True)]
+        if stage == "filter_sheet":
+            return [
+                Element(text="Search filters", bounds=(40, 720, 500, 810)),
+                Element(text="Type", bounds=(40, 960, 220, 1040)),
+                Element(text="All", bounds=(720, 950, 1020, 1050), clickable=True),
+                Element(text="Apply", bounds=(720, 1800, 1020, 1920), clickable=True),
+            ]
+        if stage == "filter_type":
+            return [
+                Element(text="All", bounds=(80, 1020, 1000, 1120), clickable=True),
+                Element(text="Video", bounds=(80, 1140, 1000, 1240), clickable=True),
+                Element(text="Channel", bounds=(80, 1260, 1000, 1360), clickable=True),
+            ]
+        if stage == "filter_selected":
+            return [
+                Element(text="Search filters", bounds=(40, 720, 500, 810)),
+                Element(text="Type", bounds=(40, 960, 220, 1040)),
+                Element(text="Channel", bounds=(720, 950, 1020, 1050), clickable=True),
+                Element(text="Apply", bounds=(720, 1800, 1020, 1920), clickable=True),
+            ]
+        return orig_elements(force_ocr=force_ocr)
+
+    def _tap(el: Element) -> None:
+        nonlocal stage
+        if stage == "results_live":
+            results_live_taps.append(el.center)
+        if stage == "results_live" and el.says("More options"):
+            stage = "more_menu"
+            stages_seen.append(stage)
+            return
+        if stage == "more_menu" and el.says("Search filters"):
+            stage = "filter_sheet"
+            stages_seen.append(stage)
+            return
+        if stage == "filter_sheet" and el.says("All"):
+            stage = "filter_type"
+            stages_seen.append(stage)
+            return
+        if stage == "filter_type" and el.says("Channel"):
+            stage = "filter_selected"
+            stages_seen.append(stage)
+            return
+        if stage == "filter_selected" and el.says("Apply"):
+            stage = "delegate"
+            s.screen_state = "channels_results"
+            stages_seen.append("channels_results")
+            return
+        orig_tap(el)
+
+    def _tap_xy(x: int, y: int) -> None:
+        if stage == "results_live":
+            results_live_taps.append((x, y))
+        orig_tap_xy(x, y)
+
+    s.elements = _elements  # type: ignore[assignment]
+    s.tap = _tap  # type: ignore[method-assign]
+    s.tap_xy = _tap_xy  # type: ignore[method-assign]
+
+    d = ReplayWarmupDriver(sp, p, s, c)
+    orig_submit = d.submit_search
+
+    def _submit_search() -> None:
+        nonlocal stage
+        orig_submit()
+        stage = "results_live"
+        s.screen_state = "results_top"
+
+    d.submit_search = _submit_search  # type: ignore[method-assign]
+    yt = YouTubeWarmup(d)
+    ok = yt._seed_channel(SeedTarget(query="hololive", handle="hololive"), seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+    assert ok is True
+    assert stages_seen == ["more_menu", "filter_sheet", "filter_type", "filter_selected", "channels_results"]
+    assert s.metrics.opened_profile_handles == ["hololive"]
+    assert all(not (36 <= x <= 1044 and 1159 <= y <= 1402) for x, y in results_live_taps)
+
+
+def test_youtube_seed_skips_unfiltered_empty_container_and_recovers_from_400_error() -> None:
+    live_results = [
+        e for e in load_xml_elements(FIXTURES_ROOT / "warmup_search" / "yt_results_hololive_live.xml")
+        if not e.says("More options")
+    ] + [
+        Element(desc="Go to channel hololive", bounds=(36, 1020, 160, 1130), clickable=True),
+    ]
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=900)
+    s = XmlReplayScreen("youtube", clock=c, expected_seed_handles=["hololive"], start_screen="home")
+    s.width, s.height = 1080, 2460
+    p.screen_ref = s
+
+    stage = "home"
+    taps_xy: list[tuple[int, int]] = []
+    back_presses = 0
+    orig_elements = s.elements
+    orig_tap = s.tap
+    orig_back = s.press_back
+
+    def _elements(*, force_ocr: bool = False) -> list[Element]:
+        if stage == "results_live":
+            return live_results
+        if stage == "error_400":
+            return [
+                Element(resource_id="com.google.android.youtube:id/error_full_view", bounds=(0, 252, 1080, 2196)),
+                Element(
+                    text="There was a problem with the server [400]",
+                    resource_id="com.google.android.youtube:id/error_message_text",
+                    bounds=(48, 1233, 1032, 1298),
+                ),
+            ]
+        return orig_elements(force_ocr=force_ocr)
+
+    def _tap(el: Element) -> None:
+        nonlocal stage
+        taps_xy.append(el.center)
+        if stage == "results_live" and (el.desc or "").startswith("Go to channel "):
+            stage = "error_400"
+            return
+        orig_tap(el)
+
+    def _press_back() -> None:
+        nonlocal stage, back_presses
+        back_presses += 1
+        if stage == "error_400":
+            stage = "results_live"
+            return
+        orig_back()
+
+    s.elements = _elements  # type: ignore[assignment]
+    s.tap = _tap  # type: ignore[method-assign]
+    s.press_back = _press_back  # type: ignore[method-assign]
+
+    d = ReplayWarmupDriver(sp, p, s, c)
+    orig_submit = d.submit_search
+
+    def _submit_search() -> None:
+        nonlocal stage
+        orig_submit()
+        stage = "results_live"
+        s.screen_state = "results_top"
+
+    d.submit_search = _submit_search  # type: ignore[method-assign]
+    yt = YouTubeWarmup(d)
+    ok = yt._seed_channel(SeedTarget(query="hololive", handle="hololive"), seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+    assert ok is False
+    assert back_presses >= 1
+    assert s.metrics.opened_profile_handles == []
+    assert not any(ev.get("wrong_profile") for ev in d.events if ev.get("t") == "seed_profile")
+    assert all(not (36 <= x <= 1044 and 1159 <= y <= 1402) for x, y in taps_xy)
+    assert all(not (12 <= x <= 924 and 1414 <= y <= 2188) for x, y in taps_xy)

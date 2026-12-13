@@ -297,3 +297,55 @@ def test_build_live_day1_spec_and_format_report_runs() -> None:
     )
     assert "| runs |" in rendered
     assert "|    3 |" in rendered
+
+
+def test_warmup_only_window_override_never_affects_posting(monkeypatch, tmp_path: Path) -> None:
+    from datetime import date
+
+    from robotapp import window as win_mod
+
+    lock_dir = tmp_path / "PhoneLock"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    ov_path = lock_dir / "window_override.json"
+    ov_path.write_text(
+        json.dumps(
+            {
+                "warmup": {
+                    "start": "2026-12-13T22:40:00+07:00",
+                    "until": "2026-12-14T04:55:00+07:00",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(win_mod, "_warmup_override_warned", set())
+
+    t_late = datetime(2026, 12, 13, 23, 20, tzinfo=WIB)
+    t_night = datetime(2026, 12, 14, 1, 0, tzinfo=WIB)
+    t_expired = datetime(2026, 12, 14, 4, 55, tzinfo=WIB)
+    t_post = datetime(2026, 12, 14, 6, 0, tzinfo=WIB)
+
+    assert win_mod.in_warmup_window(t_late) is True
+    assert win_mod.warmup_active_allowed(t_late) is True
+    assert win_mod.in_warmup_window(t_night) is True
+    assert win_mod.warmup_active_allowed(t_night) is True
+    assert win_mod.warmup_window_override(t_expired) is None
+    assert win_mod.warmup_active_allowed(t_expired) is False
+    assert win_mod.in_warmup_window(datetime(2026, 12, 14, 5, 0, tzinfo=WIB)) is False
+    assert win_mod.warmup_window_override(t_post) is None
+
+    # Posting window rules remain completely untouched
+    assert win_mod.window_override(date(2026, 12, 13)) is None
+    assert win_mod.window_override(date(2026, 12, 14)) is None
+    with pytest.raises(win_mod.OutsideWindow):
+        win_mod.WindowGuard(clock=lambda: t_late, allow_outside=False, mode="post").check()
+
+    db_file = tmp_path / "warmup.db"
+    _make_clean_warmup_db(db_file)
+    ledger = tmp_path / "ledger.json"
+    seedbench.check_live_execution_guards("tiktok", mode="live", ledger_path=ledger, db_path=db_file, now=t_late)
+
+    ov_path.unlink()
+    with pytest.raises(RuntimeError, match="Hard Guard #2"):
+        seedbench.check_live_execution_guards("tiktok", mode="live", ledger_path=ledger, db_path=db_file, now=t_late)

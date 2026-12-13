@@ -424,6 +424,15 @@ def _probe_youtube(
         if shorts_tab is not None:
             screen.tap(shorts_tab)
             time.sleep(2.2)
+            shorts_wait_end = time.monotonic() + 8.0
+            while time.monotonic() < shorts_wait_end:
+                s_cur = filter_app_elements(screen.elements())
+                if not any(
+                    e.resource_id.endswith(":id/reel_playback_loading_spinner") or e.says("Please Wait")
+                    for e in s_cur
+                ):
+                    break
+                time.sleep(1.5)
             _dump(screen, out_dir, "yt_shorts", yt_rep)
             home_tab = next((e for e in filter_app_elements(screen.elements()) if e.enabled and e.bounds[1] > h * 0.85 and e.says("Home")), None)
             if home_tab is not None:
@@ -470,24 +479,75 @@ def _probe_youtube(
                 slug = _slug(query)
                 res_els = _dump(screen, out_dir, f"yt_results_{slug}", yt_rep)
 
-                ch_chip = next((e for e in filter_app_elements(res_els) if e.enabled and e.bounds[1] < h * 0.30 and e.says("Channels")), None)
+                ch_chip = next((e for e in filter_app_elements(res_els) if e.enabled and e.bounds[1] < h * 0.35 and e.says("Channels")), None)
+                filtered_channels = False
+                ch_els = res_els
                 if ch_chip is not None:
                     screen.tap(ch_chip)
                     time.sleep(2.0)
                     ch_els = _dump(screen, out_dir, f"yt_results_channels_{slug}", yt_rep)
+                    filtered_channels = True
                 else:
-                    ch_els = res_els
+                    more_btn = next(
+                        (e for e in filter_app_elements(res_els) if e.enabled and e.bounds[1] < h * 0.25 and e.says("More options")),
+                        None,
+                    )
+                    if more_btn is not None:
+                        screen.tap(more_btn)
+                        time.sleep(1.0)
+                        menu_els = _dump(screen, out_dir, f"yt_results_more_options_{slug}", yt_rep)
+                        f_btn = next(
+                            (e for e in filter_app_elements(menu_els) if e.enabled and (e.says("Search filters") or e.says("Filters"))),
+                            None,
+                        )
+                        if f_btn is not None:
+                            screen.tap(f_btn)
+                            time.sleep(1.0)
+                            sf_els = _dump(screen, out_dir, f"yt_search_filters_{slug}", yt_rep)
+                            ch_opt = next((e for e in filter_app_elements(sf_els) if e.enabled and e.says("Channel")), None)
+                            if ch_opt is None:
+                                type_btn = (
+                                    next((e for e in filter_app_elements(sf_els) if e.enabled and e.clickable and e.says("All")), None)
+                                    or next((e for e in filter_app_elements(sf_els) if e.enabled and e.says("All")), None)
+                                    or next((e for e in filter_app_elements(sf_els) if e.enabled and e.clickable and e.says("Type")), None)
+                                    or next((e for e in filter_app_elements(sf_els) if e.enabled and e.says("Type")), None)
+                                )
+                                if type_btn is not None:
+                                    screen.tap(type_btn)
+                                    time.sleep(0.8)
+                                    ch_opt = next((e for e in filter_app_elements(screen.elements()) if e.enabled and e.says("Channel")), None)
+                            if ch_opt is not None:
+                                screen.tap(ch_opt)
+                                time.sleep(0.8)
+                                ap_btn = next((e for e in filter_app_elements(screen.elements()) if e.enabled and e.says("Apply")), None)
+                                if ap_btn is not None:
+                                    screen.tap(ap_btn)
+                                    time.sleep(2.0)
+                                    ch_els = _dump(screen, out_dir, f"yt_results_channels_{slug}", yt_rep)
+                                    filtered_channels = True
+                        if not filtered_channels:
+                            for _ in range(2):
+                                cur_r = filter_app_elements(screen.elements())
+                                if any(e.resource_id.endswith(":id/search_query") or (e.bounds[1] < h * 0.25 and e.says("More options")) for e in cur_r):
+                                    break
+                                screen.press_back()
+                                time.sleep(0.8)
 
                 pick_limit = 2 if query == "vtuber clips" else 1
-                cands = [
-                    e
-                    for e in filter_app_elements(ch_els)
-                    if e.enabled
-                    and e.clickable
-                    and h * 0.16 <= e.bounds[1] <= h * 0.85
-                    and e.area >= (w * h) * 0.04
-                    and not any(bad in f"{e.text} {e.desc}".lower() for bad in ("subscribe", "sponsored", "action menu", "search"))
-                ]
+                cands = []
+                for e in filter_app_elements(ch_els):
+                    if not (e.enabled and e.clickable and h * 0.16 <= e.bounds[1] <= h * 0.85):
+                        continue
+                    label = _clean_bidi(f"{e.text} {e.desc}")
+                    if not label:
+                        continue
+                    low = label.lower()
+                    if any(bad in low for bad in ("subscribe", "sponsored", "action menu", "search", "navigate up", "more options", "clear")):
+                        continue
+                    if low.startswith("go to channel "):
+                        cands.append(e)
+                    elif e.area >= (w * h) * 0.04 and (filtered_channels or ("- play video" not in low and not low.endswith("play video"))):
+                        cands.append(e)
                 seen_y: list[int] = []
                 picked = 0
                 for cand in sorted(cands, key=lambda e: (e.bounds[1], e.bounds[0])):
@@ -506,13 +566,13 @@ def _probe_youtube(
                     ]
                     yt_rep["channels"][suffix] = handles[:5]
 
-                    vtab = next((e for e in filter_app_elements(cp_els) if e.enabled and h * 0.25 <= e.bounds[1] <= h * 0.65 and e.says("Videos")), None)
+                    vtab = next((e for e in filter_app_elements(cp_els) if e.enabled and h * 0.08 <= e.bounds[1] <= h * 0.72 and e.says("Videos")), None)
                     if vtab is not None:
                         screen.tap(vtab)
                         time.sleep(2.0)
                         _dump(screen, out_dir, f"yt_channel_videos_{suffix}", yt_rep)
 
-                    stab = next((e for e in filter_app_elements(screen.elements()) if e.enabled and h * 0.25 <= e.bounds[1] <= h * 0.65 and e.says("Shorts")), None)
+                    stab = next((e for e in filter_app_elements(screen.elements()) if e.enabled and h * 0.08 <= e.bounds[1] <= h * 0.72 and e.says("Shorts")), None)
                     if stab is not None:
                         screen.tap(stab)
                         time.sleep(2.0)
