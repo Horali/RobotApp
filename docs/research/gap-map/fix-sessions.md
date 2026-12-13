@@ -107,3 +107,18 @@ Moved from `handoffs/warmup-research-gaps.md` on 2026-12-13 (task file cap). Ses
 - The schema check on a copy of the live backup preserved the legacy account and day rows.
 - **Restart needed.** Restart the Chameleon bridge and ClipMaker `ui_background.py` before S7. No process restarted in S4.
 - **Left for S7.** Check the real phone and laptop screens. In particular, check the liked lists and account status labels. S4 ran offline only. No phone, adb, or live laptop warmup was used.
+
+## S3b done (2026-12-14)
+
+- RobotApp search code landed in `192f796`, `03e3f7c`, `b7a96e5`, `2ff4e1e`, and `6697c82`.
+- RobotApp fixtures and replay landed in `7b55d8a`, `58af993`, `86d75ab`, `79419e8`, `d32e351`, `96b32ea`, `012ae26`, and `3faffaf`.
+- RobotApp evidence and seedbench landed in `32dda38` and `122821d`. ClipMaker passes the plan stamp in `dbc7f5c`. The ClipMaker release note is `18ce096`.
+- The `seed_and_steer` switch defaults on for a job with `plan_version`. It defaults off for older plans. Set it to `false` in the ClipMaker brand entry in `data/phone_robot.json` to turn it off.
+- Stamped jobs allow six search attempts per app per WIB day. The ledger requires 20 minutes between attempts. A creator must match the expected handle before a seed watch.
+- YouTube can use an exact configured title with a verified header when the handle is hidden. Creator profile deep links are off.
+- The replay uses a fixed feed. YouTube long-form previews count as partial watches. Short watch completion uses an estimate if the app shows no clip length.
+- RobotApp passed 880 tests across 83 files with a 150-second limit per file. The final warmup and gate run passed 122 tests. Seedbench passed 9 of 9 replays.
+- All six fake command runs passed. ClipMaker passed 104 tests, with one skip, across the scheduler, bridge, phone warmup, and first-post gates.
+- **Restart needed.** Restart the Chameleon bridge before 2026-12-15 00:00 WIB so it sends the plan stamp. RobotApp starts a new process for each job.
+- **Left for S7.** Verify the real YouTube channel route and the effect on the feed. Instagram remains paused on checkpoint #11. S3b did not use the phone or adb.
+- Read saved nightly evidence with `python -m robotapp.warmup.seedbench --app all --mode history --robot-db data/robot.db`.
