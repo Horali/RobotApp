@@ -54,6 +54,13 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   write gate `WarmupSessionDriver.can_write()`. Fan-page handles empty: S3 fills them after a traced live search.
   Left: preset day totals (S1), YT long-form video count (S3), off-niche top-up/re-seed (S3), TT copy-link/LIVE and
   YT Watch Later (new UI, no offline proof), posting browse (S5), laptop workers (S8). Lessons: `docs/decisions.md`.
+- S1 done (2026-12-13): ClipMaker `718243c` `9e35fd8` `5cd499a` `c43652e`, RobotApp `b49f905`. Stamped plans (`plan_name` =
+  preset id, `plan_version`); first post on the first `post: true` day; one session per WIB day (40 min phone cap);
+  IG settle 12-24 h after `first_login_at`; one profile field a night (`phone_warmup.plan_setup_field`, robot
+  `max_fields`); Google/Story/grid/Creator steps dropped; preset days fit 15 writes + 1 comment. New rules apply to
+  stamped plans only. vtubers re-planned (IG mvp 6d, TT lean 5d, YT aged 5d; IG still paused on checkpoint #11).
+  Left: browser worker 40-min cap + one field + calm (S8), setup gate checks one ok row not every field (S4),
+  YT channel creation/country/banner by hand, no 14-day edit freeze code. Lessons: ClipMaker `docs/decisions.md`.
 - Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
 
 ## Decisions and lessons (keep)
