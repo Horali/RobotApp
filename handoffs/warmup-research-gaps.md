@@ -1,7 +1,7 @@
 # Warmup vs research gaps
-Status: active
-Needs user: no (next: S7 Part B after the 2026-12-15 00:00-04:55 night)
-Updated: 2026-12-14 03:50
+Status: waiting
+Needs user: owner says when the phone is free for the dry runs; then resume S7 Part B (thread "Warmup fix S7: final proof (Neon)", brief docs/briefs/warmup-fix-s7-proof.md)
+Updated: 2026-12-14 03:55
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
