@@ -310,3 +310,24 @@ Each fix covers every platform (TikTok, Instagram, YouTube), every space and eve
 | Instagram link read: `device '...:5555' not found` (Speed 08:52) | One 9 s relink round failed, the link came back 10 s later | `AdbPhone._relink_rounds`: up to 3 rounds while the 2 min limit is not reached. A "not found" command never reached the phone, so a retry cannot repeat an action. |
 
 Open: single `screen did not change` stops in pre_browse (6 in the run, `dhash bits=0` with a fixed caption) are not explained yet. The Chrome tab that opened over G2G TikTok at 07:35 has no known trigger.
+
+## 11. Morning-Run Fixes (2026-12-13)
+
+7 of 8 posted (Timmy x3, G2G TikTok, Speed YouTube, Speed TikTok, G2G YouTube unconfirmed). Speed Instagram: Share pressed, never confirmed. The 2026-12-12 fixes held: G2G TikTok posted, no share-route loop, no watch-history error.
+
+| Fault seen | Root cause | Self-healing now |
+|---|---|---|
+| YouTube link read: `waited 20s for 'share sheet'` (G2G 07:15, Speed 08:00) | After the Share tap the sheet never came: the menu was still open (080016) or gone (071504). The tap landed while the sheet slid in. The code then waited 20 s on a screen that could not change. | `_open_share_sheet`: re-read the menu after 0.6 s, tap Share, give the sheet 6 s, tap the row middle if the menu is still open, else start the menu again. Three tries. |
+| YouTube link retry: `the You page has no 'View channel' entry` (071921, 080410) | The retry always assumed the You page. It started on the channel page (tapping "You" does nothing there) and on a Short player. | `_reach_channel_page` looks first: on the channel grid it acts at once, on the You page it taps the entry, anywhere else it opens the You tab or presses Back. It never taps a row of a page it did not prove. |
+| Instagram `the share did not finish` (Speed 08:41-08:58) | The wait pressed Back on the Reel editor. Back there asks "Save draft? ... you will lose this draft". The share never started (no traffic, status bar `No connection`, VPN lockdown after 4 failed VPN rebuilds). | The wait never presses Back while the Share button or caption box is up. If the discard-draft dialog shows it taps `Keep editing` (never Start over / Save draft). |
+| `stdout unavailable ... [Errno 22]` (05:30, 08:xx) | Every robot event was dropped when stdout was closed, including `vpn not up` + detail. The cause of the 4 failed VPN rebuilds cannot be read. | `cli.emit` writes the event to the log (`event: {...}`) when stdout fails. |
+
+Not a bug: the 05:30-06:00 `BUILD MODE` warnings come from ClipMaker's night-shift warmup and rehearsal dry runs (`phone_warmup.py`, `robot_rehearsal.py` set `ROBOTAPP_BUILD_MODE=1`). Dry runs press nothing.
+
+Lesson (manual requeue): a row put back to `queued` by hand must also clear `sent_at` and `started_at`. A stale `sent_at` makes `phone_posts.expire_out` mark it "UNSURE: claimed over 20 min ago" after 20 minutes. Check the journal first: `post_pressed` absent = safe to requeue.
+
+Open:
+- Why the Speed space VPN died at about 08:45 and four rebuilds failed. Read the next `event:` lines in the log.
+- G2G YouTube 2026-12-13: the journal says posted (07:19) but the video is not in the public channel list (yt-dlp). It may be Private or still processing. The owner must look in YouTube Studio. Speed Instagram: the owner must look at the account.
+- Single `screen did not change` stops in engage, and the Chrome tab over G2G TikTok on 12-12, are still unexplained.
+- TikTok and YouTube waits were not changed: no draft-discard Back was seen there.
