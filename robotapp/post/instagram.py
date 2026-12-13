@@ -1415,9 +1415,17 @@ class InstagramPoster(PosterFlowMixin):
         self.screen.tap(opener)
         sheet: list[Element] | None = None
         try:
-            sheet = wait_for(self.screen, SHARE_SHEET, 12, clear=False)
+            # [NFP] 2026-12-14 bench: over the VPN the first tap on the paper plane sometimes opens nothing
+            # (the viewer is still loading). Wait 5 s, tap the same button once more, then wait 10 s.
+            sheet = wait_for(self.screen, SHARE_SHEET, 5, clear=False)
         except Exception:  # noqa: BLE001 - try the next opener / a pop-up below
             pass
+        if sheet is None and self._has_reel_opener(self._safe_elements()):
+            self.screen.tap(opener)
+            try:
+                sheet = wait_for(self.screen, SHARE_SHEET, 10, clear=False)
+            except Exception:  # noqa: BLE001
+                pass
         if sheet is None:
             sheet = self._safe_elements()
         link = find_exact(sheet, "Copy link") or find(sheet, "Copy link") or find(sheet, "Link")
@@ -1546,7 +1554,15 @@ class InstagramPoster(PosterFlowMixin):
         seen: list[Element] = []
         tried_openers: set[tuple[str, str, tuple[int, int, int, int]]] = set()
         for attempt in range(3):
-            if attempt == 0:
+            if attempt > 0 and self._on_profile_page(self._safe_elements()):
+                # [NFP] 2026-12-14 bench: the paper-plane tap opened no sheet, the back press left the viewer and the
+                # next attempts looked for openers on the profile. Open the Reel again, with fresh openers.
+                grid = self._safe_elements()
+                tried_openers.clear()
+                attempt_tile = True
+            else:
+                attempt_tile = attempt == 0
+            if attempt_tile:
                 tiles = [e for e in grid if re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
                          and e.bounds[1] > height * 0.3 and e.area > 0]
                 tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
