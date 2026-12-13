@@ -247,3 +247,53 @@ def test_assert_robot_phone_rejects_samsung_and_wrong_serial() -> None:
         seedbench._assert_robot_phone(_FakeDev("192.168.1.99:5555", "SM-S936B", "Samsung"))
     # Infinix robot phone should pass cleanly regardless of DHCP IP change
     seedbench._assert_robot_phone(_FakeDev("192.168.1.8:5555", "Infinix X6850", "Infinix"), "192.168.1.52:5555")
+
+
+def test_check_live_battery_temp_gates() -> None:
+    with pytest.raises(RuntimeError, match="live_precheck_wait"):
+        seedbench._check_live_battery_temp(60, 38.0, mode="live")
+    with pytest.raises(RuntimeError, match="live_precheck_wait"):
+        seedbench._check_live_battery_temp(61, 42.0, mode="live")
+    seedbench._check_live_battery_temp(61, 41.9, mode="live")
+    seedbench._check_live_battery_temp(75, 40.5, mode="live")
+
+    with pytest.raises(RuntimeError, match="battery_low"):
+        seedbench._check_live_battery_temp(24, 38.0, mode="build")
+    with pytest.raises(RuntimeError, match="thermal_pause"):
+        seedbench._check_live_battery_temp(25, 44.0, mode="build")
+    seedbench._check_live_battery_temp(25, 43.9, mode="build")
+
+
+def test_build_live_day1_spec_and_format_report_runs() -> None:
+    tt = seedbench._build_live_day1_spec("tiktok")
+    yt = seedbench._build_live_day1_spec("youtube")
+    assert tt.targets["watch_time_s"] == 1080
+    assert yt.targets["watch_time_s"] == 900
+    assert tt.targets["likes"] == 0 and tt.targets["follows"] == 0
+    assert yt.targets["likes"] == 0 and yt.targets["subscribes"] == 0
+
+    rendered = seedbench.format_report(
+        {
+            "run_id": "20261214-010000",
+            "brand": "vtubers",
+            "mode": "history",
+            "n": 1,
+            "frozen_niche_sha256": seedbench.FROZEN_VTUBERS_SHA256,
+            "apps": {
+                "tiktok": {
+                    "runs": 3,
+                    "search_success_pct": 100.0,
+                    "wrong_profiles_opened": 0,
+                    "tt_search_btn_missing": 0,
+                    "seed_videos_watched_full_mean": 4.0,
+                    "feed_niche_pct": 80.0,
+                    "feed_items_evaluated": 60,
+                    "seed_phase_min": 2.5,
+                    "replay_passed": 6,
+                    "replay_total": 6,
+                }
+            },
+        }
+    )
+    assert "| runs |" in rendered
+    assert "|    3 |" in rendered

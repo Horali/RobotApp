@@ -29,6 +29,16 @@ FROZEN_VTUBERS_TERMS: tuple[str, ...] = (
 )
 FROZEN_VTUBERS_SHA256 = "cb07e085f5725c6c3542f97bb4b6f772261b0f4522af91c8cbcd2de31a08ff36"
 
+LIVE_MIN_BATTERY_PCT = 61
+LIVE_MAX_START_TEMP_C = 42.0
+LIVE_WAIT_CUTOFF_HOUR = 4
+LIVE_WAIT_CUTOFF_MIN = 35
+LIVE_DAY1_WATCH_S = {
+    "tiktok": 1080,
+    "youtube": 900,
+    "instagram": 1200,
+}
+
 DEFAULT_CLIPMAKER_WARMUP_DB = Path(r"C:\Users\child\PROJECTS\ClipMaker\data\warmup.db")
 
 _ALLOWED_VTUBERS_REFS = {
@@ -539,26 +549,74 @@ def _assert_robot_phone(phone: Any, configured_serial: str = "") -> None:
         raise RuntimeError(f"Hard Guard: refused Samsung device {maker} {model} ({serial})")
 
 
+def _check_live_battery_temp(level: int, temp_c: float, *, mode: str) -> None:
+    """Enforce battery & thermal start limits BEFORE entering User 11 / VPN."""
+    if mode == "live":
+        if int(level) < LIVE_MIN_BATTERY_PCT or float(temp_c) >= LIVE_MAX_START_TEMP_C:
+            raise RuntimeError(
+                f"live_precheck_wait: battery={int(level)}% (need >60%), temp={float(temp_c):.1f}C (need <42.0C)"
+            )
+        return
+    if float(temp_c) >= 44.0:
+        raise RuntimeError(f"thermal_pause: {float(temp_c):.1f} C")
+    if int(level) < 25:
+        raise RuntimeError(f"battery_low: {int(level)}%")
+
+
+def _wait_phone_lock_for_mode(
+    lock: Any,
+    *,
+    mode: str,
+    now_fn: Callable[[], datetime] = now_wib,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> None:
+    """Wait for PhoneLock (up to 30m in live mode, aborting cleanly by 04:35 WIB)."""
+    import time
+
+    from ..window import LockHeld
+
+    do_sleep = sleep_fn or time.sleep
+    max_wait_s = 1800.0 if mode == "live" else 60.0
+    deadline = time.monotonic() + max_wait_s
+    while True:
+        try:
+            lock.acquire(wait_s=0.0)
+            return
+        except LockHeld as exc:
+            cur = now_fn().astimezone(WIB)
+            if mode == "live" and (
+                cur.hour > LIVE_WAIT_CUTOFF_HOUR
+                or (cur.hour == LIVE_WAIT_CUTOFF_HOUR and cur.minute >= LIVE_WAIT_CUTOFF_MIN)
+            ):
+                raise TimeoutError(
+                    f"live warmup wait aborted at {cur:%H:%M} WIB (past {LIVE_WAIT_CUTOFF_HOUR:02d}:{LIVE_WAIT_CUTOFF_MIN:02d} cutoff)"
+                ) from exc
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"PhoneLock still held after {max_wait_s:.0f}s: {exc}") from exc
+            do_sleep(20.0)
+
+
 def _build_live_day1_spec(app: str) -> Any:
     from .base import WarmupSpec
     from .ui_probe import VTUBERS_BRAND_ID, VTUBERS_PROXY_ID, VTUBERS_USER
 
-    handle = "vtubersclips70" if app == "tiktok" else "vtubersclips90"
-    anchor = "hololive"
+    norm_app = _APP_ALIASES.get(app.lower(), app.lower())
+    handle = "vtubersclips70" if norm_app == "tiktok" else "vtubersclips90"
+    watch_time_s = int(LIVE_DAY1_WATCH_S.get(norm_app, 1200))
     return WarmupSpec.from_json(
         {
             "proto": 1,
-            "job_id": f"seedbench-{app}-{datetime.now(WIB):%Y%m%d%H%M%S}",
+            "job_id": f"seedbench-{norm_app}-{datetime.now(WIB):%Y%m%d%H%M%S}",
             "brand": "vtubers Clips",
             "brand_id": VTUBERS_BRAND_ID,
             "user": VTUBERS_USER,
             "proxy_id": VTUBERS_PROXY_ID,
-            "profile_id": _PROFILE_IDS[app],
-            "platform": app,
+            "profile_id": _PROFILE_IDS[norm_app],
+            "platform": norm_app,
             "account_handle": handle,
             "day_index": 1,
             "targets": {
-                "watch_time_s": 1200,
+                "watch_time_s": watch_time_s,
                 "likes": 0,
                 "saves": 0,
                 "follows": 0,
@@ -567,7 +625,7 @@ def _build_live_day1_spec(app: str) -> Any:
                 "off_niche_videos": 0,
             },
             "search_queries": ["hololive", "NIJISANJI", "vtuber clips"],
-            "anchor_query": anchor,
+            "anchor_query": "hololive",
             "niche_keywords": sorted(niche_terms("vtubers")),
             "own_handles": ["vtubersclips70", "vtubersclips90"],
             "test_mode": False,
@@ -602,13 +660,12 @@ def _execute_phone_run(
         _probe_instagram,
         _probe_tiktok,
         _probe_youtube,
-        _wait_phone_lock,
     )
     from .youtube import YouTubeWarmup
 
     cfg = settings or Settings.load()
     lock = PhoneLock(holder="seedbench", fallback=cfg.data_dir / "phone.lock")
-    _wait_phone_lock(lock, max_wait_s=60.0)
+    _wait_phone_lock_for_mode(lock, mode=mode)
     phone = None
     screen = None
     try:
@@ -625,10 +682,9 @@ def _execute_phone_run(
         _assert_robot_phone(phone, cfg.serial or "")
         phone.sync_wifi_if_needed()
         bat = phone.battery()
-        if bat.temperature_c >= MAX_TEMP_C or bat.temperature_c >= ABORT_TEMP_C:
-            raise RuntimeError(f"thermal_pause: {bat.temperature_c:.1f} C")
-        if bat.level < 25:
-            raise RuntimeError(f"battery_low: {bat.level}%")
+        if bat.temperature_c >= ABORT_TEMP_C:
+            raise RuntimeError(f"thermal_abort: {bat.temperature_c:.1f} C")
+        _check_live_battery_temp(bat.level, bat.temperature_c, mode=mode)
 
         screen = screen_for(phone, cfg, platform=app)
         chameleon = Chameleon(cfg.chameleon_url, cfg.chameleon_token)
@@ -659,12 +715,47 @@ def _execute_phone_run(
                     m.opened_profile_handles.append(norm_handle_text(str(q_prof["opened_handle"])))
             return m
 
+        run_tag = datetime.now(WIB).strftime("%Y%m%d-%H%M%S")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        events_file = out_dir / f"{run_tag}_{app}_events.jsonl"
+        xml_dir = cfg.data_dir / "sst-tmp" / "warmup_search"
+        saved_xml_tags: set[str] = set()
         events: list[dict[str, Any]] = []
+
+        def _on_event(ev: dict[str, Any]) -> None:
+            events.append(ev)
+            try:
+                with events_file.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+            ev_t = str(ev.get("t") or "")
+            if ev_t in ("seed_profile", "seed_phase_done", "search_btn_missing"):
+                tag = ev_t
+            elif ev_t == "step" and ev.get("name") == "search":
+                tag = "search"
+            elif ev_t == "feed_item" and "feed_item" not in saved_xml_tags:
+                tag = "feed_item"
+            else:
+                tag = ""
+            if tag and tag not in saved_xml_tags:
+                xml = str(getattr(screen, "last_xml", "") or "")
+                if xml:
+                    saved_xml_tags.add(tag)
+                    try:
+                        xml_dir.mkdir(parents=True, exist_ok=True)
+                        (xml_dir / f"live_{run_tag}_{app}_{len(saved_xml_tags):02d}_{tag}.xml").write_text(
+                            xml, encoding="utf-8"
+                        )
+                    except OSError:
+                        pass
+
         spec = _build_live_day1_spec(app)
-        driver = WarmupSessionDriver(spec, phone, screen, events.append)
+        driver = WarmupSessionDriver(spec, phone, screen, _on_event)
         runner_cls = {"tiktok": TikTokWarmup, "youtube": YouTubeWarmup, "instagram": InstagramWarmup}[app]
         res = runner_cls(driver).run()
         m = metrics_from_events(app, events, scenario="live_warmup")
+        m.total_watch_s = max(m.total_watch_s, float(getattr(driver, "watch_s", 0.0)))
         m.status = str(getattr(res, "outcome", "done"))
         m.reason = str(getattr(res, "reason", None) or "")
         m.reason_code = str(getattr(res, "reason_code", None) or "")
@@ -685,12 +776,12 @@ def format_report(report: dict[str, Any]) -> str:
     """Format a concise human-readable seedbench summary."""
     lines = [
         f"seedbench run={report['run_id']} brand={report['brand']} mode={report['mode']} n={report['n']} sha256={report['frozen_niche_sha256'][:12]}",
-        "app        | search_% | wrong | btn_miss | seed_full | feed_niche_% (items) | seed_min | replays",
-        "-----------+----------+-------+----------+-----------+----------------------+----------+--------",
+        "app        | runs | search_% | wrong | btn_miss | seed_full | feed_niche_% (items) | seed_min | replays",
+        "-----------+------+----------+-------+----------+-----------+----------------------+----------+--------",
     ]
     for app, m in report["apps"].items():
         lines.append(
-            f"{app:10s} | {m['search_success_pct']:7.2f}% | {m['wrong_profiles_opened']:5d} | {m['tt_search_btn_missing']:8d} | "
+            f"{app:10s} | {int(m.get('runs', 0)):4d} | {m['search_success_pct']:7.2f}% | {m['wrong_profiles_opened']:5d} | {m['tt_search_btn_missing']:8d} | "
             f"{m['seed_videos_watched_full_mean']:9.2f} | {m['feed_niche_pct']:6.2f}% ({m['feed_items_evaluated']:3d} items)  | "
             f"{m['seed_phase_min']:8.2f} | {m['replay_passed']}/{m['replay_total']}"
         )

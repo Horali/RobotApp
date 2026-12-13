@@ -8,8 +8,9 @@ Commits before this report update: `30f6499`, `9ddeb8b`, `fe345e6`, `a0cfac4`, `
 
 ## 1. Summary
 
-Offline seed-and-steer now passes every replay failure, benchmark target, and targeted warmup test across Instagram, TikTok, and YouTube.  
-Live multi-day runs on User 11 remain **PENDING / HARDWARE BLOCKED** because the test phone battery hit `0%` at `45.1°C` (discharging, no charger attached) and `vtubers` Instagram (`499b269e`) stays paused on checkpoint `#11`.
+Offline seed-and-steer now passes the offline replay suite and unit tests across Instagram, TikTok, and YouTube.  
+Target `2` (next-20 feed niche %) and Target `4` (seed phase time) ONLY count from **LIVE** runs, because offline feed items come from deterministic fixtures and `14` of the `20` XMLs are reconstructed.  
+Live multi-day runs on User `11` remain **PENDING** until the Infinix robot phone (`192.168.1.8:36377`) cools below `42.0°C` with battery above `60%`, while `vtubers` Instagram (`499b269e`) stays paused on checkpoint `#11`.
 
 ## 2. Offline Baseline vs Post-Phase-6 Results
 
@@ -29,12 +30,12 @@ Full `pytest -q` suite (`9m57s`): exited `0` (`834` dot markers at `[100%]`, log
 
 ## 3. Target-by-Target Scorecard
 
-| Target | Offline Proof | Live Status | Real Floor / Blocker |
+| Target | Offline Status | Live Status | Real Floor / Blocker |
 | --- | --- | --- | --- |
-| 1. Search >= 95% (20 runs/app multi-day), 0 wrong profiles, TT 0 misses in 30 tries | **PROVEN** (`100.00%`, `0` wrong, `0/30` TT misses) | **PENDING** (TT `1/6` BUILD probes captured before drain; YT/IG `0/6`) | Phone unplugged (`0%`, `45.1°C`). Max `6` live searches/app/WIB day (`>= 20 min` apart). IG `#11` paused. |
-| 2. Next-20 feed niche >= 70% after 1 seed-and-steer session | **PROVEN** (IG `79.50%`, TT `82.50%`, YT `81.00%`) | **PENDING** (S1 TT/YT Day 1 open; IG `#11` paused) | Needs live night run (`00:00-04:55 WIB`) once phone charges and cools below `44°C`. |
-| 3. Every past search failure passes offline replay | **PROVEN** (`9/9` `REPLAY_SCENARIOS` pass: `2` IG, `6` TT, `1` YT) | N/A (offline suite) | Note: TT live XML fixtures (`6` files) are real; `14` failure screens are reconstructed XMLs. |
-| 4. Seed phase <= 6 min/app (`MAX_SEED_PHASE_S = 330.0s`) | **PROVEN** (IG `2.24m`, TT `2.39m`, YT `2.65m`) | **PENDING** | Needs live network timing confirmation during a charged night session. |
+| 1. Search >= 95% (20 runs/app multi-day), 0 wrong profiles, TT 0 misses in 30 tries | **offline only** (`100.00%`, `0` wrong, `0/30` TT misses) | **PENDING** (TT `1/6` BUILD probes captured; YT/IG `0/6`) | Live targets await Infinix `<42°C` and `>60%`. Max `6` live searches/app/WIB day (`>= 20 min` apart). IG `#11` paused. |
+| 2. Next-20 feed niche >= 70% after 1 seed-and-steer session (LIVE only counts) | **offline only** (fixture feed: IG `79.50%`, TT `82.50%`, YT `81.00%`) | **PENDING** (S1 TT/YT Day 1 open; IG `#11` paused) | Offline feed items are fixtures (`20` synthetic items). Real measurement requires a live `00:00-04:55 WIB` run. |
+| 3. Every past search failure passes offline replay | **PROVEN** (`9/9` `REPLAY_SCENARIOS` pass: `2` IG, `6` TT, `1` YT) | N/A (offline suite) | Note: `6` TT live XMLs are real; `14` failure screens are reconstructed XMLs, not real dumps. |
+| 4. Seed phase <= 6 min/app (`MAX_SEED_PHASE_S = 330.0s`, LIVE only counts) | **offline only** (SimClock: IG `2.24m`, TT `2.39m`, YT `2.65m`) | **PENDING** | Simulated clock excludes real network/UI latency; live timing requires a charged night session. |
 
 ## 4. Root Causes Found and Fixed
 
