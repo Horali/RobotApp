@@ -43,17 +43,27 @@ REPLAY_MAP: dict[str, tuple[str, ...]] = {
         "tests/test_instagram_flow.py::test_read_link_does_not_dismiss_share_sheet_and_falls_back_to_share_button",
         "tests/test_instagram_flow.py::test_link_read_retries_after_engage_when_reel_still_uploading",
         "tests/test_instagram_old_link.py",
+        NFP + "test_the_reel_viewer_opens_with_the_paper_plane_never_the_caption_more",
+        NFP + "test_the_profile_page_has_no_reel_opener_so_options_and_share_profile_are_never_tapped",
+        NFP + "test_a_profile_link_is_never_recorded_as_a_posts_link",
+        NFP + "test_only_the_link_of_one_post_is_accepted",
     ),
     "tt_link_profile": (
         M12 + "test_tiktok_link_read_backs_out_of_the_search_page_before_it_opens_the_profile",
         "tests/test_post_flow.py::test_the_drafts_row_is_skipped_and_the_video_behind_it_read",
         "tests/test_post_flow.py::test_the_press_happens_once_and_the_link_is_read",
+        NFP + "test_a_video_of_another_author_is_not_this_accounts_post",
+        NFP + "test_two_short_links_of_one_post_have_the_same_identity",
+        NFP + "test_the_public_profile_gives_the_post_made_after_the_press_and_waits_for_it",
+        NFP + "test_the_public_profile_never_returns_an_older_video_as_the_new_post",
     ),
     "ig_share_unconfirmed": (
         M13 + "test_the_share_wait_never_presses_back_on_the_reel_editor",
         M13 + "test_the_share_wait_answers_the_discard_draft_dialog_with_keep_editing",
         "tests/test_upload_watch.py::test_instagram_wait_shared_waits_for_posting_banner_on_home_before_returning",
         NFP + "test_a_dead_vpn_before_the_post_stops_the_sitting_before_any_press",
+        NFP + "test_a_vpn_that_is_up_lets_the_press_go_on_and_the_app_is_brought_back",
+        NFP + "test_the_owner_user_has_no_vpn_gate",
     ),
     "tt_post_unconfirmed": (
         "tests/test_upload_watch.py::test_tiktok_wait_uploaded_waits_for_notification_and_extends_while_bytes_move",
@@ -82,6 +92,7 @@ REPLAY_MAP: dict[str, tuple[str, ...]] = {
         "tests/test_tiktok_recovery.py::test_the_continue_editing_fixture_taps_save_draft_and_never_discards",
         "tests/test_instagram_recovery.py::test_the_keep_editing_draft_fixture_starts_new_video_and_never_discards",
         "tests/test_youtube_recovery.py::test_the_draft_picker_fixture_is_closed_and_the_post_continues",
+        NFP + "test_the_screen_is_woken_only_when_it_is_off",
     ),
     "g2g_check": (
         "tests/test_g2g.py::test_the_g2g_check_refuses_a_vpn_in_the_owner_user",
@@ -91,6 +102,8 @@ REPLAY_MAP: dict[str, tuple[str, ...]] = {
         "tests/test_adb_relink.py::test_offline_is_retried_once_after_a_relink",
         M12 + "test_a_dropped_link_gets_more_than_one_relink_round",
         "tests/test_transport_resilience.py::test_both_transports_lost_for_2_minutes_stops_sitting_cleanly_without_force_stop",
+        NFP + "test_cooling_stops_waiting_when_the_phone_is_no_longer_cooling",
+        NFP + "test_cooling_keeps_waiting_while_the_phone_still_falls_and_ends_at_the_target",
     ),
     "tt_gallery_length": (
         "tests/test_tiktok_recovery.py::test_gallery_multi_video_fixture_picks_matching_duration_and_taps_next",
@@ -159,6 +172,9 @@ def run(selector: str | None = None) -> int:
     def verdict(node: str) -> str:
         if node in results:
             return results[node]
+        family = [v for k, v in results.items() if k.startswith(node + "[")]  # a parametrized test: all must pass
+        if family:
+            return "pass" if all(v == "pass" for v in family) else "FAIL"
         if "::" not in node:  # a whole file
             return results.get(node, "missing")
         return "missing"
