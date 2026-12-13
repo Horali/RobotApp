@@ -249,6 +249,7 @@ def plan_item_watch(
     kind: str,
     est_len_s: float,
     skip_streak: int = 0,
+    test_mode: bool = False,
 ) -> WatchPlan:
     """Plan how long to watch one short clip (Reels / TikTok / Shorts), as a fraction of its estimated length.
 
@@ -256,6 +257,7 @@ def plan_item_watch(
     - ``off`` (readable, off-niche, not owed): quick-skip 1.5-4.5 s on 35%; at most 3 skips in a row.
     - ``owed`` (off-niche the day plan wants watched): a normal watch, never a skip.
     - ``unknown`` (no readable text): a normal watch, never a skip (it may be niche).
+    - ``test_mode`` (dry runs): niche clips are always a full watch, so a dry run proves the write path.
     """
     lo_b, hi_b = rules.rule("short_watch_bounds_s")
     length = max(1.0, float(est_len_s))
@@ -265,6 +267,8 @@ def plan_item_watch(
         return WatchPlan(round(watch, 2), kind, mode, length, round(watch / length, 3))
 
     if kind == "niche":
+        if test_mode:
+            return _done("full", rng.uniform(*rules.rule("full_watch_factor")))
         if rng.random() < rules.rule("niche_full_watch_ratio"):
             if rng.random() < rules.rule("niche_rewatch_probability"):
                 return _done("rewatch", rng.uniform(*rules.rule("rewatch_factor")))
@@ -301,7 +305,9 @@ def plan_short_watch_s(
     del skips_so_far, seen_so_far
     kind = "niche" if is_niche else ("owed" if off_niche_owed > 0 else "off")
     length = est_len_s if est_len_s else estimate_clip_len_s(None, platform, test_mode=test_mode)[0]
-    plan = plan_item_watch(human.rng, kind=kind, est_len_s=length, skip_streak=1 if skipped_prev else 0)
+    plan = plan_item_watch(
+        human.rng, kind=kind, est_len_s=length, skip_streak=1 if skipped_prev else 0, test_mode=test_mode
+    )
     return plan.watch_s, plan.is_skip
 
 

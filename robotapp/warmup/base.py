@@ -19,7 +19,10 @@ from ..human import Humanizer
 from ..recovery import detect_non_recoverable
 from ..ui import Element, Screen, is_system_nav
 from ..window import WIB, build_mode, warmup_active_allowed
-from .plan import G2G_BRAND_ID, OFF_LIMITS_BRANDS, READ_COMMENTS_S, niche_keywords, norm_handle
+from . import rules
+from .creators import is_niche as brand_is_niche
+from .creators import known_brand, niche_terms
+from .plan import G2G_BRAND_ID, OFF_LIMITS_BRANDS, READ_COMMENTS_S, estimate_clip_len_s, niche_keywords, norm_handle
 
 log = logging.getLogger("robotapp")
 
@@ -158,9 +161,17 @@ class WarmupSpec:
             targets["saves"] = min(targets["saves"], math.floor(targets["likes"] * 0.35))
             if day_index <= 2:
                 targets["comments"] = 0
+        if day_index <= 1 and not test_mode:
+            # S2 (2026-12-13): Day-1 write clamps, TT Recipe:85-88 and YT Recipe:370 (TT-WRITE-1, YT-WRITE-1).
+            for key, cap in (rules.rule("day1_max").get(platform) or {}).items():
+                targets[key] = min(targets.get(key, 0), int(cap))
         queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
         persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
         kw = niche_keywords(queries, persona_kw or None)
+        brand_ref = brand_id if known_brand(brand_id) else str(body.get("brand") or "")
+        if known_brand(brand_ref):
+            # S2: the brand's creator list joins the persona words; generic gaming words only for gaming brands.
+            kw = niche_terms(brand_ref, kw)
         own = {norm_handle(str(h)) for h in (body.get("own_handles") or []) if norm_handle(str(h))}
         engaged: dict[str, set[str]] = {}
         for act, items in (body.get("already_engaged") or {}).items():
@@ -239,6 +250,9 @@ class WarmupResult:
     like_stick_ok: bool | None = None
     fyp_niche_ratio: float | None = None
     fyp_gate_passed: bool | None = None
+    writes: int = 0
+    writes_refused: dict[str, int] = field(default_factory=dict)
+    watch_stats: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -342,6 +356,12 @@ class WarmupSessionDriver:
         self.fyp_niche_ratio: float | None = None
         self.fyp_gate_passed: bool | None = None
         self.engaged: dict[str, set[str]] = {k: set(v) for k, v in spec.already_engaged.items()}
+        # S2 (2026-12-13): per-clip watch tracking and the write gate (rules.py).
+        self.item: dict[str, Any] | None = None
+        self.items_log: list[dict[str, Any]] = []
+        self.writes = 0
+        self.writes_refused: dict[str, int] = {}
+        self._next_ok_at: dict[str, float] = {}
         self._canned_idx = 0
         self._last_battery = self.clock()
         self._last_vpn = self.clock()
@@ -359,6 +379,166 @@ class WarmupSessionDriver:
 
     def has_engaged(self, action_type: str, target_id: str) -> bool:
         return bool(target_id) and target_id in self.engaged.get(action_type, ())
+
+    # --- Niche match (step 4) -------------------------------------------------------------------------------
+    def brand_ref(self) -> str:
+        return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
+
+    def is_niche_text(self, text: str) -> bool:
+        """Brand creator list + persona keywords (``creators.is_niche``)."""
+        return brand_is_niche(text, self.brand_ref(), self.spec.niche_keywords)
+
+    def clip_kind(self, text: str, *, off_owed: int = 0) -> str:
+        """``niche`` | ``owed`` | ``off`` | ``unknown`` for one clip's caption + creator text."""
+        if not (text or "").strip():
+            return "unknown"
+        if self.is_niche_text(text):
+            return "niche"
+        if not self.spec.niche_keywords and not known_brand(self.brand_ref()):
+            return "unknown"
+        return "owed" if off_owed > 0 else "off"
+
+    # --- Per-clip watch tracking (step 5) ---------------------------------------------------------------------
+    def begin_item(
+        self,
+        kind: str = "unknown",
+        *,
+        est_len_s: float | None = None,
+        len_src: str = "",
+        mode: str = "",
+        long_form: bool = False,
+        texts: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Close the open clip (if any) and open a new one. Watch seconds then add to it."""
+        self.end_item()
+        ui_len_s = est_len_s if len_src == "ui" else None
+        if self.spec.test_mode:
+            # Test-mode watches are 4-11 s: judge them against a test-sized clip, or the gate blocks every write.
+            est_len_s, len_src = float(rules.rule("test_mode_len_s")), "test"
+        elif est_len_s is None:
+            if long_form:
+                est_len_s, len_src = float(rules.rule("typical_long_len_s")), "typical"
+            else:
+                est_len_s, len_src = estimate_clip_len_s(texts, self.spec.platform, test_mode=self.spec.test_mode)
+        self.item = {
+            "kind": kind,
+            "mode": mode,
+            "est_len_s": round(float(est_len_s), 1),
+            "len_src": len_src or "given",
+            "long_form": long_form,
+            "watched_s": 0.0,
+        }
+        if ui_len_s:
+            self.item["ui_len_s"] = round(float(ui_len_s), 1)
+        return self.item
+
+    def end_item(self) -> None:
+        """Close the open clip: log its watched % (``watch_item`` event) and keep it for the session stats."""
+        item = self.item
+        self.item = None
+        if not item or item["watched_s"] <= 0:
+            return
+        pct = item["watched_s"] / max(1.0, item["est_len_s"])
+        rec = {**item, "watched_s": round(item["watched_s"], 1), "pct": round(pct, 3)}
+        self.items_log.append(rec)
+        self.emit({"t": "watch_item", "job": self.spec.job_id, "platform": self.spec.platform, **rec})
+
+    def item_pct(self) -> float:
+        item = self.item
+        if not item:
+            return 0.0
+        return item["watched_s"] / max(1.0, item["est_len_s"])
+
+    def watch_stats(self) -> dict[str, Any]:
+        """Session summary of the per-clip log (estimates: native apps show no progress bar)."""
+        logs = list(self.items_log)
+        if self.item and self.item["watched_s"] > 0:
+            logs.append({**self.item, "pct": self.item_pct()})
+        niche = [r for r in logs if r["kind"] == "niche"]
+        off = [r for r in logs if r["kind"] == "off"]
+        skips = [r for r in off if r.get("mode") == "quick_skip"]
+        return {
+            "items": len(logs),
+            "niche": len(niche),
+            "niche_full": sum(1 for r in niche if r["pct"] >= 1.0),
+            "rewatch": sum(1 for r in niche if r.get("mode") == "rewatch"),
+            "off": len(off),
+            "off_quick_skips": len(skips),
+            "off_skip_rate": round(len(skips) / len(off), 3) if off else None,
+            "owed": sum(1 for r in logs if r["kind"] == "owed"),
+            "unknown": sum(1 for r in logs if r["kind"] == "unknown"),
+            "avg_pct": round(sum(r["pct"] for r in logs) / len(logs), 3) if logs else None,
+            "len_from_ui": sum(1 for r in logs if r.get("len_src") == "ui"),
+        }
+
+    # --- Write gate and caps (steps 6-7) ---------------------------------------------------------------------
+    _GAP_KEY = {"like": "like", "comment_like": "like", "follow": "follow", "subscribe": "follow", "comment": "comment"}
+
+    def _gap_s(self, key: str) -> float:
+        if self.spec.test_mode:
+            return 0.0
+        lo, hi = rules.per_platform("gap_s", self.spec.platform)[key]
+        return self.rng.uniform(lo, hi)
+
+    def _refuse(self, action: str, why: str) -> bool:
+        self.writes_refused[why] = self.writes_refused.get(why, 0) + 1
+        log.debug("warmup: %s refused (%s)", action, why)
+        return False
+
+    def can_write(self, action: str) -> bool:
+        """True when one more ``action`` (like | save | follow | subscribe | comment | comment_like) is allowed now.
+
+        Checks: session cap of 15 writes, 1 comment per session, saves <= floor(likes done * 0.35), the
+        watched-% gate on the current clip (IG 70%, TT 80%, YT 75%; long-form: 3 min also passes), the
+        per-type gaps (in watch seconds), and no comment hearts on a day with zero write targets.
+        Applies in test mode too, except the gaps.
+        """
+        if self.writes >= int(rules.rule("max_writes_per_session")):
+            return self._refuse(action, "session_cap")
+        if action == "comment" and self.comments >= int(rules.rule("max_comments_per_session")):
+            return self._refuse(action, "comment_cap")
+        if action == "save" and self.saves + 1 > math.floor(self.likes * float(rules.rule("save_like_ratio"))):
+            return self._refuse(action, "save_ratio")
+        if action == "comment_like":
+            t = self.spec.targets
+            if not any(int(t.get(k) or 0) > 0 for k in ("likes", "saves", "follows", "subscribes", "comments")):
+                return self._refuse(action, "zero_write_day")
+        item = self.item
+        need = float(rules.per_platform("min_watch_pct_before_write", self.spec.platform))
+        if item is None or item.get("mode") == "quick_skip":
+            return self._refuse(action, "watch_pct")
+        if self.item_pct() < need:
+            floor_s = float(rules.rule("long_form_min_watch_s_before_write"))
+            if not (item.get("long_form") and not self.spec.test_mode and item["watched_s"] >= floor_s):
+                return self._refuse(action, "watch_pct")
+        now = self.watch_s
+        gap_key = self._GAP_KEY.get(action)
+        if gap_key and now < self._next_ok_at.get(gap_key, 0.0):
+            return self._refuse(action, f"gap_{gap_key}")
+        if now < self._next_ok_at.get("any", 0.0):
+            return self._refuse(action, "gap_comment")
+        return True
+
+    def note_write(self, action: str) -> None:
+        """Count one real write and start its gap clock."""
+        self.writes += 1
+        now = self.watch_s
+        gap_key = self._GAP_KEY.get(action)
+        if gap_key:
+            self._next_ok_at[gap_key] = now + self._gap_s(gap_key)
+        if action == "comment":
+            # Recipe:311 "60-120 s around comments": no write of any kind right after a comment.
+            self._next_ok_at["any"] = now + self._gap_s("comment")
+
+    def try_comment_like(self) -> bool:
+        """Gate + roll for one comment heart while reading comments (it is a write: YT-WRITE-4)."""
+        if not self.can_write("comment_like"):
+            return False
+        return self.spec.test_mode or self.rng.random() < float(rules.rule("comment_heart_chance"))
+
+    def note_comment_like(self) -> None:
+        self.comments_liked += 1
+        self.note_write("comment_like")
 
     def check_environment(self, elements: list[Element] | None = None) -> None:
         """Check stop request, window cutoff, battery/heat limits, Guard 0 checkpoints, and secondary VPN."""
@@ -455,10 +635,15 @@ class WarmupSessionDriver:
             self.sleep(chunk)
             spent += chunk
             self.watch_s += chunk
+            if self.item is None:
+                # A watch with no clip opened (search paths): track it as an unknown clip of typical length.
+                self.begin_item("unknown")
+            self.item["watched_s"] += chunk
         return spent
 
     def swipe_prev_feed_item(self) -> None:
         """Occasional natural human scroll-back to briefly re-view the previous clip."""
+        self.end_item()
         width, height = self.screen.size()
         x0 = self.rng.uniform(0.38 * width, 0.68 * width)
         plan = self.human.curve_swipe(
@@ -481,6 +666,7 @@ class WarmupSessionDriver:
         if self.spec.test_mode or self.videos_seen < 2 or self.rng.random() >= prob:
             return False
         self.swipe_prev_feed_item()
+        self.begin_item("unknown", mode="scroll_back")
         self.watch_slice_loop(self.rng.uniform(3.0, 7.5))
         self.swipe_next_feed_item()
         return True
@@ -495,6 +681,7 @@ class WarmupSessionDriver:
 
     def swipe_next_feed_item(self) -> None:
         """Execute a human Bezier feed swipe and natural post-swipe pause."""
+        self.end_item()
         width, height = self.screen.size()
         plan = self.human.feed_swipe(width, height)
         if hasattr(self.screen, "swipe_curve"):
@@ -639,6 +826,8 @@ class WarmupSessionDriver:
                 self.subscribes += 1
             elif action_type == "comment":
                 self.comments += 1
+            if action_type in ("like", "save", "follow", "subscribe", "comment"):
+                self.note_write(action_type)
         self.emit(
             {
                 "t": "engagement",
@@ -659,6 +848,7 @@ class WarmupSessionDriver:
 
     def emit_search(self, query: str, *, ok: bool = True, off_niche: bool = False) -> None:
         """Emit a search event for ``warmup_actions`` logging."""
+        self.end_item()
         if not off_niche and ok:
             self.searches += 1
         self.emit(
@@ -712,6 +902,8 @@ class WarmupSessionDriver:
                     self.last_battery_temp_c = float(bat.temperature_c)
             except Exception:  # noqa: BLE001
                 pass
+        stats = self.watch_stats()
+        self.end_item()
         return WarmupResult(
             profile_id=self.spec.profile_id,
             platform=self.spec.platform,
@@ -736,6 +928,9 @@ class WarmupSessionDriver:
             like_stick_ok=self.like_stick_ok,
             fyp_niche_ratio=self.fyp_niche_ratio,
             fyp_gate_passed=self.fyp_gate_passed,
+            writes=self.writes,
+            writes_refused=dict(self.writes_refused),
+            watch_stats=stats,
         )
 
     def shot(self, name: str) -> None:

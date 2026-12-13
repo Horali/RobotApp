@@ -18,7 +18,9 @@ def test_tiktok_live_warmup_spec_enforces_w2_limits():
         "targets": {"watch_time_s": 1800, "likes": 15, "follows": 9, "comments": 6},
     })
     assert d1.targets["comments"] == 0
-    assert d1.targets["follows"] == 5
+    # S2 (2026-12-13): Day-1 clamp from the TikTok research (Recipe:85-88): 0-4 likes, 0-1 follow.
+    assert d1.targets["follows"] == 1
+    assert d1.targets["likes"] == 4
 
     d2 = WarmupSpec.from_json({
         "proto": PROTO,

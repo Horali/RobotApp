@@ -13,14 +13,13 @@ from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appe
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
-    is_off_niche,
     is_own_account,
     likes_owed,
-    niche_match,
     norm_handle,
     off_niche_quota,
     off_niche_shortfall,
     pick_off_niche_query,
+    plan_item_watch,
     plan_short_watch_s,
     save_delay_s,
     save_probability,
@@ -221,8 +220,7 @@ class InstagramWarmup:
         if target_watch_s <= 0:
             return
         off_quota = max(int(self.spec.targets.get("off_niche") or 0), off_niche_quota(self.spec.day_index, self.driver.rng, self.spec.test_mode))
-        skipped_prev = False
-        skips = 0
+        skip_streak = 0
         off_searched = False
         off_streak = 0
         re_searches = 0
@@ -243,10 +241,10 @@ class InstagramWarmup:
             combined = f"{creator} {caption}".strip()
 
             if "sponsored" in combined.lower():
+                self.driver.begin_item("ad", mode="ad")
                 self.driver.watch_slice_loop(1.2 if self.spec.test_mode else self.driver.rng.uniform(2.5, 4.5))
                 self.driver.videos_seen += 1
                 self.driver.swipe_next_feed_item()
-                skipped_prev = False
                 continue
 
             if is_own_account(creator, self.spec.own_handles):
@@ -254,19 +252,17 @@ class InstagramWarmup:
                 self.driver.swipe_next_feed_item()
                 continue
 
-            matched = bool(niche_match(combined, self.spec.niche_keywords))
-            off_item = is_off_niche(combined, self.spec.niche_keywords)
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-
-            watch_s, is_skip = plan_short_watch_s(
-                self.driver.human,
-                is_niche=matched,
-                off_niche_owed=off_owed if off_item else 0,
-                skipped_prev=skipped_prev,
-                skips_so_far=skips,
-                seen_so_far=self.driver.videos_seen,
+            kind = self.driver.clip_kind(combined, off_owed=off_owed)
+            matched = kind == "niche"
+            off_item = kind in ("off", "owed")
+            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+            plan = plan_item_watch(
+                self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
                 test_mode=self.spec.test_mode,
             )
+            item["mode"] = plan.mode
+            watch_s, is_skip = plan.watch_s, plan.is_skip
             rem_session = max(1.0, target_watch_s - self.driver.watch_s)
             watch_s = min(watch_s, rem_session) if self.spec.test_mode else watch_s
 
@@ -277,9 +273,7 @@ class InstagramWarmup:
                 off_streak += 1
             elif matched:
                 off_streak = 0
-            skipped_prev = is_skip
-            if is_skip:
-                skips += 1
+            skip_streak = skip_streak + 1 if is_skip else 0
 
             fresh_els = filter_app_elements(self.screen.elements())
             if self._action_blocked(fresh_els):
@@ -288,7 +282,7 @@ class InstagramWarmup:
             creator = f_creator or creator
             caption = f_caption or caption
             combined = f"{creator} {caption}".strip()
-            matched = bool(niche_match(combined, self.spec.niche_keywords))
+            matched = self.driver.is_niche_text(combined)
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)
                 if tid:
@@ -347,7 +341,7 @@ class InstagramWarmup:
                     if already is not None:
                         self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
                         state["liked_here"] = True
-                    else:
+                    elif self.driver.can_write("like"):
                         btn = self._find_rail(cur, width, ("like",))
                         if btn is not None and self.driver.safe_tap(btn):
                             self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
@@ -356,7 +350,9 @@ class InstagramWarmup:
             cur = _refresh_if_needed()
             s_owed = self.driver.remaining("saves")
             if state["liked_here"] and s_owed > 0 and not self.driver.has_engaged("save", tid):
-                if self.driver.rng.random() < save_probability(s_owed, max(1, l_owed), self.spec.test_mode):
+                if self.driver.rng.random() < save_probability(
+                    s_owed, max(1, l_owed), self.spec.test_mode
+                ) and self.driver.can_write("save"):
                     self.driver.sleep(save_delay_s(self.driver.rng, self.spec.test_mode))
                     cur = filter_app_elements(self.screen.elements())
                     state["els"] = cur
@@ -369,7 +365,9 @@ class InstagramWarmup:
             c_owed = self.driver.remaining("comments")
             commented = False
             if c_owed > 0 and (caption or "").strip() and not self.driver.has_engaged("comment", tid):
-                if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
+                if self.driver.rng.random() < action_probability(
+                    c_owed, est_left, self.spec.test_mode
+                ) and self.driver.can_write("comment"):
                     text = self.driver.request_comment(caption, creator)
                     if text and self._post_comment(cur, width, text):
                         self.driver.emit_engagement(
@@ -386,7 +384,9 @@ class InstagramWarmup:
             f_owed = self.driver.remaining("follows")
             handle_key = norm_handle(creator)
             if f_owed > 0 and handle_key and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
-                if self.driver.rng.random() < action_probability(f_owed, est_left, self.spec.test_mode):
+                if self.driver.rng.random() < action_probability(
+                    f_owed, est_left, self.spec.test_mode
+                ) and self.driver.can_write("follow"):
                     cur = _refresh_if_needed()
                     btn = find_exact(cur, "Follow")
                     if btn is not None and self.driver.safe_tap(btn):
@@ -474,7 +474,7 @@ class InstagramWarmup:
             return False
         self.driver.sleep(1.5)
         self.driver.scroll_comment_sheet()
-        if self.spec.test_mode or self.driver.rng.random() < 0.35:
+        if self.driver.try_comment_like():
             c_els = filter_app_elements(self.screen.elements())
             heart = next(
                 (
@@ -488,7 +488,7 @@ class InstagramWarmup:
                 None,
             )
             if heart is not None and self.driver.safe_tap(heart):
-                self.driver.comments_liked += 1
+                self.driver.note_comment_like()
                 self.driver.sleep(0.5)
         self.screen.press_back()
         self.driver.sleep(1.0)

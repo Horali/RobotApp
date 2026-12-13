@@ -13,13 +13,12 @@ from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appe
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
-    is_off_niche,
     is_own_account,
     niche_match,
     norm_handle,
     parse_duration_s,
+    plan_item_watch,
     plan_long_watch_s,
-    plan_short_watch_s,
     should_read_comments,
     stable_target_id,
 )
@@ -268,6 +267,8 @@ class YouTubeWarmup:
                 continue
             self.driver.sleep(2.5)
             self._skip_preroll_if_present()
+            # S2 (2026-12-13): open a long-form clip so the write gate knows its length (rules.py).
+            self.driver.begin_item("niche", est_len_s=parsed_dur, len_src="ui" if parsed_dur else "", long_form=True)
 
             want_s = plan_long_watch_s(self.driver.rng, parsed_dur, test_mode=self.spec.test_mode)
             want_s = min(want_s, max(6.0, phase_target_s - self.driver.watch_s))
@@ -331,8 +332,7 @@ class YouTubeWarmup:
     def _shorts_loop(self, total_target_s: float) -> None:
         if not self._open_shorts_tab():
             return
-        skipped_prev = False
-        skips = 0
+        skip_streak = 0
         off_streak = 0
         re_searches = 0
         queries = [q for q in self.spec.search_queries if q.strip()]
@@ -345,6 +345,7 @@ class YouTubeWarmup:
             self.driver.check_environment(app_els)
             creator, title = self._extract_shorts_meta(app_els)
             if "sponsored" in f"{creator} {title}".lower():
+                self.driver.begin_item("ad", mode="ad")
                 self.driver.watch_slice_loop(1.2 if self.spec.test_mode else 3.0)
                 self.driver.videos_seen += 1
                 self.driver.swipe_next_feed_item()
@@ -354,17 +355,16 @@ class YouTubeWarmup:
                 continue
 
             combined = f"{creator} {title}".strip()
-            matched = bool(niche_match(combined, self.spec.niche_keywords))
-            off_item = is_off_niche(combined, self.spec.niche_keywords)
-            watch_s, is_skip = plan_short_watch_s(
-                self.driver.human,
-                is_niche=matched,
-                off_niche_owed=0,
-                skipped_prev=skipped_prev,
-                skips_so_far=skips,
-                seen_so_far=self.driver.videos_seen,
+            kind = self.driver.clip_kind(combined)
+            matched = kind == "niche"
+            off_item = kind == "off"
+            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+            plan = plan_item_watch(
+                self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
                 test_mode=self.spec.test_mode,
             )
+            item["mode"] = plan.mode
+            watch_s, is_skip = plan.watch_s, plan.is_skip
             if self.spec.test_mode:
                 watch_s = min(watch_s, max(1.0, total_target_s - self.driver.watch_s))
             self.driver.watch_slice_loop(watch_s)
@@ -374,16 +374,14 @@ class YouTubeWarmup:
                 off_streak += 1
             elif matched:
                 off_streak = 0
-            skipped_prev = is_skip
-            if is_skip:
-                skips += 1
+            skip_streak = skip_streak + 1 if is_skip else 0
 
             fresh_els = filter_app_elements(self.screen.elements())
             f_creator, f_title = self._extract_shorts_meta(fresh_els)
             creator = f_creator or creator
             title = f_title or title
             combined = f"{creator} {title}".strip()
-            matched = bool(niche_match(combined, self.spec.niche_keywords))
+            matched = self.driver.is_niche_text(combined)
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("youtube", creator, title)
                 if tid:
@@ -449,7 +447,7 @@ class YouTubeWarmup:
         if like_btn is not None:
             if is_already_liked(like_btn):
                 self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
-            elif self.driver.safe_tap(like_btn):
+            elif self.driver.can_write("like") and self.driver.safe_tap(like_btn):
                 self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
 
     def _subscribe_if_due(self, els: list[Element], creator: str, est_left: float) -> None:
@@ -463,6 +461,8 @@ class YouTubeWarmup:
             self.driver.emit_engagement(
                 "subscribe", f"handle:@{ch_key}", target_kind="channel", author_handle=ch_key, backfill=True
             )
+            return
+        if not self.driver.can_write("subscribe"):
             return
         sub_btn = next(
             (
@@ -481,7 +481,9 @@ class YouTubeWarmup:
         c_owed = self.driver.remaining("comments")
         commented = False
         if c_owed > 0 and (title or "").strip() and not self.driver.has_engaged("comment", tid):
-            if self.driver.rng.random() < action_probability(c_owed, est_left, self.spec.test_mode):
+            if self.driver.rng.random() < action_probability(
+                c_owed, est_left, self.spec.test_mode
+            ) and self.driver.can_write("comment"):
                 text = self.driver.request_comment(title, creator)
                 if text and self._post_comment(els, text):
                     self.driver.emit_engagement("comment", tid, author_handle=norm_handle(creator), niche=title[:80], text=text)
@@ -491,7 +493,7 @@ class YouTubeWarmup:
             if btn is not None and self.driver.safe_tap(btn):
                 self.driver.sleep(1.5)
                 self.driver.scroll_comment_sheet()
-                if self.spec.test_mode or self.driver.rng.random() < 0.35:
+                if self.driver.try_comment_like():
                     width, height = self.screen.size()
                     c_els = filter_app_elements(self.screen.elements())
                     heart = next(
@@ -511,7 +513,7 @@ class YouTubeWarmup:
                         None,
                     )
                     if heart is not None and self.driver.safe_tap(heart):
-                        self.driver.comments_liked += 1
+                        self.driver.note_comment_like()
                         self.driver.sleep(0.5)
                 self.screen.press_back()
                 self.driver.sleep(1.0)
