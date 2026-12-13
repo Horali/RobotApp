@@ -438,6 +438,7 @@ def _cool_secondary_space(
             phone.shell(command, timeout=10)
         except Exception:  # noqa: BLE001
             pass
+    seen_c: list[float] = []
     for poll in range(max_polls):
         if poll == 2:
             for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
@@ -452,6 +453,13 @@ def _cool_secondary_space(
         goal = target_c if poll < 12 else relaxed_c
         emit({"t": "info", "name": "cooling between posts", "temp_c": bat.temperature_c, "target_c": goal})
         if bat.temperature_c <= goal:
+            break
+        seen_c.append(bat.temperature_c)
+        # [NFP] 2026-12-13: a phone that is hot all over (case, room) stops falling. Waiting out the full 6 minutes
+        # then cost 12 of 21 minutes in a sitting and cooled nothing. After one minute with no real fall, go on:
+        # the hard heat stop (46.5 C) and the next battery check still guard the phone.
+        if len(seen_c) >= 5 and seen_c[-5] - seen_c[-1] < 0.4:
+            emit({"t": "info", "name": "cooling stopped: the phone is no longer cooling", "temp_c": bat.temperature_c})
             break
         sleep(poll_s)
     _wake_screen(phone)

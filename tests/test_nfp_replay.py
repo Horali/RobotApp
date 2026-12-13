@@ -224,3 +224,41 @@ def test_the_owner_user_has_no_vpn_gate(monkeypatch):
     called = []
     _gate_poster(0, lambda: called.append(1) or False)._vpn_gate()
     assert called == []
+
+
+# --- heat: the 2026-12-13 bench spent 12 of 21 minutes cooling a phone that was hot all over ----------------------
+
+
+class _HotPhone(FakePhone):
+    """A phone whose temperature the test sets; `cool_by` is how much one poll lowers it."""
+
+    def __init__(self, start_c: float, cool_by: float):
+        super().__init__(guard=fake_guard())
+        self.temp_c = start_c
+        self.cool_by = cool_by
+        self.polls = 0
+
+    def battery(self):
+        self.polls += 1
+        self.temp_c -= self.cool_by
+        return SimpleNamespace(level=70, temperature_c=self.temp_c, status="discharging", charging=False)
+
+
+def test_cooling_stops_waiting_when_the_phone_is_no_longer_cooling():
+    from robotapp import cli
+
+    phone = _HotPhone(44.8, 0.0)
+    events: list[dict] = []
+    cli._cool_secondary_space(phone, 11, None, events.append, poll_s=0.0, sleep=lambda s: None)
+    assert phone.polls <= 6, "a flat reading must end the wait after about one minute, not six"
+    assert any("no longer cooling" in str(e.get("name")) for e in events)
+
+
+def test_cooling_keeps_waiting_while_the_phone_still_falls_and_ends_at_the_target():
+    from robotapp import cli
+
+    phone = _HotPhone(44.0, 0.5)
+    events: list[dict] = []
+    cli._cool_secondary_space(phone, 11, None, events.append, poll_s=0.0, sleep=lambda s: None)
+    assert phone.temp_c <= 38.8
+    assert not any("no longer cooling" in str(e.get("name")) for e in events)

@@ -364,7 +364,9 @@ def _run_posts(
                 "temp_c": bat.temperature_c,
                 "level": bat.level,
             })
-            cool_trigger_c = 39.2 if dry_run else 42.0
+            # [NFP] 2026-12-13: a dry run must behave like the real run it stands for (42 C). At 39.2 the bench spent
+            # about two thirds of every sitting waiting. The hard heat stop is untouched (46.5 C, `_guard_phone`).
+            cool_trigger_c = 42.0
             should_cool = (
                 cool_space is not None
                 and bat.temperature_c >= cool_trigger_c
