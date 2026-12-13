@@ -33,7 +33,26 @@
   words count only for gaming brands (not G2G, not vtubers). Fan-page handles are empty until a traced live search
   verifies them; a handle that contains the main handle counts as a fan page.
 
+## 2026-12-13: posting browse on the short-video surface (S5)
+- The browse before and after each post (upload sandwich) can start on Reels (IG), For You (TT) or Shorts (YT)
+  instead of Home. Code: `robotapp/browse_surface.py` (`start_browse`, `BrowseConfig`), niche watching in
+  `robotapp/browse_niche.py` + `engage_detailed(niche=...)`. Times are unchanged (3-5 / 2-4 / 3-5 min).
+- Order: the poster's own `_back_to_feed()` first, then tap the target tab and prove it (`selected` flag, else the
+  label; IG label proof also needs the Home signature gone; TT never taps blindly). Any failure runs the old
+  `_back_to_feed()` again and logs it: a broken surface step never stops a post. One `browse_surface` info event per phase.
+- Switches, all default OLD until the live proof passes: `upload_sandwich.browse_surface` / `browse_niche_skip` in the
+  sitting JSON; env `ROBOTAPP_BROWSE_SURFACE` (`new`, `old`, or `instagram=reels,...`), `ROBOTAPP_BROWSE_NICHE_SKIP`;
+  defaults in `browse_surface.py` (`DEFAULT_SURFACES`, `DEFAULT_NICHE_SKIP`). Env wins over JSON.
+- Niche watching reads the OCR caption of the clip on screen (never `screen.elements()`: engage keeps u2 detached).
+  Unknown brand or thin caption = a normal watch, no skip, no like. Likes (pre-browse 0-2) pass the S2 gate: niche clip,
+  watched % (IG 70, TT 80, YT 75) of the estimated length, like gap, 15-write cap.
+- A `--dry-run` sitting does NOT run the browse, and `robot_rehearsal.py` stops at "still warming up" for a brand in
+  warmup. Hook for proof: `ROBOTAPP_BROWSE_IN_DRY_RUN=1` (default off) runs the browse around the dry post. Browse-only
+  proof tool: `tools/browse_proof.py` (user 11 only, no writes, refuses 05:30-10:00 and a down VPN).
+- `robotapp.cli --fake sitting` stops at the leak check/VPN preflight, so the fake sitting proof is the in-process
+  `sitting.run` tests in `tests/test_browse_surface.py`.
+
 ## Open follow-ups (not started)
 - A watcher that keeps the phone on the laptop's Wi-Fi between jobs and reopens 5555 over USB.
-- Upload-sandwich browse: mostly the Reels tab (research `docs/research/warmup-recipes-2026.md` says Reels first; the robot scrolls Home only, 2-5 min vs 10-15 min researched). Check the morning window still fits.
+- Upload-sandwich browse: the new surface is built but its default is OLD until the live proof (`tools/browse_proof.py`, see S5 entry). Then flip `DEFAULT_SURFACES` / `DEFAULT_NICHE_SKIP`. Check the morning window still fits.
 - Run B for the 4 gates.

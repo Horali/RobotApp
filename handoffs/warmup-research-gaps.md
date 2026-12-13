@@ -65,7 +65,7 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   01:59/06:19); restart them before 2026-12-15 00:00 WIB (vtubers day 2, first profile field).
 - S3 partial (offline done, live pending charger, 2026-12-13): Draft PR `#12` (`explore/warmup-seed-steer`, `30f6499`..`ae9d02c`), full pytest pass (`834` tests), `seedbench --n 20` `79.5-82.5%` niche, `9/9` replays, `--mode build|live|history`, OCR fallback, 2 YT long-form + 2 Shorts; live targets await Infinix charger (`192.168.1.8:5555`, `0%`, IG `#11` paused).
 - S5 done (2026-12-13): commits `0ce8fdb` (niche watching in engage), `3f63793` (surface helper + sitting wiring + tests), plus the
-  browse proof tool commit. Switch: sitting JSON `upload_sandwich.browse_surface` (`new`/`old` or per platform) and
+  browse proof tool `145feb7`. Switch: sitting JSON `upload_sandwich.browse_surface` (`new`/`old` or per platform) and
   `browse_niche_skip`; env `ROBOTAPP_BROWSE_SURFACE`, `ROBOTAPP_BROWSE_NICHE_SKIP`, `ROBOTAPP_BROWSE_IN_DRY_RUN`. Default OLD
   (Home) and niche skip OFF: no live proof yet (the phone lock was held / robot phone off). For S7, outside 05:30-10:00 WIB with
   the lock free and the space VPN up: `python tools/browse_proof.py --platform instagram tiktok youtube --minutes 0.8`
