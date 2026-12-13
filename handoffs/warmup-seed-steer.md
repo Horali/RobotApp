@@ -1,42 +1,40 @@
 # Warmup seed and steer (exploration, [SST])
 
-Status: waiting
-Needs user: plug in Infinix robot phone (`192.168.1.8:5555`, drained `0%`/`45.1C`) to resume live/BUILD checks; IG #11 stays paused
-Updated: 2026-12-13 19:30
+Status: active
+Needs user: no
+Updated: 2026-12-13 21:53
 Agent: T3 Code, Gemini Orchestrator (Neon), 8c9db7b0
 Touches: ClipMaker (read-only)
 
 ## Goal and why
-Turn a fresh `vtubers` (`a3fbbea9`, User 11) feed into >=70% niche feed via creator-profile seed-and-steer (`docs/briefs/warmup-fix-s3-goal-prompt.md`).
-Targets: >=95% search success across multi-day live runs (0 wrong profiles; TT 0 btn misses in 30 tries), >=70% niche in next 20 items, all past failures replayed, seed <=6 min/app.
+Turn a fresh `vtubers` (`a3fbbea9`, User 11) feed into >=70% niche feed via never-failing seed-and-steer (`docs/briefs/warmup-fix-s3-goal-prompt.md`).
+Targets: >=95% search success over multi-day live runs (0 wrong profiles; TT 0 btn misses in 30 tries), >=70% niche in next 20 items (live only), all failures replayed (`9/9`), seed <=6 min/app (live only).
 
-## Safety rules (Parent amendment 2026-12-13)
-- Max **6 live searches/app/WIB day** on `vtubers` (BUILD included), **>=20 min apart**. Ledger `data/sst-tmp/live_search_ledger.json`: `2026-12-13` TT `1/6` (18:11 WIB), YT `0/6`, IG `0/6`.
-- **One full warmup session/account/night** via ClipMaker `warmup.db`; never 2 full sessions/night; never touch other brands, posting code, or Samsung `192.168.1.67` (`SM_*`).
-- `vtubers` plans (S1): IG `instagram_mvp_6day` (**paused checkpoint #11 — NO IG full runs**), TT `tiktok_lean_5day` (Day 1 open), YT `youtube_aged_5day` (Day 1 open). **Day 1 = 0 writes.**
+## Safety rules (Parent amendment & review 2026-12-13)
+- Max **6 live searches/app/WIB day** on `vtubers` (BUILD included), **>=20 min apart**. Ledger `data/sst-tmp/live_search_ledger.json`: `2026-12-13` TT `1/6`, YT `0/6`, IG `0/6`.
+- **One full warmup session/account/night**: backed up `warmup.db` to `data/sst-tmp/warmup.db.bak-20261213-pre-sst` (798,720 bytes). Direct `warmup.db` write hit readonly ACL, and `scheduler._phone_excluded_profiles` (checked `00:30..04:30 WIB`) proves `ClipMaker/data/robot_pause.json` ALREADY pauses `vtubers` until `2026-12-14T05:00:00+07:00`, so `bridge` and `phone_warmup.tick()` will NOT launch `vtubers` tonight (`0` `warmup.db` edits needed; `seedbench --mode live` is the only session tonight).
+- `vtubers` plans (S1): IG `instagram_mvp_6day` (**paused checkpoint #11 — keep OFF**), TT `tiktok_lean_5day` (Day 1: `1080s`, `0` writes), YT `youtube_aged_5day` (Day 1: `900s`, `0` writes). Stop all phone use by `04:55 WIB`.
+- Never touch other brands, posting code, or Samsung `192.168.1.67` (`SM_*`). Keep Infinix `192.168.1.8:36377` `<42.0C` and `>60%` before live runs.
 
 ## Current state
-- Worktree `RobotApp-sst` (`explore/warmup-seed-steer` from `32ef1a2`), `data/` junctioned to main `data/`. Draft Exploration PR: `https://github.com/Horali/RobotApp/pull/12` (do not merge).
-- Commits (`RobotApp-sst`): `30f6499`, `9ddeb8b`, `fe345e6`, `a0cfac4`, `8a53621`, `a0d627f`, `ae9d02c`. Main `RobotApp`: `767486f`, `57fde11`, `634640f`, plus this update.
-- Offline proof PASS: full `pytest -q` exit `0` (`834` dot markers at `[100%]`, `9m57s`); `7` warmup test files `97` passed; `seedbench --n 20` (`20261213-191635`, frozen `sha256:cb07e085`) IG `100%/79.5%/2.24m` (`2/2`), TT `100%/82.5%/2.39m` (`6/6`, `0/30` miss), YT `100%/81.0%/2.65m` (`1/1`, 2 long + 2 Shorts).
-- `seedbench --mode build|live|history` + `live_runs.jsonl`, OCR last-fallback (`find_with_ocr_fallback`), Day-2+ verified seed follow (`find_profile_follow_button`), and structured telemetry events implemented & tested.
-- Live blocked: Infinix `192.168.1.8:5555` off after `0%`/`45.1C`; TT `1/6` real XMLs captured; YT/IG live BUILD XMLs + `00:00-04:55 WIB` runs pending charger.
+- Worktree `RobotApp-sst` (`explore/warmup-seed-steer` from `32ef1a2`), `data/` junctioned to main `data/`. Draft PR: `https://github.com/Horali/RobotApp/pull/12` (do not merge).
+- Commits (`RobotApp-sst`): `30f6499`, `9ddeb8b`, `fe345e6`, `a0cfac4`, `8a53621`, `a0d627f`, `ae9d02c`, `834dbdf`. Main `RobotApp`: `767486f`, `57fde11`, `634640f`, `6cc777f`, plus this update.
+- Offline checks PASS (`Targets 1, 2, 4 marked offline only`): full pytest `834` dots (`a0d627f`), targeted `99` passed (`834dbdf`), `seedbench --n 20` (`20261213-191635`) IG `100%/79.5%/2.24m`, TT `100%/82.5%/2.39m`, YT `100%/81.0%/2.65m`, `9/9` replays.
+- Infinix `192.168.1.8:36377` charging (`46%`, `43.6C` at `21:50 WIB`); NFP holds `PhoneLock` until `22:15 WIB`.
 
-## Next steps (once Infinix charged & <44C)
-1. Take `robotapp lock`, run `seedbench --app yt --mode build --n 1` and read-only IG `#11` status check (`<=1` search/app).
-2. Run 1 coordinated Day-1 TT/YT session (`seedbench --app tt|yt --mode live --n 1` in `00:00-04:55 WIB`), track multi-day total via `--mode history`, capture verified `vtubers` fan-page handles.
-3. Re-measure; if live targets hold, split PR `#12` into `~300`-line PRs in a fresh session.
+## Next steps (00:10-04:55 WIB tonight)
+1. Wake at `00:10 WIB`; wait until Infinix `192.168.1.8:36377` is `>60%` & `<42.0C` and `PhoneLock` is free.
+2. Run 1 Day-1 live TikTok session (`seedbench --app tt --mode live --n 1`), let Infinix cool `<42.0C`, run 1 Day-1 live YouTube session (`seedbench --app yt --mode live --n 1`). Stop phone use by `04:55 WIB`.
+3. Run `seedbench --app all --mode history`, save real captions/XMLs/metrics into `docs/warmup-seed-steer-report.md`, push branch + PR #12 + handoffs.
 
 ## Open problems
-- Hardware blocker: Infinix charger unplugged (`device not found` after `0%`/`45.1C`); Samsung `192.168.1.67` on ADB is strictly off-limits.
-- IG `499b269e` paused on checkpoint `#11` (`ChallengeActivity`); Space 11 UI vs DB note (`horalixscripts8` vs `vtubersclips90`).
-- Live YT/IG search/menu XMLs absent (`14` failure fixtures are reconstructed); `"Not interested"` tap deferred until live menu XMLs exist.
+- IG `499b269e` paused on checkpoint `#11`; keep IG off tonight.
+- Targets 2 & 4 (`feed niche %` & `seed min`) await live numbers tonight; `14/20` offline XMLs are reconstructed.
 
 ## Decisions and lessons
-- `.venv` Low-integrity needs `LOCALAPPDATA`/`TMP`/`TEMP`/`PYTHONPYCACHEPREFIX` under `data/sst-tmp`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.
-- TT live APK: `:id/kfv` Search, `:id/i3_` input, `:id/d39` Clear (avoids `send_keys` `30s` timeout), `type_text(..., allow_typos=False)`, `Users` row 0 `y=408` (`0.174*h`), strip `Cf` bidi marks, tap `<0.70*w`, verify `:id/ta5`, ignore `:id/tf5` `"Following"` stat counter when checking Follow button.
-- `engage.is_live_overlay_text` line 99 triggered false `"live_room"` on `"hololive"` + `"Read or add comments"`; fixed via `_tiktok_live_kind` in `tiktok.py` without editing `engage.py`.
-- YT `_return_to_home()` avoids channel header sticky-tab trap; `deeplink` off by default; `fan_pages=[]` until verified live.
+- NEVER override `LOCALAPPDATA` during live/build phone runs: keep real `C:\Users\child\AppData\Local` so `PhoneLock` shares `AppData\LocalLow\PhoneLock\phone.lock` with NFP; only set `TMP`, `TEMP`, `PYTHONPYCACHEPREFIX` under `data/sst-tmp`.
+- `.venv` Low-integrity needs `TMP`/`TEMP`/`PYTHONPYCACHEPREFIX` under `data/sst-tmp` + `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`; `RobotApp\.venv` cannot write `ClipMaker\data\warmup.db`.
+- `engage.is_live_overlay_text` line 99 false-triggered `"live_room"` on `"hololive"` + `"Read or add comments"`; bypassed in `tiktok.py` via `_tiktok_live_kind`.
 
 ## Where to look
-- `docs/warmup-seed-steer-report.md`, `docs/warmup-seed-steer-baseline.md`, `robotapp/warmup/{seed_steer,seedbench,replay_screen,search_budget,tiktok,youtube,instagram,creators}.py`, `tests/fixtures/warmup_search/`.
+- `docs/warmup-seed-steer-report.md`, `robotapp/warmup/{seedbench,seed_steer,tiktok,youtube,instagram,replay_screen,search_budget}.py`, `tests/fixtures/warmup_search/`.
