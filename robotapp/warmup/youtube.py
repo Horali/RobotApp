@@ -31,6 +31,7 @@ from .seed_steer import (
     find_with_ocr_fallback,
     handles_equal,
     live_search_allowed,
+    norm_handle_strict,
     note_live_search,
     pick_seed_targets,
     strip_bidi,
@@ -229,6 +230,10 @@ class YouTubeWarmup:
         return btn
 
     def _run_search_query(self, query: str) -> list[Element]:
+        allowed, why = live_search_allowed(self.phone, "youtube")
+        if not allowed:
+            log.info("youtube long search skipped by budget (%s)", why)
+            return []
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         search_btn = self._find_search_button_with_ocr()
         if search_btn is None:
@@ -240,6 +245,7 @@ class YouTubeWarmup:
         self.driver.pause(0.55)
         self.driver.submit_search()
         self.driver.pause(2.5)
+        note_live_search(self.phone, "youtube", query, ok=True)
 
         width, height = self.screen.size()
         res_els = filter_app_elements(self.screen.elements())
@@ -464,7 +470,11 @@ class YouTubeWarmup:
                     )
                     return at_c or None
 
-                yt_handle, _, _ = find_with_ocr_fallback(self.screen, _find_yt_handle, filter_fn=filter_app_elements)
+                yt_handle, cp_els, _ = find_with_ocr_fallback(self.screen, _find_yt_handle, filter_fn=filter_app_elements)
+                if yt_handle is None and target.handle:
+                    yt_handle = self._match_hidden_handle_channel(cp_els, target, height) or self._match_hidden_handle_channel(
+                        cp_raw, target, height
+                    )
                 if target.handle and not handles_equal(yt_handle or "", target.handle):
                     log.warning("youtube seed: wrong channel %r (expected %r); backing out", yt_handle, target.handle)
                     self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": target.handle, "actual": yt_handle or "", "ok": False, "wrong_profile": True})
@@ -1019,6 +1029,42 @@ class YouTubeWarmup:
             return True
         return False
 
+    @staticmethod
+    def _match_hidden_handle_channel(els: list[Element], target: SeedTarget, height: int) -> str | None:
+        """Match a verified channel's display title when YouTube's Litho header omits `@handle`."""
+        want = norm_handle_strict(target.handle)
+        if not want:
+            return None
+        labels = [
+            (e, _EMAIL_RE.sub("", strip_bidi(f"{e.text} {e.desc}")).strip())
+            for e in els
+        ]
+        has_sub = any(
+            any(tok in lbl.lower() for tok in ("subscribers", "subscribe to ", "subscribed"))
+            for _, lbl in labels
+            if lbl
+        )
+        has_tab = any(
+            height * 0.08 <= e.bounds[1] <= height * 0.75 and (e.says("Videos") or e.says("Shorts") or e.says("Home"))
+            for e in els
+        )
+        if not (has_sub and has_tab):
+            return None
+        header_labels = [
+            lbl for e, lbl in labels
+            if lbl and e.bounds[1] < height * 0.55 and lbl.lower() not in ("navigate up", "search", "show more")
+        ]
+        is_verified = any(", verified" in lbl.lower() for lbl in header_labels)
+        token_re = re.compile(rf"(?:^|[\s\-_|@]){re.escape(want)}(?:$|[\s\-_|,.])")
+        for lbl in header_labels:
+            low = lbl.lower()
+            if not token_re.search(low):
+                continue
+            compact = re.sub(r"[^a-z0-9_]", "", low)
+            if is_verified or compact == want:
+                return target.handle
+        return None
+
     def _wait_shorts_ready(self, els: list[Element]) -> list[Element]:
         """Wait briefly for the YouTube Shorts loading spinner to settle on real devices."""
         if self.spec.test_mode:
@@ -1044,18 +1090,24 @@ class YouTubeWarmup:
             d = _EMAIL_RE.sub("", strip_bidi(e.desc or "")).strip()
             if not creator and height * 0.08 <= e.bounds[1] and e.bounds[3] <= height * 0.90:
                 for raw_val in (t, d):
-                    if raw_val.startswith("@") and len(raw_val) > 1:
-                        creator = raw_val.split()[0]
-                        break
+                    m = re.search(r"(?:^|\s)(@[A-Za-z0-9._-]+)", raw_val)
+                    if m:
+                        handle_tok = m.group(1).rstrip(".,")
+                        if len(handle_tok) > 1:
+                            creator = handle_tok
+                            break
             val = t or d
             if creator and val.startswith(creator):
                 val = val[len(creator):].strip(" -|·")
+            low = val.lower()
             if (
                 val
                 and val != creator
-                and val.lower() not in self._SHORTS_META_IGNORE
+                and low not in self._SHORTS_META_IGNORE
+                and not low.startswith(("go to channel ", "subscribe to ", 'search "', "search '"))
+                and not re.match(r"^\d+\s+minutes?\s+\d+\s+seconds?\s+of\s+\d+\s+minutes?", low)
                 and e.bounds[0] < width * 0.78
-                and height * 0.55 <= e.bounds[1] <= height * 0.88
+                and height * 0.55 <= e.bounds[1] <= height * 0.92
                 and val not in title_parts
             ):
                 title_parts.append(val)

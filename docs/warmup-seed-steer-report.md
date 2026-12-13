@@ -28,7 +28,7 @@ Command: `python -m robotapp.warmup.seedbench --app all --mode offline --n <N>`
 | YouTube | Baseline (`20261213-184338`, `n=5`) | `0.00%` | `0` | `-` | `0.00` | `16.00%` (16/100) | `15.32 min` | `0/1` |
 | YouTube | Post-Phase-6 (`20261213-191635`, `n=20`) | `100.00%` | `0` | `0` | `4.00` | `81.00%` (400 items) | `2.65 min` | `1/1` |
 
-Post-Phase-6 targeted warmup suite (`7` files): **`97` passing tests** (`6a640d3`: `101` passed; `82edd46`: **`79` passed in `20.03s`** across `test_warmup_search_replay.py`, `test_seedbench.py`, `test_window.py`).  
+Post-Phase-6 targeted warmup suite (`7` files): **`97` passing tests** (`6a640d3`: `101` passed; `82edd46`: **`79` passed in `20.03s`**; Night 1 post-mortem fix: **`105 passed in 26.91s`** across `test_warmup_search_replay.py`, `test_seedbench.py`, `test_window.py`, `test_warmup_flows.py`).  
 Full `pytest -q` suite at `a0d627f` (`9m57s`): exited `0` (`834` dot markers at `[100%]`, log `data/sst-tmp/full_pytest_phase6.log`).
 
 ## 2b. Live Night 1 Results (`2026-12-13`, Owner Exception)
@@ -45,7 +45,8 @@ Command: `python -m robotapp.warmup.seedbench --app all --mode history` (`202612
 
 **Live root causes uncovered (captured XMLs & events):**
 - **YouTube hidden `@handle` on channel header (`live_20261213-235404_youtube_02_seed_profile.xml`):** Tapping `Go to channel hololive ホロライブ - VTuber Group` opened the real verified official channel (`2.99 million subscribers, 2.1K videos`), but YouTube's Litho header omits `@hololive`, showing only display title `"hololive ホロライブ - VTuber Group, Verified"` and `"Subscribe to hololive ホロライブ - VTuber Group."`, so `extract_youtube_handle()` returned `None`.
-- **YouTube Shorts metadata & post-miss search (`live_20261213-235404_youtube_04_feed_item.xml`):** Shorts puts `'Go to channel @handle'` (not starting with `@`) and `'Subscribe to @handle.'` in `content-desc`, plus timer text `'0 minutes 30 seconds of 2 minutes 10 seconds'`, causing `creator=""` and repeated `feed_item` keys when progress ticks changed.
+- **YouTube Shorts metadata & post-miss search (`live_20261213-235404_youtube_04_feed_item.xml`):** Shorts puts `'Go to channel @handle'` (not starting with `@`) and `'Subscribe to @handle.'` in `content-desc`, places the title at `y <= 0.92 * h` (`2094/2340`), and includes seekbar timer text `'0 minutes 30 seconds of 2 minutes 10 seconds'`.
+- **Night 1 YouTube post-mortem fix (offline only, pending Night 2 live verification):** Added `_match_hidden_handle_channel()` for verified Litho channel headers, updated `_extract_shorts_meta()` for `Go to channel @handle`, `0.92 * h` viewport bounds, and timer filtering, and gated `_run_search_query()` with `live_search_allowed` (verified by `105` passing pytest cases including real `yt_channel_hololive_live.xml` and `yt_shorts_live.xml` fixtures; zero phone calls run after Night 1).
 
 ## 3. Target-by-Target Scorecard
 
@@ -74,6 +75,8 @@ Command: `python -m robotapp.warmup.seedbench --app all --mode history` (`202612
 ## 6. Evidence Index
 
 - Live TikTok User `11` XML dumps (`6` files, zero secrets): `tests/fixtures/warmup_search/tt_*.xml`
+- Live YouTube User `11` XML fixtures (`3` files, zero secrets): `tests/fixtures/warmup_search/yt_{results_hololive,channel_hololive,shorts}_live.xml`
+- Post-Night-1 verification log (`105 passed in 26.91s`): `data/sst-tmp/post_night1_verify.log`
 - Reconstructed failure XML fixtures (`14` files): `tests/fixtures/warmup_search/reconstructed/*.xml`
 - Offline baseline metrics: `docs/warmup-seed-steer-baseline.md`
 - Post-Phase-6 machine summary (`N=20`): `data/sst-tmp/seedbench/20261213-191635_summary.json`

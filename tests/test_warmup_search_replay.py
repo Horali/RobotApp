@@ -670,3 +670,50 @@ def test_youtube_seed_skips_unfiltered_empty_container_and_recovers_from_400_err
     assert not any(ev.get("wrong_profile") for ev in d.events if ev.get("t") == "seed_profile")
     assert all(not (36 <= x <= 1044 and 1159 <= y <= 1402) for x, y in taps_xy)
     assert all(not (12 <= x <= 924 and 1414 <= y <= 2188) for x, y in taps_xy)
+
+
+def test_youtube_verified_header_without_at_handle_matches_live_hololive_fixture() -> None:
+    els = filter_app_elements(load_xml_elements(FIXTURES_ROOT / "warmup_search" / "yt_channel_hololive_live.xml"))
+    assert YouTubeWarmup._match_hidden_handle_channel(els, SeedTarget(query="hololive", handle="hololive"), 2460) == "hololive"
+    assert YouTubeWarmup._match_hidden_handle_channel(els, SeedTarget(query="ironmouse", handle="ironmouse"), 2460) is None
+
+    unverified_lookalike = [
+        Element(desc="hololive clips daily", bounds=(312, 541, 1032, 819)),
+        Element(desc="12 thousand subscribers, 50 videos", bounds=(564, 831, 835, 885)),
+        Element(text="Videos", bounds=(264, 1286, 412, 1351), clickable=True),
+    ]
+    assert (
+        YouTubeWarmup._match_hidden_handle_channel(
+            unverified_lookalike, SeedTarget(query="hololive", handle="hololive"), 2460
+        )
+        is None
+    )
+
+
+def test_youtube_extract_shorts_meta_reads_live_litho_short_without_timer_or_chrome() -> None:
+    els = filter_app_elements(load_xml_elements(FIXTURES_ROOT / "warmup_search" / "yt_shorts_live.xml"))
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=900)
+    s = XmlReplayScreen("youtube", clock=c, expected_seed_handles=["hololive"], start_screen="home")
+    s.width, s.height = 1080, 2460
+    p.screen_ref = s
+    yt = YouTubeWarmup(ReplayWarmupDriver(sp, p, s, c))
+
+    assert yt._extract_shorts_meta(els) == ("@MrPinkGecko", "Best Minecraft Dog Moments")
+
+
+def test_youtube_run_search_query_respects_live_search_budget(monkeypatch) -> None:
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = build_vtubers_spec("youtube", queries=["hololive"], day_index=1, watch_time_s=900)
+    s = XmlReplayScreen("youtube", clock=c, expected_seed_handles=["hololive"], start_screen="home")
+    p.screen_ref = s
+    yt = YouTubeWarmup(ReplayWarmupDriver(sp, p, s, c))
+
+    monkeypatch.setattr(
+        "robotapp.warmup.youtube.live_search_allowed",
+        lambda *_a, **_kw: (False, "cooldown 20 min"),
+    )
+    assert yt._run_search_query("hololive") == []
+    assert s.metrics.taps == []
