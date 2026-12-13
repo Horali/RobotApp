@@ -1002,6 +1002,14 @@ def _nfp_link_probe(poster, spec, emit) -> None:
     probe = getattr(poster, "probe_link", None)
     if not callable(probe):
         return
+    trace_dir = _os.environ.get("ROBOTAPP_NFP_TRACE", "").strip()
+    if trace_dir and getattr(poster, "screen", None) is not None:
+        try:
+            from .nfp.probe import _install_trace
+
+            _install_trace(poster.screen, Path(trace_dir) / f"trace-{spec.upload_id}.txt")
+        except Exception:  # noqa: BLE001 - a trace that cannot be written must not change the probe
+            pass
     res = probe(expected)
     emit({"t": "link_probe", "post": spec.upload_id, "platform": spec.platform, **res})
 

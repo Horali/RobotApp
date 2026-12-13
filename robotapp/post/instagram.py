@@ -1551,16 +1551,18 @@ class InstagramPoster(PosterFlowMixin):
                          and e.bounds[1] > height * 0.3 and e.area > 0]
                 tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
                 if not tiles:
-                    # [NFP] 2026-12-13 bench: "Discover people" suggestions push the grid below the fold, and the blind
-                    # tap below landed on a suggestion card. Scroll the profile once and look for the tile again.
-                    try:
-                        self.screen.swipe_up()
-                    except Exception:  # noqa: BLE001 - a scroll that fails must not hide the real error
-                        pass
-                    scrolled = self._safe_elements()
-                    tiles = [e for e in scrolled if re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
-                             and e.bounds[1] > height * 0.12 and e.area > 0]
-                    tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
+                    # [NFP] 2026-12-13 bench: over the VPN the profile grid fills in slowly (436 KB/s): the tile was on
+                    # screen a few seconds after the first read, and the blind tap that followed hit a suggestion card.
+                    # Wait for the tile (up to 10 s) before any blind tap.
+                    waited = poll_elements(
+                        self.screen,
+                        lambda cur: [e for e in cur if re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
+                                     and e.bounds[1] > height * 0.3 and e.area > 0] or None,
+                        timeout_s=10.0,
+                        reconnect=self._reconnect_screen,
+                    )
+                    if waited:
+                        tiles = sorted(waited, key=lambda e: (e.bounds[1], e.bounds[0]))
                 if tiles:
                     self.screen.tap(tiles[0])
                 else:

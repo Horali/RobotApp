@@ -175,6 +175,7 @@ def run_one(template: dict, idx: int, stamp: str, probe: bool, out_dir: Path, ex
     env["PYTHONIOENCODING"] = "utf-8"
     if probe:
         env["ROBOTAPP_NFP_LINK_PROBE"] = "1"
+        env["ROBOTAPP_NFP_TRACE"] = str(out_dir)
         env["ROBOTAPP_NFP_EXPECTED"] = json.dumps(expected)
     cmd = [sys.executable, "-m", "robotapp.cli", "sitting", "--file", str(jf), "--dry-run"]
     began = time.monotonic()
