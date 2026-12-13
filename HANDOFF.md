@@ -59,7 +59,6 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 
 ## Active tasks
 - Never-fail posting exploration, branch `explore/never-fail-posting` ([NFP], Status: `active`; touches ClipMaker read-only): `handoffs/never-fail-posting.md`.
-- Warmup fix S2 watch and actions (Status: `active`; touches ClipMaker read-only): `handoffs/warmup-fix-s2-watch.md`.
 - Warmup fix S1 plan foundation (Status: `active`; touches ClipMaker): `handoffs/warmup-fix-s1-plan.md`.
 - Warmup vs Neon research gap map (Status: `active`, Wave 1 S1+S2 running; touches ClipMaker): `handoffs/warmup-research-gaps.md`.
 - 2026-12-11 late-run fixes (Status: `waiting` on the 2026-12-12 live check): `handoffs/run-fixes-2026-12-11.md` (touches ClipMaker).

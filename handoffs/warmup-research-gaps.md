@@ -48,6 +48,11 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   one field per day, gates where the web shows them. Shared numbers come from one place.
 - S7 Final proof: full fake run, live vtubers dry runs on phone AND laptop, a fresh Sol re-audit of every gap id,
   update the gap map.
+- S2 done (2026-12-13): commits `5656323` `8e180c3` `e306a1c` `c223cbe` `1e11386`. For S3: `robotapp.warmup.is_niche(text, brand)`,
+  `niche_terms(brand)`, `seed_creators(brand)` (`creators.py`; brand = id, 8-hex key or name), numbers in `warmup/rules.py`,
+  write gate `WarmupSessionDriver.can_write()`. Fan-page handles empty: S3 fills them after a traced live search.
+  Left: preset day totals (S1), YT long-form video count (S3), off-niche top-up/re-seed (S3), TT copy-link/LIVE and
+  YT Watch Later (new UI, no offline proof), posting browse (S5), laptop workers (S8). Lessons: `docs/decisions.md`.
 - Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
 
 ## Decisions and lessons (keep)
