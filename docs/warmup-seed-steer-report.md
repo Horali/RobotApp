@@ -4,13 +4,16 @@ Branch: `explore/warmup-seed-steer` (worktree `C:\Users\child\PROJECTS\RobotApp-
 Brand: `vtubers` (`a3fbbea9b9fb493bb1473577aa94ad95`), Android User `11` only  
 Frozen `niche_terms('vtubers')` SHA-256: `cb07e085f5725c6c3542f97bb4b6f772261b0f4522af91c8cbcd2de31a08ff36`  
 Draft Exploration PR: https://github.com/Horali/RobotApp/pull/12  
-Commits before this report update: `30f6499`, `9ddeb8b`, `fe345e6`, `a0cfac4`, `8a53621`, `a0d627f` (plus main-branch handoffs `767486f`, `57fde11`, `634640f`)
+Commits: `30f6499`, `9ddeb8b`, `fe345e6`, `a0cfac4`, `8a53621`, `a0d627f`, `ae9d02c`, `834dbdf`, `6a640d3`, `82edd46` (plus main-branch handoffs `767486f`, `57fde11`, `634640f`, `4ea62e6`)
 
 ## 1. Summary
 
-Offline seed-and-steer now passes the offline replay suite and unit tests across Instagram, TikTok, and YouTube.  
-Target `2` (next-20 feed niche %) and Target `4` (seed phase time) ONLY count from **LIVE** runs, because offline feed items come from deterministic fixtures and `14` of the `20` XMLs are reconstructed.  
-Live multi-day runs on User `11` remain **PENDING** until the Infinix robot phone (`192.168.1.8:36377`) cools below `42.0°C` with battery above `60%`, while `vtubers` Instagram (`499b269e`) stays paused on checkpoint `#11`.
+Offline seed-and-steer passes the unit tests and offline replay suite across Instagram, TikTok, and YouTube.  
+Target `2` (next-20 feed niche %) and Target `4` (seed phase time) ONLY count from **LIVE** runs, because offline feed items come from deterministic fixtures and `14` of the `20` baseline XMLs are reconstructed.  
+**Live Night 1 (`2026-12-13 ~23:25 to 2026-12-14 00:14 WIB`, owner exception via scoped warmup-only `window_override.json`, removed right after run):**
+- **TikTok (`vtubersclips70`, Day 1, 0 writes):** Search **`100.00%`** (`@suisei_hosimati_hololive`), `0` wrong profiles, `0` button misses, `3` full seed watches in **`2.47 min`** (**Target 4 LIVE PASS <= 6.0 min**), **`0.00%`** (`0/20`) in the first `20` scored cold-start FYP items (item `#46` out of `50` matched `#kosekibijou #hololive`).
+- **YouTube (`VTubers Clips`, Day 1, 0 writes):** Signed in with `0` dialogs (`ui_probe` check passed at `97%`, `39.8°C`). Search **`0.00%`**: `_seed_channel` tapped `Go to channel hololive ホロライブ - VTuber Group` and opened the real verified channel (`2.99M subscribers`), then backed out (`wrong channel None`) because YouTube's Litho channel header hides `@hololive`. Feed **`0.00%`** (`0/20`).
+- **Instagram (`499b269e`):** **Paused on checkpoint `#11`** (kept OFF).
 
 ## 2. Offline Baseline vs Post-Phase-6 Results
 
@@ -25,17 +28,33 @@ Command: `python -m robotapp.warmup.seedbench --app all --mode offline --n <N>`
 | YouTube | Baseline (`20261213-184338`, `n=5`) | `0.00%` | `0` | `-` | `0.00` | `16.00%` (16/100) | `15.32 min` | `0/1` |
 | YouTube | Post-Phase-6 (`20261213-191635`, `n=20`) | `100.00%` | `0` | `0` | `4.00` | `81.00%` (400 items) | `2.65 min` | `1/1` |
 
-Post-Phase-6 targeted warmup suite (`7` files): **`97` passing tests in `24s`** (`0` failed, `0` xfailed).  
-Full `pytest -q` suite (`9m57s`): exited `0` (`834` dot markers at `[100%]`, log `data/sst-tmp/full_pytest_phase6.log`).
+Post-Phase-6 targeted warmup suite (`7` files): **`97` passing tests** (`6a640d3`: `101` passed; `82edd46`: **`79` passed in `20.03s`** across `test_warmup_search_replay.py`, `test_seedbench.py`, `test_window.py`).  
+Full `pytest -q` suite at `a0d627f` (`9m57s`): exited `0` (`834` dot markers at `[100%]`, log `data/sst-tmp/full_pytest_phase6.log`).
+
+## 2b. Live Night 1 Results (`2026-12-13`, Owner Exception)
+
+Owner exception (`2026-12-13 ~22:40 WIB`): authorized immediate Day-1 `vtubers` (User `11`) live runs using a warmup-only `%LOCALAPPDATA%\PhoneLock\window_override.json` (`warmup.start = 2026-12-13T22:40:00+07:00`, `warmup.until = 2026-12-14T04:55:00+07:00`), verified never to affect posting (`window_override()` unaffected), and deleted immediately at `00:14:51 WIB` once both runs finished.
+
+Command: `python -m robotapp.warmup.seedbench --app all --mode history` (`20261214-001457`, Infinix `192.168.1.8:36377`, User `11`)
+
+| App | Live Runs | Search % | Wrong Profile | TT Btn Miss | Seed Full | Next-20 Feed Niche % | Seed Phase | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Instagram | `0` | `0.00%` | `0` | `-` | `0.00` | `0.00%` (`0` items) | `0.00 min` | Paused on checkpoint `#11`; kept OFF. |
+| TikTok | `1` | `100.00%` | `0` | `0` | `3.00` | `0.00%` (`0/20` items) | `2.47 min` | Opened `@suisei_hosimati_hololive`; `1/50` late item `#46` (`#hololive`); `1092.36s` watch. |
+| YouTube | `1` | `0.00%` | `0` | `-` | `0.00` | `0.00%` (`0/20` items) | `0.43 min` | Opened verified `hololive ホロライブ - VTuber Group`, backed out on `None` handle (`879.89s` watch). |
+
+**Live root causes uncovered (captured XMLs & events):**
+- **YouTube hidden `@handle` on channel header (`live_20261213-235404_youtube_02_seed_profile.xml`):** Tapping `Go to channel hololive ホロライブ - VTuber Group` opened the real verified official channel (`2.99 million subscribers, 2.1K videos`), but YouTube's Litho header omits `@hololive`, showing only display title `"hololive ホロライブ - VTuber Group, Verified"` and `"Subscribe to hololive ホロライブ - VTuber Group."`, so `extract_youtube_handle()` returned `None`.
+- **YouTube Shorts metadata & post-miss search (`live_20261213-235404_youtube_04_feed_item.xml`):** Shorts puts `'Go to channel @handle'` (not starting with `@`) and `'Subscribe to @handle.'` in `content-desc`, plus timer text `'0 minutes 30 seconds of 2 minutes 10 seconds'`, causing `creator=""` and repeated `feed_item` keys when progress ticks changed.
 
 ## 3. Target-by-Target Scorecard
 
 | Target | Offline Status | Live Status | Real Floor / Blocker |
 | --- | --- | --- | --- |
-| 1. Search >= 95% (20 runs/app multi-day), 0 wrong profiles, TT 0 misses in 30 tries | **offline only** (`100.00%`, `0` wrong, `0/30` TT misses) | **PENDING** (TT `1/6` BUILD probes captured; YT/IG `0/6`) | Live targets await Infinix `<42°C` and `>60%`. Max `6` live searches/app/WIB day (`>= 20 min` apart). IG `#11` paused. |
-| 2. Next-20 feed niche >= 70% after 1 seed-and-steer session (LIVE only counts) | **offline only** (fixture feed: IG `79.50%`, TT `82.50%`, YT `81.00%`) | **PENDING** (S1 TT/YT Day 1 open; IG `#11` paused) | Offline feed items are fixtures (`20` synthetic items). Real measurement requires a live `00:00-04:55 WIB` run. |
-| 3. Every past search failure passes offline replay | **PROVEN** (`9/9` `REPLAY_SCENARIOS` pass: `2` IG, `6` TT, `1` YT) | N/A (offline suite) | Note: `6` TT live XMLs are real; `14` failure screens are reconstructed XMLs, not real dumps. |
-| 4. Seed phase <= 6 min/app (`MAX_SEED_PHASE_S = 330.0s`, LIVE only counts) | **offline only** (SimClock: IG `2.24m`, TT `2.39m`, YT `2.65m`) | **PENDING** | Simulated clock excludes real network/UI latency; live timing requires a charged night session. |
+| 1. Search >= 95% (20 runs/app multi-day), 0 wrong profiles, TT 0 misses in 30 tries | **offline only** (`100.00%`, `0` wrong, `0/30` TT misses) | **PARTIAL LIVE (1 night)**: TT `1/1` (`100.00%`, `0` wrong, `0` miss); YT `0/1` (`0` wrong); IG paused `#11` | YT Litho profile hides `@handle` on channel page (`hololive ホロライブ - VTuber Group, Verified`); multi-day `20`-run floor (`<=6/day`) continues next nights. |
+| 2. Next-20 feed niche >= 70% after 1 seed-and-steer session (LIVE only counts) | **offline only** (fixture feed: IG `79.50%`, TT `82.50%`, YT `81.00%`) | **NOT MET NIGHT 1 LIVE**: TT `0.00%` (`0/20`, `#46` `#hololive`), YT `0.00%` (`0/20`), IG paused | Day-1 `0`-write seed moved TT only to item `#46`; YT failed seed open (`0` full seed watches). Needs YT handle fix + Day-2/3 runs. |
+| 3. Every past search failure passes offline replay | **PROVEN** (`9/9` `REPLAY_SCENARIOS` pass: `2` IG, `6` TT, `1` YT) | N/A (offline suite) | Note: `6` TT live XMLs + `live_20261213-235404_youtube_*` + `yt_results_hololive_live.xml` are real; `14` earlier failure screens are reconstructed. |
+| 4. Seed phase <= 6 min/app (`MAX_SEED_PHASE_S = 330.0s`, LIVE only counts) | **offline only** (SimClock: IG `2.24m`, TT `2.39m`, YT `2.65m`) | **TT LIVE PASS (`2.47 min`, `3` videos)**; YT `0.43 min` (aborted seed); IG paused | TT live `2.47 min` confirms budget on real phone/VPN; YT timing needs working verified-channel match. |
 
 ## 4. Root Causes Found and Fixed
 
@@ -58,8 +77,9 @@ Full `pytest -q` suite (`9m57s`): exited `0` (`834` dot markers at `[100%]`, log
 - Reconstructed failure XML fixtures (`14` files): `tests/fixtures/warmup_search/reconstructed/*.xml`
 - Offline baseline metrics: `docs/warmup-seed-steer-baseline.md`
 - Post-Phase-6 machine summary (`N=20`): `data/sst-tmp/seedbench/20261213-191635_summary.json`
-- Saved captions (`N=20`, `400` items/app): `data/sst-tmp/seedbench/20261213-191635_{instagram,tiktok,youtube}_captions.jsonl`
-- Earlier Post-Phase-4 captions (`N=20`): `data/sst-tmp/seedbench/20261213-185323_{instagram,tiktok,youtube}_captions.jsonl`
-- Baseline captions (`N=5`): `data/sst-tmp/seedbench/20261213-184338_{instagram,tiktok,youtube}_captions.jsonl`
-- Live search budget ledger (`2026-12-13`: TT `1/6`, YT `0/6`, IG `0/6`): `data/sst-tmp/live_search_ledger.json`
+- Saved offline captions (`N=20`, `400` items/app): `data/sst-tmp/seedbench/20261213-191635_{instagram,tiktok,youtube}_captions.jsonl`
+- Live Night 1 captions (`20` items/app, Day 1): `data/sst-tmp/seedbench/20261213-232621_tiktok_captions.jsonl`, `data/sst-tmp/seedbench/20261213-235345_youtube_captions.jsonl`
+- Live Night 1 events & XMLs: `data/sst-tmp/seedbench/20261213-232734_tiktok_events.jsonl`, `data/sst-tmp/seedbench/20261213-235404_youtube_events.jsonl`, `data/sst-tmp/warmup_search/live_20261213-*.xml`
+- Live combined `--mode history` summary: `data/sst-tmp/seedbench/20261214-001457_summary.json`, `data/sst-tmp/seedbench_history_20261213.txt`
+- Live search budget ledger (`2026-12-13`: TT `2/6`, YT `2/6`, IG `0/6`): `data/sst-tmp/live_search_ledger.json`
 - Log failure sources: `Dec 5` `data/logs/2026-12-*.log` (`6` TikTok `search button not found`), `Dec 5` `warmup_actions` (`#274/#275` YT, `#277/#279` TT), `Nov 13` IG phrase misses.
