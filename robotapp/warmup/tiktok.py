@@ -82,6 +82,9 @@ class TikTokWarmup:
 
     def run(self) -> WarmupResult:
         spec = self.spec
+        if (nh := self.driver.recovery_needs_human()):
+            log.warning("%s warmup refused (recovery needs_human): %s", spec.platform, nh)
+            return self.driver.build_result("needs_human", reason=nh, reason_code="needs_human")
         try:
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "tiktok"})
             self.poster._open()
@@ -102,7 +105,7 @@ class TikTokWarmup:
             if "like_stick_check" in (spec.gates or ()):
                 self._check_like_stick()
 
-            if (spec.profile_setup or {}).get("enabled"):
+            if (spec.profile_setup or {}).get("enabled") and not self.driver.recovery_writes_blocked():
                 pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
                 total_w = float(spec.targets.get("watch_time_s") or 0)
                 if total_w > 0:
@@ -813,9 +816,9 @@ class TikTokWarmup:
         def _do_like_and_save() -> None:
             cur = _refresh()
             l_owed = likes_owed(
-                int(self.spec.targets.get("likes") or 0),
+                self.driver.effective_target("likes"),
                 self.driver.likes,
-                int(self.spec.targets.get("saves") or 0),
+                self.driver.effective_target("saves"),
                 self.driver.saves,
             )
             if l_owed > 0 and not self.driver.has_engaged("like", tid):

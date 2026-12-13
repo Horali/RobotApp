@@ -95,6 +95,9 @@ class YouTubeWarmup:
 
     def run(self) -> WarmupResult:
         spec = self.spec
+        if (nh := self.driver.recovery_needs_human()):
+            log.warning("%s warmup refused (recovery needs_human): %s", spec.platform, nh)
+            return self.driver.build_result("needs_human", reason=nh, reason_code="needs_human")
         try:
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "youtube"})
             self.poster._open()
@@ -108,7 +111,7 @@ class YouTubeWarmup:
             self.driver.handle = yt_handle
 
             total_watch_s = float(spec.targets.get("watch_time_s") or 0)
-            if (spec.profile_setup or {}).get("enabled"):
+            if (spec.profile_setup or {}).get("enabled") and not self.driver.recovery_writes_blocked():
                 pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
                 if total_watch_s > 0:
                     self.driver.watch_slice_loop(min(pre_s, total_watch_s))

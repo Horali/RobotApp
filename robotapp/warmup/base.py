@@ -17,6 +17,7 @@ from ..adb import ABORT_TEMP_C, MAX_TEMP_C, Phone
 from ..errors import NonRecoverableStop, RobotError
 from ..human import Humanizer
 from ..recovery import detect_non_recoverable
+from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
 from ..window import WIB, build_mode, warmup_active_allowed
 from . import rules
@@ -118,6 +119,7 @@ class WarmupSpec:
     like_stick_path: Path | None = None
     first_post_checks: dict | None = None
     seed_and_steer: bool = False
+    recovery_flag_path: Path | None = None
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -225,6 +227,7 @@ class WarmupSpec:
             like_stick_path=Path(str(body["like_stick_path"])) if body.get("like_stick_path") else None,
             first_post_checks=body["first_post_checks"] if isinstance(body.get("first_post_checks"), dict) else None,
             seed_and_steer=stamped and body.get("seed_and_steer", True) is True,
+            recovery_flag_path=Path(str(body["recovery_flag_path"])) if body.get("recovery_flag_path") else None,
         )
 
 
@@ -330,6 +333,7 @@ class WarmupSessionDriver:
         sleep: Callable[[float], None] = time.sleep,
         wall_clock: Callable[[], datetime] | None = None,
         rng: random.Random | None = None,
+        recovery_flag_path: Path | None = None,
     ) -> None:
         self.spec = spec
         self.phone = phone
@@ -338,6 +342,8 @@ class WarmupSessionDriver:
         self.ensure_vpn = ensure_vpn
         self.shots_dir = shots_dir
         self.search_ledger_path = search_ledger_path
+        self._recovery_flag_path = recovery_flag_path or spec.recovery_flag_path
+        self._base_targets = dict(spec.targets)
         self.clock = clock
         self.sleep = sleep
         guard_clock = getattr(getattr(phone, "guard", None), "_clock", None)
@@ -374,6 +380,28 @@ class WarmupSessionDriver:
         self._last_vpn = self.clock()
         self._last_beat = self.clock()
 
+    def recovery_flag(self) -> RecoveryFlag:
+        return read_recovery_flag(self.spec.profile_id, path=self._recovery_flag_path)
+
+    def recovery_needs_human(self) -> str | None:
+        return self.recovery_flag().needs_human
+
+    def recovery_writes_blocked(self) -> bool:
+        return self.recovery_flag().writes_blocked(self.wall_clock())
+
+    def recovery_cap_factor(self) -> float:
+        return self.recovery_flag().factor(self.wall_clock())
+
+    def effective_target(self, key: str) -> int:
+        base_val = max(0, int(self._base_targets.get(key, self.spec.targets.get(key, 0)) or 0))
+        if key not in ("likes", "saves", "follows", "subscribes", "comments"):
+            return base_val
+        flag = self.recovery_flag()
+        now_dt = self.wall_clock()
+        if flag.writes_blocked(now_dt):
+            return 0
+        return scale_cap(base_val, flag.factor(now_dt))
+
     def remaining(self, key: str) -> int:
         done_map = {
             "likes": self.likes,
@@ -382,7 +410,7 @@ class WarmupSessionDriver:
             "subscribes": self.subscribes,
             "comments": self.comments,
         }
-        return max(0, int(self.spec.targets.get(key, 0)) - done_map.get(key, 0))
+        return max(0, self.effective_target(key) - done_map.get(key, 0))
 
     def has_engaged(self, action_type: str, target_id: str) -> bool:
         return bool(target_id) and target_id in self.engaged.get(action_type, ())
@@ -500,15 +528,23 @@ class WarmupSessionDriver:
         per-type gaps (in watch seconds), and no comment hearts on a day with zero write targets.
         Applies in test mode too, except the gaps.
         """
-        if self.writes >= int(rules.rule("max_writes_per_session")):
+        flag = self.recovery_flag()
+        now_dt = self.wall_clock()
+        if flag.needs_human:
+            return self._refuse(action, "recovery_needs_human")
+        if flag.writes_blocked(now_dt):
+            return self._refuse(action, "recovery_blocked")
+        factor = flag.factor(now_dt)
+        max_writes = scale_cap(int(rules.rule("max_writes_per_session")), factor)
+        if self.writes >= max_writes:
             return self._refuse(action, "session_cap")
-        if action == "comment" and self.comments >= int(rules.rule("max_comments_per_session")):
+        max_comments = scale_cap(int(rules.rule("max_comments_per_session")), factor)
+        if action == "comment" and self.comments >= max_comments:
             return self._refuse(action, "comment_cap")
         if action == "save" and self.saves + 1 > math.floor(self.likes * float(rules.rule("save_like_ratio"))):
             return self._refuse(action, "save_ratio")
         if action == "comment_like":
-            t = self.spec.targets
-            if not any(int(t.get(k) or 0) > 0 for k in ("likes", "saves", "follows", "subscribes", "comments")):
+            if not any(self.effective_target(k) > 0 for k in ("likes", "saves", "follows", "subscribes", "comments")):
                 return self._refuse(action, "zero_write_day")
         item = self.item
         need = float(rules.per_platform("min_watch_pct_before_write", self.spec.platform))
@@ -548,7 +584,9 @@ class WarmupSessionDriver:
         self.note_write("comment_like")
 
     def check_environment(self, elements: list[Element] | None = None) -> None:
-        """Check stop request, window cutoff, battery/heat limits, Guard 0 checkpoints, and secondary VPN."""
+        """Check stop request, recovery pause, window cutoff, battery/heat limits, Guard 0 checkpoints, and VPN."""
+        if (nh := self.recovery_needs_human()):
+            raise SessionCutoff("needs_human", nh)
         if self.spec.stop_file is not None and self.spec.stop_file.exists():
             raise SessionCutoff("stopped", "stop requested by caller")
         now_dt = self.wall_clock()

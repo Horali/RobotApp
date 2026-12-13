@@ -50,6 +50,7 @@ from .base import (
     PostResult,
     PostSpec,
     PosterFlowMixin,
+    RecoveryBlocked,
     bring_app_to_front,
     detach_screen,
     detect_resumed_upload,
@@ -282,6 +283,13 @@ class InstagramPoster(PosterFlowMixin):
             self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
             return result
         try:
+            spec.check_recovery_flag()
+        except RecoveryBlocked as exc:
+            result.outcome, result.reason = FAILED, str(exc)
+            log.warning("instagram: refused before open (%s)", exc)
+            self.journal.mark(self.job_id, FAILED, spec.upload_id, spec.platform, {"reason": result.reason})
+            return result
+        try:
             self._baseline_notif = read_upload_notifications(self.phone, self.package, self.user)
         except Exception:  # noqa: BLE001
             self._baseline_notif = UploadStatus()
@@ -351,6 +359,7 @@ class InstagramPoster(PosterFlowMixin):
             self._guard_no_prior_publish("before press share", elements=press_els,
                                          video=spec.video, wait_if_active=False)
             spec.check_first_post()
+            spec.check_recovery_flag()
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)
@@ -369,7 +378,7 @@ class InstagramPoster(PosterFlowMixin):
                       budget=0, unknown_dismiss=False)
         except NeedsHuman:
             raise
-        except FirstPostExpired as exc:
+        except (FirstPostExpired, RecoveryBlocked) as exc:
             result.outcome, result.reason = FAILED, str(exc)
             return result
         except Exception as exc:  # noqa: BLE001

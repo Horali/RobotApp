@@ -28,6 +28,10 @@ class FirstPostExpired(AbortPost):
     """The first-post checks expired before the robot claimed the publish tap."""
 
 
+class RecoveryBlocked(AbortPost):
+    """Recovery flag blocks upload or requires human check before pressing publish."""
+
+
 class PossiblePublish(AbortPost):
     """A resumed upload, upload notice, or unexpected post-screen exit may have published: never publish twice."""
 
@@ -564,6 +568,13 @@ class PostSpec:
     def check_first_post(self, now: datetime | None = None) -> None:
         if self.first_post_valid_until is not None and (now or datetime.now(timezone.utc)) >= self.first_post_valid_until:
             raise FirstPostExpired("the first-post check deadline has passed")
+
+    def check_recovery_flag(self, now: datetime | None = None, path: Path | None = None) -> None:
+        from ..recovery_flags import upload_block_reason
+
+        why = upload_block_reason(self.profile_id, now=now, path=path)
+        if why:
+            raise RecoveryBlocked(why)
 
     @property
     def full_caption(self) -> str:

@@ -34,11 +34,12 @@ from .media import (
     push_video,
     sanitize_video_for_upload,
 )
-from .post.base import FirstPostExpired, FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front, poll_adaptive, url_matches_platform
+from .post.base import FirstPostExpired, RecoveryBlocked, FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front, poll_adaptive, url_matches_platform
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
 from .recovery import detect_non_recoverable
+from .recovery_flags import read_recovery_flag, scale_cap
 from .secrets import Chameleon
 from .spaces import restore_screen_timeout, wake_screen_stealth
 from .ui import Screen
@@ -356,7 +357,8 @@ def _run_posts(
         emit({"t": "step", "job": sitting.job_id, "post": spec.upload_id, "n": index, "of": len(sitting.posts), "name": "start"})
         try:
             spec.check_first_post()
-        except FirstPostExpired as exc:
+            spec.check_recovery_flag()
+        except (FirstPostExpired, RecoveryBlocked) as exc:
             result = PostResult(spec.upload_id, spec.platform, FAILED, reason=str(exc))
             emit(result.as_event())
             results.append(result)
@@ -657,7 +659,9 @@ def _run_posts(
                     }
                     if sitting.pre_browse_max_likes > 0 or sitting.first_pre_browse_minutes[1] > 0:
                         # Balanced routine (05-opus-reply §4): 0-2 safe center double-tap likes; no follows/comments.
-                        pre_kw["max_likes"] = sitting.pre_browse_max_likes
+                        rec_flag = read_recovery_flag(spec.profile_id)
+                        pre_likes = 0 if rec_flag.writes_blocked() else scale_cap(sitting.pre_browse_max_likes, rec_flag.factor())
+                        pre_kw["max_likes"] = pre_likes
                         pre_kw["allow_comment_drawer"] = False
                     pre_niche = make_niche_browse(sitting.brand, spec.platform, browse_cfg.niche_skip)
                     if pre_niche is not None:
