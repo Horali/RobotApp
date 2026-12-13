@@ -1307,59 +1307,8 @@ class YouTubePoster(PosterFlowMixin):
             time.sleep(15.0)
         if cur_els is not None:
             self._cached_elements = cur_els
-        self._open_you()
-        time.sleep(1.5)
-        videos = None
-        for look in range(3):
-            you_els = [e for e in self.screen.elements() if not _is_systemui(e)]
-            videos = find(you_els, "Your videos")
-            if videos is None:
-                videos = next(
-                    (e for e in you_els if e.clickable and e.says("View channel")),
-                    find(you_els, "View channel"),
-                )
-            if videos is not None:
-                break
-            time.sleep(2.0)   # the You page fills in a moment after the tab opens
-        if videos is None:
-            # 2026-12-12 06:11: the You page had no channel entry yet, the old code went on, tapped a row of
-            # the watch history and a 24-minute video started playing. Never act on an unproven page.
-            raise RuntimeError("the You page has no 'View channel' / 'Your videos' entry")
-        self.screen.tap(videos)
-        time.sleep(3.5)
-        els = [e for e in self.screen.elements() if not _is_systemui(e)]
-        if find(els, "Search watch history") is not None:
-            self.screen.press_back()
-            time.sleep(1.0)
-            raise RuntimeError("the link read opened the watch history, not the channel")
-        more_actions = sorted(
-            (e for e in els if e.enabled and (e.desc or e.text or "").strip() == "More actions"),
-            key=lambda e: (e.bounds[1], e.bounds[0]),
-        )
-        if more_actions:
-            els, more_actions = self._publish_if_private(els, more_actions)
-            self.screen.tap(more_actions[0])
-            menu_els = self._poll_els(
-                lambda cur: cur if (find_exact(cur, "Share") or find(cur, "Share")) is not None else None,
-                timeout_s=4.0,
-                non_sys=True,
-            )
-            share = find_exact(menu_els, "Share") or find(menu_els, "Share")
-            if share is None:
-                raise RuntimeError("the video menu has no 'Share' item")
-            self.screen.tap(share)
-        else:
-            width, height = self.screen.size()
-            self.phone.tap(int(width * 0.5), int(height * 0.30))   # legacy newest video row
-            menu = self._poll_els(
-                lambda cur: find(cur, "...") or find(cur, "More options"),
-                timeout_s=4.5,
-                fallback_last=False,
-            )
-            if menu is None:
-                raise RuntimeError("the video's menu (...) is not on screen")
-            self.screen.tap(menu)
-        sheet_els = wait_for(self.screen, SHARE_SHEET, 20)
+        els = self._reach_channel_page()
+        sheet_els = self._open_share_sheet(els)
         link = find_exact(sheet_els, "Copy link") or find(sheet_els, "Copy link")
         if link is None:
             raise RuntimeError("'Copy link' is not in the share sheet")
@@ -1393,6 +1342,111 @@ class YouTubePoster(PosterFlowMixin):
                     pass
                 return self._accept_link(_extract_youtube_url(chrome_url) or chrome_url, old_link)
         return None
+
+    @staticmethod
+    def _on_channel_grid(elements: list[Element]) -> bool:
+        """True on the channel's own Shorts grid (its video tiles carry "More actions")."""
+        app = [e for e in elements if not _is_systemui(e)]
+        if not any(e.enabled and (e.desc or e.text or "").strip() == "More actions" for e in app):
+            return False
+        return any((e.desc or e.text or "").strip() in ("Edit channel", "Drafts") for e in app)
+
+    def _reach_channel_page(self) -> list[Element]:
+        """Get to the channel's Shorts grid from wherever the app is, and prove it before any tap on a video.
+
+        2026-12-13: the retry after a failed link read started ON the channel page, tapped "You" (a no-op
+        there) and gave up ("no 'View channel' entry"); another retry started on a Short player. A read
+        that must work from any page starts by looking, not by assuming the You page.
+        """
+        tapped_entry = False
+        for _ in range(4):
+            els = [e for e in self.screen.elements() if not _is_systemui(e)]
+            if find(els, "Search watch history") is not None:
+                self.screen.press_back()
+                time.sleep(1.0)
+                raise RuntimeError("the link read opened the watch history, not the channel")
+            if self._on_channel_grid(els):
+                return els
+            entry = find(els, "Your videos") or next(
+                (e for e in els if e.clickable and e.says("View channel")), find(els, "View channel"))
+            if tapped_entry and not any(e.clickable and e.says("View channel") for e in els):
+                return els    # the entry is gone: the page it opened (the older "Your videos" list too)
+            if entry is not None:
+                self.screen.tap(entry)
+                tapped_entry = True
+                time.sleep(3.5)
+                continue
+            # Not the You page and not the channel: the feed, a Short player or a sheet. Open the You tab;
+            # when it is not there, Back. Never tap a row of a page that was not proven (2026-12-12 06:11).
+            try:
+                self._open_you()
+            except RuntimeError:
+                self.screen.press_back()
+            time.sleep(2.0)
+        raise RuntimeError("the You page has no 'View channel' / 'Your videos' entry")
+
+    def _open_share_sheet(self, els: list[Element]) -> list[Element]:
+        """Newest video's menu -> Share -> the share sheet. Three tries; each starts from a proven channel page.
+
+        2026-12-13: after the Share tap the sheet never came (G2G 07:15, Speed 08:00), and the code waited
+        20 s on a menu that was still open or already gone. A tap on a sliding sheet can land on the scrim.
+        Now the menu is read again after it settles, the sheet gets 6 s, and a miss starts the menu again.
+        """
+        problem = "the video menu did not open"
+        for attempt in range(3):
+            if attempt:
+                els = self._reach_channel_page()
+            more_actions = sorted(
+                (e for e in els if e.enabled and (e.desc or e.text or "").strip() == "More actions"),
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
+            if more_actions:
+                if attempt == 0:
+                    els, more_actions = self._publish_if_private(els, more_actions)
+                self.screen.tap(more_actions[0])
+                menu_els = self._poll_els(
+                    lambda cur: cur if (find_exact(cur, "Share") or find(cur, "Share")) is not None else None,
+                    timeout_s=4.0,
+                    non_sys=True,
+                )
+                share = find_exact(menu_els, "Share") or find(menu_els, "Share")
+                if share is None:
+                    problem = "the video menu has no 'Share' item"
+                    self.screen.press_back()
+                    time.sleep(0.8)
+                    continue
+                time.sleep(0.6)   # the sheet slides in; a tap on a moving row lands on the scrim and closes it
+                fresh = [e for e in self.screen.elements() if not _is_systemui(e)]
+                share = find_exact(fresh, "Share") or find(fresh, "Share") or share
+                self.screen.tap(share)
+            else:
+                width, height = self.screen.size()
+                self.phone.tap(int(width * 0.5), int(height * 0.30))   # legacy newest video row
+                menu = self._poll_els(
+                    lambda cur: find(cur, "...") or find(cur, "More options"),
+                    timeout_s=4.5,
+                    fallback_last=False,
+                )
+                if menu is None:
+                    raise RuntimeError("the video's menu (...) is not on screen")
+                self.screen.tap(menu)
+            sheet_els = self._poll_els(
+                lambda cur: cur if SHARE_SHEET.matches(cur) else None, timeout_s=6.0, fallback_last=False)
+            if sheet_els is not None:
+                return sheet_els
+            cur = [e for e in self.screen.elements() if not _is_systemui(e)]
+            row = find_exact(cur, "Share")
+            if row is not None and find_exact(cur, "Delete") is not None:
+                # The menu is still open: the tap missed the row. Tap the middle of the row, not the text.
+                self.phone.tap(self.screen.size()[0] // 2, row.center[1])
+                sheet_els = self._poll_els(
+                    lambda c: c if SHARE_SHEET.matches(c) else None, timeout_s=6.0, fallback_last=False)
+                if sheet_els is not None:
+                    return sheet_els
+            problem = "the share sheet did not open"
+            self.screen.press_back()
+            time.sleep(0.8)
+        raise RuntimeError(problem)
 
     def _paste_clipboard_via_search(self) -> str | None:
         """Read the user's clipboard on Android 13 by pasting into YouTube's foreground Search box."""

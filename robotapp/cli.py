@@ -80,10 +80,21 @@ def emit(event: dict) -> None:
             print(json.dumps(event, ensure_ascii=True), flush=True)
         except OSError as exc:
             log.warning("stdout unavailable while emitting %s: %s", event.get("t") or event.get("name"), exc)
+            _log_event(line)
     except OSError as exc:
         # Windows raises OSError(22, Invalid argument) or BrokenPipeError if the caller closed stdout
         # (2026-12-03 06:18: crashed hold() and dropped space 10 back to user 0 mid-upload).
         log.warning("stdout unavailable while emitting %s: %s", event.get("t") or event.get("name"), exc)
+        _log_event(line)
+
+
+def _log_event(line: str) -> None:
+    """When stdout is gone the event goes to the log instead. 2026-12-13: four VPN rebuilds failed and the
+    events that said why (``vpn not up`` + detail) were thrown away, so the cause could not be read."""
+    try:
+        log.info("event: %s", line[:600])
+    except Exception:  # noqa: BLE001 - logging must never break the robot
+        pass
 
 
 def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str, list[str]]:

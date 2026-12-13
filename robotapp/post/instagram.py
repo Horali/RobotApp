@@ -1225,12 +1225,21 @@ class InstagramPoster(PosterFlowMixin):
                     return
             else:
                 quiet = 0
+                keep = find_exact(elements, "Keep editing")
+                if keep is not None:
+                    # 2026-12-13 08:58: Back on the Reel editor opened "Save draft? If you go back now, you will
+                    # lose this draft." Keep editing is the only safe answer; never Start over, never Save draft.
+                    log.warning("instagram: the discard-draft dialog came up while waiting; tapping Keep editing")
+                    self.screen.tap(keep)
+                    time.sleep(0.4)
+                    step_idx = 0
+                    continue
                 if clear_blockers(self.screen, elements, (), platform="instagram",
                                   allow_unknown_dismiss=False) is not None:
                     time.sleep(0.25)
                     step_idx = 0
                     continue
-                if now - start > 12:
+                if now - start > 12 and not self._on_composer(elements):
                     self.screen.press_back()      # leave the preview/sheet that follows Share
                     time.sleep(0.35)
                     step_idx = 0
@@ -1271,6 +1280,17 @@ class InstagramPoster(PosterFlowMixin):
             delay = delays[min(step_idx, len(delays) - 1)]
             step_idx += 1
             time.sleep(min(delay, max(0.05, hard_deadline - now)))
+
+    @staticmethod
+    def _on_composer(elements: list[Element]) -> bool:
+        """True while the Reel editor / share page is still up (its Share button or caption box is on screen).
+
+        Back from there is not "leave the sheet": it asks to discard the draft. The wait must not press it.
+        """
+        app = [e for e in elements if not (e.resource_id or "").startswith("com.android.systemui:")]
+        if any(e.clickable and e.says("Share") for e in app):
+            return True
+        return any(find(app, label) is not None for label in ("Write a caption", "Add a caption", "Save draft"))
 
     @staticmethod
     def _own_elements_text(elements: list[Element]) -> str:
