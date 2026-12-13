@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: no
-Updated: 2026-12-14 01:00
+Updated: 2026-12-14 01:15
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -34,6 +34,7 @@ Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Code
 - S4 gates: DONE on Sol (results table `warmup_first_post_gates`; note in fix-sessions.md). Bridge + ui_background restarted 2026-12-14 00:07.
 - Next: S7 final proof (Sol high + a separate Sol re-audit) last.
 - Bridge restarted 21:55 (S1 + S6) and 22:34 (S8); ui_background restarted 21:55. vtubers YT re-signed in by owner 22:30.
+- vtubers IG 499b269e: checkpoint flag #11 (Dec 5 "Confirm you're human") resolved 2026-12-14 01:10 after a screen check showed the logged-in profile (handle horalixscripts8); profile resumed. Backup `ClipMaker/data/warmup.db.bak-ig-checkpoint-2026-12-14`.
 - Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
 
 ## Decisions and lessons (keep)
