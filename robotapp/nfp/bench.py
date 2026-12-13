@@ -263,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=str(REPO / "data" / "nfp"))
     ap.add_argument("--until-streak", type=int, default=0, help="stop once this many clean sittings in a row")
     ap.add_argument("--timeout-min", type=float, default=40.0)
+    ap.add_argument("--platforms", default="", help="dev loop: only these platforms, e.g. instagram (a streak needs all three)")
     ap.add_argument("--min-battery", type=int, default=36, help="wait (no sitting) below this level unless charging")
     args = ap.parse_args(argv)
     if args.summary:
@@ -272,6 +273,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.template:
         ap.error("--template is required")
     template = json.loads(Path(args.template).read_text(encoding="utf-8"))
+    if args.platforms:
+        keep = {p.strip() for p in args.platforms.split(",") if p.strip()}
+        template["posts"] = [p for p in template["posts"] if p["platform"] in keep]
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%m%d-%H%M")
