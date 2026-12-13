@@ -97,7 +97,12 @@ def battery_state() -> tuple[int, bool] | None:
 
     adb = shutil.which("adb") or str(Path.home() / "AppData/Local/Android/Sdk/platform-tools/adb.exe")
     try:
-        out = subprocess.run([adb, "shell", "dumpsys battery"], capture_output=True, text=True, timeout=30).stdout
+        # Several phones can be listed (the laptop sees more than the robot's): pick the robot's Infinix by model.
+        listing = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, timeout=30).stdout
+        serial = next((ln.split()[0] for ln in listing.splitlines() if "X6815D" in ln and "device" in ln
+                       and re.match(r"\d+\.\d+\.\d+\.\d+:\d+", ln.split()[0])), None)
+        cmd = [adb, *(["-s", serial] if serial else []), "shell", "dumpsys battery"]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
     m = re.search(r"level:\s*(\d+)", out)
