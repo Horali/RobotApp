@@ -78,3 +78,32 @@ Moved from `handoffs/warmup-research-gaps.md` on 2026-12-13 (task file cap). Ses
 - 2026-12-13 21:55: bridge + ui_background restarted by the parent (S1 + S6 code live; recovery tables created).
   S8 started (Sonnet high, brief `docs/briefs/warmup-fix-s8-laptop.md`). S4 starts after S3 reports.
 - Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
+
+
+## S4 done (2026-12-14)
+
+- ClipMaker code: `d4f5837`, `c164830`, `7c7d2d1`, `8bf390d`, `6820c57`. ClipMaker handoff: `104912a`.
+- RobotApp code: `ba95648` reads the phone checks. `deea685` stops a publish tap if the checks expire.
+- The first post requires a pass for each check from the last 24 hours. The queue waits if a check expires. Old plans are exempt.
+- Results are in ClipMaker's `data/warmup.db`, table `warmup_first_post_gates`. Each result stores the day, UTC time, source, status, and evidence.
+- Instagram checks are `ig_like_stick`, `ig_niche_feed`, and `ig_account_status`.
+- TikTok checks are `tt_like_stick`, `tt_fyp_niche`, and `tt_account_check`. YouTube uses `yt_feed_niche`.
+- All seven S8 laptop hooks are active on the first-post day. An unclear screen returns `unreadable`. The watchdog sends a Telegram NeedsHuman notice.
+- Both devices score 20 consecutive items with `creators.is_niche`. Instagram and YouTube need 14 matches. TikTok needs 12. A short sample needs a person.
+- S3 adapter contract. The phone's `warmup_done.first_post_evidence.feed` has `checked_at` and `value`. The value is an ordered list of items with distinct `id` and readable `text`. S4 leaves the S3 branch and search files alone.
+
+### Gap status
+
+- **Fixed.** IG-GATE-1, IG-GATE-2, IG-GATE-3, TT-GATE-1, TT-GATE-2, TT-GATE-3, and YT-GATE-1. Policy `d4f5837`, phone `ba95648` and `c164830`, laptop `7c7d2d1`.
+- **Fixed.** IG-GATE-4, TT-GATE-4, and TT-NICHE-5 in `8bf390d`. Stamped plans require real actions. TikTok Lean repeats Day 3. TikTok Safe failures and confirmed lost likes wait 48 hours and need an environment audit.
+- **Deliberate deviations.** IG-GATE-5, TT-GATE-5, TT-GATE-6, and YT-GATE-3 keep the owner's views policy and existing age checks. The IG non-follower share and the ordinary YouTube Shown in Feed diagnosis remain open.
+- **Deliberate deviation.** YT-GATE-2 uses the YouTube feed check. The account identity check stays separate. The owner dropped the Instagram Story and grid checks from IG-GATE-3.
+
+### Tests and release
+
+- ClipMaker passed 21 S4 gate tests, 47 bridge tests, 16 S1 plan tests, and 39 S6 tests. Scheduler, posting, phone warmup, laptop workers, profile setup, the watchdog, and the approval script passed.
+- RobotApp passed 3 native check tests, 23 warmup flow tests, and 37 publish safety tests. The sitting, post flow, and post-once files also passed.
+- Known ClipMaker failures were the persona preset lookup, one `test_phone_robot_rule6` test, and two `test_phone_robot_stdout` tests. The standalone `test_upload.py` collected zero pytest cases. The isolated balanced scheduler file passed.
+- The schema check on a copy of the live backup preserved the legacy account and day rows.
+- **Restart needed.** Restart the Chameleon bridge and ClipMaker `ui_background.py` before S7. No process restarted in S4.
+- **Left for S7.** Check the real phone and laptop screens. In particular, check the liked lists and account status labels. S4 ran offline only. No phone, adb, or live laptop warmup was used.
