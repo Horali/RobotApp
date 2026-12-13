@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: no
-Updated: 2026-12-13 22:36
+Updated: 2026-12-14 00:08
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -30,7 +30,7 @@ Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Code
 - Done: S1 plan, S2 watch, S5 browse (new surface OFF until S7 live proof), S6 recovery/pace.
 - S3 seed-and-steer (Neon, draft PR #12, branch `explore/warmup-seed-steer`): offline only; live TT + YT run started 2026-12-13 22:40 WIB (owner one-night exception to the 00:00 start; ends 04:55).
 - S8 laptop parity: DONE on Sol (ClipMaker `b8cda12` `9050cb6` `6598c1b`); S4 gate hooks in `ClipMaker/laptop_session.py` (all `not_checked`).
-- S4 gates: started on Sol high 2026-12-13 23:40 (owner: do not wait for S3), brief `docs/briefs/warmup-fix-s4-gates.md`.
+- S4 gates: DONE on Sol (results table `warmup_first_post_gates`; note in fix-sessions.md). Bridge + ui_background restarted 2026-12-14 00:07.
 - Next: S7 final proof (Sol high + a separate Sol re-audit) last.
 - Bridge restarted 21:55 (S1 + S6) and 22:34 (S8); ui_background restarted 21:55. vtubers YT re-signed in by owner 22:30.
 - Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
