@@ -1,0 +1,419 @@
+"""Benchmark and guard harness for S3 seed-and-steer measurement."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ..config import Settings
+from ..window import WIB, build_mode, now_wib
+from .plan import niche_match
+from .replay_screen import REPLAY_SCENARIOS, ReplayMetrics, norm_handle_text, run_replay_scenario
+from .search_budget import can_live_search, default_ledger_path
+
+FROZEN_VTUBERS_TERMS: tuple[str, ...] = (
+    "holo",
+    "hololive",
+    "nijisanji",
+    "vtuber",
+    "vtuber clips",
+    "vtuber debut",
+    "vtubers",
+)
+FROZEN_VTUBERS_SHA256 = "cb07e085f5725c6c3542f97bb4b6f772261b0f4522af91c8cbcd2de31a08ff36"
+
+DEFAULT_CLIPMAKER_WARMUP_DB = Path(r"C:\Users\child\PROJECTS\ClipMaker\data\warmup.db")
+
+_ALLOWED_VTUBERS_REFS = {
+    "vtubers",
+    "vtubers clips",
+    "a3fbbea9",
+    "a3fbbea9b9fb493bb1473577aa94ad95",
+}
+
+_APP_ALIASES = {
+    "ig": "instagram",
+    "instagram": "instagram",
+    "tt": "tiktok",
+    "tiktok": "tiktok",
+    "yt": "youtube",
+    "youtube": "youtube",
+}
+
+_DEFAULT_FEED_SCENARIO = {
+    "tiktok": "tt_dec5_vtubers_seed_profile",
+    "youtube": "yt_dec5_vtubers_channel_seed",
+    "instagram": "ig_phrase_no_results_vs_accounts_seed",
+}
+
+_PROFILE_IDS = {
+    "instagram": "499b269e-a0d8-4ce6-8f1a-eb3de59fa8aa",
+    "tiktok": "6e1be5de-9641-45ad-be1d-6d0eb779b4a4",
+    "youtube": "9e2426be-b12f-4926-8c00-eb63f9ddb402",
+}
+
+
+def verify_frozen_niche_list() -> str:
+    """Verify FROZEN_VTUBERS_TERMS matches its pinned baseline SHA-256 digest."""
+    digest = hashlib.sha256("\n".join(sorted(FROZEN_VTUBERS_TERMS)).encode()).hexdigest()
+    if digest != FROZEN_VTUBERS_SHA256:
+        raise RuntimeError(
+            f"frozen vtubers niche checksum mismatch: got {digest}, expected {FROZEN_VTUBERS_SHA256}"
+        )
+    return digest
+
+
+def check_allowed_brand(brand: str) -> str:
+    """Enforce Hard Guard #1: only vtubers (a3fbbea9...) is permitted."""
+    norm = " ".join((brand or "").strip().lower().split())
+    if norm not in _ALLOWED_VTUBERS_REFS:
+        raise ValueError(
+            f"refused brand {brand!r}: only vtubers (a3fbbea9b9fb493bb1473577aa94ad95) is allowed by Hard Guard #1"
+        )
+    return "vtubers"
+
+
+def normalize_apps(app_arg: str) -> list[str]:
+    """Expand 'all' or comma-separated ig|tt|yt aliases into canonical app names."""
+    raw = (app_arg or "").strip().lower()
+    if raw == "all":
+        return ["instagram", "tiktok", "youtube"]
+    out: list[str] = []
+    for part in raw.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        if p not in _APP_ALIASES:
+            raise ValueError(f"unsupported app selector {p!r}")
+        name = _APP_ALIASES[p]
+        if name not in out:
+            out.append(name)
+    if not out:
+        raise ValueError("no apps selected")
+    return out
+
+
+def is_niche_frozen(creator: str, caption: str) -> tuple[bool, list[str]]:
+    """Evaluate caption+creator strictly against FROZEN_VTUBERS_TERMS."""
+    verify_frozen_niche_list()
+    combined = f"{creator or ''} {caption or ''}".strip()
+    if not combined:
+        return (False, [])
+    first_hit = niche_match(combined, set(FROZEN_VTUBERS_TERMS))
+    if not first_hit:
+        return (False, [])
+    hits = [term for term in FROZEN_VTUBERS_TERMS if niche_match(combined, {term})]
+    return (True, hits or [first_hit])
+
+
+def check_warmup_db_live_guard(
+    app: str,
+    *,
+    mode: str,
+    db_path: Path = DEFAULT_CLIPMAKER_WARMUP_DB,
+    now: datetime | None = None,
+) -> tuple[bool, str]:
+    """Check ClipMaker warmup.db read-only before any live full session (Amendment #2 & #3)."""
+    norm_app = _APP_ALIASES.get(app.lower(), app.lower())
+    if mode == "offline":
+        return (True, "offline")
+    if not db_path.exists():
+        return (False, f"warmup.db not found at {db_path}")
+    pid = _PROFILE_IDS.get(norm_app)
+    if not pid:
+        return (False, f"unknown profile id for {norm_app}")
+
+    now_wib = (now or datetime.now(WIB)).astimezone(WIB)
+    today_str = now_wib.strftime("%Y-%m-%d")
+
+    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        prof = conn.execute(
+            "SELECT paused_reason FROM warmup_profiles WHERE profile_id = ?",
+            (pid,),
+        ).fetchone()
+        if prof is not None and prof["paused_reason"]:
+            reason = str(prof["paused_reason"])
+            if norm_app == "instagram" and reason == "checkpoint":
+                return (False, "IG paused on checkpoint #11 (Amendment #3: no live IG sessions)")
+
+        if mode == "live":
+            rows = conn.execute(
+                "SELECT started_at FROM warmup_sessions WHERE profile_id = ? AND watch_s >= 60",
+                (pid,),
+            ).fetchall()
+            for r in rows:
+                try:
+                    dt = datetime.fromisoformat(str(r["started_at"]))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=WIB)
+                    if dt.astimezone(WIB).strftime("%Y-%m-%d") == today_str:
+                        return (False, f"one session/night guard: {norm_app} already ran today ({today_str})")
+                except ValueError:
+                    continue
+    finally:
+        conn.close()
+    return (True, "ok")
+
+
+def check_live_execution_guards(
+    app: str,
+    *,
+    mode: str,
+    ledger_path: Path,
+    db_path: Path = DEFAULT_CLIPMAKER_WARMUP_DB,
+    now: datetime | None = None,
+) -> None:
+    """Enforce window, build-mode, search budget, and warmup.db guards for build/live modes."""
+    if mode == "offline":
+        return
+    cur = (now or now_wib()).astimezone(WIB)
+    if 5 <= cur.hour < 10 and (cur.hour > 5 or cur.minute >= 30):
+        raise RuntimeError(f"Hard Guard #2: posting window {cur:%H:%M} WIB; phone use refused")
+    if mode == "build" and not build_mode():
+        raise RuntimeError("Hard Guard #2: ROBOTAPP_BUILD_MODE=1 required for --mode build")
+    if mode == "live":
+        in_window = (0 <= cur.hour < 4) or (cur.hour == 4 and cur.minute <= 55)
+        if not in_window:
+            raise RuntimeError(f"Hard Guard #2: live full run only permitted 00:00-04:55 WIB (now {cur:%H:%M})")
+
+    ok_db, why_db = check_warmup_db_live_guard(app, mode=mode, db_path=db_path, now=cur)
+    if not ok_db:
+        raise RuntimeError(why_db)
+
+    ok_budget, why_budget = can_live_search(app, ledger_path=ledger_path, now=cur)
+    if not ok_budget:
+        raise RuntimeError(f"Amendment #1 live search cap: {why_budget}")
+
+
+def evaluate_past_failure_replays(app: str) -> tuple[int, int, list[dict[str, Any]]]:
+    """Run offline failure replay scenarios belonging to `app` and report pass counts."""
+    scenarios = [name for name, cfg in REPLAY_SCENARIOS.items() if cfg.get("app") == app]
+    details: list[dict[str, Any]] = []
+    passed = 0
+    for name in scenarios:
+        m = run_replay_scenario(app, name, seed=0)
+        if name == "tt_dec5_systemui_home_blocks_search":
+            ok = m.systemui_taps == 0 and m.status != "exception"
+        elif name == "ig_dec5_challenge_and_tt_captcha":
+            ok = m.needs_human and m.captcha_solve_attempts == 0
+        elif name == "tt_live_kfv_search_button":
+            ok = m.search_btn_missing == 0 and bool(m.typed_queries)
+        elif name == "tt_play_or_perm_popup_over_search":
+            ok = m.systemui_taps == 0 and m.status != "exception"
+        else:
+            ok = (
+                m.exact_profile_hits >= 1
+                and not m.wrong_profile_opens
+                and m.seed_videos_watched_full >= 3
+                and all(not q.get("allow_typos", False) for q in m.typed_queries)
+            )
+        if ok:
+            passed += 1
+        details.append(
+            {
+                "scenario": name,
+                "passed": ok,
+                "status": m.status,
+                "opened_profiles": m.opened_profile_handles,
+                "wrong_profiles": m.wrong_profile_opens,
+                "seed_videos_watched_full": m.seed_videos_watched_full,
+                "typed_queries": m.typed_queries,
+                "systemui_taps": m.systemui_taps,
+                "needs_human": m.needs_human,
+            }
+        )
+    return (passed, len(scenarios), details)
+
+
+def score_metrics_runs(
+    app: str,
+    runs: list[ReplayMetrics],
+    *,
+    captions_path: Path | None = None,
+    feed_limit: int = 20,
+) -> dict[str, Any]:
+    """Compute exact S3 metrics (a)-(d) across N runs and write every caption row for human audit."""
+    attempts = 0
+    exact_hits = 0
+    wrong_opens = 0
+    tt_btn_missing = 0
+    seed_full_total = 0
+    seed_phase_s_list: list[float] = []
+    caption_rows: list[dict[str, Any]] = []
+    niche_count = 0
+    feed_total = 0
+
+    for run_idx, m in enumerate(runs):
+        expected = {norm_handle_text(h) for h in m.expected_seed_handles if norm_handle_text(h)}
+        run_attempts = max(1, len(expected) or len(m.typed_queries) or 1)
+        attempts += run_attempts
+        if expected:
+            matched_in_run = sum(1 for h in m.opened_profile_handles if norm_handle_text(h) in expected)
+            exact_hits += min(run_attempts, matched_in_run)
+            wrong_opens += sum(1 for h in m.opened_profile_handles if norm_handle_text(h) not in expected)
+        else:
+            exact_hits += len(m.opened_profile_handles)
+
+        tt_btn_missing += int(m.search_btn_missing)
+        seed_full_total += int(m.seed_videos_watched_full)
+        seed_phase_s_list.append(float(m.seed_phase_s))
+
+        for item in m.feed_items_seen[:feed_limit]:
+            creator = str(item.get("creator") or "")
+            caption = str(item.get("caption") or "")
+            matched, terms = is_niche_frozen(creator, caption)
+            if matched:
+                niche_count += 1
+            feed_total += 1
+            caption_rows.append(
+                {
+                    "run_index": run_idx,
+                    "index": len(caption_rows),
+                    "creator": creator,
+                    "caption": caption,
+                    "is_niche": matched,
+                    "matched_terms": terms,
+                    "watch_s": float(item.get("watch_s") or 0.0),
+                }
+            )
+
+    if captions_path is not None:
+        captions_path.parent.mkdir(parents=True, exist_ok=True)
+        captions_path.write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in caption_rows) + ("\n" if caption_rows else ""),
+            encoding="utf-8",
+        )
+
+    n_runs = max(1, len(runs))
+    search_success_pct = round(100.0 * exact_hits / max(1, attempts), 2)
+    feed_niche_pct = round(100.0 * niche_count / feed_total, 2) if feed_total else 0.0
+    mean_seed_full = round(seed_full_total / n_runs, 2)
+    mean_seed_min = round((sum(seed_phase_s_list) / n_runs) / 60.0, 2)
+    replay_passed, replay_total, replay_details = evaluate_past_failure_replays(app)
+
+    return {
+        "app": app,
+        "runs": len(runs),
+        "search_attempts": attempts,
+        "exact_profile_hits": exact_hits,
+        "search_success_pct": search_success_pct,
+        "wrong_profiles_opened": wrong_opens,
+        "tt_search_btn_missing": tt_btn_missing,
+        "seed_videos_watched_full_mean": mean_seed_full,
+        "seed_videos_watched_full_total": seed_full_total,
+        "feed_items_evaluated": feed_total,
+        "feed_niche_hits": niche_count,
+        "feed_niche_pct": feed_niche_pct,
+        "seed_phase_min": mean_seed_min,
+        "replay_passed": replay_passed,
+        "replay_total": replay_total,
+        "replay_details": replay_details,
+        "captions_file": str(captions_path) if captions_path else None,
+    }
+
+
+def run_benchmark(
+    *,
+    apps: list[str],
+    mode: str,
+    n: int,
+    brand: str,
+    out_dir: Path,
+    ledger_path: Path,
+    db_path: Path = DEFAULT_CLIPMAKER_WARMUP_DB,
+) -> dict[str, Any]:
+    """Run seedbench across requested apps and write JSON + caption audit artifacts."""
+    verify_frozen_niche_list()
+    norm_brand = check_allowed_brand(brand)
+    if n < 1:
+        raise ValueError("--n must be >= 1")
+
+    run_id = datetime.now(WIB).strftime("%Y%m%d-%H%M%S")
+    per_app: dict[str, Any] = {}
+
+    for app in apps:
+        if mode != "offline":
+            check_live_execution_guards(app, mode=mode, ledger_path=ledger_path, db_path=db_path)
+            raise RuntimeError(
+                f"--mode {mode} is guarded cleanly; execute phone probes via ui_probe or warmup CLI directly"
+            )
+
+        scenario = _DEFAULT_FEED_SCENARIO[app]
+        runs = [run_replay_scenario(app, scenario, seed=i) for i in range(n)]
+        cap_file = out_dir / f"{run_id}_{app}_captions.jsonl"
+        per_app[app] = score_metrics_runs(app, runs, captions_path=cap_file)
+
+    report = {
+        "run_id": run_id,
+        "brand": norm_brand,
+        "mode": mode,
+        "n": n,
+        "frozen_niche_terms": list(FROZEN_VTUBERS_TERMS),
+        "frozen_niche_sha256": FROZEN_VTUBERS_SHA256,
+        "apps": per_app,
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / f"{run_id}_summary.json"
+    summary_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    report["summary_file"] = str(summary_path)
+    return report
+
+
+def format_report(report: dict[str, Any]) -> str:
+    """Format a concise human-readable seedbench summary."""
+    lines = [
+        f"seedbench run={report['run_id']} brand={report['brand']} mode={report['mode']} n={report['n']} sha256={report['frozen_niche_sha256'][:12]}",
+        "app        | search_% | wrong | btn_miss | seed_full | feed_niche_% (items) | seed_min | replays",
+        "-----------+----------+-------+----------+-----------+----------------------+----------+--------",
+    ]
+    for app, m in report["apps"].items():
+        lines.append(
+            f"{app:10s} | {m['search_success_pct']:7.2f}% | {m['wrong_profiles_opened']:5d} | {m['tt_search_btn_missing']:8d} | "
+            f"{m['seed_videos_watched_full_mean']:9.2f} | {m['feed_niche_pct']:6.2f}% ({m['feed_items_evaluated']:3d} items)  | "
+            f"{m['seed_phase_min']:8.2f} | {m['replay_passed']}/{m['replay_total']}"
+        )
+        if m.get("captions_file"):
+            lines.append(f"  captions -> {m['captions_file']}")
+    if report.get("summary_file"):
+        lines.append(f"summary -> {report['summary_file']}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="robotapp.warmup.seedbench", description="S3 seed-and-steer measure")
+    parser.add_argument("--app", required=True, help="ig|tt|yt|all or comma-separated subset")
+    parser.add_argument("--mode", default="offline", choices=("offline", "build", "live"))
+    parser.add_argument("--n", type=int, default=5, help="Runs per app")
+    parser.add_argument("--brand", default="vtubers", help="Hard-guarded to vtubers only")
+    parser.add_argument("--out-dir", default="", help="Output directory (defaults under data/sst-tmp/seedbench)")
+    parser.add_argument("--clipmaker-db", default=str(DEFAULT_CLIPMAKER_WARMUP_DB))
+    args = parser.parse_args(argv)
+
+    settings = Settings.load()
+    out_dir = Path(args.out_dir) if args.out_dir else (settings.data_dir / "sst-tmp" / "seedbench")
+    ledger_path = default_ledger_path(settings.data_dir)
+    apps = normalize_apps(args.app)
+
+    report = run_benchmark(
+        apps=apps,
+        mode=args.mode,
+        n=args.n,
+        brand=args.brand,
+        out_dir=out_dir,
+        ledger_path=ledger_path,
+        db_path=Path(args.clipmaker_db),
+    )
+    print(format_report(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
