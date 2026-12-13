@@ -122,3 +122,11 @@ Moved from `handoffs/warmup-research-gaps.md` on 2026-12-13 (task file cap). Ses
 - **Restart needed.** Restart the Chameleon bridge before 2026-12-15 00:00 WIB so it sends the plan stamp. RobotApp starts a new process for each job.
 - **Left for S7.** Verify the real YouTube channel route and the effect on the feed. Instagram remains paused on checkpoint #11. S3b did not use the phone or adb.
 - Read saved nightly evidence with `python -m robotapp.warmup.seedbench --app all --mode history --robot-db data/robot.db`.
+
+## S9b done (2026-12-14)
+
+- ClipMaker `bb2dae3` closes item 4. A stamped channel uses the phone for 30 days. Automatic uploads also need Post-20 opt-in and graduation.
+- The direct uploader checks the S6 pace, recovery stop, and Post-20 cap before OAuth. It records stamped uploads for the next pace check.
+- The UI uses the configured house handle. The CLI can identify the signed-in channel by profile ID or handle. Unstamped accounts keep their prior route.
+- All 134 targeted pytest cases and the standalone upload script passed with time limits. The upload tests used fake requests.
+- Restart needed for the ClipMaker UI and Chameleon bridge.
