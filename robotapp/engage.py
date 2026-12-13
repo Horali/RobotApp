@@ -87,6 +87,7 @@ class EngageStats:
     stuck_swipes: int = 0
     live_escapes: int = 0
     popup_escapes: int = 0
+    niche_kinds: dict = field(default_factory=dict)  # S5: clips seen per kind when the niche browse is on
 
 
 def is_live_overlay_text(text: str) -> str:
@@ -490,6 +491,7 @@ def engage_detailed(
     max_stuck_swipes: int = 3,
     platform: str = "",
     package: str = "",
+    niche=None,
 ) -> EngageStats:
     """Scroll the current feed using 4-regime bimodal dwell, persona seeds, and human micro-behaviors.
 
@@ -499,6 +501,8 @@ def engage_detailed(
     scrolls for at least the drawn target (e.g. 3-5 min) and keeps watching the same app calmly until
     ``upload_done_fn()`` returns True or ``max_wait_minutes`` (cap HOLD_MINUTES) / ``stop_at`` is reached.
     Stops early if ``max_stuck_swipes`` consecutive forward swipes do not change the screen.
+    ``niche`` (a ``browse_niche.NicheBrowse``, default None = off): watch niche clips longer and quick-skip off-niche
+    ones from the OCR caption of the clip on screen, and gate likes on the watched % (warmup fix S5).
     """
     persona: AccountPersona | None = None
     if human is not None:
@@ -630,7 +634,19 @@ def engage_detailed(
                 last_fp = None
             continue
 
-        regime, raw_dwell = h.bimodal_dwell(persona)
+        niche_plan = None
+        if niche is not None and not in_extension:
+            try:
+                niche_plan = niche.plan(_fingerprint_meta(last_fp)[1], h.rng)
+            except Exception as exc:  # noqa: BLE001 - a niche fault must never stop the browse
+                log.warning("engage: niche browse off after an error (%s)", exc)
+                niche = None
+        if niche_plan is not None:
+            from .browse_niche import REGIME_FOR_MODE
+
+            regime, raw_dwell = REGIME_FOR_MODE.get(niche_plan.mode, "quick_glance"), niche_plan.watch_s
+        else:
+            regime, raw_dwell = h.bimodal_dwell(persona)
         if in_extension:
             # Slower dwell while waiting for a slow VPN upload so feed pre-fetching does not starve upload bytes.
             raw_dwell = max(raw_dwell, h.skewed_duration(14.0, 28.0))
@@ -639,13 +655,24 @@ def engage_detailed(
 
         # Optional human micro-behaviors during deeper watches (full_watch / rewatch_loop).
         if regime in ("full_watch", "rewatch_loop") and dwell >= 8.0:
-            first_watch = min(dwell * h.rng.uniform(0.35, 0.55), _cap_left())
+            like_at = None
+            if niche_plan is not None:
+                # S5 write gate: no like before the watched-% gate (IG 70%, TT 80%, YT 75%), niche clips only.
+                like_at = niche.like_after_s(niche_plan)
+                first_watch = min(like_at if like_at is not None else dwell * 0.5, dwell, _cap_left())
+            else:
+                first_watch = min(dwell * h.rng.uniform(0.35, 0.55), _cap_left())
             if first_watch > 0:
                 time.sleep(first_watch)
             rem_clip = min(max(0.0, dwell - first_watch), _cap_left())
-            if stats.likes < like_budget and rem_clip >= 2.0 and h.rng.random() < 0.45:
+            like_ok = niche_plan is None or (
+                like_at is not None and first_watch + 1e-6 >= like_at and niche.can_like(first_watch)
+            )
+            if like_ok and stats.likes < like_budget and rem_clip >= 2.0 and h.rng.random() < 0.45:
                 if _dispatch_double_tap_like(phone, driver, width, height, h.rng):
                     stats.likes += 1
+                    if niche_plan is not None:
+                        niche.note_like(first_watch, h.rng)
                     like_pause = min(rem_clip, _cap_left(), h.rng.uniform(0.6, 1.4))
                     if like_pause > 0:
                         time.sleep(like_pause)
@@ -665,6 +692,8 @@ def engage_detailed(
         else:
             if dwell > 0:
                 time.sleep(dwell)
+        if niche_plan is not None:
+            niche.note_watch(dwell)
 
         now = datetime.now(WIB)
         wall_rem, wall_why = _wall_remaining(now, stop_at)
@@ -712,7 +741,7 @@ def engage_detailed(
         log.info(
             "engage: swipe %d [%s] (%.0f s of %.0f s%s)",
             stats.swipes,
-            regime,
+            f"{regime}/{niche_plan.kind}" if niche_plan is not None else regime,
             time.monotonic() - started,
             target,
             f", upload wait (cap {hard_cap_s:.0f} s)" if in_extension else "",
@@ -758,12 +787,15 @@ def engage_detailed(
             last_fp = cur_fp
 
     stats.seconds = time.monotonic() - started
+    if niche is not None:
+        stats.niche_kinds = niche.summary()
     log.info(
-        "engage: finished (%s) after %.0fs (%d swipes%s)",
+        "engage: finished (%s) after %.0fs (%d swipes%s%s)",
         stats.stopped_reason or "done",
         stats.seconds,
         stats.swipes,
         f", stuck={stats.stuck_swipes}" if stats.stuck_swipes else "",
+        f", niche={stats.niche_kinds}" if stats.niche_kinds else "",
     )
     return stats
 
@@ -785,6 +817,7 @@ def engage(
     max_stuck_swipes: int = 3,
     platform: str = "",
     package: str = "",
+    niche=None,
 ) -> float:
     """Scroll the current feed for a skewed random time in `minutes`. Returns the seconds actually spent."""
     return engage_detailed(
@@ -803,6 +836,7 @@ def engage(
         max_stuck_swipes=max_stuck_swipes,
         platform=platform,
         package=package,
+        niche=niche,
     ).seconds
 
 
