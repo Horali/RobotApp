@@ -25,7 +25,7 @@ from robotapp.errors import NeedsHuman
 from robotapp.ui import Element
 from robotapp.warmup import seedbench
 from robotapp.warmup.search_budget import WIB, can_live_search, record_live_search
-from robotapp.warmup.seed_steer import MAX_SEED_PHASE_S, SeedTarget, creator_query_from_text, pick_seed_targets
+from robotapp.warmup.seed_steer import MAX_SEED_PHASE_S, MAX_YT_SEED_PHASE_S, SeedTarget, creator_query_from_text, pick_seed_targets
 from robotapp.warmup.tiktok import TikTokWarmup
 from robotapp.warmup.youtube import YouTubeWarmup
 
@@ -140,7 +140,7 @@ def test_youtube_channel_profile_seed() -> None:
     assert m.exact_profile_hits >= 1
     assert not m.wrong_profile_opens
     assert m.seed_videos_watched_full >= 3
-    assert m.seed_phase_s / 60.0 <= 6.0
+    assert m.seed_phase_s / 60.0 <= 15.0  # YT-WATCH-1: 2 long-form videos 3-5.5 min + 3 Shorts
     assert m.forbidden_write_taps == []
 
 
@@ -211,7 +211,7 @@ def test_wrong_profile_immediately_rejected_with_zero_watches(app: str, runner_c
     runner = runner_cls(d)
     target = SeedTarget(query="hololive", handle=expected_handle)
     if app == "youtube":
-        ok = runner._seed_channel(target, seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+        ok = runner._seed_channel(target, seed_deadline_t=c.now() + MAX_YT_SEED_PHASE_S)
     else:
         ok = runner._seed_creator(target, seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
     assert not ok
@@ -269,7 +269,7 @@ def test_ocr_fallback_recovers_missing_search_and_tabs(
     runner = runner_cls(d)
     target = SeedTarget(query="hololive", handle=expected_handle)
     if app == "youtube":
-        ok = runner._seed_channel(target, seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+        ok = runner._seed_channel(target, seed_deadline_t=c.now() + MAX_YT_SEED_PHASE_S)
     else:
         ok = runner._seed_creator(target, seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
     assert ok
@@ -300,8 +300,10 @@ def test_youtube_seed_watches_two_long_form_previews_and_three_shorts() -> None:
     assert len(long_evs) == 2
     assert len(short_evs) == 3
     assert not any(ev["full_watch"] for ev in long_evs)
+    # YT-WATCH-1: each long-form video is watched 3-5.5 min, not 25-40 s (budget allows it here).
+    assert all(180.0 <= float(ev["watch_s"]) <= 330.0 for ev in long_evs)
     assert s.metrics.seed_videos_watched_full == 3
-    assert float(done_ev["seed_phase_s"]) <= MAX_SEED_PHASE_S
+    assert float(done_ev["seed_phase_s"]) <= MAX_YT_SEED_PHASE_S
 
 
 @pytest.mark.parametrize(
@@ -327,7 +329,7 @@ def test_day_one_no_follow_vs_day_two_follow_after_seed_watch(
     d1 = ReplayWarmupDriver(sp1, p1, s1, c1)
     r1 = runner_cls(d1)
     t = SeedTarget(query="hololive", handle=expected_handle)
-    assert (r1._seed_channel(t, seed_deadline_t=c1.now() + MAX_SEED_PHASE_S) if app == "youtube" else r1._seed_creator(t, seed_deadline_t=c1.now() + MAX_SEED_PHASE_S))
+    assert (r1._seed_channel(t, seed_deadline_t=c1.now() + MAX_YT_SEED_PHASE_S) if app == "youtube" else r1._seed_creator(t, seed_deadline_t=c1.now() + MAX_SEED_PHASE_S))
     assert d1.writes == 0
     assert s1.followed_profiles == set()
     assert s1.metrics.forbidden_write_taps == []
@@ -341,7 +343,7 @@ def test_day_one_no_follow_vs_day_two_follow_after_seed_watch(
     p2.screen_ref = s2
     d2 = ReplayWarmupDriver(sp2, p2, s2, c2)
     r2 = runner_cls(d2)
-    assert (r2._seed_channel(t, seed_deadline_t=c2.now() + MAX_SEED_PHASE_S) if app == "youtube" else r2._seed_creator(t, seed_deadline_t=c2.now() + MAX_SEED_PHASE_S))
+    assert (r2._seed_channel(t, seed_deadline_t=c2.now() + MAX_YT_SEED_PHASE_S) if app == "youtube" else r2._seed_creator(t, seed_deadline_t=c2.now() + MAX_SEED_PHASE_S))
     assert d2.writes == 1
     assert expected_handle in s2.followed_profiles
     assert any(
@@ -372,7 +374,7 @@ def test_metrics_from_events_parity_with_replay_screen(app: str, runner_cls, exp
     assert ev_m.opened_profile_handles == s.metrics.opened_profile_handles
     assert ev_m.wrong_profile_opens == []
     assert ev_m.seed_videos_watched_full == s.metrics.seed_videos_watched_full
-    assert 0.0 < ev_m.seed_phase_s <= MAX_SEED_PHASE_S
+    assert 0.0 < ev_m.seed_phase_s <= (MAX_YT_SEED_PHASE_S if app == "youtube" else MAX_SEED_PHASE_S)
     assert len(ev_m.feed_items_seen) == 20
     scored = seedbench.score_metrics_runs(app, [ev_m])
     assert scored["search_success_pct"] == 100.0
@@ -585,7 +587,7 @@ def test_youtube_seed_uses_more_options_search_filters_and_skips_empty_card() ->
 
     d.submit_search = _submit_search  # type: ignore[method-assign]
     yt = YouTubeWarmup(d)
-    ok = yt._seed_channel(SeedTarget(query="hololive", handle="hololive"), seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+    ok = yt._seed_channel(SeedTarget(query="hololive", handle="hololive"), seed_deadline_t=c.now() + MAX_YT_SEED_PHASE_S)
     assert ok is True
     assert stages_seen == ["more_menu", "filter_sheet", "filter_type", "filter_selected", "channels_results"]
     assert s.metrics.opened_profile_handles == ["hololive"]
@@ -658,7 +660,7 @@ def test_youtube_seed_skips_unfiltered_empty_container_and_recovers_from_400_err
 
     d.submit_search = _submit_search  # type: ignore[method-assign]
     yt = YouTubeWarmup(d)
-    ok = yt._seed_channel(SeedTarget(query="hololive", handle="hololive"), seed_deadline_t=c.now() + MAX_SEED_PHASE_S)
+    ok = yt._seed_channel(SeedTarget(query="hololive", handle="hololive"), seed_deadline_t=c.now() + MAX_YT_SEED_PHASE_S)
     assert ok is False
     assert back_presses >= 1
     assert s.metrics.opened_profile_handles == []

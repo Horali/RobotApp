@@ -79,7 +79,8 @@ def test_seedbench_offline_all_apps_end_to_end(tmp_path: Path) -> None:
         assert m["search_success_pct"] == 100.0
         assert m["wrong_profiles_opened"] == 0
         assert m["seed_videos_watched_full_mean"] >= 3.0
-        assert m["seed_phase_min"] <= 6.0
+        # YouTube also watches 2 long-form videos 3-5.5 min each (YT-WATCH-1), so its seed phase may reach 15 min.
+        assert m["seed_phase_min"] <= (15.0 if app == "youtube" else 6.0)
         cap_file = Path(m["captions_file"])
         assert cap_file.exists()
         assert len(cap_file.read_text(encoding="utf-8").splitlines()) == 40

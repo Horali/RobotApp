@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 _T = TypeVar("_T")
 
 MAX_SEED_PHASE_S = 330.0  # 5.5 min hard cap so seed phase stays <= 6.0 min
+# YouTube seed phase also watches 2 long-form videos at 3-5.5 min each (YT-WATCH-1, Recipe:370) plus 3 Shorts.
+MAX_YT_SEED_PHASE_S = 900.0  # 15 min hard cap for the YouTube seed phase
 
 _PHRASE_TAILS_RE = re.compile(
     r"(?:\s+(?:funny\s+moments|best\s+moments|moments|clips|highlights|expedia\s+stream|travel|stream|videos|karaoke|compilation|gameplay|debut))+$",
@@ -84,12 +86,14 @@ def run_seed_phase(
     driver: WarmupSessionDriver,
     seed_video: Callable[..., bool],
     attempted_handles: set[str],
+    *,
+    max_phase_s: float = MAX_SEED_PHASE_S,
 ) -> bool:
     """Try a verified creator within the remaining watch and seed budgets."""
     spec = driver.spec
     start = driver.clock()
     remaining_watch = float(spec.targets.get("watch_time_s") or 0) - driver.watch_s
-    deadline = start + min(MAX_SEED_PHASE_S, max(0.0, remaining_watch))
+    deadline = start + min(max_phase_s, max(0.0, remaining_watch))
     targets = pick_seed_targets(driver.brand_ref(), spec.platform, used_handles=attempted_handles)
     for target in targets:
         if driver.clock() >= deadline:

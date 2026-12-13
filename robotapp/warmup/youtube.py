@@ -25,6 +25,7 @@ from .plan import (
 from .profile_setup import setup_youtube_profile
 from .seed_steer import (
     MAX_SEED_PHASE_S,
+    MAX_YT_SEED_PHASE_S,
     SeedTarget,
     find_profile_follow_button,
     find_with_ocr_fallback,
@@ -371,7 +372,9 @@ class YouTubeWarmup:
         self.poster._back_to_feed()
 
     def _run_seed_phase(self) -> bool:
-        seeded = run_seed_phase(self.driver, self._seed_channel, self._seed_attempted)
+        seeded = run_seed_phase(
+            self.driver, self._seed_channel, self._seed_attempted, max_phase_s=MAX_YT_SEED_PHASE_S,
+        )
         self._seeded |= seeded
         return seeded
 
@@ -507,7 +510,8 @@ class YouTubeWarmup:
                     watch_s = 6.0
                 else:
                     rem_budget = max(12.0, seed_deadline_t - self.driver.clock() - (110.0 if v_idx == 0 else 80.0))
-                    want_long = self.driver.rng.uniform(25.0, 40.0)
+                    # YT-WATCH-1: long-form is watched 3-5.5 min deep (rules.long_watch_s), not 25-40 s.
+                    want_long = plan_long_watch_s(self.driver.rng, parse_duration_s(f"{vcards[v_idx].text} {vcards[v_idx].desc}"))
                     watch_s = min(want_long, rem_budget)
                 watch_s = min(watch_s, max(0.0, seed_deadline_t - self.driver.clock()))
                 if watch_s <= 0:
