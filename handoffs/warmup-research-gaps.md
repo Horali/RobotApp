@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: no
-Updated: 2026-12-13 21:56
+Updated: 2026-12-13 22:11
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -26,11 +26,11 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   (seed reel + DEEP_DIVE_REELS 3-4 + OFF_STREAK_SEARCH 6); the phone has no profile path yet.
 
 ## Session plan (detail and every done note: `docs/research/gap-map/fix-sessions.md`; add done notes THERE)
-Models: normal = Sonnet high, high importance = Opus medium, S3 = Neon orchestrator + /goal. Briefs: `docs/briefs/warmup-fix-s*.md`.
+Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Codex gpt-6.2-sol high; S3 stays Neon. Briefs: `docs/briefs/warmup-fix-s*.md`.
 - Done: S1 plan, S2 watch, S5 browse (new surface OFF until S7 live proof), S6 recovery/pace.
 - S3 seed-and-steer (Neon, draft PR #12, branch `explore/warmup-seed-steer`): offline only; live TT + YT run 2026-12-14 00:00-04:55 WIB.
-- S8 laptop parity (Sonnet high): running since 2026-12-13 21:57.
-- Next: S4 gates (Opus medium) after S3 reports; S7 final proof (Opus medium + Sol re-audit) last.
+- S8 laptop parity: Sonnet paused 22:40 (half edit saved as ClipMaker `data/s8-paused-warmup_worker_tiktok.patch`), resumed on Sol high.
+- Next: S4 gates (Sol high) after S3 reports; S7 final proof (Sol high + a separate Sol re-audit) last.
 - 2026-12-13 21:55: bridge + ui_background restarted (S1 + S6 code live). S8 may need another restart.
 - Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
 
