@@ -434,7 +434,7 @@ class TikTokPoster(PosterFlowMixin):
             press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press post", elements=press_els,
                                          video=spec.video, wait_if_active=False)
-            self._pressed_epoch = time.time()
+            self._pressed_epoch = self._wall_epoch()
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)

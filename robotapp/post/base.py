@@ -283,6 +283,13 @@ class PosterFlowMixin:
         except Exception:  # noqa: BLE001
             return None
 
+    @staticmethod
+    def _wall_epoch() -> float:
+        """Unix time now. Not `time.time`: tests swap the module clock of a poster for a fake without `time()`."""
+        from datetime import datetime, timezone
+
+        return datetime.now(timezone.utc).timestamp()
+
     def _vpn_gate(self) -> None:
         """[NFP] The last check before a press: the space's VPN must be up (healed now if not).
 
