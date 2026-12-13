@@ -59,6 +59,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 
 ## Active tasks
 - Never-fail posting exploration, branch `explore/never-fail-posting` ([NFP], Status: `active`; touches ClipMaker read-only): `handoffs/never-fail-posting.md`.
+- Warmup fix S5 posting browse (Status: `active`): `handoffs/warmup-fix-s5-browse.md`.
 - Warmup fix S1 plan foundation (Status: `active`; touches ClipMaker): `handoffs/warmup-fix-s1-plan.md`.
 - Warmup vs Neon research gap map (Status: `active`, Wave 1 S1+S2 running; touches ClipMaker): `handoffs/warmup-research-gaps.md`.
 - 2026-12-11 late-run fixes (Status: `waiting` on the 2026-12-12 live check): `handoffs/run-fixes-2026-12-11.md` (touches ClipMaker).
@@ -75,8 +76,5 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - `PLAN.md` — source of truth (Progress section first).
 - `README.md` — commands, layout, tests.
 - Old handoffs (kept for history, read newest first):
-  - `docs/handoff-2026-11-24.md`
-  - `docs/handoff-2026-11-23.md`
-  - `docs/handoff-2026-11-21.md`
-  - `docs/handoff-prompt.md`
-  - `docs/proxy-udp-handoff-prompt.md`
+  - `docs/handoff-2026-11-24.md`, `docs/handoff-2026-11-23.md`, `docs/handoff-2026-11-21.md`
+  - `docs/handoff-prompt.md`, `docs/proxy-udp-handoff-prompt.md`
