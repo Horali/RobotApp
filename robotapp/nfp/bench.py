@@ -91,6 +91,22 @@ def lock_holder() -> str | None:
         return None
 
 
+def battery_state() -> tuple[int, bool] | None:
+    """(level %, charging) of the one adb device, or None when it cannot be read. Read-only (`dumpsys battery`)."""
+    import shutil
+
+    adb = shutil.which("adb") or str(Path.home() / "AppData/Local/Android/Sdk/platform-tools/adb.exe")
+    try:
+        out = subprocess.run([adb, "shell", "dumpsys battery"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"level:\s*(\d+)", out)
+    if not m:
+        return None
+    powered = bool(re.search(r"(AC|USB|Wireless) powered:\s*true", out))
+    return int(m.group(1)), powered
+
+
 def parse_events(lines: list[str]) -> dict:
     """Per platform: reached-the-last-screen, reason, step times, link probe; plus sitting-level errors."""
     plats: dict[str, dict] = {p: {"done": None, "reason": None, "steps": {}, "probe": None} for p in PLATFORMS}
@@ -173,7 +189,15 @@ def run_one(template: dict, idx: int, stamp: str, probe: bool, out_dir: Path, ex
     wall = time.monotonic() - began
     lines = logf.read_text(encoding="utf-8", errors="replace").splitlines()
     parsed = parse_events(lines)
-    result = {"idx": idx, "job": body["job_id"], "started": started, "exit": code, "wall_s": round(wall, 1),
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True,
+                                timeout=15).stdout.strip()
+        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--", "robotapp"], cwd=REPO, capture_output=True,
+                                    text=True, timeout=15).stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        commit, dirty = "?", False
+    result = {"idx": idx, "job": body["job_id"], "started": started, "commit": commit + ("+dirty" if dirty else ""),
+              "exit": code, "wall_s": round(wall, 1),
               "errors": parsed["errors"], "vpn_events": parsed["vpn_events"], "platforms": {}}
     for plat, info in parsed["platforms"].items():
         ok, why = judge(info, probe)
@@ -239,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=str(REPO / "data" / "nfp"))
     ap.add_argument("--until-streak", type=int, default=0, help="stop once this many clean sittings in a row")
     ap.add_argument("--timeout-min", type=float, default=40.0)
+    ap.add_argument("--min-battery", type=int, default=36, help="wait (no sitting) below this level unless charging")
     args = ap.parse_args(argv)
     if args.summary:
         recs = [json.loads(x) for x in Path(args.summary).read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -262,6 +287,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"stop: {now_wib():%H:%M} WIB is too close to the live window (05:30-10:00); "
                   f"a sitting takes about {avg:.0f} min", flush=True)
             break
+        state = battery_state()
+        if state and state[0] < args.min_battery and not state[1]:
+            # A flat battery is a physical stop (the robot's own guard is 30 %), not a posting failure: wait for a
+            # charger instead of starting a sitting that the guard would stop and the streak would count.
+            print(f"waiting: battery {state[0]} % and not charging (needs {args.min_battery} %)", flush=True)
+            time.sleep(300)
+            continue
         holder = lock_holder()
         if holder:
             waits += 1
