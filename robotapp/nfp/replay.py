@@ -62,7 +62,8 @@ REPLAY_MAP: dict[str, tuple[str, ...]] = {
         M13 + "test_the_share_wait_answers_the_discard_draft_dialog_with_keep_editing",
         "tests/test_upload_watch.py::test_instagram_wait_shared_waits_for_posting_banner_on_home_before_returning",
         NFP + "test_a_dead_vpn_before_the_post_stops_the_sitting_before_any_press",
-        NFP + "test_a_vpn_that_is_up_lets_the_press_go_on_and_the_app_is_brought_back",
+        NFP + "test_a_vpn_that_is_up_lets_the_press_go_on_and_the_app_is_brought_back_from_sfa",
+        NFP + "test_the_vpn_gate_never_relaunches_the_app_over_a_play_sheet",
         NFP + "test_the_owner_user_has_no_vpn_gate",
     ),
     "tt_post_unconfirmed": (

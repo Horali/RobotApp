@@ -305,10 +305,18 @@ class PosterFlowMixin:
         try:
             ok = ensure()
         finally:
+            # Only SFA (the VPN app, opened by a rebuild) is sent away from. Anything else in front (the Play "download
+            # additional files" sheet over the TikTok editor) is the step's own pop-up to answer: relaunching the app
+            # over it threw the editor away and left the feed (2026-12-13 17:25, two sittings in a row).
             try:
-                bring_app_to_front(self.phone, self.package, self.user)
-            except Exception:  # noqa: BLE001 - the step proof that follows notices a lost app
-                pass
+                package = (self.phone.fore_app() or ("", ""))[0]
+            except Exception:  # noqa: BLE001 - a phone that cannot say: leave the screen alone
+                package = ""
+            if package == "io.nekohasekai.sfa":
+                try:
+                    bring_app_to_front(self.phone, self.package, self.user)
+                except Exception:  # noqa: BLE001 - the step proof that follows notices a lost app
+                    pass
         if ok is False:
             raise RuntimeError("the space's VPN is down and could not be rebuilt: not pressing (nothing was pressed)")
 

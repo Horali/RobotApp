@@ -212,12 +212,24 @@ def test_a_dead_vpn_before_the_post_stops_the_sitting_before_any_press(monkeypat
     assert calls == ["ensure"]
 
 
-def test_a_vpn_that_is_up_lets_the_press_go_on_and_the_app_is_brought_back(monkeypatch):
+def test_a_vpn_that_is_up_lets_the_press_go_on_and_the_app_is_brought_back_from_sfa(monkeypatch):
     fronts = []
     monkeypatch.setattr(base, "bring_app_to_front", lambda phone, pkg, user: fronts.append((pkg, user)))
     p = _gate_poster(11, lambda: True)
+    p.phone.fore_app = lambda: ("io.nekohasekai.sfa", "x")
     p._vpn_gate()
     assert fronts == [(p.package, 11)]
+
+
+def test_the_vpn_gate_never_relaunches_the_app_over_a_play_sheet(monkeypatch):
+    """[NFP] 2026-12-13 17:25: the Play "download additional files" sheet was in front of the TikTok editor; the gate
+    relaunched TikTok, which threw the editor away (the feed was left, "Post button is not visible")."""
+    fronts = []
+    monkeypatch.setattr(base, "bring_app_to_front", lambda phone, pkg, user: fronts.append((pkg, user)))
+    p = _gate_poster(11, lambda: True)
+    p.phone.fore_app = lambda: ("com.android.vending", "x")
+    p._vpn_gate()
+    assert fronts == []
 
 
 def test_the_owner_user_has_no_vpn_gate(monkeypatch):
