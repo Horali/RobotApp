@@ -1434,6 +1434,18 @@ class InstagramPoster(PosterFlowMixin):
             old_link = self._link_baseline(_instagram_link)
             self.screen.tap(link)
             time.sleep(0.15)
+            # [NFP] 2026-12-14 bench: the sheet was still on screen 3 s after "Copy link" and the paste then found an
+            # empty clipboard: the tap had not landed. "Copy link" is safe to repeat, so tap it once more.
+            still = poll_elements(
+                self.screen,
+                lambda cur: None if find_exact(cur, "Copy link") is not None else cur,
+                timeout_s=2.5,
+            )
+            if still is None:
+                again = find_exact(self._safe_elements(), "Copy link")
+                if again is not None:
+                    self.screen.tap(again)
+                    time.sleep(0.4)
             return True, self._clipboard(old_link)
         self.screen.press_back()
         time.sleep(0.2)
