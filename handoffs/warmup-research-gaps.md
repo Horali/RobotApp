@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: active
 Needs user: turn on Infinix Wireless debugging (adb lost 01:11 after vpn-check moved wifi to "Pribadi" 192.168.1.52); fix vtubers Chameleon proxy 7d8a1a48 -> dbe4201d; confirm IG handle (horalixscripts8 vs vtubersclips90)
-Updated: 2026-12-14 01:50
+Updated: 2026-12-14 03:12
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -39,6 +39,7 @@ Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Code
 - 2026-12-14 01:30: Antigravity quota hit (resets ~03:50) and Codex out of credits. Re-audit stopped (nothing written): rerun on Neon after reset.
   S9 leftovers: committed RobotApp d9c9c1c (recovery flags in warmup + posting), ClipMaker c4ff343, 514694b; the YT upload age gate was unfinished: saved as ClipMaker `data/s9-paused-upload-gate.patch`, files restored. Live tests pass (111 RobotApp, 38 ClipMaker; the 1 failure is a test with a fixed date).
   S7 Part A done (fake runs, gates, laptop pass; browse proof blocked by adb). Bridge restarted 01:23.
+- S9b done (YT upload age gate, ClipMaker bb2dae3); bridge + ui restarted 02:08. Re-audit done (Sonnet): `docs/research/gap-map/reaudit-2026-12-14.md` (59 fixed, 43 partial, 7 open). S10 (Sonnet high) fixes YT long-form watch + lost preset numbers; brief `docs/briefs/warmup-fix-s10-reaudit-fixes.md`.
 - Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
 
 ## Decisions and lessons (keep)
