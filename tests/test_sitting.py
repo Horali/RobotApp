@@ -117,3 +117,18 @@ def test_sitting_emits_budget_and_defers_posts_when_budget_expires(monkeypatch, 
     assert len(results) == 2
     assert all(r.outcome == FAILED for r in results)
     assert all("deadline" in (r.reason or "") or "budget" in (r.reason or "") for r in results)
+
+
+def test_first_post_deadline_is_read_and_checked():
+    from datetime import datetime, timedelta, timezone
+
+    from robotapp.post.base import FirstPostExpired
+
+    deadline = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    post = {**BODY["posts"][0], "first_post_valid_until": deadline.isoformat()}
+    spec = Sitting.from_json({**BODY, "posts": [post]}).posts[0]
+    spec.check_first_post(deadline - timedelta(seconds=1))
+    with pytest.raises(FirstPostExpired):
+        spec.check_first_post(deadline)
+    with pytest.raises(RobotError):
+        Sitting.from_json({**BODY, "posts": [{**post, "first_post_valid_until": "2026-12-14T00:00:00"}]})

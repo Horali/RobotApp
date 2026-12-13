@@ -34,7 +34,7 @@ from .media import (
     push_video,
     sanitize_video_for_upload,
 )
-from .post.base import FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front, poll_adaptive, url_matches_platform
+from .post.base import FirstPostExpired, FAILED, POSTED, UNSURE, PostResult, PostSpec, bring_app_to_front, poll_adaptive, url_matches_platform
 from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramPoster
 from .post.tiktok import TikTokPoster, tiktok_package
 from .post.youtube import YOUTUBE as YOUTUBE_PACKAGE, YouTubePoster
@@ -100,6 +100,14 @@ class Sitting:
             raise RobotError("the sitting has no job_id")
         posts = []
         for row in body.get("posts") or []:
+            valid_until = None
+            if "first_post_valid_until" in row:
+                try:
+                    valid_until = datetime.fromisoformat(row["first_post_valid_until"])
+                except (TypeError, ValueError) as exc:
+                    raise RobotError("invalid first-post check deadline") from exc
+                if valid_until.tzinfo is None:
+                    raise RobotError("first-post check deadline needs a time zone")
             posts.append(
                 PostSpec(
                     upload_id=str(row.get("upload_id") or ""),
@@ -114,6 +122,7 @@ class Sitting:
                     pinned_comment=str(row.get("pinned_comment") or ""),
                     expect_handle=str(row.get("account_handle") or ""),
                     profile_id=str(row.get("profile_id") or ""),
+                    first_post_valid_until=valid_until,
                 )
             )
         window = tuple(body.get("engage_minutes") or (3, 5))
@@ -345,6 +354,13 @@ def _run_posts(
     for index, spec in enumerate(sitting.posts, start=1):
         package: str | None = None
         emit({"t": "step", "job": sitting.job_id, "post": spec.upload_id, "n": index, "of": len(sitting.posts), "name": "start"})
+        try:
+            spec.check_first_post()
+        except FirstPostExpired as exc:
+            result = PostResult(spec.upload_id, spec.platform, FAILED, reason=str(exc))
+            emit(result.as_event())
+            results.append(result)
+            continue
         if not post_allowed() and not build_mode():
             result = PostResult(spec.upload_id, spec.platform, FAILED, reason="past 09:55 WIB: no post today")
             emit(result.as_event())

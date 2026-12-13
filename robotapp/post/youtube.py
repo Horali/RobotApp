@@ -36,6 +36,7 @@ from ..upload_watch import (
 from ..window import WIB
 from .base import (
     trace_foreign_front,
+    FirstPostExpired,
     PossiblePublish,
     PostResult,
     PostSpec,
@@ -352,6 +353,7 @@ class YouTubePoster(PosterFlowMixin):
             press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press upload", elements=press_els,
                                          video=spec.video, wait_if_active=False)
+            spec.check_first_post()
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
                 refused.append(why_not)
@@ -364,6 +366,9 @@ class YouTubePoster(PosterFlowMixin):
                       budget=0, unknown_dismiss=False)
         except NeedsHuman:
             raise
+        except FirstPostExpired as exc:
+            result.outcome, result.reason = FAILED, str(exc)
+            return result
         except Exception as exc:  # noqa: BLE001
             result.outcome = UNSURE
             result.reason = refused[0] if refused else f"could not confirm the Upload tap: {exc}"

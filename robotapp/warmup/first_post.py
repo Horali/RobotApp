@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from ..errors import NeedsHuman
 from .base import SessionCutoff, filter_app_elements
-from .plan import stable_target_id
+from .plan import norm_handle, stable_target_id
 
 log = logging.getLogger("robotapp")
 
@@ -20,7 +20,7 @@ EMPTY_LIKES = {
     "instagram": ("no likes", "no likes yet", "you haven't liked any posts yet"),
     "tiktok": ("no liked videos", "videos you like will appear here"),
 }
-VIDEO_TILE = re.compile(r"^(?:(?:reel|video)(?: by| at|,)|play video\b)", re.I)
+VIDEO_TILE = re.compile(r"^(?:(?:reel|video)(?: by| at|,|:)|play video\b)", re.I)
 
 
 def _words(text: str) -> str:
@@ -86,6 +86,15 @@ class PhoneGateReader:
                     return True
         return False
 
+    def scroll_to(self, label: str, page_title: str) -> bool:
+        for attempt in range(3):
+            if self.tap(label):
+                return True
+            if attempt == 2 or not any(e.says(page_title) for e in self.read()):
+                return False
+            self.driver.swipe_next_feed_item()
+        return False
+
     def profile(self) -> bool:
         self.driver.check_environment()
         self.worker.poster._back_to_feed()
@@ -136,7 +145,9 @@ class PhoneGateReader:
             if not self.tap("Options", "Menu", "Settings and activity",
                             resource_suffix=":id/action_bar_button_action"):
                 return {}
-            entered = self.tap("Your activity") and self.tap("Likes")
+            entered = self.tap("Your activity") and (
+                self.tap("Likes") or (self.tap("Interactions") and self.tap("Likes"))
+            )
         else:
             entered = self.tap("Liked videos", "Liked", "Likes tab")
         if not entered:
@@ -169,20 +180,24 @@ class PhoneGateReader:
         if not self.profile():
             return ""
         if self.platform == "instagram":
-            entered = self.tap("Options", "Menu", "Settings and activity",
-                               resource_suffix=":id/action_bar_button_action") and self.tap("Account Status")
-            if not entered:
-                # Account Status can be below the fold of Settings and activity.
+            if not self.tap("Options", "Menu", "Settings and activity",
+                            resource_suffix=":id/action_bar_button_action"):
+                return ""
+            if not self.scroll_to("Account Status", "Settings and activity"):
                 return ""
         else:
             entered = self.tap("Menu", "Settings and privacy", "More options") and self.tap("TikTok Studio")
-            if not entered or not self.tap("Account check"):
+            if not entered or not self.scroll_to("Account check", "TikTok Studio"):
                 return ""
         return account_health(self.platform, self.read())
 
 
 def collect(worker, expected_likes: list[str]) -> dict:
     """Protocol 1 evidence. Stop conditions from the warmup driver still apply."""
+    actual = norm_handle(worker.driver.handle or "")
+    expected = norm_handle(worker.spec.account_handle)
+    if not actual or (expected and actual != expected):
+        return {}
     reader = PhoneGateReader(worker)
     checks = {"feed": reader.feed}
     if reader.platform != "youtube":

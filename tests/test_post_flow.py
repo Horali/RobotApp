@@ -5,6 +5,7 @@ label, a signature that never arrives, or a caption written into the wrong field
 The screen sequence is the one TikTok 47.x shows in English.
 """
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -323,3 +324,15 @@ def test_tiktok_gallery_tap_takes_the_corner_thumbnail_not_the_wide_bar(journal)
     assert poster.post(spec, dry_run=True).outcome == "dry_run"
     assert "gallery thumb" in screen.taps
     assert "bottom bar" not in screen.taps
+
+
+def test_expired_first_post_stops_before_claim_and_tap(journal):
+    screen = ScriptedScreen()
+    poster = TikTokPoster(LinkedPhone(screen), screen, journal, "job-1")
+    spec = PostSpec(upload_id="u1", platform="tiktok", video=Path("x.mp4"), length_s=41.0,
+                    first_post_valid_until=datetime.now(timezone.utc) - timedelta(seconds=1))
+    result = poster.post(spec)
+    assert result.outcome == "failed_before_post"
+    assert "first-post check deadline" in result.reason
+    assert "Post" not in screen.taps
+    assert not journal.pressed("job-1", "u1")
