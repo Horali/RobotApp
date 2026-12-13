@@ -662,6 +662,8 @@ def _run_posts(
 
         try:
             result = poster.post(spec, dry_run=dry_run)
+            if dry_run and result.outcome == "dry_run":
+                _nfp_link_probe(poster, spec, emit)
         except NeedsHuman as stop:
             _stop_sitting(
                 sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
@@ -967,6 +969,28 @@ def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: J
     # (heat, flat battery) must let go at once, so the phone can cool or charge.
     if stop.scope == "brand" and not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
         hold(sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0, restore_app=restore_app)
+
+
+def _nfp_link_probe(poster, spec, emit) -> None:
+    """[NFP] Bench only: after a dry run, read the newest post's link without posting (`ROBOTAPP_NFP_LINK_PROBE=1`).
+
+    Emits one `link_probe` event per platform: ok / url / match / seconds / error. Nothing is pressed that
+    publishes; the poster's `probe_link` restarts the app and runs the real link-read path.
+    """
+    import json as _json
+    import os as _os
+
+    if _os.environ.get("ROBOTAPP_NFP_LINK_PROBE", "").strip() not in ("1", "true", "yes", "on"):
+        return
+    try:
+        expected = (_json.loads(_os.environ.get("ROBOTAPP_NFP_EXPECTED", "") or "{}")).get(spec.platform)
+    except ValueError:
+        expected = None
+    probe = getattr(poster, "probe_link", None)
+    if not callable(probe):
+        return
+    res = probe(expected)
+    emit({"t": "link_probe", "post": spec.upload_id, "platform": spec.platform, **res})
 
 
 def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,

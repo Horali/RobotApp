@@ -1,0 +1,59 @@
+{
+ "proto": 1,
+ "job_id": "clipmaker-20261213-080948-vtubers ",
+ "brand": "vtubers Clips",
+ "time_zone": "Asia/Jakarta",
+ "posts": [
+  {
+   "upload_id": "perf-check-20261213-yo3",
+   "platform": "youtube",
+   "video": "C:\\Users\\child\\PROJECTS\\ClipMaker\\renderer\\out\\twitch_2889984350_17.mp4",
+   "caption": "Jynxzi puts Vegemite on chocolate 😭\n\nFrom Jynxzi's stream.\n\n#jynxzi #shorts",
+   "title": "Jynxzi puts Vegemite on chocolate 😭",
+   "length_s": 53.6,
+   "profile_id": "9e2426be-b12f-4926-8c00-eb63f9ddb402",
+   "account_handle": "vtubersclips90"
+  },
+  {
+   "upload_id": "perf-check-20261213-in3",
+   "platform": "instagram",
+   "video": "C:\\Users\\child\\PROJECTS\\ClipMaker\\renderer\\out\\twitch_2889984350_17.mp4",
+   "caption": "Jynxzi puts Vegemite on chocolate 😭\n\nFrom Jynxzi's stream.\n\n#jynxzi #shorts",
+   "length_s": 53.6,
+   "profile_id": "499b269e-a0d8-4ce6-8f1a-eb3de59fa8aa",
+   "account_handle": "vtubersclips90"
+  },
+  {
+   "upload_id": "perf-check-20261213-ti3",
+   "platform": "tiktok",
+   "video": "C:\\Users\\child\\PROJECTS\\ClipMaker\\renderer\\out\\twitch_2889984350_17.mp4",
+   "caption": "Jynxzi puts Vegemite on chocolate 😭\n\nFrom Jynxzi's stream.\n\n#jynxzi #shorts",
+   "length_s": 53.6,
+   "profile_id": "6e1be5de-9641-45ad-be1d-6d0eb779b4a4",
+   "account_handle": "vtubersclips70"
+  }
+ ],
+ "engage_minutes": [
+  3,
+  5
+ ],
+ "upload_sandwich": {
+  "first_pre_browse_minutes": [
+   3.0,
+   5.0
+  ],
+  "pre_browse_minutes": [
+   2.0,
+   4.0
+  ],
+  "post_stay_minutes": [
+   3.0,
+   5.0
+  ],
+  "pre_browse_max_likes": 2,
+  "post_stay_wait_upload": true
+ },
+ "must_finish_by": "2026-12-14T02:55:00+00:00",
+ "user": 11,
+ "proxy_id": "dbe4201d-8721-48e2-8488-e1c09ab59f3a"
+}

@@ -167,6 +167,11 @@ def poll_screen_change(
     )
 
 
+def _platform_of(poster) -> str:
+    name = type(poster).__name__.lower()
+    return "youtube" if "youtube" in name else "instagram" if "instagram" in name else "tiktok"
+
+
 class PosterFlowMixin:
     """Shared screen-reconnect and StepRunner snapshot-handoff helpers for platform posters."""
 
@@ -215,6 +220,8 @@ class PosterFlowMixin:
 
     def _link_baseline(self, extract) -> str | None:
         """The link on the clipboard right before "Copy link", or None. Best effort; call it BEFORE the tap."""
+        if getattr(self, "_probe_mode", False):
+            return None  # [NFP] a probe re-reads the newest post on purpose: the clipboard may hold that very link
         try:
             value = self.screen.clipboard()
         except Exception:  # noqa: BLE001 - an unreadable clipboard means there is no old link to compare with
@@ -225,6 +232,35 @@ class PosterFlowMixin:
             return extract(value)
         except Exception:  # noqa: BLE001
             return None
+
+    def probe_link(self, expected: str | None = None) -> dict:
+        """[NFP] Read the link of the newest post on the profile WITHOUT posting anything (a dry-run bench step).
+
+        It runs the poster's real link-read path (profile -> newest video -> share/copy link), so a dry run can
+        measure the step that failed most in the journal. The app is restarted first (the dry run left it on an
+        unsent draft; nothing is pressed). `expected` is the newest link the journal holds for this account; a
+        link that does not match it is reported as `match: false`, never silently accepted.
+        """
+        began = time.monotonic()
+        out: dict = {"ok": False, "url": None, "match": None, "s": 0.0, "error": None}
+        self._probe_mode = True
+        try:
+            try:
+                self.phone.force_stop(self.package, self.user)
+            except Exception:  # noqa: BLE001
+                pass
+            self._open()
+            url = self._read_link()
+            out["url"] = url
+            out["ok"] = bool(url) and url_matches_platform(getattr(self, "platform", None) or _platform_of(self), url)
+            if expected and url:
+                out["match"] = link_key(url) == link_key(expected)
+        except Exception as exc:  # noqa: BLE001 - a probe never raises: the bench records why it failed
+            out["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        finally:
+            self._probe_mode = False
+            out["s"] = round(time.monotonic() - began, 1)
+        return out
 
     def _begin_link_scope(self, spec) -> None:
         """Call at the start of `post()`: say which post is being read, so the journal check skips its own link."""
@@ -261,6 +297,8 @@ class PosterFlowMixin:
         """
         if not link:
             return False
+        if getattr(self, "_probe_mode", False):
+            return True  # [NFP] the probe reads an OLD post's link on purpose; the caller checks it against the journal
         key = link_key(link)
         who = type(self).__name__
         if old_link and key == link_key(old_link):
