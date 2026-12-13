@@ -9,8 +9,10 @@ from __future__ import annotations
 import hashlib
 import random
 import re
+from dataclasses import dataclass
 
 from ..human import Humanizer, _clamp
+from . import rules
 
 G2G_BRAND_ID = "f3a1aa5ae667442fb1f2b799ccad30c7"
 OFF_LIMITS_BRANDS: frozenset[str] = frozenset({"a71775cde9e44208b00c71b2be00fdce"})
@@ -85,7 +87,6 @@ READ_COMMENTS_CHANCE = 1.0 / 8.0
 READ_COMMENTS_S = (5.0, 15.0)
 SAVE_AFTER_LIKE_S = (2.0, 14.0)
 AVG_FEED_ITEM_S = 35.0
-MAX_SKIP_RATIO = 0.15
 
 
 def norm_handle(value: str) -> str:
@@ -206,34 +207,102 @@ def should_read_comments(rng: random.Random, test_mode: bool = False) -> bool:
     return test_mode or rng.random() < READ_COMMENTS_CHANCE
 
 
+@dataclass(frozen=True)
+class WatchPlan:
+    """One planned watch of one clip: seconds, what kind of clip, how it is watched and the % of its length."""
+
+    watch_s: float
+    kind: str  # niche | off | owed | unknown
+    mode: str  # full | rewatch | partial | quick_skip | watch
+    est_len_s: float
+    planned_pct: float
+
+    @property
+    def is_skip(self) -> bool:
+        return self.mode == "quick_skip"
+
+
+_SEEK_RE = re.compile(r"\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*/\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b")
+
+
+def estimate_clip_len_s(texts: list[str] | None, platform: str, *, test_mode: bool = False) -> tuple[float, str]:
+    """Estimate a short clip's length: ``(seconds, "ui" | "typical" | "test")``.
+
+    Native apps show no progress bar on most short clips. Only an explicit ``0:12 / 0:45`` seek label counts as
+    UI evidence (a lone ``2:15`` can be a timestamp or a view count). Otherwise use the typical length per app,
+    set a bit long on purpose so the watch-% write gate errs toward no write.
+    """
+    for raw in texts or []:
+        m = _SEEK_RE.search(raw or "")
+        if m:
+            total = int(m.group(4) or 0) * 3600 + int(m.group(5)) * 60 + int(m.group(6))
+            if 3 <= total <= 3600:
+                return float(total), "ui"
+    if test_mode:
+        return float(rules.rule("test_mode_len_s")), "test"
+    return float(rules.per_platform("typical_short_len_s", platform)), "typical"
+
+
+def plan_item_watch(
+    rng: random.Random,
+    *,
+    kind: str,
+    est_len_s: float,
+    skip_streak: int = 0,
+) -> WatchPlan:
+    """Plan how long to watch one short clip (Reels / TikTok / Shorts), as a fraction of its estimated length.
+
+    - ``niche``: full watch on 65% (Recipe:79), and 20% of those loop 1.2-2x; the rest are partial watches.
+    - ``off`` (readable, off-niche, not owed): quick-skip 1.5-4.5 s on 35%; at most 3 skips in a row.
+    - ``owed`` (off-niche the day plan wants watched): a normal watch, never a skip.
+    - ``unknown`` (no readable text): a normal watch, never a skip (it may be niche).
+    """
+    lo_b, hi_b = rules.rule("short_watch_bounds_s")
+    length = max(1.0, float(est_len_s))
+
+    def _done(mode: str, factor: float) -> WatchPlan:
+        watch = _clamp(length * factor, lo_b, hi_b)
+        return WatchPlan(round(watch, 2), kind, mode, length, round(watch / length, 3))
+
+    if kind == "niche":
+        if rng.random() < rules.rule("niche_full_watch_ratio"):
+            if rng.random() < rules.rule("niche_rewatch_probability"):
+                return _done("rewatch", rng.uniform(*rules.rule("rewatch_factor")))
+            return _done("full", rng.uniform(*rules.rule("full_watch_factor")))
+        return _done("partial", rng.uniform(*rules.rule("niche_partial_watch_factor")))
+    if kind == "off":
+        if skip_streak < rules.rule("max_quick_skip_streak") and rng.random() < rules.rule("off_niche_quick_skip_ratio"):
+            watch = rng.uniform(*rules.rule("off_niche_quick_skip_s"))
+            return WatchPlan(round(watch, 2), kind, "quick_skip", length, round(watch / length, 3))
+        return _done("watch", rng.uniform(*rules.rule("off_niche_watch_factor")))
+    if kind == "owed":
+        return _done("watch", rng.uniform(*rules.rule("off_niche_watch_factor")))
+    return _done("watch", rng.uniform(*rules.rule("unknown_watch_factor")))
+
+
 def plan_short_watch_s(
     human: Humanizer,
     *,
     is_niche: bool,
     off_niche_owed: int,
-    skipped_prev: bool,
-    skips_so_far: int,
-    seen_so_far: int,
+    skipped_prev: bool = False,
+    skips_so_far: int = 0,
+    seen_so_far: int = 0,
     test_mode: bool = False,
+    platform: str = "instagram",
+    est_len_s: float | None = None,
 ) -> tuple[float, bool]:
-    """Return ``(watch_seconds, is_quick_skip)`` for Shorts/TikTok/Reels.
+    """Back-compatible ``(watch_seconds, is_quick_skip)`` wrapper around :func:`plan_item_watch`.
 
-    Niche items (and needed off-niche items) are watched through (18-44 s, with rare 5 % replays),
-    while boring non-niche items can be quick-skipped (2.2-5.2 s) without ever skipping two in a row
-    or exceeding 15 % of the session.
+    S2 (2026-12-13): the old 20% skip chance, the "never two skips in a row" rule and the 15% session cap
+    are gone; they kept the off-niche skip rate near 15-20% while the research wants 30-40% (Recipe:79).
+    ``skips_so_far`` / ``seen_so_far`` stay only so old callers keep working.
     """
-    rng = human.rng
-    if test_mode:
-        return rng.uniform(4.0, 7.0), False
-    if is_niche or off_niche_owed > 0:
-        if rng.random() < 0.05:
-            return rng.uniform(40.0, 54.0), False
-        return rng.uniform(18.0, 44.0), False
-    can_skip = (not skipped_prev) and ((skips_so_far + 1) / max(1, seen_so_far + 1) <= MAX_SKIP_RATIO)
-    if can_skip and rng.random() < 0.20:
-        return rng.uniform(2.2, 5.2), True
-    base = human.dwell_time("complex", allow_quick_skip=False)
-    return _clamp(base * 1.45, 14.0, 36.0), False
+    del skips_so_far, seen_so_far
+    kind = "niche" if is_niche else ("owed" if off_niche_owed > 0 else "off")
+    length = est_len_s if est_len_s else estimate_clip_len_s(None, platform, test_mode=test_mode)[0]
+    plan = plan_item_watch(human.rng, kind=kind, est_len_s=length, skip_streak=1 if skipped_prev else 0)
+    return plan.watch_s, plan.is_skip
 
 
 def plan_long_watch_s(
@@ -242,15 +311,18 @@ def plan_long_watch_s(
     *,
     test_mode: bool = False,
 ) -> float:
-    """Watch duration for a long-form YouTube video (60-165 s, or 7-11 s in test mode)."""
+    """Watch duration for a long-form YouTube video: 3-5.5 min deep (Recipe:370), or 7-11 s in test mode.
+
+    Never more than 95% of a parsed length; short videos (< 20 s parsed) keep the plain draw.
+    """
     if test_mode:
         upper = rng.uniform(7.0, 11.0)
         if parsed_duration_s and parsed_duration_s > 6.0:
             return min(upper, parsed_duration_s * 0.9)
         return upper
-    want = rng.uniform(60.0, 165.0)
+    want = rng.uniform(*rules.rule("long_watch_s"))
     if parsed_duration_s and parsed_duration_s >= 20.0:
-        return max(15.0, min(want, parsed_duration_s * 0.95))
+        return max(15.0, min(want, parsed_duration_s * rules.rule("long_watch_cap_factor")))
     return want
 
 

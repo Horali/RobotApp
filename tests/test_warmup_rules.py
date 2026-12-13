@@ -43,3 +43,79 @@ def test_as_dict_is_a_copy() -> None:
     d = rules.as_dict()
     d["max_writes_per_session"]["value"] = 99
     assert rules.rule("max_writes_per_session") == 15
+
+
+# --- Steps 2-3 and 5: skip rate, full watch, rewatch, clip length ------------------------------------------------
+import random  # noqa: E402
+
+from robotapp.warmup.plan import estimate_clip_len_s, plan_item_watch, plan_long_watch_s  # noqa: E402
+
+
+def _new_account_feed(rng: random.Random, n: int) -> list[str]:
+    """A young account's feed: long off-niche runs with a few niche and unreadable clips mixed in."""
+    out: list[str] = []
+    while len(out) < n:
+        out.extend(["off"] * rng.randint(3, 9))
+        out.extend(["niche"] * rng.randint(0, 2))
+        if rng.random() < 0.2:
+            out.append("unknown")
+    return out[:n]
+
+
+def test_off_niche_quick_skip_rate_is_30_to_40_percent() -> None:
+    rng = random.Random(11)
+    feed = _new_account_feed(rng, 6000)
+    streak = 0
+    off = skips = 0
+    for kind in feed:
+        plan = plan_item_watch(rng, kind=kind, est_len_s=34.0, skip_streak=streak)
+        if kind == "off":
+            off += 1
+            if plan.is_skip:
+                skips += 1
+                assert 1.5 <= plan.watch_s <= 4.5
+        else:
+            assert not plan.is_skip, f"{kind} clips are never quick-skipped"
+        streak = streak + 1 if plan.is_skip else 0
+        assert streak <= rules.rule("max_quick_skip_streak")
+    assert 0.30 <= skips / off <= 0.40, skips / off
+
+
+def test_niche_full_watch_and_rewatch_rates() -> None:
+    rng = random.Random(5)
+    n = 8000
+    modes = [plan_item_watch(rng, kind="niche", est_len_s=30.0).mode for _ in range(n)]
+    full_or_loop = sum(m in ("full", "rewatch") for m in modes) / n
+    loops = sum(m == "rewatch" for m in modes)
+    assert 0.60 <= full_or_loop <= 0.70
+    assert 0.15 <= loops / sum(m in ("full", "rewatch") for m in modes) <= 0.25
+    for _ in range(500):
+        plan = plan_item_watch(rng, kind="niche", est_len_s=30.0)
+        if plan.mode == "full":
+            assert plan.planned_pct >= 1.0
+        elif plan.mode == "rewatch":
+            assert 1.2 <= plan.planned_pct <= 2.0 + 1e-6
+        else:
+            assert plan.planned_pct < 1.0
+
+
+def test_owed_and_unknown_clips_get_a_normal_watch() -> None:
+    rng = random.Random(9)
+    for kind in ("owed", "unknown"):
+        for _ in range(300):
+            plan = plan_item_watch(rng, kind=kind, est_len_s=34.0)
+            assert plan.mode == "watch" and plan.watch_s >= 0.35 * 34.0 - 0.01
+
+
+def test_clip_length_estimate() -> None:
+    assert estimate_clip_len_s(["0:12 / 0:45"], "tiktok") == (45.0, "ui")
+    assert estimate_clip_len_s(["Posted 2:15 ago"], "tiktok") == (38.0, "typical")
+    assert estimate_clip_len_s([], "instagram") == (34.0, "typical")
+    assert estimate_clip_len_s([], "youtube", test_mode=True) == (6.0, "test")
+
+
+def test_long_form_watch_is_three_to_five_minutes() -> None:
+    rng = random.Random(2)
+    for _ in range(200):
+        assert 180.0 <= plan_long_watch_s(rng, None) <= 330.0
+        assert plan_long_watch_s(rng, 120.0) <= 120.0 * 0.95
