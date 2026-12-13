@@ -1,0 +1,80 @@
+# Warmup fix sessions: plan and done notes
+
+Moved from `handoffs/warmup-research-gaps.md` on 2026-12-13 (task file cap). Sessions add their done note here.
+
+## Session plan (owner 17:20: start them; normal = Sonnet high, high importance = Opus medium, S3 = Neon orchestrator + /delusional)
+- Wave 1 started 2026-12-13 17:25: S1 + S2 (Opus medium). Briefs: `docs/briefs/warmup-fix-s1-plan.md`, `warmup-fix-s2-watch.md`.
+  The parent thread starts Wave 2 (S3 Neon, S5 + S6 Sonnet high) when both report done.
+  Wave 2a started after S2 done: S3 (Neon orchestrator, /goal) + S5 (Sonnet high, brief `docs/briefs/warmup-fix-s5-browse.md`).
+  S6 started after S1 done (Sonnet high, brief `docs/briefs/warmup-fix-s6-recovery.md`). S3 prompt: `docs/briefs/warmup-fix-s3-goal-prompt.md` (Neon orchestrator, branch explore/warmup-seed-steer, tag [SST]).
+- S1 Plan foundation (ClipMaker warmup_db + presets, RobotApp profile_setup.py): new enrollments get the current
+  preset with a version stamp; clear plan names; first post on the `post: true` day (TT-PLAN-2); one session/day
+  rule; drop Google steps; IG post-login settle (IG-PLAN-4); one profile field per day reaches the phone
+  (IG-PROFILE-1/4/7, YT-SETUP-1); re-enroll vtubers on the new plan.
+- S2 Watch and actions (RobotApp warmup/plan.py, base.py, runner engage code): skip 30-40% off-niche, rewatch,
+  creator-list niche detection, watch-% estimate, 70-80% before like/save, 15 writes/session cap, 1 comment/session,
+  delays between actions.
+- S3 Search, phone (RobotApp runners search code + ClipMaker personas/seeds): seed-and-steer on IG, TikTok
+  (fix the search button) and YouTube (more long-form). Seed list per brand. Live proof on vtubers.
+- S4 Gates (RobotApp + ClipMaker graduation/launch): IG Like-Stick, niche-feed, Account Status; TT Account Check,
+  FYP min samples, Like-Stick needs data; YT feed 70%. Fail blocks the first post; unreadable asks on Telegram.
+- S5 Posting browse (RobotApp sitting.py, engage.py): IG Reels tab + niche skip, TT For You check. Keep 3-5 min.
+- S6 Recovery, cadence, environment (ClipMaker phone_posts.py, warmup_db recovery): ALL-REC, IG/TT/YT-POST,
+  ALL-ENV / TT-ENV for new brands.
+- S8 Laptop parity (ClipMaker warmup_worker*.py, Chameleon): same rules as S1-S4 in the browser workers
+  (IG-DESKTOP, TT-BROWSER, YouTube worker): skip rate, watch-% from real playback, write caps, seed-and-steer,
+  one field per day, gates where the web shows them. Shared numbers come from one place.
+- S7 Final proof: full fake run, live vtubers dry runs on phone AND laptop, a fresh Sol re-audit of every gap id,
+  update the gap map.
+- S2 done (2026-12-13): commits `5656323` `8e180c3` `e306a1c` `c223cbe` `1e11386`. For S3: `robotapp.warmup.is_niche(text, brand)`,
+  `niche_terms(brand)`, `seed_creators(brand)` (`creators.py`; brand = id, 8-hex key or name), numbers in `warmup/rules.py`,
+  write gate `WarmupSessionDriver.can_write()`. Fan-page handles empty: S3 fills them after a traced live search.
+  Left: preset day totals (S1), YT long-form video count (S3), off-niche top-up/re-seed (S3), TT copy-link/LIVE and
+  YT Watch Later (new UI, no offline proof), posting browse (S5), laptop workers (S8). Lessons: `docs/decisions.md`.
+- S1 done (2026-12-13): ClipMaker `718243c` `9e35fd8` `5cd499a` `c43652e` `4a3ba36` `ea144aa` `bd31c35`, RobotApp `b49f905`. Stamped plans (`plan_name` =
+  preset id, `plan_version`); first post on the first `post: true` day; one session per WIB day (40 min phone cap);
+  IG settle 12-24 h after `first_login_at`; one profile field a night (`phone_warmup.plan_setup_field`, robot
+  `max_fields`); Google/Story/grid/Creator steps dropped; preset days fit 15 writes + 1 comment. New rules apply to
+  stamped plans only. vtubers re-planned (IG mvp 6d, TT lean 5d, YT aged 5d; IG still paused on checkpoint #11).
+  Left: browser worker 40-min cap + one field + calm (S8),
+  YT channel creation/country/banner by hand, no 14-day edit freeze code. Lessons: ClipMaker `docs/decisions.md`.
+  RESTART NEEDED: the Chameleon bridge and ClipMaker `ui_background.py` still run the old code (started 12-13
+  01:59/06:19); restart them before 2026-12-15 00:00 WIB (vtubers day 2, first profile field).
+- S3 partial (offline done, live pending charger, 2026-12-13): Draft PR `#12` (`explore/warmup-seed-steer`, `30f6499`..`ae9d02c`), full pytest pass (`834` tests), `seedbench --n 20` `79.5-82.5%` niche, `9/9` replays, `--mode build|live|history`, OCR fallback, 2 YT long-form + 2 Shorts; live targets await Infinix charger (`192.168.1.8:5555`, `0%`, IG `#11` paused).
+- S5 done (2026-12-13): commits `0ce8fdb` (niche watching in engage), `3f63793` (surface helper + sitting wiring + tests), plus the
+  browse proof tool `145feb7`. Switch: sitting JSON `upload_sandwich.browse_surface` (`new`/`old` or per platform) and
+  `browse_niche_skip`; env `ROBOTAPP_BROWSE_SURFACE`, `ROBOTAPP_BROWSE_NICHE_SKIP`, `ROBOTAPP_BROWSE_IN_DRY_RUN`. Default OLD
+  (Home) and niche skip OFF: no live proof yet (the phone lock was held / robot phone off). For S7, outside 05:30-10:00 WIB with
+  the lock free and the space VPN up: `python tools/browse_proof.py --platform instagram tiktok youtube --minutes 0.8`
+  (RobotApp folder, base Python + PYTHONPATH recipe in HANDOFF; user 11 only, no writes, no post). Pass = each app prints
+  `proof=selected` (or `label`) with `fallback=False` and engage `niche={...}` shows quick_skips. Then set
+  `DEFAULT_SURFACES = NEW_SURFACE` and `DEFAULT_NICHE_SKIP = True` in `robotapp/browse_surface.py`. Left: IG-FEED-1 day mix (warmup,
+  not S5), YT-FEED-3 (laptop worker, S8), search/long-form in YT-FEED-2 (deliberate deviation: balanced routine is a feed scroll).
+- S6 done (2026-12-13), ClipMaker commits `d0ef097` `579b9ed` `7b1a389` `761235d` `47597e4` `207e264` `44847aa`. Rules apply to
+  STAMPED plans (`plan_version` set) and new brands only; old rows take the old path (tests prove it). Numbers + research lines:
+  `ClipMaker/pace_recovery_numbers.py`. Logic: `phone_posts.py` (`stamped_pace`, `verdict`, `pace`), `warmup_recovery.py`,
+  `warmup_db.warmup_mode/safety_caps`. Decisions: ClipMaker `docs/decisions.md` "posting pace, recovery tiers and environment (S6)".
+  **Flag contract for runners (RobotApp must read it; ClipMaker only writes it):** file `%LOCALAPPDATA%\PhoneLock\recovery_flags.json`
+  (same folder as `window_override.json`). Written atomically every 10 min by `tools/phone_robot.tick` and at once by `record_stop`. Missing
+  or broken file = no block. Times are UTC ISO strings. Keys under `profiles` are ClipMaker `profile_id`; only stamped profiles with an open
+  window appear. Shape: `{"version":1,"updated_at":iso,"profiles":{"<profile_id>":{"platform","brand_id","reason":"action_block|reverted_like|ip_change|needs_human",
+  "raised_at":iso|null,"writes_blocked_until":iso|null,"uploads_blocked_until":iso|null,"cap_factor":1.0|0.5,"cap_factor_until":iso|null,"needs_human":null|"needs_human: ..."}}}`.
+  Runner rule: before `*_blocked_until` do NO like/save/follow/comment/post/upload for that profile; until `cap_factor_until` multiply every write
+  cap by `cap_factor`; if `needs_human` is set, start no work for the profile. ClipMaker already enforces posting + warmup targets itself, so the
+  file is a second guard. Humans: `.venv/Scripts/python warmup_recovery.py env-ok|status-ok|stop|rebind <profile_id> "<note>"` (ClipMaker folder).
+  **Gap status.** Fixed (commit): ALL-REC-2 (Tier 2 clock needs a person's env-ok record; `207e264`), ALL-REC-3 (retire after 3 failed tests 44 h apart; rewarm 15-20 min + 3-5 likes in the verdict),
+  ALL-REC-4 (48 h stop then 50% caps: posting, warmup targets, flag file; `761235d`/`207e264`), IG-POST-3, TT-POST-4, YT-POST-2 (stamped pace; `d0ef097`),
+  ALL-ENV-1 + TT-ENV-3 + TT-ENV-4 (device/IP binding, needs_human pause, max 3 stamped TikTok accounts per phone; `761235d`), IG-POST-6 (breaker needs env-ok + status-ok).
+  Partial: ALL-REC-5 (status/proxy/originality checks are records a person writes; 7-day blackout covers the 72 h freeze; raw-camera test and fraud-score lookup left),
+  ALL-REC-4 (runners must still read the file; reverted-like is only recorded by `stop`, no detector), ALL-REC-3 (phone_warmup light visit length still 10-15 min: it should read `rewarm_minutes`),
+  TT-ENV-3 (a proxy shared with another brand is a warning only; `ENV_BLOCK_SHARED_PROXY`; vtubers shares Speed's and Timmy's).
+  Already fixed elsewhere: ALL-REC-6 (RobotApp `login_policy.check_login_allowed`: one login, device-move refusal, stop on CAPTCHA, 2 tries a day; the ClipMaker caller runs `login` without `--force`),
+  ALL-REC-10 (S2 write cap). Deliberate deviation (owner): ALL-REC-1 (4-day soft rest), ALL-REC-7 (waiver; for stamped accounts it never lifts a recovery block), ALL-REC-8 (light IG likes),
+  IG-POST-1, TT-POST-1, YT-POST-1 (balanced routine), IG-POST-2, TT-POST-3, YT-POST-3 (06:00-10:00 WIB window), TT-ENV-1 (space VPN tunnel). Research silent: ALL-REC-9.
+  Left (not my files): IG-POST-4, YT-POST-6 (first-post clip rules in `campaign_posts.py`), IG-POST-5, YT-POST-7 (no delete flow; latch exists), TT-POST-2, TT-POST-5 (robot upload code),
+  YT-POST-4, YT-POST-5 (`upload.py` has no age gate; auto uploads of a young stamped channel are not refused), ALL-ENV-2, TT-ENV-2 (locale/GPS/SIM read-back needs the phone),
+  YT-POST-8 (not verifiable offline), YT-POST-9 (history, not code). Tests: `tests/test_s6_recovery.py` (39). Old failures unchanged: `test_balanced_scheduler`(1), `test_phone_robot_rule6`(1), `test_phone_robot_stdout`(2), `test_upload`.
+  Dry run on a copy of the live DB: the 3 vtubers profiles bind with no pause, IG `checkpoint` pause kept. RESTART NEEDED (bridge + `ui_background.py`) to load S1 + S6; the recovery pass then writes the new tables and the flag file.
+- 2026-12-13 21:55: bridge + ui_background restarted by the parent (S1 + S6 code live; recovery tables created).
+  S8 started (Sonnet high, brief `docs/briefs/warmup-fix-s8-laptop.md`). S4 starts after S3 reports.
+- Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
