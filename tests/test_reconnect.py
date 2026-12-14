@@ -387,6 +387,66 @@ def test_switch_transport_refuses_samsung_mdns_when_usb_serial_empty(tmp_path, e
     assert samsung_wifi not in pool2
 
 
+def test_forbidden_model_variants_and_poisoned_cache_drops_transports(tmp_path) -> None:
+    from robotapp.reconnect import _is_forbidden_model, load_transport_cache, save_transport_cache
+
+    assert _is_forbidden_model("SM_S936B") is True
+    assert _is_forbidden_model("sm-s936b") is True
+    assert _is_forbidden_model("Samsung Galaxy S25") is True
+    assert _is_forbidden_model("Infinix_X6815D") is False
+    assert _is_forbidden_model("") is False
+
+    cache = tmp_path / "transports.json"
+    cache.write_text(
+        json.dumps({"transports": ["192.168.1.67:46501"], "device_model": "SM-S936B"}),
+        encoding="utf-8",
+    )
+    assert load_transport_cache(cache) == ([], "")
+    save_transport_cache(cache, ["192.168.1.8:5555"], device_model="Infinix_X6815D")
+    saved = json.loads(cache.read_text(encoding="utf-8"))
+    assert saved == {"transports": ["192.168.1.8:5555"], "device_model": "Infinix_X6815D"}
+
+
+def test_remember_refuses_forbidden_model_without_model_map(tmp_path) -> None:
+    from robotapp.reconnect import Reconnector, load_transport_cache
+
+    cache = tmp_path / "transports.json"
+    r = Reconnector(tmp_path / "adb.exe", cache_path=cache)
+    r.devices_long = lambda: {}
+    r.remember(["192.168.1.67:46501"], device_model="SM_S936B")
+    assert load_transport_cache(cache) == ([], "")
+
+
+def test_tcpip_from_cable_refuses_samsung_and_picks_robot_usb(tmp_path) -> None:
+    calls: list[tuple[str, ...]] = []
+    r = Reconnector(tmp_path / "adb.exe", expected_model="Infinix_X6815D")
+    r.devices = lambda: {"SAMSUNG_USB": "device", "ROBOT_USB": "device"}
+    r.devices_long = lambda: {
+        "SAMSUNG_USB": {"state": "device", "model": "SM_S936B"},
+        "ROBOT_USB": {"state": "device", "model": "Infinix_X6815D"},
+    }
+    r._adb = lambda *args, **kwargs: calls.append(args) or (0, "")
+    assert r.tcpip_from_cable("192.168.1.52:5555") is True
+    assert calls == [("-s", "ROBOT_USB", "tcpip", "5555")]
+
+    calls.clear()
+    r.devices = lambda: {"SAMSUNG_USB": "device"}
+    r.devices_long = lambda: {"SAMSUNG_USB": {"state": "device", "model": "SM_S936B"}}
+    assert r.tcpip_from_cable("192.168.1.67:5555") is False
+    assert calls == []
+
+
+def test_reconnect_refuses_pinned_usb_transport_with_wrong_model(tmp_path) -> None:
+    r = Reconnector(tmp_path / "adb.exe", expected_model="Infinix_X6815D")
+    r.devices = lambda: {"ROBOT_USB": "device"}
+    r.devices_long = lambda: {"ROBOT_USB": {"state": "device", "model": "SM_S936B"}}
+    r.find_phone = lambda *args, **kwargs: []
+    assert r.reconnect("192.168.1.8:5555", cable_fallback=False, usb_serial="ROBOT_USB") == ""
+
+    r.devices_long = lambda: {"ROBOT_USB": {"state": "device", "model": "Infinix_X6815D"}}
+    assert r.reconnect("192.168.1.8:5555", cable_fallback=False, usb_serial="ROBOT_USB") == "ROBOT_USB"
+
+
 def test_adb_phone_relink_passes_expected_model_and_refuses_wrong_device(tmp_path, monkeypatch) -> None:
     from robotapp.adb import AdbPhone
 

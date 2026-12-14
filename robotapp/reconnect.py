@@ -84,7 +84,7 @@ def parse_devices_long(output: str) -> dict[str, dict[str, str]]:
 def _is_forbidden_model(model: str) -> bool:
     """True when `model` identifies the owner's personal Samsung or another disallowed device."""
     low = (model or "").strip().lower()
-    return low.startswith("sm_") or "samsung" in low or "galaxy" in low
+    return low.startswith(("sm_", "sm-")) or "samsung" in low or "galaxy" in low
 
 
 def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
@@ -100,7 +100,9 @@ def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
     transports = [str(x).strip() for x in (raw.get("transports") or []) if str(x).strip()]
     model = str(raw.get("device_model") or "").strip()
     if _is_forbidden_model(model):
-        model = ""
+        # A forbidden model means the cache was written from the owner's Samsung: discard
+        # both the model and its transports so a poisoned cache cannot be re-saved or retried.
+        return [], ""
     return _dedupe(transports), model
 
 
@@ -306,7 +308,7 @@ class Reconnector:
 
     def remember(self, serials: Iterable[str], *, device_model: str = "") -> None:
         """Persist verified working transport(s) and model to `cache_path`."""
-        if self.cache_path is None:
+        if self.cache_path is None or _is_forbidden_model(device_model):
             return
         long_map = self.devices_long()
         valid_wifi = [
@@ -315,7 +317,7 @@ class Reconnector:
         ]
         if not valid_wifi:
             return
-        model = "" if _is_forbidden_model(device_model) else (device_model or "").strip()
+        model = (device_model or "").strip()
         if not model:
             for s in valid_wifi:
                 m = (long_map.get(s) or {}).get("model", "")
@@ -440,16 +442,25 @@ class Reconnector:
         """The cable fallback (PLAN section 9): a USB-connected phone can be told `tcpip 5555`.
 
         `usb_serial` pins it to the robot phone: without it, a *different* phone on the cable
-        (the user's S25+) would be switched to TCP mode by mistake.
+        (the user's S25+) would be switched to TCP mode by mistake. When `adb devices -l` reports
+        models, also refuse Samsung and any model that fails the identity check.
         """
         devs = self.devices()
-        usb = [
-            serial
-            for serial, state in devs.items()
-            if state == "device"
-            and not is_wifi_serial(serial)
-            and (not usb_serial or serial == usb_serial)
-        ]
+        long_devs = self.devices_long()
+        _, cached_model = load_transport_cache(self.cache_path)
+        exp_model = (self.expected_model or cached_model or "").strip()
+        usb: list[str] = []
+        for serial, state in devs.items():
+            if state != "device" or is_wifi_serial(serial):
+                continue
+            if usb_serial and serial != usb_serial:
+                continue
+            if long_devs and not self._matches_this_phone(
+                serial, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs
+            )[0]:
+                log.warning("adb tcpip_from_cable refused non-matching USB device %s", serial)
+                continue
+            usb.append(serial)
         if not usb:
             return False
         code, _ = self._adb("-s", usb[0], "tcpip", "5555", timeout=min(self.timeout, 8.0))
@@ -776,7 +787,12 @@ class Reconnector:
         laptop is on, and a Wi-Fi address from the *home* network would otherwise hang for seconds.
         """
         if usb_serial and self.state_of(usb_serial) == "device":
-            return usb_serial
+            long_devs = self.devices_long()
+            if not long_devs or self._matches_this_phone(
+                usb_serial, usb_serial=usb_serial, long_map=long_devs
+            )[0]:
+                return usb_serial
+            log.warning("adb reconnect refused non-matching USB transport %s", usb_serial)
         connected = self.find_phone(configured_serial, usb_serial=usb_serial, known=known)
         if connected:
             return connected[0]
