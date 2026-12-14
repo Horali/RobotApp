@@ -246,3 +246,35 @@ def test_a_handle_with_the_verified_badge_mark_still_matches() -> None:
     assert handles_equal("‎@Hololive_Official‏", "hololive_official")
     assert not handles_equal("@hololive_jp￼", "hololive_official")
     assert not handles_equal("￼", "")
+
+
+# --- YouTube: a half-loaded You tab must not raise a hard logout flag at the first miss ---------------------------
+
+
+def test_youtube_channel_check_restarts_the_app_once_before_it_says_logged_out(monkeypatch) -> None:
+    from robotapp.errors import NonRecoverableStop
+    from robotapp.warmup import YouTubeWarmup
+
+    spec = WarmupSpec.from_json({
+        "proto": 1, "job_id": "t-yt2", "brand": "vtubers Clips", "brand_id": "a3fbbea9b9fb493bb1473577aa94ad95",
+        "user": 11, "proxy_id": "p", "profile_id": "prof-yt2", "platform": "youtube", "account_handle": "x",
+        "day_index": 1, "targets": {"watch_time_s": 40}, "test_mode": True,
+    })
+    phone = FakePhone(guard=fake_warmup_guard())
+    screen = FakeWarmupScreen(spec)
+    driver = WarmupSessionDriver(spec, phone, screen, lambda _e: None, sleep=lambda _s: None)
+    worker = YouTubeWarmup(driver, journal=Journal(Path(":memory:")))
+    calls = {"open": 0, "you": 0}
+    monkeypatch.setattr(worker.poster, "_open", lambda *a, **k: calls.__setitem__("open", calls["open"] + 1))
+    monkeypatch.setattr(worker.poster, "_open_you", lambda *a, **k: calls.__setitem__("you", calls["you"] + 1))
+    monkeypatch.setattr(worker.poster, "_back_to_feed", lambda *a, **k: None)
+    monkeypatch.setattr(worker.poster, "_clear_dialog", lambda *a, **k: False)
+    answers = iter([None] * 6 + ["VTubers Clips"])
+    monkeypatch.setattr(worker.poster, "_channel_in", lambda els, h: next(answers, None))
+    channel, _handle = worker._read_you_channel_and_handle()
+    assert channel == "VTubers Clips" and calls["open"] == 1
+
+    answers2 = iter([])
+    monkeypatch.setattr(worker.poster, "_channel_in", lambda els, h: next(answers2, None))
+    with pytest.raises(NonRecoverableStop, match="no account name"):
+        worker._read_you_channel_and_handle()

@@ -143,7 +143,7 @@ class YouTubeWarmup:
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
 
-    def _read_you_channel_and_handle(self) -> tuple[str | None, str | None]:
+    def _read_you_channel_and_handle(self, *, _restart_once: bool = True) -> tuple[str | None, str | None]:
         """Open You tab to read both display channel_name and @handle without leaving SystemUI active."""
         self.poster._open_you()
         height = self.screen.size()[1]
@@ -174,6 +174,16 @@ class YouTubeWarmup:
             self.driver.sleep(2.0)
         else:
             self.poster._back_to_feed()
+        if channel is None and yt_handle is None and _restart_once:
+            # Live 2026-12-14: one early read of a half-loaded You tab raised a hard "logout" flag for a channel that
+            # was signed in (the You tab showed it a minute later). A logout flag stops the profile and asks a human,
+            # so look once more after a fresh app start before calling it logged out.
+            log.warning("youtube: no account name on the You tab; restarting the app once before calling it logged out")
+            try:
+                self.poster._open()
+            except Exception as exc:  # noqa: BLE001
+                log.info("youtube: restart before the second channel read failed (%s)", type(exc).__name__)
+            return self._read_you_channel_and_handle(_restart_once=False)
         if channel is None and yt_handle is None:
             raise NonRecoverableStop("YouTube shows no account name (not signed in?)", scope="brand", kind="logged_out")
         return channel, yt_handle
