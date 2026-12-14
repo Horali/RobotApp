@@ -87,3 +87,95 @@ def test_open_you_still_fails_when_no_tab_ever_draws(journal, monkeypatch) -> No
     else:  # pragma: no cover - the step must not pass silently
         raise AssertionError("_open_you must fail when the bottom bar never draws")
     assert "You" not in screen.taps
+
+
+def test_read_you_channel_and_handle_falls_back_to_force_ocr(monkeypatch) -> None:
+    from robotapp.warmup.base import PROTO, WarmupSpec
+    from robotapp.warmup.replay_screen import ReplayPhone, ReplayWarmupDriver, SimClock
+    from robotapp.warmup.youtube import YouTubeWarmup
+
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    class YouWithoutAtHandleScreen:
+        def __init__(self) -> None:
+            self.on_you = False
+            self.force_ocr_called = False
+            self.taps: list[str] = []
+
+        def size(self) -> tuple[int, int]:
+            return 1080, 2460
+
+        def elements(self, *, force_ocr: bool = False) -> list[Element]:
+            if not self.on_you:
+                return [
+                    Element(desc="Home", bounds=(0, 2196, 270, 2340), clickable=True),
+                    Element(desc="You", bounds=(810, 2196, 1080, 2340), clickable=True),
+                ]
+            base = [
+                Element(desc="View channel", bounds=(48, 300, 264, 516)),
+                Element(desc="VTubers Clips", bounds=(312, 324, 1032, 414), clickable=True),
+                Element(desc="View channel", bounds=(48, 546, 528, 666), clickable=True),
+                Element(desc="Home", bounds=(0, 2196, 270, 2340), clickable=True),
+            ]
+            if force_ocr:
+                self.force_ocr_called = True
+                return base + [Element(text="@vtubersclips90", bounds=(312, 415, 620, 455))]
+            return base
+
+        def tap(self, element: Element) -> None:
+            lbl = (element.desc or element.text or "").strip()
+            self.taps.append(lbl)
+            if lbl == "You":
+                self.on_you = True
+            elif lbl == "Home":
+                self.on_you = False
+
+    c = SimClock()
+    p = ReplayPhone("youtube", c)
+    sp = WarmupSpec.from_json({
+        "proto": PROTO,
+        "job_id": "s11-yt-ocr",
+        "brand_id": "a3fbbea9b9fb493bb1473577aa94ad95",
+        "profile_id": "vtubers-yt-ocr-test",
+        "account_handle": "vtubersclips90",
+        "platform": "youtube",
+        "user": 11,
+        "day_index": 1,
+        "targets": {"watch_time_s": 0},
+        "test_mode": True,
+    })
+    screen = YouWithoutAtHandleScreen()
+    driver = ReplayWarmupDriver(sp, p, screen, c)
+    yt = YouTubeWarmup(driver)
+    channel, handle = yt._read_you_channel_and_handle()
+    assert screen.force_ocr_called is True
+    assert channel == "VTubers Clips"
+    assert handle == "@vtubersclips90"
+
+
+def test_u2_screen_elements_force_ocr_appends_ocr_elements(monkeypatch) -> None:
+    import numpy as np
+    from types import SimpleNamespace
+    import robotapp.vision_screen as vs
+    from robotapp.ui import U2Screen
+
+    screen = U2Screen(device=None, serial="192.168.1.8:43661", phone=SimpleNamespace(serial="192.168.1.8:43661", adb="adb.exe"))
+    screen._read_elements_once = lambda: [Element(text="VTubers Clips", bounds=(10, 10, 100, 50))]  # type: ignore[method-assign]
+    ocr_calls = {"n": 0}
+
+    def fake_capture(adb, serial):
+        return np.zeros((100, 100, 3), dtype=np.uint8), 1.0, "fake"
+
+    def fake_ocr(frame, **_kw):
+        ocr_calls["n"] += 1
+        return [Element(text="@vtubersclips90", bounds=(10, 60, 120, 90))], 1.0
+
+    monkeypatch.setattr(vs, "capture_frame_adb", fake_capture)
+    monkeypatch.setattr(vs, "ocr_frame", fake_ocr)
+
+    plain = screen.elements()
+    assert len(plain) == 1 and ocr_calls["n"] == 0
+    with_ocr = screen.elements(force_ocr=True)
+    assert ocr_calls["n"] == 1
+    assert [e.text for e in with_ocr] == ["VTubers Clips", "@vtubersclips90"]
+

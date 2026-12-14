@@ -164,6 +164,12 @@ class YouTubeWarmup:
                     self.poster._open_you()
                 except RuntimeError:
                     pass
+        if channel is not None and yt_handle is None:
+            try:
+                ocr_els = self.screen.elements(force_ocr=True)
+                yt_handle = extract_youtube_handle(ocr_els, height)
+            except Exception as exc:  # noqa: BLE001 - optional OCR must never break U2/fake screens
+                log.debug("youtube: OCR handle check skipped (%s)", type(exc).__name__)
         home_tabs = [
             e
             for e in filter_app_elements(elements)
@@ -427,29 +433,73 @@ class YouTubeWarmup:
         if not filtered_channels:
             res_els = filter_app_elements(self.screen.elements())
 
+        attempted_low = {h.lower() for h in self._seed_attempted}
+        ordered_handles = [
+            h for h in (target.handle, *target.alternate_handles) if h and h.lower() not in attempted_low
+        ] or ([target.handle] if target.handle else [])
+        handle_specs = [
+            (h, h.lower(), re.compile(rf"(?<![\w.@-])@{re.escape(h.lower())}(?![\w.-])", re.I))
+            for h in ordered_handles
+        ]
+        vt = target.verified_title.casefold() if target.verified_title else ""
+        chosen = target.handle
         opened_ok = False
-        for scroll_try in range(3):
+        for scroll_try in range(4):
             ch_els = res_els if (scroll_try == 0 and not filtered_channels) else filter_app_elements(self.screen.elements())
-            cands = [e for e in ch_els if self._is_channel_candidate(e, width, height, filtered_channels=filtered_channels)]
+            cands = sorted(
+                (e for e in ch_els if self._is_channel_candidate(e, width, height, filtered_channels=filtered_channels)),
+                key=lambda e: e.bounds[1],
+            )
             cand: Element | None = None
-            want = target.handle.lower()
-            for c in sorted(cands, key=lambda e: e.bounds[1]):
-                label = strip_bidi(f"{c.text} {c.desc}").lower()
-                explicit = re.search(rf"(?<![\w.@-])@{re.escape(want)}(?![\w.-])", label)
-                names = {want}
-                if target.verified_title:
-                    names.add(target.verified_title.casefold())
-                named = any(
-                    strip_bidi(text).casefold().removeprefix("go to channel ") in names
-                    for text in (c.text, c.desc)
-                )
-                if explicit or named:
-                    cand = c
+            matched_handle = ""
+            cand_is_ocr = False
+            for h, h_low, want_re in handle_specs:
+                for c in cands:
+                    label = strip_bidi(f"{c.text} {c.desc}").lower()
+                    explicit = want_re.search(label)
+                    is_primary = bool(target.handle) and h.lower() == target.handle.lower()
+                    named = any(
+                        (is_primary and self._matches_verified_channel_name(text, target.verified_title))
+                        or (bool(text) and strip_bidi(text).casefold().removeprefix("go to channel ") == h_low)
+                        for text in (c.text, c.desc)
+                    )
+                    if explicit or named:
+                        cand = c
+                        matched_handle = h
+                        break
+                if cand is not None:
                     break
+
+            if cand is None:
+                try:
+                    ocr_els = filter_app_elements(self.screen.elements(force_ocr=True))
+                except Exception as exc:  # noqa: BLE001 - optional OCR must never break U2/fake screens
+                    log.debug("youtube: search candidate OCR fallback skipped (%s)", type(exc).__name__)
+                    ocr_els = []
+                ocr_pool = [
+                    e for e in sorted(ocr_els, key=lambda el: el.bounds[1])
+                    if e.enabled and e.area > 0
+                    and height * 0.16 <= e.center[1] <= height * 0.85
+                    and e.center[0] <= width * 0.72
+                    and "subscribe" not in strip_bidi(f"{e.text} {e.desc}").lower()
+                ]
+                for h, _h_low, want_re in handle_specs:
+                    hit = next((e for e in ocr_pool if want_re.search(strip_bidi(f"{e.text} {e.desc}"))), None)
+                    if hit is not None:
+                        cand = hit
+                        matched_handle = h
+                        cand_is_ocr = True
+                        break
+                if cand is None and vt and any(h.lower() == target.handle.lower() for h, _, _ in handle_specs):
+                    hit = next((e for e in ocr_pool if self._matches_verified_channel_name(e.text or e.desc, vt)), None)
+                    if hit is not None:
+                        cand = hit
+                        matched_handle = target.handle
+                        cand_is_ocr = True
 
             if cand is not None:
                 tap_xy = getattr(self.screen, "tap_xy", None)
-                if callable(tap_xy) and cand.area >= (width * height) * 0.04:
+                if not cand_is_ocr and callable(tap_xy) and cand.area >= (width * height) * 0.04:
                     tap_xy(min(int(width * 0.42), cand.bounds[0] + 150), (cand.bounds[1] + cand.bounds[3]) // 2)
                 else:
                     self.driver.safe_tap(cand)
@@ -476,22 +526,26 @@ class YouTubeWarmup:
                     )
                     return at_c or None
 
+                expected = matched_handle or target.handle
                 yt_handle, cp_els, _ = find_with_ocr_fallback(self.screen, _find_yt_handle, filter_fn=filter_app_elements)
-                if yt_handle is None and target.handle:
+                if yt_handle is None and expected and handles_equal(expected, target.handle):
                     yt_handle = self._match_hidden_handle_channel(cp_els, target, height) or self._match_hidden_handle_channel(
                         cp_raw, target, height
                     )
-                if target.handle and not handles_equal(yt_handle or "", target.handle):
-                    log.warning("youtube seed: wrong channel %r (expected %r); backing out", yt_handle, target.handle)
-                    self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": target.handle, "actual": yt_handle or "", "ok": False, "wrong_profile": True})
+                if expected and not handles_equal(yt_handle or "", expected):
+                    log.warning("youtube seed: wrong channel %r (expected %r); backing out", yt_handle, expected)
+                    self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": expected, "actual": yt_handle or "", "ok": False, "wrong_profile": True})
                     self.screen.press_back()
                     self.driver.sleep(1.0)
                     break
-                self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": target.handle, "actual": yt_handle or "", "ok": True, "wrong_profile": False})
+                self.driver.emit({"t": "seed_profile", "app": "youtube", "expected": expected, "actual": yt_handle or "", "ok": True, "wrong_profile": False})
+                chosen = expected
+                if chosen and not handles_equal(chosen, target.handle):
+                    self._seed_attempted.add(chosen.lower())
                 opened_ok = True
                 break
 
-            if scroll_try < 2 and hasattr(self.screen, "swipe_curve"):
+            if scroll_try < 3 and hasattr(self.screen, "swipe_curve"):
                 plan = self.driver.human.curve_swipe(
                     (width * 0.5, height * 0.72),
                     (width * 0.5, height * 0.28),
@@ -528,7 +582,7 @@ class YouTubeWarmup:
                 self.driver.sleep(2.0)
                 self._skip_preroll_if_present()
                 if not self._seed_playing(filter_app_elements(self.screen.elements()), shorts=False):
-                    self._back_to_channel(target.handle)
+                    self._back_to_channel(chosen)
                     break
                 if self.spec.test_mode:
                     watch_s = 6.0
@@ -539,7 +593,7 @@ class YouTubeWarmup:
                     watch_s = min(want_long, rem_budget)
                 watch_s = min(watch_s, max(0.0, seed_deadline_t - self.driver.clock()))
                 if watch_s <= 0:
-                    self._back_to_channel(target.handle)
+                    self._back_to_channel(chosen)
                     break
                 card = vcards[v_idx]
                 parsed = parse_duration_s(f"{card.text} {card.desc}")
@@ -550,13 +604,13 @@ class YouTubeWarmup:
                     {
                         "t": "seed_watch",
                         "app": "youtube",
-                        "handle": target.handle,
+                        "handle": chosen,
                         "kind": "long",
                         "full_watch": False,
                         "watch_s": round(watch_s, 2),
                     }
                 )
-                self._back_to_channel(target.handle)
+                self._back_to_channel(chosen)
 
         # 2) Watch three channel Shorts within the remaining seed budget.
         cp_els = filter_app_elements(self.screen.elements())
@@ -597,7 +651,7 @@ class YouTubeWarmup:
                         {
                             "t": "seed_watch",
                             "app": "youtube",
-                            "handle": target.handle,
+                            "handle": chosen,
                             "kind": "short",
                             "full_watch": full_watch,
                             "length_source": item["len_src"],
@@ -624,9 +678,13 @@ class YouTubeWarmup:
                     self.driver.sleep(1.0)
             p_els = filter_app_elements(self.screen.elements())
             sub_btn, already = find_profile_follow_button(p_els, platform="youtube")
-            ch_key = norm_handle(target.handle)
-            verified = extract_youtube_handle(p_els, height) or self._match_hidden_handle_channel(p_els, target, height)
-            if not already and sub_btn is not None and handles_equal(verified or "", target.handle) and not self.driver.has_engaged("subscribe", f"handle:@{ch_key}"):
+            ch_key = norm_handle(chosen)
+            verified = extract_youtube_handle(p_els, height) or (
+                self._match_hidden_handle_channel(p_els, target, height)
+                if handles_equal(chosen, target.handle)
+                else None
+            )
+            if not already and sub_btn is not None and handles_equal(verified or "", chosen) and not self.driver.has_engaged("subscribe", f"handle:@{ch_key}"):
                 if self.driver.safe_tap(sub_btn):
                     self.driver.sleep(1.2)
                     self.driver.emit_engagement(
@@ -636,6 +694,8 @@ class YouTubeWarmup:
                         author_handle=ch_key,
                     )
 
+        if watched_full > 0:
+            self._seed_attempted.update(h.lower() for h in (target.handle, *target.alternate_handles) if h)
         self.driver.end_item()
         self._return_to_home()
         return watched_full > 0
@@ -1000,8 +1060,17 @@ class YouTubeWarmup:
             self.driver.sleep(2.0)
             return True
 
-        bar = next((e for e in res_els if e.resource_id.endswith(":id/chip_bar_container")
-                    and e.area > 0 and e.center[1] < height * 0.35), None)
+        bar = (
+            next(
+                (e for e in res_els if e.resource_id.endswith(":id/chip_bar_container") and e.area > 0 and e.center[1] < height * 0.35),
+                None,
+            )
+            or next((e for e in res_els if e.says("filters") and e.area > 0 and e.center[1] < height * 0.35), None)
+            or next(
+                (e for e in res_els if e.resource_id.endswith(":id/chip_cloud_chip_modern_text") and e.area > 0 and e.center[1] < height * 0.35),
+                None,
+            )
+        )
         if bar is not None:
             width = self.screen.size()[0]
             y = bar.center[1]
@@ -1076,6 +1145,25 @@ class YouTubeWarmup:
             self.driver.sleep(2.0)
             return True
         return False
+
+    @staticmethod
+    def _matches_verified_channel_name(raw: str, verified_title: str) -> bool:
+        """Match an exact verified channel title or title + Verified/subscriber metadata (rejecting lookalikes)."""
+        vt = strip_bidi(verified_title or "").strip().casefold()
+        if not vt:
+            return False
+        low = strip_bidi(raw or "").strip().casefold().removeprefix("go to channel ").strip()
+        if not low:
+            return False
+        if low == vt:
+            return True
+        return bool(
+            re.match(
+                rf"^{re.escape(vt)}(?:,\s*verified\b|\s*[-•·,]\s*(?:\d|verified\b|@))",
+                low,
+                re.I,
+            )
+        )
 
     @staticmethod
     def _match_hidden_handle_channel(els: list[Element], target: SeedTarget, height: int) -> str | None:

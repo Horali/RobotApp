@@ -46,6 +46,28 @@ log = logging.getLogger("robotapp")
 
 _MAX_ITERS = 80
 _REEL_AUTHOR = re.compile(r"@[a-z0-9._]{1,30}|[a-z0-9._]{1,30}", re.I | re.ASCII)
+_REEL_AUTHOR_COLLAB = re.compile(
+    r"^(@?[a-z0-9._]{1,30})(?:\s+and\s+(?:@?[a-z0-9._]{1,30}|\d+\s+others?)|,\s*@?[a-z0-9._]{1,30}(?:\s+and\s+\d+\s+others?)?)$",
+    re.I | re.ASCII,
+)
+_REEL_TILE_IDS = (
+    ":id/image_button", ":id/preview_clip_thumbnail", ":id/clips_grid_item_imageview",
+    ":id/clips_grid_item", ":id/media_container", ":id/grid_item_container",
+)
+_TILE_EXCLUDE_RE = re.compile(r"\b(?:photo|highlight|story|follow|message|profile|home|search)\b", re.I)
+_TILE_INCLUDE_RE = re.compile(r"\b(?:reel|video|views?|play)\b", re.I)
+
+
+def _extract_reel_author(raw: str) -> str:
+    """Extract a clean primary IG handle from single or collab author labels."""
+    author = re.sub(r",\s*verified\b", "", strip_bidi(raw), flags=re.I).strip()
+    if not author:
+        return ""
+    if _REEL_AUTHOR.fullmatch(author):
+        return norm_handle_strict(author)
+    if match := _REEL_AUTHOR_COLLAB.fullmatch(author):
+        return norm_handle_strict(match.group(1))
+    return ""
 
 
 def reel_metadata(elements: list[Element]) -> tuple[str, str]:
@@ -56,22 +78,41 @@ def reel_metadata(elements: list[Element]) -> tuple[str, str]:
         and (match := re.fullmatch(r"Reel by ([\w.@]+)\. Double tap to play or pause\.", el.desc, re.I))
     }
     creator = next((
-        norm_handle_strict(author) for el in elements
+        author for el in elements
         if el.resource_id.endswith(":id/clips_author_username")
-        and (author := re.sub(r",\s*verified$", "", strip_bidi(el.text or el.desc), flags=re.I))
-        and _REEL_AUTHOR.fullmatch(author)
+        and (author := _extract_reel_author(el.text or el.desc))
     ), "")
     if not creator or player_handles != {creator}:
         return "", ""
 
-    captions = (el.text or el.desc for el in elements if el.resource_id.endswith((
+    caption_ids = (
         ":id/clips_caption_text", ":id/clips_caption_component", ":id/clips_caption_text_view",
         ":id/caption_text_view", ":id/igds_text_footer",
-    )))
-    for value in captions:
+    )
+    candidates: list[str] = [
+        val for el in elements
+        if el.resource_id.endswith(caption_ids) and (val := (el.text or el.desc))
+    ]
+    caption_boxes = [
+        el.bounds for el in elements
+        if el.resource_id.endswith(":id/clips_caption_component") and el.area > 0
+    ]
+    for box in caption_boxes:
+        for el in elements:
+            val = el.text or el.desc
+            if not val or el.area <= 0:
+                continue
+            if (
+                el.bounds[0] >= box[0] - 4
+                and el.bounds[2] <= box[2] + 4
+                and el.bounds[1] >= box[1] - 4
+                and el.bounds[3] <= box[3] + 4
+            ):
+                candidates.append(val)
+    for value in candidates:
         caption = " ".join(strip_bidi(value).split())
         caption = re.sub(r"(?:\s*[.\u2026]+)?\s*\bsee more$", "", caption, flags=re.I).strip()
-        if caption and caption.casefold() not in {"more", "see less", creator}:
+        if caption and caption.casefold() not in {"more", "see more", "see less", creator}:
             return creator, caption
     return creator, ""
 
@@ -262,102 +303,188 @@ class InstagramWarmup:
             return False
         self.driver.sleep(2.0)
 
+        def _profile_reel_tiles(els: list[Element], *, on_reels_tab: bool) -> list[Element]:
+            tabs_bottom = max(
+                (e.bounds[3] for e in els if e.resource_id.endswith(":id/profile_tab_icon_view")),
+                default=int(height * 0.20),
+            )
+            skip_ids = (
+                ":id/profile_tab_icon_view", ":id/feed_tab", ":id/clips_tab", ":id/search_tab",
+                ":id/profile_tab", ":id/direct_tab", ":id/profile_header_follow_button",
+            )
+            skip_labels = ("Follow", "Message", "Options", "Back")
+            tier1 = [
+                e for e in els
+                if e.enabled and e.clickable and e.area > 0
+                and not e.resource_id.endswith(skip_ids)
+                and not any(e.says(lbl) for lbl in skip_labels)
+                and e.bounds[1] >= tabs_bottom - 4
+                and height * 0.20 <= e.center[1] <= height * 0.94
+                and re.match(r"^reel\b", e.desc.strip(), re.I)
+            ]
+            if tier1:
+                return sorted(tier1, key=lambda e: (e.bounds[1], e.bounds[0]))
+            if not on_reels_tab:
+                return []
+            tier2 = []
+            for e in els:
+                if not (e.enabled and e.clickable and e.area > 0):
+                    continue
+                if e.resource_id.endswith(skip_ids) or any(e.says(lbl) for lbl in skip_labels):
+                    continue
+                if e.bounds[1] < tabs_bottom - 4 or not (height * 0.20 <= e.center[1] <= height * 0.94):
+                    continue
+                tile_w = e.bounds[2] - e.bounds[0]
+                tile_h = e.bounds[3] - e.bounds[1]
+                if not (width * 0.24 <= tile_w <= width * 0.42 and tile_h >= tile_w * 1.05):
+                    continue
+                label = f"{e.text} {e.desc}".strip()
+                if label and _TILE_EXCLUDE_RE.search(label):
+                    continue
+                if e.resource_id.endswith(_REEL_TILE_IDS) or (e.desc.strip() and _TILE_INCLUDE_RE.search(e.desc)):
+                    tier2.append(e)
+            return sorted(tier2, key=lambda e: (e.bounds[1], e.bounds[0]))
+
+        def _select_seed_tile(initial_els: list[Element]) -> list[Element]:
+            grid_tiles = _profile_reel_tiles(initial_els, on_reels_tab=False)
+            reels_tab = next(
+                (
+                    e for e in initial_els
+                    if e.enabled and e.resource_id.endswith(":id/profile_tab_icon_view") and e.says("Reels")
+                ),
+                None,
+            )
+            if reels_tab is None or not self.driver.safe_tap(reels_tab):
+                return grid_tiles
+            if not reels_tab.selected:
+                self.driver.sleep(2.0)
+            cur_els = initial_els
+            found: list[Element] = []
+            for poll in range(4):
+                cur_els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(cur_els)
+                on_reels = any(
+                    e.resource_id.endswith(":id/profile_tab_icon_view") and e.says("Reels") and e.selected
+                    for e in cur_els
+                )
+                found = _profile_reel_tiles(cur_els, on_reels_tab=on_reels)
+                if found or (self.spec.test_mode and poll == 0):
+                    return found
+                if poll < 3:
+                    self.driver.sleep(1.5)
+            grid_tab = next(
+                (
+                    e for e in cur_els
+                    if e.enabled and e.resource_id.endswith(":id/profile_tab_icon_view") and e.says("Grid view")
+                ),
+                None,
+            )
+            if grid_tab is not None and not grid_tab.selected and self.driver.safe_tap(grid_tab):
+                self.driver.sleep(1.5)
+                grid_els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(grid_els)
+                return _profile_reel_tiles(grid_els, on_reels_tab=False)
+            return []
+
+        def _find_bar_title(cp_list: list[Element]) -> str | None:
+            title = next(
+                (
+                    strip_bidi(e.text or e.desc)
+                    for e in cp_list
+                    if (e.resource_id.endswith(":id/action_bar_title") or (e.bounds[1] < height * 0.35 and strip_bidi(e.text or "").startswith("@")))
+                    and strip_bidi(e.text or e.desc)
+                ),
+                "",
+            )
+            return title or None
+
+        own = self.spec.own_handles | {self.spec.account_handle}
         chosen = ""
         expected = ""
-        allowed_handles = {target.handle, *target.alternate_handles} - self._seed_attempted
-        own = self.spec.own_handles | {self.spec.account_handle}
-        for scroll_try in range(3):
-            acc_els = filter_app_elements(self.screen.elements())
-            for _ in range(3):
-                self.driver.check_environment(acc_els)
-                rows = [
-                    e for e in acc_els if e.enabled and e.area > 0 and e.text.strip()
-                    and e.resource_id.endswith(":id/row_search_user_username")
-                    and height * 0.08 <= e.center[1] <= height * 0.92
-                ]
-                if rows:
-                    break
-                self.driver.sleep(0.7)
+        search_emitted = False
+        tiles: list[Element] = []
+        for profile_try in range(2):
+            ordered_handles = [h for h in (target.handle, *target.alternate_handles) if h not in self._seed_attempted]
+            if not ordered_handles:
+                break
+            handle_rank = {h: i for i, h in enumerate(ordered_handles)}
+            chosen = ""
+            wrong_profile_hit = False
+            for scroll_try in range(3):
+                rows: list[Element] = []
                 acc_els = filter_app_elements(self.screen.elements())
-            cand = next((e for e in rows if norm_handle_strict(e.text) in allowed_handles
-                         and not is_own_account(e.text, own)), None)
+                for _ in range(3):
+                    self.driver.check_environment(acc_els)
+                    rows = [
+                        e for e in acc_els if e.enabled and e.area > 0 and e.text.strip()
+                        and e.resource_id.endswith(":id/row_search_user_username")
+                        and height * 0.08 <= e.center[1] <= height * 0.92
+                    ]
+                    if rows:
+                        break
+                    self.driver.sleep(0.7)
+                    acc_els = filter_app_elements(self.screen.elements())
+                matching = [
+                    e for e in rows
+                    if norm_handle_strict(e.text) in handle_rank and not is_own_account(e.text, own)
+                ]
+                cand = min(matching, key=lambda e: handle_rank[norm_handle_strict(e.text)], default=None)
 
-            if cand is not None:
-                expected = norm_handle_strict(cand.text)
-                self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": expected})
-                if not self.driver.safe_tap(cand):
+                if cand is not None:
+                    expected = norm_handle_strict(cand.text)
+                    self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": expected})
+                    if not self.driver.safe_tap(cand):
+                        break
+                    self._seed_attempted.add(expected)
+                    self.driver.sleep(2.2)
+
+                    found_title, _, _ = find_with_ocr_fallback(self.screen, _find_bar_title, filter_fn=filter_app_elements)
+                    bar_title = found_title or ""
+                    if not handles_equal(bar_title, expected):
+                        log.warning("instagram seed: wrong profile %r (expected %r); backing out", bar_title, expected)
+                        self.driver.emit({"t": "seed_profile", "app": "instagram", "expected": expected, "actual": bar_title, "ok": False, "wrong_profile": True})
+                        self.screen.press_back()
+                        self.driver.sleep(1.2)
+                        wrong_profile_hit = True
+                        break
+                    self.driver.emit({"t": "seed_profile", "app": "instagram", "expected": expected, "actual": bar_title, "ok": True, "wrong_profile": False})
+                    chosen = expected
                     break
-                self._seed_attempted.add(expected)
-                self.driver.sleep(2.2)
 
-                def _find_bar_title(cp_list: list[Element]) -> str | None:
-                    title = next(
-                        (
-                            strip_bidi(e.text or e.desc)
-                            for e in cp_list
-                            if (e.resource_id.endswith(":id/action_bar_title") or (e.bounds[1] < height * 0.35 and strip_bidi(e.text or "").startswith("@")))
-                            and strip_bidi(e.text or e.desc)
-                        ),
-                        "",
+                if scroll_try < 2 and hasattr(self.screen, "swipe_curve"):
+                    plan = self.driver.human.curve_swipe(
+                        (width * 0.5, height * 0.72),
+                        (width * 0.5, height * 0.28),
+                        width=width,
+                        height=height,
+                        duration_s=0.55,
                     )
-                    return title or None
+                    self.screen.swipe_curve(plan)
+                    self.driver.sleep(1.5)
 
-                found_title, _, _ = find_with_ocr_fallback(self.screen, _find_bar_title, filter_fn=filter_app_elements)
-                bar_title = found_title or ""
-                if not handles_equal(bar_title, expected):
-                    log.warning("instagram seed: wrong profile %r (expected %r); backing out", bar_title, expected)
-                    self.driver.emit({"t": "seed_profile", "app": "instagram", "expected": expected, "actual": bar_title, "ok": False, "wrong_profile": True})
-                    self.screen.press_back()
-                    self.driver.sleep(1.2)
+            if not chosen:
+                if wrong_profile_hit:
                     break
-                self.driver.emit({"t": "seed_profile", "app": "instagram", "expected": expected, "actual": bar_title, "ok": True, "wrong_profile": False})
-                chosen = expected
                 break
 
-            if scroll_try < 2 and hasattr(self.screen, "swipe_curve"):
-                plan = self.driver.human.curve_swipe(
-                    (width * 0.5, height * 0.72),
-                    (width * 0.5, height * 0.28),
-                    width=width,
-                    height=height,
-                    duration_s=0.55,
-                )
-                self.screen.swipe_curve(plan)
-                self.driver.sleep(1.5)
-
-        if not chosen:
-            if not expected:
-                self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": target.handle})
-            self.driver.emit_search(clean_q, ok=False, off_niche=False)
-            self._open_reels_tab()
-            return False
-
-        self.driver.emit_search(clean_q, ok=True, off_niche=False)
-        cp_els = filter_app_elements(self.screen.elements())
-        reels_tab = next(
-            (
-                e for e in cp_els
-                if e.enabled and e.resource_id.endswith(":id/profile_tab_icon_view") and e.says("Reels")
-            ),
-            None,
-        )
-        if reels_tab is None or not self.driver.safe_tap(reels_tab):
-            self._open_reels_tab()
-            return False
-        if not reels_tab.selected:
-            self.driver.sleep(2.0)
+            if not search_emitted:
+                self.driver.emit_search(clean_q, ok=True, off_niche=False)
+                search_emitted = True
             cp_els = filter_app_elements(self.screen.elements())
+            tiles = _select_seed_tile(cp_els)
+            if tiles:
+                break
+            if profile_try == 0:
+                log.info("instagram seed: profile %s has no usable Reels tiles; trying next alternate", chosen)
+                self.screen.press_back()
+                self.driver.sleep(1.5)
+                chosen = ""
 
-        tiles = sorted(
-            [
-                e for e in cp_els
-                if e.enabled and e.clickable and e.resource_id.endswith(":id/image_button")
-                and e.desc.casefold().startswith("reel by ") and e.area > 0
-                and height * 0.20 <= e.center[1] <= height * 0.94
-            ],
-            key=lambda e: (e.bounds[1], e.bounds[0]),
-        )
-        if not tiles or not self.driver.safe_tap(tiles[0]):
+        if not chosen or not tiles or not self.driver.safe_tap(tiles[0]):
+            if not search_emitted:
+                if not expected:
+                    self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": target.handle})
+                self.driver.emit_search(clean_q, ok=False, off_niche=False)
             self._open_reels_tab()
             return False
         self.driver.sleep(2.0)
@@ -368,9 +495,18 @@ class InstagramWarmup:
         for idx in range(want_count):
             if self.driver.clock() >= seed_deadline_t:
                 break
-            cur = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(cur)
-            creator, caption = reel_metadata(cur)
+            cur: list[Element] = []
+            creator = ""
+            caption = ""
+            for poll in range(3):
+                cur = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(cur)
+                creator, caption = reel_metadata(cur)
+                if handles_equal(creator, chosen):
+                    break
+                if self.spec.test_mode or poll == 2:
+                    break
+                self.driver.sleep(1.0)
             if not handles_equal(creator, chosen) or (creator, caption) in seen_reels:
                 break
             seen_reels.add((creator, caption))

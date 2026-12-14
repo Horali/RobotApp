@@ -74,13 +74,14 @@ BRANDS: dict[str, dict[str, Any]] = {
                 {
                     "name": "hololive", "handle": "hololive", "role": "related",
                     "verified_title": "hololive ホロライブ - VTuber Group",
+                    "alternate_handles": ("hololiveEnglish",),
                 },
             ],
             "instagram": [
                 {
                     "name": "hololive", "handle": "hololive_official", "role": "related",
                     "alternate_handles": (
-                        "robocosan_hololive", "momosuzunene_hololive", "yukihanalamy_hololive", "kureijiollie",
+                        "kureijiollie", "robocosan_hololive", "momosuzunene_hololive",
                     ),
                 },
             ],

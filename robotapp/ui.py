@@ -448,7 +448,38 @@ class U2Screen:
         except ET.ParseError:
             return []
 
-    def elements(self) -> list[Element]:
+    def _ocr_elements(self) -> list[Element]:
+        """Run local RapidOCR on the current screen when accessibility omits text."""
+        import logging
+        import tempfile
+
+        try:
+            from .vision_screen import capture_frame_adb, ocr_frame
+        except ImportError:
+            return []
+
+        frame = None
+        serial = self._sync_serial()
+        adb_bin = getattr(self.phone, "adb", None) if self.phone is not None else None
+        try:
+            if adb_bin and serial:
+                frame, _, _ = capture_frame_adb(Path(str(adb_bin)), serial)
+            else:
+                import cv2
+
+                with tempfile.TemporaryDirectory() as td:
+                    shot = Path(td) / "ocr.png"
+                    self.screenshot(shot)
+                    frame = cv2.imread(str(shot))
+            if frame is None:
+                return []
+            ocr_els, _ = ocr_frame(frame, scale=0.75, min_score=0.40)
+            return ocr_els
+        except Exception as exc:  # noqa: BLE001 - OCR fallback must never crash a session
+            logging.getLogger("robotapp").debug("u2 OCR fallback failed (%s): %s", type(exc).__name__, exc)
+            return []
+
+    def elements(self, *, force_ocr: bool = False) -> list[Element]:
         els = self._read_elements_once()
         if els and not self._in_anr_heal:
             self._in_anr_heal = True
@@ -462,6 +493,8 @@ class U2Screen:
                     els = self._read_elements_once()
             finally:
                 self._in_anr_heal = False
+        if force_ocr:
+            return [*els, *self._ocr_elements()]
         return els
 
     def dump_xml(self) -> str:

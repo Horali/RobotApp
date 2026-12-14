@@ -21,11 +21,31 @@ EMPTY_LIKES = {
     "instagram": ("no likes", "no likes yet", "you haven't liked any posts yet"),
     "tiktok": ("no liked videos", "videos you like will appear here"),
 }
+TT_STUDIO_CHROME = frozenset({"tiktok studio", "settings", "posts", "live", "back", "navigate up"})
+TT_STUDIO_PROMO = frozenset({"join now", "more ways to get paid", "start creating", "get started"})
+TT_STUDIO_TOOLS = frozenset({"account check", "more tools", "analytics", "creator tools", "view all"})
+TT_DRAWER_MARKERS = frozenset({"balance", "activity center", "settings and privacy", "your qr code", "profile menu"})
 VIDEO_TILE = re.compile(r"^(?:(?:reel|video)(?: by| at|,|:)|play video\b)", re.I)
 
 
 def _words(text: str) -> str:
     return " ".join(text.casefold().replace("\u2019", "'").split())
+
+
+def _tiktok_studio_state(elements) -> str:
+    labels = {_words(v) for e in elements for v in (e.text, e.desc) if v and v.strip()}
+    if labels & TT_DRAWER_MARKERS:
+        return "off_surface"
+    if "tiktok studio" not in labels:
+        return "off_surface"
+    body = labels - TT_STUDIO_CHROME
+    if not body:
+        return "loading"
+    if body & TT_STUDIO_TOOLS:
+        return "ready"
+    if body & TT_STUDIO_PROMO:
+        return "promo"
+    return "ready"
 
 
 def account_health(platform: str, elements) -> str:
@@ -50,20 +70,38 @@ def account_health(platform: str, elements) -> str:
     return ""
 
 
-def feed_sample(read, advance, *, limit: int = 20, retries: int = 0, pause=None) -> list[dict]:
-    """Read consecutive items. Retry the same item before ending an unreadable sample."""
-    out = []
-    seen = set()
+def feed_sample(
+    read,
+    advance,
+    *,
+    limit: int = 20,
+    retries: int = 0,
+    pause=None,
+    retry_advance: int = 0,
+) -> list[dict]:
+    """Read consecutive items. Retry transient reads or snapped-back swipes before ending."""
+    out: list[dict] = []
+    seen: set[str] = set()
     for index in range(limit):
         if index and not advance():
             break
-        for attempt in range(retries + 1):
-            item = read()
-            if item is not None and item["id"] not in seen:
+        item = None
+        for adv_try in range(retry_advance + 1):
+            if adv_try > 0 and not advance():
+                item = None
                 break
-            if attempt < retries and pause is not None:
-                pause()
-        else:
+            for attempt in range(retries + 1):
+                item = read()
+                if item is not None and item["id"] not in seen:
+                    break
+                if attempt < retries and pause is not None:
+                    pause()
+            else:
+                if index > 0 and item is not None and item["id"] == out[-1]["id"] and adv_try < retry_advance:
+                    continue
+                item = None
+            break
+        if item is None:
             break
         seen.add(item["id"])
         out.append(item)
@@ -92,11 +130,16 @@ class PhoneGateReader:
                     return True
         return False
 
-    def scroll_to(self, label: str, page_title: str) -> bool:
+    def scroll_to(self, label: str, page_title: str, *, guard=None) -> bool:
         for attempt in range(3):
-            if self.tap(label):
-                return True
-            if attempt == 2 or not any(e.says(page_title) for e in self.read()):
+            elements = self.read()
+            if guard is not None and not guard(elements):
+                return False
+            for el in elements:
+                if el.enabled and el.says(label) and self.driver.safe_tap(el):
+                    self.driver.pause(1.5)
+                    return True
+            if attempt == 2 or not any(e.says(page_title) for e in elements):
                 return False
             self.driver.swipe_next_feed_item()
         return False
@@ -126,6 +169,8 @@ class PhoneGateReader:
         if not self.tap(FEED_TABS[self.platform], in_band=band):
             return []
 
+        state = {"last_id": None, "swiped_id": None}
+
         def read_item():
             elements = self.read()
             if self.platform == "tiktok" and not self.worker._on_foryou(elements):
@@ -134,18 +179,37 @@ class PhoneGateReader:
                 creator, caption = reel_metadata(elements)
                 if not creator:
                     return None
-                return {"id": stable_target_id(self.platform, creator, caption),
-                        "text": f"{creator} {caption}".strip()}
+                item_id = stable_target_id(self.platform, creator, caption)
+                state["last_id"] = item_id
+                return {"id": item_id, "text": f"{creator} {caption}".strip()}
             key, text = self.metadata(elements)
+            if key:
+                state["last_id"] = key
             return {"id": key, "text": text} if key else None
 
         def advance():
             self.driver.check_environment()
-            self.driver.swipe_next_feed_item()
+            is_retry = self.platform == "instagram" and state["last_id"] is not None and state["last_id"] == state["swiped_id"]
+            if not is_retry:
+                state["swiped_id"] = state["last_id"]
+                self.driver.swipe_next_feed_item()
+                return True
+            if hasattr(self.driver, "phone") and hasattr(self.driver.phone, "swipe"):
+                width, height = self.screen.size()
+                self.driver.phone.swipe(int(width * 0.5), int(height * 0.78), int(width * 0.5), int(height * 0.22), 260)
+                self.driver.sleep(0.8)
+            else:
+                self.driver.swipe_next_feed_item()
             return True
 
         if self.platform == "instagram":
-            return feed_sample(read_item, advance, retries=3, pause=lambda: self.driver.sleep(0.65))
+            return feed_sample(
+                read_item,
+                advance,
+                retries=3,
+                pause=lambda: self.driver.sleep(0.65),
+                retry_advance=2,
+            )
         return feed_sample(read_item, advance)
 
     def metadata(self, elements) -> tuple[str, str]:
@@ -204,15 +268,43 @@ class PhoneGateReader:
                 return ""
             if not self.scroll_to("Account Status", "Settings and activity"):
                 return ""
-        else:
-            height = self.screen.size()[1]
-            entered = self.tap("Profile menu", "Menu", "More options",
-                               in_band=lambda e: e.center[1] < height * 0.25)
-            if not entered or not self.tap("TikTok Studio"):
-                return ""
-            if not self.scroll_to("Account check", "TikTok Studio"):
-                return ""
-        return account_health(self.platform, self.read())
+            return account_health(self.platform, self.read())
+
+        height = self.screen.size()[1]
+        entered = self.tap("Profile menu", "Menu", "More options",
+                           in_band=lambda e: e.center[1] < height * 0.25)
+        if not entered or not self.tap("TikTok Studio"):
+            return ""
+        state = "loading"
+        for poll in range(6):
+            els = self.read()
+            if poll == 0 and _tiktok_studio_state(els) == "off_surface" and any(
+                e.enabled and e.says("TikTok Studio") for e in els
+            ):
+                if self.tap("TikTok Studio"):
+                    els = self.read()
+            state = _tiktok_studio_state(els)
+            if state != "loading":
+                break
+            if poll < 5:
+                self.driver.pause(1.5)
+        if state != "ready":
+            return ""
+        if not self.scroll_to(
+            "Account check",
+            "TikTok Studio",
+            guard=lambda els: _tiktok_studio_state(els) == "ready",
+        ):
+            return ""
+        elements = self.read()
+        result = account_health(self.platform, elements)
+        for _ in range(2):
+            if result or not any(e.says("Account check") for e in elements):
+                break
+            self.driver.pause(1.5)
+            elements = self.read()
+            result = account_health(self.platform, elements)
+        return result
 
 
 def collect(worker, expected_likes: list[str]) -> dict:
