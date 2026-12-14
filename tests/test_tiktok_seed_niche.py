@@ -263,3 +263,80 @@ def test_r3_tt_hololive_organic_video_with_add_comment_is_not_flagged_as_live() 
     ]
     assert TikTokWarmup._tiktok_live_kind(live_room_els) == "live_room"
     assert TikTokWarmup._is_ad_or_live(live_room_els) is True
+
+
+def test_r3b_tt_users_error_taps_retry_before_swiping() -> None:
+    """Regression for r3b_tt screen-0038: tap Retry on Users-tab error before scrolling."""
+    error_els = [
+        Element(text="Users", bounds=(480, 264, 601, 384)),
+        Element(resource_id="com.zhiliaoapp.musically:id/zw5", text="Something went wrong", bounds=(262, 1360, 818, 1426)),
+        Element(resource_id="com.zhiliaoapp.musically:id/message_tv", text="Try again later", bounds=(402, 1450, 679, 1504)),
+        Element(resource_id="com.zhiliaoapp.musically:id/vt6", text="Retry", bounds=(96, 2160, 984, 2304), clickable=True),
+    ]
+    row_el = Element(
+        resource_id="com.zhiliaoapp.musically:id/tv_username",
+        text="@hololive_official",
+        bounds=(160, 480, 560, 540),
+        clickable=True,
+    )
+    profile_els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/ta5", text="@hololive_official", bounds=(36, 382, 420, 427)),
+        Element(text="Videos", bounds=(48, 933, 244, 1053), clickable=True),
+    ]
+
+    class UsersRetryScreen(XmlReplayScreen):
+        def __init__(self, app: str, *, clock: SimClock, expected_seed_handles=(), recover_on_tap: int = 1) -> None:
+            super().__init__(app, clock=clock, expected_seed_handles=expected_seed_handles)
+            self._size = (1080, 2460)
+            self.stage = "users_error"
+            self.recover_on_tap = recover_on_tap
+            self.retry_taps = 0
+            self.scrolls = 0
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "users_error":
+                return list(error_els)
+            if self.stage == "users_loaded":
+                return [Element(text="Users", bounds=(480, 264, 601, 384)), row_el]
+            if self.stage == "creator_profile":
+                return list(profile_els)
+            return super().elements(force_ocr=force_ocr)
+
+        def tap(self, element):
+            if self.stage == "users_error" and element.says("Retry"):
+                self.retry_taps += 1
+                if self.retry_taps >= self.recover_on_tap:
+                    self.stage = "users_loaded"
+                return
+            if self.stage == "users_loaded" and element == row_el:
+                self.stage = "creator_profile"
+                return
+            super().tap(element)
+
+        def swipe_curve(self, plan):
+            self.scrolls += 1
+
+    # Case 1: tapping Retry once loads @hololive_official with zero scrolls and verifies profile.
+    c1 = SimClock()
+    s1 = UsersRetryScreen("tiktok", clock=c1, expected_seed_handles=["hololive_official"], recover_on_tap=1)
+    p1 = ReplayPhone("tiktok", c1)
+    p1.screen_ref = s1
+    spec1 = build_vtubers_spec("tiktok", queries=["hololive"], watch_time_s=600)
+    d1 = ReplayWarmupDriver(spec1, p1, s1, c1)
+    tt1 = TikTokWarmup(d1)
+    assert tt1._open_seed_profile(["hololive_official"], deadline=c1.now() + 60.0) == "hololive_official"
+    assert s1.retry_taps == 1
+    assert s1.scrolls == 0
+    assert any(ev.get("t") == "seed_profile" and ev.get("ok") is True for ev in d1.events)
+
+    # Case 2: persistent error caps Retry at 2 taps and exits cleanly without wrong_profile events.
+    c2 = SimClock()
+    s2 = UsersRetryScreen("tiktok", clock=c2, expected_seed_handles=["hololive_official"], recover_on_tap=99)
+    p2 = ReplayPhone("tiktok", c2)
+    p2.screen_ref = s2
+    spec2 = build_vtubers_spec("tiktok", queries=["hololive"], watch_time_s=600)
+    d2 = ReplayWarmupDriver(spec2, p2, s2, c2)
+    tt2 = TikTokWarmup(d2)
+    assert tt2._open_seed_profile(["hololive_official"], deadline=c2.now() + 60.0) == ""
+    assert s2.retry_taps == 2
+    assert not any(ev.get("wrong_profile") for ev in d2.events if ev.get("t") == "seed_profile")

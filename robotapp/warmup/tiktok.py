@@ -532,15 +532,31 @@ class TikTokWarmup:
 
     def _open_seed_profile(self, handles: list[str], *, deadline: float) -> str:
         width, height = self.screen.size()
+
+        def _username_rows(els: list[Element]) -> dict[str, Element]:
+            return {
+                norm_handle_strict(e.text): e for e in els
+                if e.enabled and e.resource_id.endswith(":id/tv_username")
+                and strip_bidi(e.text).isascii() and height * 0.16 < e.bounds[1] < height * 0.88
+            }
+
+        retry_taps = 0
         for scroll_try in range(3):
             if not handles or self.driver.clock() >= deadline:
                 break
             u_els = filter_app_elements(self.screen.elements())
-            rows = {
-                norm_handle_strict(e.text): e for e in u_els
-                if e.enabled and e.resource_id.endswith(":id/tv_username")
-                and strip_bidi(e.text).isascii() and height * 0.16 < e.bounds[1] < height * 0.88
-            }
+            rows = _username_rows(u_els)
+            while not rows and retry_taps < 2 and self.driver.clock() < deadline:
+                retry_btn = next(
+                    (e for e in u_els if e.enabled and e.clickable and e.says("Retry") and e.bounds[1] > height * 0.35),
+                    None,
+                )
+                if retry_btn is None or not self.driver.safe_tap(retry_btn):
+                    break
+                retry_taps += 1
+                self.driver.sleep(2.5)
+                u_els = filter_app_elements(self.screen.elements())
+                rows = _username_rows(u_els)
             if not rows and not any(e.says("Users") for e in u_els):
                 break
             for handle in handles:
