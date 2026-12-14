@@ -1011,6 +1011,8 @@ def probe_account(worker) -> str:
         _, handle = worker._read_you_channel_and_handle()
     else:
         handle = worker.poster._handle(expected=worker.spec.account_handle)
+        if hasattr(worker, "_return_to_foryou"):
+            worker._return_to_foryou()
     if norm_handle_strict(handle or "") != worker.spec.account_handle:
         raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
     return handle
@@ -1221,10 +1223,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         screen.permit_write = driver.can_write
         worker = RUNNERS[app](driver)
         driver.app_package = worker.package
-        phone.start_app(worker.package, USER)
         with daytime_probe():
+            worker.poster._open()
             driver.check_environment(screen.elements())
             driver.handle = probe_account(worker)
+            spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (65 if sample_feed else 20))
             watch = WatchEvidence(worker)
             seed_start = now()
             try:

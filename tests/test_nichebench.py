@@ -5,7 +5,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -245,6 +245,15 @@ def test_probe_account_stops_on_wrong_exact_account():
     worker._read_you_channel_and_handle = lambda: ("VTubers Clips", "@VTubersClips90")
     assert bench.probe_account(worker) == "@VTubersClips90"
 
+    returned = []
+    tt_worker = SimpleNamespace(
+        spec=SimpleNamespace(platform="tiktok", account_handle="vtubersclips70"),
+        poster=SimpleNamespace(_handle=lambda expected="": "@vtubersclips70"),
+        _return_to_foryou=lambda: returned.append("foryou"),
+    )
+    assert bench.probe_account(tt_worker) == "@vtubersclips70"
+    assert returned == ["foryou"]
+
 
 def test_feed_sampling_limits_positions_even_with_ads_and_repeats(monkeypatch):
     calls = []
@@ -308,3 +317,76 @@ def test_live_probe_vpn_stop_releases_lock_and_restores_phone(tmp_path, monkeypa
     assert report["vpn_drops"] == 1
     assert not report["seed_ok"]
     assert report["cases"][0]["reason"] == "vpn_dropped"
+
+
+def test_live_probe_opens_via_poster_and_budgets_remaining_time(tmp_path, monkeypatch):
+    # Reproduces 2026-12-15 r1_ig: raw start_app returned while SFA / blank cold-start was visible.
+    calls = []
+    clock = [datetime(2026, 12, 15, 2, 20, tzinfo=bench.WIB)]
+    active = [0]
+    sfa_cold = [Element(resource_id="io.nekohasekai.sfa:id/action_bar_root"), Element(text="Home")]
+    blank = [Element(resource_id="com.android.systemui:id/clock", text="2:20 PM")]
+    home = [Element(text="Instagram"), Element(desc="Profile", bounds=(864, 2196, 1080, 2340), clickable=True)]
+    frames = iter([sfa_cold, blank])
+    opened = [False]
+
+    def read_elements(*, force_ocr=False):
+        return list(home) if opened[0] else next(frames, list(blank))
+
+    raw_screen = SimpleNamespace(
+        elements=read_elements,
+        detach=lambda: calls.append("detach"),
+        size=lambda: (1080, 2460),
+    )
+
+    def make_phone(_adb, _serial, guard):
+        return SimpleNamespace(
+            guard=guard,
+            shell=lambda cmd: str(active[0]) if cmd == "am get-current-user" else "30000",
+            switch_user=lambda user: active.__setitem__(0, user),
+            stop_user=lambda _user: None,
+            start_app=lambda *_args, **_kw: pytest.fail("run_live should open via worker.poster._open()"),
+            battery=lambda: SimpleNamespace(temperature_c=36.0, level=90),
+        )
+
+    class FakeWorker:
+        package = "com.instagram.android"
+
+        def __init__(self, driver):
+            self.driver = driver
+            self.spec = driver.spec
+            self.poster = SimpleNamespace(_open=self._open_app, _handle=self._read_handle, _back_to_feed=lambda: None)
+
+        def _open_app(self):
+            calls.append("poster_open")
+            clock[0] += timedelta(seconds=35)
+            opened[0] = True
+
+        def _read_handle(self):
+            calls.append("handle")
+            assert opened[0]
+            return "horalixscripts8"
+
+        def _run_seed_phase(self):
+            calls.append(("watch_target", self.spec.targets["watch_time_s"]))
+
+    monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
+    monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
+    monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")
+    monkeypatch.setattr(bench, "AdbPhone", make_phone)
+    monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "restore_screen_timeout", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "ensure_standby_active", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "ensure_vpn", lambda *_args, **_kw: True)
+    monkeypatch.setattr(bench, "vpn_state", lambda *_args, **_kw: {"up": True, "sfa_alive": True})
+    monkeypatch.setattr(bench, "vpn_ready", lambda _st: True)
+    monkeypatch.setattr(bench.timezone, "set_zone", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench.U2Screen, "connect", lambda *_args, **_kw: raw_screen)
+    monkeypatch.setitem(bench.RUNNERS, "instagram", FakeWorker)
+    monkeypatch.setattr(bench, "sample_probe_feed", lambda *_args, **_kw: calls.append("sample_feed"))
+    monkeypatch.setattr(bench, "default_ledger_path", lambda _p: tmp_path / "ledger.json")
+
+    report = bench.run_live("instagram", minutes=6, sample_feed=20, label="r1_ig_fix", out_dir=tmp_path,
+                            allow_writes=False, now=lambda: clock[0], sleep=lambda _s: None)
+    assert calls == ["poster_open", "handle", ("watch_target", 360 - 35 - 65), "sample_feed", "detach"]
+    assert report["cases"][0]["reason"] == "fewer than three distinct verified seed watches"
