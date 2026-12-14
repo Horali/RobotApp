@@ -16,6 +16,7 @@ from typing import Any, Callable
 from ..adb import ABORT_TEMP_C, MAX_TEMP_C, Phone
 from ..errors import NonRecoverableStop, RobotError
 from ..human import Humanizer
+from ..play_sheet import close_play_sheet
 from ..recovery import detect_non_recoverable
 from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
@@ -391,6 +392,11 @@ class WarmupSessionDriver:
         self._last_battery = self.clock()
         self._last_vpn = self.clock()
         self._last_beat = self.clock()
+        # The app this session drives (set by the runner): used to bring it back in front after a VPN restart,
+        # and to close Play's "additional files" sheet over TikTok within about 2 s (robotapp/play_sheet.py).
+        self.app_package: str = ""
+        self._last_play_check = -10.0
+        self._play_closed: list[float] = []
 
     def recovery_flag(self) -> RecoveryFlag:
         return read_recovery_flag(self.spec.profile_id, path=self._recovery_flag_path)
@@ -620,6 +626,8 @@ class WarmupSessionDriver:
         if self.spec.must_finish_by and now_dt >= self.spec.must_finish_by:
             raise SessionCutoff("window_cutoff", "warmup deadline reached")
 
+        self._close_play_sheet(elements)
+
         now_mono = self.clock()
         if elements is not None or now_mono - self._last_battery >= 15.0:
             self._last_battery = now_mono
@@ -649,6 +657,7 @@ class WarmupSessionDriver:
             self._last_vpn = now_mono
             if not self.ensure_vpn():
                 raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
+            self._resume_app_after_vpn()
 
         if now_mono - self._last_beat >= 30.0:
             self._last_beat = now_mono
@@ -662,6 +671,54 @@ class WarmupSessionDriver:
                     "temperature_c": self.last_battery_temp_c,
                 }
             )
+
+    PLAY_SHEET_LOOP = 5  # this many closes within PLAY_SHEET_WINDOW_S: the sheet keeps coming back, stop clearly
+    PLAY_SHEET_WINDOW_S = 90.0
+
+    def _close_play_sheet(self, elements: list[Element] | None) -> None:
+        """TikTok only: close Play's "additional files" sheet at once (Dismiss/Back, never Download).
+
+        The words in the tree are checked on every call (free); the foreground package is read at most every 2 s.
+        """
+        if self.spec.platform != "tiktok" or not self.app_package:
+            return
+        now = self.clock()
+        check_pkg = now - self._last_play_check >= 2.0
+        if check_pkg:
+            self._last_play_check = now
+        if not close_play_sheet(
+            self.phone, self.screen, elements, package=self.app_package, user=self.spec.user,
+            check_package=check_pkg, sleep=self.sleep,
+        ):
+            return
+        self._play_closed = [t for t in self._play_closed if now - t < self.PLAY_SHEET_WINDOW_S] + [now]
+        self.emit({"t": "info", "name": "play sheet closed", "count": len(self._play_closed)})
+        if len(self._play_closed) >= self.PLAY_SHEET_LOOP:
+            raise SessionCutoff(
+                "play_sheet_loop",
+                f"Play's 'additional files' sheet closed {len(self._play_closed)} times in {self.PLAY_SHEET_WINDOW_S:.0f} s; "
+                "the installed TikTok is missing a dynamic module (install the bundle variant)",
+            )
+
+    def _resume_app_after_vpn(self) -> None:
+        """A VPN restart puts the sing-box app in front; bring the session's own app back before reading it."""
+        package = self.app_package
+        if not package or self.spec.user == 0:
+            return
+        try:
+            front, _ = self.phone.fore_app()
+        except Exception:  # noqa: BLE001 - a phone (or fake) that cannot say: nothing to fix
+            return
+        if not front or front == package:
+            return
+        if front == "com.android.vending" and self.spec.platform == "tiktok":
+            self._close_play_sheet(None)
+            return
+        try:
+            self.phone.start_app(package, self.spec.user)
+            self.sleep(1.5)
+        except Exception as exc:  # noqa: BLE001
+            log.info("warmup: could not bring %s back after the VPN restart (%s)", package, type(exc).__name__)
 
     def pause(self, base_s: float, *, jitter: float = 0.28, min_s: float = 0.15) -> float:
         """Sleep for a jittered human reaction pause instead of a machine-exact constant delay."""

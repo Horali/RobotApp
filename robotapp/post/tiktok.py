@@ -22,6 +22,8 @@ from ..adb import Phone
 from ..engage import engage
 from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
+from ..play_sheet import PLAY_PACKAGE as _PLAY_PACKAGE
+from ..play_sheet import close_play_sheet, dismiss_control, play_in_front, says_play_sheet
 from ..recovery import RecoveryContext, Step, StepRunner
 from ..ui import Element, Screen, ScreenTimeout, Signature, clear_blockers, find, find_exact, is_system_nav, wait_for
 from ..upload_watch import (
@@ -66,35 +68,15 @@ _POST_KEEP = ("Add description", "Who can watch", "Post", "Describe your video",
 # Play's "TikTok needs to download additional files to add features" sheet: the installed musically is the
 # base APK, and Play wants the dynamic modules of its bundle. Measured 2026-11-20/21: it owns the screen
 # after Create and again when the camera/editor assets are asked for.
-PLAY_PACKAGE = "com.android.vending"
-_PLAY_SHEET_WORDS = ("additional files", "download from play", "dismiss update dialog")
+PLAY_PACKAGE = _PLAY_PACKAGE  # one close routine for every flow: robotapp/play_sheet.py
 
 
 class NotPublished(AbortPost):
     """The Profile is up and holds no video: the press published nothing (not a failed link read)."""
 
 
-def _says_play_sheet(elements: list[Element]) -> bool:
-    text = " ".join(((e.text or "") + " " + (e.desc or "")) for e in elements).lower()
-    return any(word in text for word in _PLAY_SHEET_WORDS)
-
-
-def _dismiss_control(elements: list[Element]) -> Element | None:
-    """The sheet's own way out. Its label is "Dismiss update dialog" on this Play build, and on a fresh
-    sheet the control is missing for the first seconds - so callers wait instead of reading once."""
-    fallback = None
-    for element in elements:
-        # Never Android's own bars (Overview/Home/Back): tapping those left the phone on the recent-apps
-        # screen with the sheet still up (2026-11-30).
-        if not element.enabled or element.resource_id.startswith("com.android.systemui:"):
-            continue
-        label = ((element.desc or "") + " " + (element.text or "")).strip().lower()
-        if "dismiss" in label:
-            return element
-        if label in ("close", "cancel", "not now", "no thanks") and fallback is None:
-            fallback = element
-    return fallback
-
+_says_play_sheet = says_play_sheet
+_dismiss_control = dismiss_control
 
 
 def tiktok_package(user: int) -> str:
@@ -718,7 +700,12 @@ class TikTokPoster(PosterFlowMixin):
             time.sleep(delays[min(step_idx, len(delays) - 1)])
             step_idx += 1
         self._shot("tiktok-open")
-        raise ScreenTimeout("TikTok did not reach its home screen in 90 s")
+        try:
+            front = self.phone.fore_app()[0]
+        except Exception:  # noqa: BLE001
+            front = "?"
+        seen = [(e.text or e.desc or "")[:24] for e in self._safe_elements() if (e.text or e.desc)][:8]
+        raise ScreenTimeout(f"TikTok did not reach its home screen in 90 s (in front: {front}; screen: {seen})")
 
     def _back_to_tiktok(self) -> None:
         if self._leave_play():
@@ -981,30 +968,23 @@ class TikTokPoster(PosterFlowMixin):
         return False
 
     def _handle_play_sheet(self, elements: list[Element]) -> bool:
-        """Dismiss Play's "needs additional files" sheet when it owns the screen; True when it was there.
+        """Close Play's "needs additional files" sheet the moment it owns the screen; True when it was there.
 
-        Two things this build showed: the sheet's dismiss control is missing while it animates in (so
-        wait for it rather than reading once), and its label is text, not a description. When it keeps
-        coming back, the app needs what the base APK does not have - stop before anything is pressed and
-        say which fix that is, instead of burning the whole post on it.
+        It closes at once: Dismiss/Close if the tree has it, else Back. It never waits for the control to load
+        and never taps Download (owner rule 2026-12-14). When it keeps coming back, the app needs what the base
+        APK does not have - stop before anything is pressed and say which fix that is, instead of burning the
+        whole post on it.
         """
         if not _says_play_sheet(elements):
             if (HOME.matches(elements) or CAMERA.matches(elements) or _is_gallery(elements)
                     or EDITOR.matches(elements) or POST_SCREEN.matches(elements)):
                 return False
-            try:
-                package, _ = self.phone.fore_app()
-            except Exception:  # noqa: BLE001 - a phone that cannot say is not a reason to raise here
-                package = ""
-            if package != PLAY_PACKAGE:
+            if not play_in_front(self.phone):
                 return False
-        button = _dismiss_control(elements) or poll_elements(
-            self.screen, _dismiss_control, timeout_s=12.0, delays=(0.15, 0.3, 0.5, 0.8, 1.2)
-        )
-        if button is None:
-            raise RuntimeError("Play's 'additional files' sheet is up but its Dismiss button never appeared")
-        self.screen.tap(button)
-        time.sleep(0.35)
+        if not close_play_sheet(
+            self.phone, self.screen, elements, package=self.package, user=self.user, check_package=True,
+        ):
+            return False
         self._play_dismissals += 1
         if self._play_dismissals >= 4:
             raise AbortPost(

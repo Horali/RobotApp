@@ -2169,6 +2169,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         else:
             worker = YouTubeWarmup(driver, journal=journal)
         package = worker.package
+        driver.app_package = package or ""
         if is_fake:
             worker.poster._open = lambda: None  # skip real-phone splash sleep in fake integration runs
         result = worker.run()
