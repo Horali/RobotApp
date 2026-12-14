@@ -658,7 +658,6 @@ class YouTubeWarmup:
                         if filtered:
                             continue
                     if scroll_retries < 1 and hasattr(self.screen, "swipe_curve") and self._seed_watch_left(seed_deadline_t):
-                        del identities[handle]
                         scroll_retries += 1
                         self._scroll_channel_results(width, height)
                         continue
@@ -1469,7 +1468,7 @@ class YouTubeWarmup:
                     return True
 
         more_btn = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")), None)
-        if more_btn is not None and self.driver.safe_tap(more_btn):
+        if more_btn is not None and self.driver.safe_tap(self._clickable_enclosing(res_els, more_btn)):
             self.driver.sleep(1.0)
             menu_els = filter_app_elements(self.screen.elements())
 

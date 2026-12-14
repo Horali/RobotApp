@@ -178,4 +178,3 @@ def test_u2_screen_elements_force_ocr_appends_ocr_elements(monkeypatch) -> None:
     with_ocr = screen.elements(force_ocr=True)
     assert ocr_calls["n"] == 1
     assert [e.text for e in with_ocr] == ["VTubers Clips", "@vtubersclips90"]
-

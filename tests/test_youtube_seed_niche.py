@@ -607,6 +607,104 @@ def test_seed_channel_retries_shifted_channel_tap_without_false_wrong_profile(tm
     assert bad_events[0]["wrong_profile"] is True
 
 
+def test_seed_channel_retries_candidate_after_repeated_miss_then_scroll(tmp_path, monkeypatch) -> None:
+    """Two missed taps must keep the handle so the scroll retry can find and open it again."""
+    header_els = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228)),
+        Element(resource_id="com.google.android.youtube:id/chip_bar_container", bounds=(0, 252, 1080, 348)),
+    ]
+    candidate_bounds = [
+        (36, 895, 144, 1003),
+        (36, 813, 144, 921),
+        (36, 731, 144, 839),
+    ]
+
+    class RepeatedMissScreen(XmlReplayScreen):
+        def __init__(self, clock: SimClock) -> None:
+            super().__init__("youtube", clock=clock)
+            self._size = (1080, 2460)
+            self.candidate_taps: list[tuple[int, int, int, int]] = []
+            self.vertical_swipes = 0
+
+        def _elements_for_youtube(self):
+            if self.screen_state in ("results_top", "channels_results"):
+                y1, y2 = candidate_bounds[min(len(self.candidate_taps), len(candidate_bounds) - 1)][1::2]
+                return [
+                    *header_els,
+                    Element(desc="Go to channel Ahoy VTuber Ch.", bounds=(36, y1, 144, y2), clickable=True),
+                ]
+            return super()._elements_for_youtube()
+
+        def tap(self, element):
+            if self.screen_state in ("results_top", "channels_results") and element.desc == "Go to channel Ahoy VTuber Ch.":
+                self.candidate_taps.append(element.bounds)
+                if len(self.candidate_taps) >= 3:
+                    self._open_creator_profile("ahoyvtuber")
+                return
+            super().tap(element)
+
+        def swipe_curve(self, plan):
+            dx = abs(plan.points[-1][0] - plan.points[0][0])
+            dy = abs(plan.points[-1][1] - plan.points[0][1])
+            if dy > dx:
+                self.vertical_swipes += 1
+
+    clock = SimClock()
+    screen = RepeatedMissScreen(clock)
+    yt = runner(clock, screen)
+    yt.driver.search_ledger_path = tmp_path / "search.json"
+    monkeypatch.setattr(yt, "_watch_seed_channel", lambda *_args, **_kwargs: 1)
+    target = SeedTarget(query="hololive", handle="ahoyvtuber", verified_title="Ahoy VTuber Ch.")
+    assert yt._seed_channel(target, seed_deadline_t=clock.now() + 180.0) is True
+    assert len(screen.candidate_taps) == 3
+    assert screen.vertical_swipes >= 1
+    assert [ev for ev in yt.driver.events if ev.get("t") == "seed_profile"][0]["actual"] == "ahoyvtuber"
+
+
+def test_open_channel_filter_taps_clickable_enclosing_more_options() -> None:
+    """A non-clickable More options label nested in a clickable row must still open the filter."""
+    results = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228)),
+        Element(bounds=(480, 108, 1068, 252), clickable=True),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=False),
+    ]
+    menu = [Element(text="Search filters", bounds=(520, 260, 1020, 380), clickable=True)]
+    dialog = [
+        Element(text="Channels", bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Apply", bounds=(700, 1800, 920, 1900), clickable=True),
+    ]
+
+    class NestedMoreScreen(XmlReplayScreen):
+        def __init__(self, clock: SimClock) -> None:
+            super().__init__("youtube", clock=clock)
+            self._size = (1080, 2460)
+            self.stage = "results"
+            self.tapped: list[tuple[int, int, int, int]] = []
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "menu":
+                return list(menu)
+            if self.stage == "dialog":
+                return list(dialog)
+            return list(results)
+
+        def tap(self, element):
+            self.tapped.append(element.bounds)
+            if self.stage == "results" and element.bounds == (480, 108, 1068, 252):
+                self.stage = "menu"
+            elif self.stage == "menu" and element.says("Search filters"):
+                self.stage = "dialog"
+            elif self.stage == "dialog" and element.says("Apply"):
+                self.stage = "results"
+
+    clock = SimClock()
+    screen = NestedMoreScreen(clock)
+    yt = runner(clock, screen)
+    assert yt._open_channel_filter(results, 2460) is True
+    assert screen.tapped[0] == (480, 108, 1068, 252)
+    assert screen.stage == "results"
+
+
 def test_watch_seed_channel_advances_past_third_tile_to_reach_three_watches() -> None:
     """When early Shorts tiles are unreadable or unplayable, _watch_seed_channel reaches 3 across tiles 0..5."""
     tiles = [
