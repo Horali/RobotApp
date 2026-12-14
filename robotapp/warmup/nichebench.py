@@ -20,11 +20,12 @@ from xml.etree import ElementTree
 
 from .. import timezone
 from ..adb import AdbPhone
+from ..cli import ensure_vpn
 from ..errors import NeedsHuman, NonRecoverableStop
 from ..recovery import detect_non_recoverable
 from ..spaces import restore_screen_timeout, wake_screen_stealth
 from ..ui import Element, U2Screen
-from ..vpn import SFA_PACKAGE, vpn_state
+from ..vpn import ensure_standby_active, vpn_ready, vpn_state
 from ..window import BUILD_MODE_ENV, OutsideWindow, PhoneLock, WIB, WindowGuard
 from . import creators
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
@@ -36,7 +37,7 @@ from .replay_screen import (
     build_vtubers_spec, load_xml_elements,
 )
 from .search_budget import can_live_search, default_ledger_path
-from .seed_steer import MAX_SEED_PHASE_S, SeedTarget, norm_handle_strict, pick_seed_targets
+from .seed_steer import MAX_SEED_PHASE_S, SeedTarget, is_real_video_player, norm_handle_strict, pick_seed_targets
 from .seedbench import FROZEN_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
 from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup, extract_youtube_handle
@@ -174,26 +175,18 @@ def score_feed(result: CaseResult, items: list[dict], limit: int) -> None:
 def playback_identity(worker, elements: list[Element], *, long_form: bool) -> tuple[str, str] | None:
     """Require the real player surface plus distinct, attributable metadata."""
     app = worker.spec.platform
-    if has_ad(elements):
+    if has_ad(elements) or not is_real_video_player(app, elements, long_form=long_form):
         return None
     if app == "instagram":
-        # The generic "play or pause" affordance alone does not show playback.
-        if not any(e.says("Pause video") or e.says("Pause") for e in elements):
-            return None
         author, caption = reel_metadata(elements)
     elif app == "youtube":
-        if not worker._seed_playing(elements, shorts=not long_form):
-            return None
         author, caption = (worker._extract_watch_meta(elements) if long_form else worker._extract_shorts_meta(elements))
     else:
-        # Current TikTok seed code also emits watches on unverified surfaces.
-        # Only a player control that says it can pause counts as evidence of playback.
-        if not any(e.says("Pause video") or e.says("Pause") for e in elements):
-            return None
         author, caption = worker._extract_meta(elements)
-    if not author or not real_feed_text(caption) or norm_handle_strict(caption) == norm_handle_strict(author):
+    author = norm_handle_strict(author)
+    if not author or not real_feed_text(caption) or norm_handle_strict(caption) == author:
         return None
-    return norm_handle_strict(author), caption
+    return author, caption
 
 
 class WatchEvidence:
@@ -235,7 +228,8 @@ class WatchEvidence:
             if event.get("t") == "seed_watch":
                 if (self.pending and event.get("full_watch") is True
                         and self.pending[0] == norm_handle_strict(event.get("handle") or "")):
-                    self.verified.add(self.pending)
+                    handle, caption = self.pending
+                    self.verified.add((handle, " ".join(caption.casefold().split())))
                 self.pending = None
             emit(event)
 
@@ -249,7 +243,7 @@ class WatchEvidence:
             norm_handle_strict(handle)
             for target in pick_seed_targets("vtubers", result.app)
             for handle in (target.handle, *target.alternate_handles)
-        }
+        } | set(creators.platform_seed_allowlist("vtubers", result.app))
         opened = set()
         wrong = set()
         for event in self.events:
@@ -1173,26 +1167,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         wake_screen_stealth(phone, USER, extend_timeout_ms=max(int(minutes * 60000) + 30000,
                                                                int(previous_timeout)))
 
-        next_vpn = start
-
         def verify():
-            nonlocal next_vpn
             guard.check()
             if current_user(phone) != USER:
                 raise SessionCutoff("user_guard", "User 11 is no longer in front")
             battery = phone.battery()
             if battery.temperature_c >= 45.0 or battery.level < 25:
                 raise SessionCutoff("thermal_pause", "probe reached the heat or battery stop")
-            if now() >= next_vpn:
-                status = vpn_state(phone, USER)
-                next_vpn = now() + timedelta(seconds=10)
-                if not status.get("up") or status.get("sfa_alive") is False:
-                    result.vpn_drops += 1
-                    events.append({"t": "vpn_dropped", "user": USER})
-                    raise SessionCutoff("vpn_dropped", "User 11 VPN unavailable")
-                if (not status.get("lockdown") or status.get("always_on_app") != SFA_PACKAGE
-                        or status.get("sfa_alive") is not True):
-                    raise SessionCutoff("vpn_guard", "User 11 VPN app or lockdown could not be verified")
             return battery
 
         def inspect(elements):
@@ -1202,13 +1183,31 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 raise NonRecoverableStop(why, scope=scope, kind=kind)
 
         def guarded_sleep(seconds):
-            guard.check()
+            verify()
             sleep(min(seconds, max(0, (deadline - now()).total_seconds())))
             guard.check()
 
         verify()
+        ensure_standby_active(phone, USER)
+        startup_ok = ensure_vpn(phone, None, None, None, USER, "", events.append,
+                                wait_s=25.0, sleep=guarded_sleep)
+        status = vpn_state(phone, USER)
+        if not startup_ok or not status.get("up") or status.get("sfa_alive") is False:
+            result.vpn_drops += 1
+            events.append({"t": "vpn_dropped", "user": USER})
+            raise SessionCutoff("vpn_dropped", "User 11 VPN unavailable after startup wait")
+        if not vpn_ready(status):
+            raise SessionCutoff("vpn_guard", "User 11 VPN app or lockdown could not be verified")
         raw_screen = U2Screen.connect(serial, guard=guard, phone=phone)
         screen = GuardedScreen(raw_screen, verify, dump, allow_writes, inspect)
+
+        def recover_vpn():
+            verify()
+            result.vpn_drops += 1
+            events.append({"t": "vpn_dropped", "user": USER})
+            return ensure_vpn(phone, raw_screen, None, None, USER, "", events.append,
+                              in_run=True, sleep=guarded_sleep)
+
         spec = build_vtubers_spec(app, watch_time_s=max(1, int(minutes * 60) - (45 if sample_feed else 20)))
         spec.account_handle = HANDLES[app]
         spec.job_id = out.name
@@ -1217,7 +1216,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if (spec.brand_id, spec.user) != (BRAND, USER):
             raise SessionCutoff("brand_guard", "invalid probe brand or Android user")
         driver = ProbeDriver(spec, phone, screen, events.append, verify=verify, allow_writes=allow_writes,
-                             search_ledger_path=ledger, wall_clock=now, sleep=guarded_sleep)
+                             search_ledger_path=ledger, wall_clock=now, sleep=guarded_sleep,
+                             ensure_vpn=recover_vpn, vpn_check_interval_s=5.0)
         screen.permit_write = driver.can_write
         worker = RUNNERS[app](driver)
         driver.app_package = worker.package

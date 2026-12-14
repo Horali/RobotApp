@@ -331,6 +331,7 @@ class XmlReplayScreen(FakeScreen):
         self.feed_idx = 0
         self.profile_video_idx = 0
         self.current_profile_handle = ""
+        self._profile_from_feed = False
         self._last_feed_enter_t = clock.now()
         self.metrics = ReplayMetrics(
             app=app,
@@ -372,7 +373,11 @@ class XmlReplayScreen(FakeScreen):
         if self.screen_state == "results_top":
             return load_xml_elements(WARMUP_SEARCH_FIXTURES / "tt_results_top_hololive.xml")
         if self.screen_state == "users_results":
-            return load_xml_elements(WARMUP_SEARCH_FIXTURES / "tt_results_users_hololive.xml")
+            rows = load_xml_elements(WARMUP_SEARCH_FIXTURES / "tt_results_users_hololive.xml")
+            if not self.expected_seed_handles:
+                return rows
+            return [e for e in rows if not e.resource_id.endswith(":id/tv_username")
+                    or norm_handle_text(e.text) in self.expected_seed_handles]
         if self.screen_state == "results_videos":
             els = load_xml_elements(WARMUP_SEARCH_FIXTURES / "tt_results_top_hololive.xml")
             # Mark Videos selected & drop Users preview block so Videos tab grid is shown
@@ -416,6 +421,7 @@ class XmlReplayScreen(FakeScreen):
         if self.screen_state in ("seed_watch", "results_watch"):
             creator = self.current_profile_handle or "hololive_official"
             return [
+                Element(desc="Video", resource_id="com.zhiliaoapp.musically:id/long_press_layout", bounds=(0, 120, 1080, 2193)),
                 Element(text="Search", desc="Search", bounds=(36, 120, 900, 210), clickable=True),
                 Element(text=creator, resource_id="com.zhiliaoapp.musically:id/title", bounds=(36, 1803, 500, 1869), clickable=True),
                 Element(
@@ -561,10 +567,10 @@ class XmlReplayScreen(FakeScreen):
             return els
         if self.screen_state == "creator_reels":
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_creator_reels_hololive.xml")
-        if self.screen_state == "seed_watch":
+        if self.screen_state in ("seed_watch", "results_watch"):
             creator = self.current_profile_handle or "hololive_official"
             return [
-                Element(desc=f"Reel by {creator}. Double tap to play or pause.", resource_id="com.instagram.android:id/clips_video_container", bounds=(0, 108, 1080, 2196)),
+                Element(desc=f"Reel by {creator}. Double tap to play or pause.", resource_id="com.instagram.android:id/clips_media_component", bounds=(0, 108, 1080, 2196)),
                 Element(text=creator, resource_id="com.instagram.android:id/clips_author_username", bounds=(40, 1860, 480, 1930), clickable=True),
                 Element(
                     text=f"{creator} #vtuber hololive reel clip #{self.profile_video_idx + 1}",
@@ -572,7 +578,7 @@ class XmlReplayScreen(FakeScreen):
                     bounds=(40, 1940, 860, 2060),
                     clickable=True,
                 ),
-                Element(desc="Like", bounds=(920, 1300, 1060, 1440), clickable=True),
+                Element(desc="Like", resource_id="com.instagram.android:id/like_button", bounds=(920, 1300, 1060, 1440), clickable=True),
                 Element(desc="Home", resource_id="com.instagram.android:id/feed_tab", bounds=(0, 2196, 216, 2340), clickable=True),
                 Element(desc="Search and explore", resource_id="com.instagram.android:id/search_tab", bounds=(648, 2196, 864, 2340), clickable=True),
             ]
@@ -722,7 +728,12 @@ class XmlReplayScreen(FakeScreen):
         elif self.screen_state in ("creator_videos", "creator_shorts", "creator_reels"):
             self.screen_state = "creator_profile"
         elif self.screen_state in ("creator_profile",):
-            self.screen_state = "users_results" if self.app == "tiktok" else ("channels_results" if self.app == "youtube" else "results_accounts")
+            if self._profile_from_feed:
+                self._profile_from_feed = False
+                self.screen_state = "home"
+                self._last_feed_enter_t = self.clock.now()
+            else:
+                self.screen_state = "users_results" if self.app == "tiktok" else ("channels_results" if self.app == "youtube" else "results_accounts")
         elif self.screen_state in ("users_results", "results_videos", "results_top", "channels_results", "results_accounts", "results_reels", "search_input", "explore", "profile_own", "you", "results_watch", "long_watch"):
             self.screen_state = "home"
             self._last_feed_enter_t = self.clock.now()
@@ -889,6 +900,12 @@ class XmlReplayScreen(FakeScreen):
                     self.screen_state = "seed_watch"
                     return
 
+        if self.app == "tiktok" and self.screen_state == "home" and rid.endswith(":id/title"):
+            self._record_feed_exit()
+            self._profile_from_feed = True
+            self.current_profile_handle = norm_handle_text(element.text)
+            self.screen_state = "creator_profile"
+            return
         if self.app == "tiktok" and self.screen_state == "creator_profile":
             if element.says("Videos"):
                 self.screen_state = "creator_profile"
@@ -909,8 +926,11 @@ class ReplayWarmupDriver(WarmupSessionDriver):
 
     def _record_event(self, ev: dict[str, Any]) -> None:
         self.events.append(ev)
-        if ev.get("t") == "seed_search_attempt":
-            self._replay_screen.metrics.expected_seed_handles.append(ev["expected"])
+        if ev.get("t") in {"seed_search_attempt", "seed_profile"}:
+            expected = norm_handle_text(ev.get("expected") or "")
+            handles = self._replay_screen.metrics.expected_seed_handles
+            if expected and expected not in handles:
+                handles.append(expected)
         if ev.get("t") == "seed_phase_done" and self._seed_phase_s is None:
             self._seed_phase_s = float(ev.get("seed_phase_s") or 0.0)
         if ev.get("t") == "seed_watch" and ev.get("full_watch", True):

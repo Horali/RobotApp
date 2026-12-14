@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import gates
-from ..adb import Phone
+from ..adb import AdbPhone, Phone
 from ..engage import engage
 from ..errors import AbortPost, NeedsHuman
 from ..journal import FAILED, POSTED, PRESSED, UNSURE, Journal
@@ -1706,6 +1706,7 @@ class YouTubePoster(PosterFlowMixin):
         """
         height = self.screen.size()[1]
         cached = self._take_cached_elements()
+        live_phone = isinstance(self.phone, AdbPhone)
         for attempt in range(4):
             elements = cached if (attempt == 0 and cached is not None) else self._safe_elements()
             cached = None
@@ -1723,15 +1724,13 @@ class YouTubePoster(PosterFlowMixin):
                             or find(cur, "Your videos") is not None
                         )
                         else None,
-                        timeout_s=2.5,
+                        timeout_s=2.5 if live_phone else 0.0,
                         fallback_last=False,
                     )
             if self._clear_dialog(elements):
                 continue
-            if attempt == 0:
-                time.sleep(min(self.YOU_TAB_RETRY_S, 0.35))
-                continue
-            break
+            if attempt < 3 and live_phone:
+                time.sleep(self.YOU_TAB_RETRY_S)
         raise RuntimeError("the 'You' tab is not on the bottom bar")
 
     def _pin_comment(self, spec: PostSpec) -> None:

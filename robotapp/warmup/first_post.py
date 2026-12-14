@@ -24,6 +24,7 @@ EMPTY_LIKES = {
 TT_STUDIO_CHROME = frozenset({"tiktok studio", "settings", "posts", "live", "back", "navigate up"})
 TT_STUDIO_PROMO = frozenset({"join now", "more ways to get paid", "start creating", "get started"})
 TT_STUDIO_TOOLS = frozenset({"account check", "more tools", "analytics", "creator tools", "view all"})
+TT_STUDIO_BODY = frozenset({"inspiration", "topics", "creators"})
 TT_DRAWER_MARKERS = frozenset({"balance", "activity center", "settings and privacy", "your qr code", "profile menu"})
 VIDEO_TILE = re.compile(r"^(?:(?:reel|video)(?: by| at|,|:)|play video\b)", re.I)
 
@@ -39,13 +40,11 @@ def _tiktok_studio_state(elements) -> str:
     if "tiktok studio" not in labels:
         return "off_surface"
     body = labels - TT_STUDIO_CHROME
-    if not body:
-        return "loading"
     if body & TT_STUDIO_TOOLS:
         return "ready"
     if body & TT_STUDIO_PROMO:
         return "promo"
-    return "ready"
+    return "ready" if body & TT_STUDIO_BODY else "loading"
 
 
 def account_health(platform: str, elements) -> str:
@@ -130,9 +129,10 @@ class PhoneGateReader:
                     return True
         return False
 
-    def scroll_to(self, label: str, page_title: str, *, guard=None) -> bool:
+    def scroll_to(self, label: str, page_title: str, *, guard=None, read_page=None) -> bool:
+        read_page = read_page or self.read
         for attempt in range(3):
-            elements = self.read()
+            elements = read_page()
             if guard is not None and not guard(elements):
                 return False
             for el in elements:
@@ -259,6 +259,21 @@ class PhoneGateReader:
                 break
         return {"observed": sorted(found)}
 
+    def _read_ocr(self):
+        try:
+            elements = self.screen.elements(force_ocr=True)
+        except TypeError:
+            return []
+        self.driver.check_environment(elements)
+        return filter_app_elements(elements)
+
+    def _studio_elements(self, elements, *, find_account_check=False):
+        state = _tiktok_studio_state(elements)
+        if state == "loading" or (find_account_check and state == "ready"
+                                  and not any(e.says("Account check") for e in elements)):
+            return elements + self._read_ocr()
+        return elements
+
     def health(self) -> str:
         if not self.profile():
             return ""
@@ -283,7 +298,7 @@ class PhoneGateReader:
             ):
                 if self.tap("TikTok Studio"):
                     els = self.read()
-            state = _tiktok_studio_state(els)
+            state = _tiktok_studio_state(self._studio_elements(els))
             if state != "loading":
                 break
             if poll < 5:
@@ -294,16 +309,17 @@ class PhoneGateReader:
             "Account check",
             "TikTok Studio",
             guard=lambda els: _tiktok_studio_state(els) == "ready",
+            read_page=lambda: self._studio_elements(self.read(), find_account_check=True),
         ):
             return ""
         elements = self.read()
-        result = account_health(self.platform, elements)
+        result = account_health(self.platform, elements) or account_health(self.platform, elements + self._read_ocr())
         for _ in range(2):
             if result or not any(e.says("Account check") for e in elements):
                 break
             self.driver.pause(1.5)
             elements = self.read()
-            result = account_health(self.platform, elements)
+            result = account_health(self.platform, elements) or account_health(self.platform, elements + self._read_ocr())
         return result
 
 

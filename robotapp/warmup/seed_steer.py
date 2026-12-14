@@ -223,8 +223,8 @@ def run_seed_phase(
     targets = pick_seed_targets(
         driver.brand_ref(), spec.platform, used_handles=excluded, recent_handles=recent if rotate else None,
     )
-    if not rotate and attempted_handles:
-        # A replay with no ledger can retry freely, but can only open profiles present in its fixture.
+    if _is_fake_phone(driver.phone) and attempted_handles:
+        # A replay phone can only open profiles present in its fixture.
         fixture_handles = getattr(getattr(driver, "screen", None), "expected_seed_handles", ())
         if fixture_handles:
             targets = [

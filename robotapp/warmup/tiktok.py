@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
@@ -20,6 +21,7 @@ from .base import (
     is_already_liked,
     load_liked_hints,
 )
+from .creators import platform_seed_allowlist
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -46,10 +48,16 @@ from .seed_steer import (
     find_profile_follow_button,
     find_with_ocr_fallback,
     handles_equal,
+    is_real_video_player,
     live_search_allowed,
+    norm_handle_strict,
+    recent_seeded_handles,
+    record_seeded_handle,
     reserve_live_search,
     run_seed_phase,
+    seed_watch_budget_s,
     strip_bidi,
+    verify_allowlisted_handle,
 )
 
 log = logging.getLogger("robotapp")
@@ -63,6 +71,7 @@ class TikTokWarmup:
     def __init__(self, driver: WarmupSessionDriver, journal: Journal | None = None) -> None:
         self.driver = driver
         self._seed_attempted: set[str] = set()
+        self._chained_creators: set[str] = set()
         self._seeded = False
         self.spec = driver.spec
         self.phone = driver.phone
@@ -368,7 +377,7 @@ class TikTokWarmup:
         else:
             self.driver.safe_tap(row)
 
-    def _verify_creator_profile_handle(self, expected_handle: str) -> str:
+    def _verify_creator_profile_handle(self) -> str:
         _, height = self.screen.size()
 
         def _find_handle(els: list[Element]) -> str | None:
@@ -381,9 +390,9 @@ class TikTokWarmup:
             return None
 
         found, _, _ = find_with_ocr_fallback(self.screen, _find_handle, filter_fn=filter_app_elements)
-        return found or ("" if expected_handle else "")
+        return found or ""
 
-    def _seed_creator(self, target: SeedTarget, *, seed_deadline_t: float) -> bool:
+    def _seed_creator(self, target: SeedTarget, *, seed_deadline_t: float) -> str | bool:
         allowed, why = reserve_live_search(
             self.phone, "tiktok", target.query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
         )
@@ -399,13 +408,13 @@ class TikTokWarmup:
             self.driver.emit_search(target.query, ok=False, off_niche=False)
             return False
 
-        width, height = self.screen.size()
+        _, height = self.screen.size()
         users_tab = next(
             (e for e in res_els if e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")),
             None,
         )
         if users_tab is None:
-            users_tab, res_els, _ = find_with_ocr_fallback(
+            users_tab, _, _ = find_with_ocr_fallback(
                 self.screen,
                 lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")), None),
                 filter_fn=filter_app_elements,
@@ -419,28 +428,88 @@ class TikTokWarmup:
             return False
         self.driver.sleep(2.0)
 
-        opened_ok = False
-        for scroll_try in range(3):
-            u_els = filter_app_elements(self.screen.elements())
-            user_labels = [
-                e for e in u_els
-                if e.resource_id.endswith(":id/tv_username") and height * 0.16 < e.bounds[1] < height * 0.88
-            ]
-            cand = next((e for e in user_labels if handles_equal(e.text, target.handle)), None)
+        search_ledger = self.driver.search_ledger_path
+        seed_ledger = Path(search_ledger).with_name("recent_seeds.json") if search_ledger is not None else None
+        rotate = search_ledger is not None or getattr(self.phone, "serial", "") != "fake:5555"
+        try:
+            recent = recent_seeded_handles("tiktok", ledger_path=seed_ledger) if rotate else set()
+        except OSError:
+            recent = set()
+            log.warning("Could not read the TikTok seed history")
 
-            if cand is not None:
-                self._tap_user_row(cand, width)
-                self.driver.sleep(2.2)
-                actual = self._verify_creator_profile_handle(target.handle)
-                if target.handle and not handles_equal(actual, target.handle):
-                    log.warning("tiktok seed: wrong profile %r (expected %r); backing out", actual, target.handle)
-                    self.driver.emit({"t": "seed_profile", "app": "tiktok", "expected": target.handle, "actual": actual, "ok": False, "wrong_profile": True})
-                    self.screen.press_back()
-                    self.driver.sleep(1.2)
-                    break
-                self.driver.emit({"t": "seed_profile", "app": "tiktok", "expected": target.handle, "actual": actual, "ok": True, "wrong_profile": False})
-                opened_ok = True
+        preferred = tuple(norm_handle_strict(handle) for handle in target.all_handles())
+        allowed_handles = dict.fromkeys((*preferred, *platform_seed_allowlist(self.driver.brand_ref(), "tiktok")))
+        excluded = self._seed_attempted | {
+            norm_handle_strict(handle) for handle in self.spec.own_handles | {self.spec.account_handle}
+        }
+        first = self._open_seed_profile(
+            [handle for handle in allowed_handles if handle not in excluded
+             and (handle not in recent or handle == preferred[0])],
+            deadline=seed_deadline_t,
+        )
+        self.driver.emit_search(target.query, ok=bool(first), off_niche=False)
+        if not first:
+            self._return_to_foryou()
+            return False
+
+        count = 1 if self.spec.test_mode else 3
+        watches = self._watch_profile_videos(first, deadline=seed_deadline_t, count=count, seed=True)
+        if watches and rotate and not verify_allowlisted_handle(first, target):
+            self._record_seed(first, seed_ledger)
+
+        remaining = seed_watch_budget_s(
+            float(self.spec.targets.get("watch_time_s") or 0), watched_s=self.driver.watch_s,
+        )
+        second_deadline = min(seed_deadline_t, self.driver.clock() + remaining)
+        if watches >= 3 and self.driver.clock() < second_deadline:
+            self.screen.press_back()
+            self.driver.sleep(1.2)
+            second = self._open_seed_profile(
+                [handle for handle in allowed_handles if handle != first and handle not in excluded | recent],
+                deadline=second_deadline,
+            )
+            if second:
+                self._seed_attempted.add(second)
+                if self._watch_profile_videos(second, deadline=second_deadline, count=count, seed=True) and rotate:
+                    self._record_seed(second, seed_ledger)
+        self._return_to_foryou()
+        return first if watches else False
+
+    @staticmethod
+    def _record_seed(handle: str, ledger: Path | None) -> None:
+        try:
+            record_seeded_handle("tiktok", handle, ledger_path=ledger)
+        except OSError:
+            log.warning("Could not save the TikTok seed history")
+
+    def _open_seed_profile(self, handles: list[str], *, deadline: float) -> str:
+        width, height = self.screen.size()
+        for scroll_try in range(3):
+            if not handles or self.driver.clock() >= deadline:
                 break
+            u_els = filter_app_elements(self.screen.elements())
+            rows = {
+                norm_handle_strict(e.text): e for e in u_els
+                if e.enabled and e.resource_id.endswith(":id/tv_username")
+                and strip_bidi(e.text).isascii() and height * 0.16 < e.bounds[1] < height * 0.88
+            }
+            if not rows and not any(e.says("Users") for e in u_els):
+                break
+            for handle in handles:
+                row = rows.get(handle)
+                if row is None:
+                    continue
+                self._tap_user_row(row, width)
+                self.driver.sleep(2.2)
+                actual = self._verify_creator_profile_handle()
+                verified = verify_allowlisted_handle(actual, SeedTarget("", handle))
+                self.driver.emit({
+                    "t": "seed_profile", "app": "tiktok", "expected": handle, "actual": actual,
+                    "ok": bool(verified), "wrong_profile": not verified,
+                })
+                if not verified:
+                    log.warning("tiktok seed: wrong profile %r (expected %r)", actual, handle)
+                return verified
 
             if scroll_try < 2 and hasattr(self.screen, "swipe_curve"):
                 plan = self.driver.human.curve_swipe(
@@ -452,13 +521,10 @@ class TikTokWarmup:
                 )
                 self.screen.swipe_curve(plan)
                 self.driver.sleep(1.5)
+        return ""
 
-        if not opened_ok:
-            self.driver.emit_search(target.query, ok=False, off_niche=False)
-            self._return_to_foryou()
-            return False
-
-        self.driver.emit_search(target.query, ok=True, off_niche=False)
+    def _watch_profile_videos(self, handle: str, *, deadline: float, count: int, seed: bool = False) -> int:
+        width, height = self.screen.size()
         cp_els = filter_app_elements(self.screen.elements())
         vtab = next((e for e in cp_els if e.enabled and e.says("Videos") and height * 0.35 <= e.bounds[1] <= height * 0.65), None)
         if vtab is not None and not vtab.selected:
@@ -470,63 +536,68 @@ class TikTokWarmup:
             [
                 e for e in cp_els
                 if e.enabled and e.clickable and e.bounds[1] > height * 0.40
-                and e.area >= (width * height) * 0.03 and not e.resource_id.endswith(":id/lrm")
+                and e.area >= (width * height) * 0.03
+                and (e.resource_id.endswith((":id/f_g", ":id/cover")) or e.desc.lower().startswith("video"))
             ],
             key=lambda e: (e.bounds[1], e.bounds[0]),
         )
-        if not tiles or not self.driver.safe_tap(tiles[0]):
-            self._return_to_foryou()
-            return False
-        self.driver.sleep(2.0)
-
-        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
-        want_count = 1 if self.spec.test_mode else self.driver.rng.randint(3, 4)
         watched_full = 0
-        for idx in range(want_count):
-            if self.driver.clock() >= seed_deadline_t or (target_watch_s > 0 and self.driver.watch_s >= target_watch_s):
+        seen_captions: set[str] = set()
+        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+        for tile in tiles:
+            if watched_full >= count or self.driver.clock() >= deadline or self.driver.watch_s >= target_watch_s:
                 break
+            if not self.driver.safe_tap(tile):
+                continue
+            self.driver.sleep(2.0)
             cur = filter_app_elements(self.screen.elements())
             self.driver.check_environment(cur)
-            item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
-            watch_s = min(item["est_len_s"], max(0.0, seed_deadline_t - self.driver.clock()))
-            if watch_s <= 0:
-                break
-            full_watch = watch_s >= item["est_len_s"]
-            self.driver.watch_slice_loop(watch_s)
-            self.driver.videos_seen += 1
-            watched_full += int(full_watch)
-            self.driver.emit(
-                {
-                    "t": "seed_watch",
-                    "app": "tiktok",
-                    "handle": target.handle,
-                    "kind": "video",
-                    "full_watch": full_watch,
-                    "length_source": item["len_src"],
-                    "watch_s": round(watch_s, 2),
-                }
-            )
-            if idx + 1 < want_count and self.driver.clock() < seed_deadline_t:
-                self.driver.swipe_next_feed_item()
-
-        if watched_full >= 1 and self.spec.day_index > 1 and self.driver.remaining("follows") > 0 and self.driver.can_write("follow"):
+            creator, caption = self._extract_meta(cur)
+            caption_key = " ".join(caption.casefold().split())
+            if (is_real_video_player("tiktok", cur) and not self._is_ad_or_live(cur)
+                    and handles_equal(creator, handle) and caption_key and caption_key not in seen_captions):
+                item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
+                try:
+                    watch_s = min(item["est_len_s"], deadline - self.driver.clock(), target_watch_s - self.driver.watch_s)
+                    spent = self.driver.watch_slice_loop(watch_s)
+                    if spent > 0:
+                        seen_captions.add(caption_key)
+                        self.driver.videos_seen += 1
+                        full_watch = spent >= item["est_len_s"]
+                        watched_full += int(full_watch)
+                        if seed:
+                            self.driver.emit({
+                                "t": "seed_watch", "app": "tiktok", "handle": handle, "kind": "video",
+                                "full_watch": full_watch, "length_source": item["len_src"], "watch_s": round(spent, 2),
+                            })
+                        if seed and watched_full >= count:
+                            self.screen.press_back()
+                            self.driver.sleep(1.2)
+                            self._follow_seed_profile(handle)
+                            break
+                finally:
+                    self.driver.end_item()
+            if any(e.resource_id.endswith(":id/tf5") or
+                   (e.bounds == tile.bounds and e.resource_id == tile.resource_id) for e in cur):
+                continue  # The tap stayed on the grid.
             self.screen.press_back()
             self.driver.sleep(1.2)
-            p_els = filter_app_elements(self.screen.elements())
-            follow_btn, already = find_profile_follow_button(p_els, platform="tiktok")
-            handle_key = norm_handle(target.handle)
-            if not already and follow_btn is not None and handles_equal(self._verify_creator_profile_handle(target.handle), target.handle) and not self.driver.has_engaged("follow", f"handle:@{handle_key}"):
-                if self.driver.safe_tap(follow_btn):
-                    self.driver.sleep(1.2)
-                    self.driver.emit_engagement(
-                        "follow",
-                        f"handle:@{handle_key}",
-                        target_kind="channel",
-                        author_handle=handle_key,
-                    )
-        self.driver.end_item()
-        self._return_to_foryou()
-        return watched_full > 0
+            if not handles_equal(self._verify_creator_profile_handle(), handle):
+                break
+        return watched_full
+
+    def _follow_seed_profile(self, handle: str) -> None:
+        target_id = f"handle:@{handle}"
+        if (self.spec.day_index <= 1 or self.driver.remaining("follows") <= 0
+                or not self.driver.can_write("follow") or self.driver.has_engaged("follow", target_id)):
+            return
+        if not handles_equal(self._verify_creator_profile_handle(), handle):
+            return
+        elements = filter_app_elements(self.screen.elements())
+        follow, already = find_profile_follow_button(elements, platform="tiktok")
+        if not already and follow is not None and self.driver.safe_tap(follow):
+            self.driver.sleep(1.2)
+            self.driver.emit_engagement("follow", target_id, target_kind="channel", author_handle=handle)
 
     def _search_steer(self, query: str, *, off_niche: bool = False, max_videos: int | None = None) -> None:
         if not off_niche and not self.driver.take_niche_search():
@@ -578,13 +649,14 @@ class TikTokWarmup:
             return False
         self.driver.safe_tap(tiles[0])
         self.driver.sleep(2.0)
-        self.driver.emit_search(query, ok=True, off_niche=off_niche)
-
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         count = max_videos if max_videos is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
+        watched = False
         for idx in range(count):
             cur = filter_app_elements(self.screen.elements())
             self.driver.check_environment(cur)
+            if self.spec.seed_and_steer and not is_real_video_player("tiktok", cur):
+                break
             dur, _ = plan_short_watch_s(
                 self.driver.human,
                 is_niche=not off_niche,
@@ -594,28 +666,40 @@ class TikTokWarmup:
                 seen_so_far=idx,
                 test_mode=self.spec.test_mode,
             )
-            self.driver.watch_slice_loop(dur)
-            self.driver.videos_seen += 1
-            if off_niche:
-                self.driver.off_niche_videos += 1
-            else:
-                after_els = filter_app_elements(self.screen.elements())
-                creator, caption = self._extract_meta(after_els)
-                combined = f"{creator} {caption}".strip()
-                matched = bool(niche_match(combined, self.spec.niche_keywords))
-                if (
-                    not is_own_account(creator, self.spec.own_handles)
-                    and (matched or not self.spec.niche_keywords)
-                    and self.driver.watch_s >= self.spec.engage_after_s
-                ):
-                    tid = stable_target_id("tiktok", creator, caption or query)
-                    if tid:
-                        rem_s = max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if target_watch_s > self.driver.watch_s else max(1.0, float(count - idx))
-                        self._maybe_engage(after_els, tid, creator, caption or query, rem_s)
+            self.driver.begin_item("off" if off_niche else "niche", texts=[f"{e.text} {e.desc}" for e in cur])
+            first_watch = not watched
+            try:
+                self.driver.watch_slice_loop(dur)
+                watched = True
+                self.driver.videos_seen += 1
+                if off_niche:
+                    self.driver.off_niche_videos += 1
+                else:
+                    after_els = filter_app_elements(self.screen.elements())
+                    creator, caption = self._extract_meta(after_els)
+                    combined = f"{creator} {caption}".strip()
+                    matched = bool(niche_match(combined, self.spec.niche_keywords))
+                    if (
+                        not is_own_account(creator, self.spec.own_handles)
+                        and (matched or not self.spec.niche_keywords)
+                        and self.driver.watch_s >= self.spec.engage_after_s
+                    ):
+                        tid = stable_target_id("tiktok", creator, caption or query)
+                        if tid:
+                            rem_s = max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if target_watch_s > self.driver.watch_s else max(1.0, float(count - idx))
+                            self._maybe_engage(after_els, tid, creator, caption or query, rem_s)
+            finally:
+                if first_watch and watched:
+                    # The search event closes the current item, so emit it after engagement.
+                    self.driver.emit_search(query, ok=True, off_niche=off_niche)
+                else:
+                    self.driver.end_item()
             if idx + 1 < count:
                 self.driver.swipe_next_feed_item()
+        if not watched:
+            self.driver.emit_search(query, ok=False, off_niche=off_niche)
         self._return_to_foryou()
-        return True
+        return watched
 
     @staticmethod
     def _tiktok_live_kind(app_els: list[Element]) -> str:
@@ -663,6 +747,24 @@ class TikTokWarmup:
                 if self._on_foryou(self.screen.elements()):
                     return
 
+    def _chain_feed_creator(self, elements: list[Element], creator: str, *, target_watch_s: float) -> None:
+        handle = norm_handle_strict(creator)
+        remaining = target_watch_s - self.driver.watch_s
+        if (remaining <= 0 or not handle or handle in self._chained_creators
+                or is_own_account(handle, self.spec.own_handles | {self.spec.account_handle})
+                or not is_real_video_player("tiktok", elements)):
+            return
+        title = next((e for e in elements if e.enabled and e.resource_id.endswith(":id/title")
+                      and handles_equal(e.text, handle)), None)
+        if title is None or not self.driver.safe_tap(title):
+            return
+        self._chained_creators.add(handle)
+        deadline = self.driver.clock() + remaining
+        self.driver.sleep(1.5)
+        if handles_equal(self._verify_creator_profile_handle(), handle):
+            self._watch_profile_videos(handle, deadline=deadline, count=self.driver.rng.randint(2, 3))
+        self._return_to_foryou()
+
     def _feed_loop(self) -> None:
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         if target_watch_s <= 0:
@@ -677,9 +779,17 @@ class TikTokWarmup:
         seen_fyp_texts: list[str] = []
         seen_feed_keys: set[str] = set()
 
-        for _ in range(_MAX_ITERS):
-            if self.driver.watch_s >= target_watch_s:
+        remaining_iters = _MAX_ITERS
+        previous_watch_s = self.driver.watch_s
+        while self.driver.watch_s < target_watch_s:
+            # Seed-and-steer spends many iterations on short skips. Bound stalls
+            # without treating those watches as stalled progress.
+            if self.spec.seed_and_steer and self.driver.watch_s > previous_watch_s:
+                remaining_iters = _MAX_ITERS
+            if remaining_iters == 0:
                 break
+            remaining_iters -= 1
+            previous_watch_s = self.driver.watch_s
             els = self.screen.elements()
             self.driver.check_environment(els)
             if not self._on_foryou(els):
@@ -721,12 +831,16 @@ class TikTokWarmup:
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
             item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
-            plan = plan_item_watch(
-                self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
-                test_mode=self.spec.test_mode,
-            )
-            item["mode"] = plan.mode
-            watch_s, is_skip = plan.watch_s, plan.is_skip
+            if self.spec.seed_and_steer and kind == "off":
+                item["mode"] = "quick_skip"
+                watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
+            else:
+                plan = plan_item_watch(
+                    self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
+                    test_mode=self.spec.test_mode,
+                )
+                item["mode"] = plan.mode
+                watch_s, is_skip = plan.watch_s, plan.is_skip
             rem_session = max(1.0, target_watch_s - self.driver.watch_s)
             watch_s = min(watch_s, rem_session) if self.spec.test_mode else watch_s
 
@@ -768,10 +882,19 @@ class TikTokWarmup:
                         max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S),
                     )
 
+            if self.spec.seed_and_steer and matched and self.driver.niche_watch_share() < 0.85:
+                self.driver.end_item()
+                self._chain_feed_creator(fresh_els, creator, target_watch_s=target_watch_s)
+
             if off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
-                may_reseed = self.spec.seed_and_steer and self.driver.niche_search_left() and live_search_allowed(
-                    self.phone, "tiktok", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
-                )[0]
+                may_reseed = (
+                    self.spec.seed_and_steer
+                    and self.driver.niche_watch_share() < 0.85
+                    and self.driver.niche_search_left()
+                    and live_search_allowed(
+                        self.phone, "tiktok", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+                    )[0]
+                )
                 if may_reseed:
                     re_searches += 1
                     off_streak = 0
@@ -782,8 +905,6 @@ class TikTokWarmup:
                     re_searches += 1
                     off_streak = 0
                     re_q = queries[re_q_idx % len(queries)]
-                    re_searches += 1
-                    off_streak = 0
                     self._search_steer(re_q, off_niche=False, max_videos=1 if self.spec.test_mode else 2)
                     continue
 
@@ -796,7 +917,7 @@ class TikTokWarmup:
                     continue
 
             if self.driver.watch_s < target_watch_s:
-                if not self.driver.maybe_scroll_back():
+                if self.spec.seed_and_steer or not self.driver.maybe_scroll_back():
                     self.driver.swipe_next_feed_item()
 
         fyp_eval = evaluate_fyp_niche_ratio(seen_fyp_texts, self.spec.niche_keywords, min_ratio=0.60)
@@ -1016,15 +1137,14 @@ class TikTokWarmup:
 
     def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()
-        creator = ""
+        creator = next((e.text.strip() for e in els
+                        if e.resource_id.endswith(":id/title") and e.text.strip()), "")
         caption_parts: list[str] = []
         for e in els:
             d = (e.desc or "").strip()
             t = (e.text or "").strip()
             if not creator and d.lower().endswith(" profile"):
                 creator = d[: -len(" profile")].strip()
-            if e.resource_id.endswith(":id/title") and t and not creator:
-                creator = t
             if e.resource_id.endswith(":id/desc") and (t or d):
                 caption_parts.append(t or d)
             elif (

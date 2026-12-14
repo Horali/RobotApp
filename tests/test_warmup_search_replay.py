@@ -25,7 +25,9 @@ from robotapp.errors import NeedsHuman
 from robotapp.ui import Element
 from robotapp.warmup import seedbench
 from robotapp.warmup.search_budget import WIB, can_live_search, record_live_search
-from robotapp.warmup.seed_steer import MAX_SEED_PHASE_S, MAX_YT_SEED_PHASE_S, SeedTarget, creator_query_from_text, pick_seed_targets
+from robotapp.warmup.seed_steer import (
+    MAX_SEED_PHASE_S, MAX_YT_SEED_PHASE_S, SeedTarget, creator_query_from_text, is_real_video_player, pick_seed_targets,
+)
 from robotapp.warmup.tiktok import TikTokWarmup
 from robotapp.warmup.youtube import YouTubeWarmup
 
@@ -115,6 +117,13 @@ def test_baseline_vtubers_niche_matches_verified_hololive_profile() -> None:
     handle = next(strip_bidi(e.text) for e in profile_els if e.resource_id.endswith(":id/ta5") and e.text.startswith("@"))
     assert handle == "@suisei_hosimati_hololive"
     assert is_niche(handle, "vtubers")
+
+
+@pytest.mark.parametrize("app", ["tiktok", "instagram"])
+@pytest.mark.parametrize("state", ["seed_watch", "results_watch"])
+def test_replay_has_authentic_player_surfaces(app: str, state: str) -> None:
+    screen = XmlReplayScreen(app, clock=SimClock(), start_screen=state)
+    assert is_real_video_player(app, screen.elements())
 
 
 def test_tiktok_creator_profile_seed_and_no_typo_search() -> None:

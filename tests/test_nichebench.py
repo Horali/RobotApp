@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -12,7 +13,9 @@ import pytest
 from robotapp.ui import Element
 from robotapp.warmup import nichebench as bench
 from robotapp.warmup.base import SessionCutoff
-from robotapp.warmup.replay_screen import ReplayPhone, SimClock, build_vtubers_spec
+from robotapp.warmup.replay_screen import (
+    WARMUP_SEARCH_FIXTURES, ReplayPhone, SimClock, XmlReplayScreen, build_vtubers_spec, load_xml_elements,
+)
 from robotapp.warmup.seed_steer import pick_seed_targets
 
 
@@ -81,22 +84,60 @@ def test_feed_excludes_ads_duplicates_and_placeholders():
     assert (result.feed_hits, result.feed_total) == (1, 2)
 
 
-def test_playback_requires_player_control_and_real_metadata():
-    worker = SimpleNamespace(spec=SimpleNamespace(platform="tiktok"), _extract_meta=lambda _els: ("creator", "hololive clip"))
-    assert bench.playback_identity(worker, [Element(desc="Play video")], long_form=False) is None
-    playing = [Element(desc="Pause video")]
-    assert bench.playback_identity(worker, playing, long_form=False) == ("creator", "hololive clip")
-    assert bench.playback_identity(worker, playing + [Element(desc="Sponsored")], long_form=False) is None
-    worker._extract_meta = lambda _els: ("creator", "Loading…")
-    assert bench.playback_identity(worker, playing, long_form=False) is None
-    worker.spec.platform = "instagram"
-    assert bench.playback_identity(worker, [Element(desc="Reel by creator. Double tap to play or pause.")], long_form=False) is None
+def test_tiktok_playback_requires_authentic_player_and_real_metadata():
+    worker = SimpleNamespace(spec=SimpleNamespace(platform="tiktok"), screen=XmlReplayScreen("tiktok", clock=SimClock()))
+    worker._extract_meta = bench.TikTokWarmup._extract_meta.__get__(worker)
+    playing = load_xml_elements(WARMUP_SEARCH_FIXTURES / "tt_foryou.xml")
+    profile = load_xml_elements(WARMUP_SEARCH_FIXTURES / "tt_creator_profile_hololive_1.xml")
+    identity = bench.playback_identity(worker, playing, long_form=False)
+    assert identity and all(identity)
+    assert bench.playback_identity(worker, profile, long_form=False) is None
+    assert bench.playback_identity(worker, [Element(desc="Pause video")], long_form=False) is None
+    for label in ("Sponsored", "LIVE", "Photo mode"):
+        assert bench.playback_identity(worker, playing + [Element(desc=label)], long_form=False) is None
+    for metadata in (("", "hololive clip"), ("creator", "Loading…"), ("creator", "@creator")):
+        worker._extract_meta = lambda _els: metadata
+        assert bench.playback_identity(worker, playing, long_form=False) is None
+
+
+def test_instagram_playback_accepts_authentic_infinix_reel():
+    relative = f"{bench.S11_NAME}/ig-feed-s11d/read-002.json"
+    candidates = [data / relative for data in (bench.ROOT / "data", bench.SHARED_DATA)]
+    path = next((path for path in candidates if path.is_file()), None)
+    if path is None:
+        pytest.skip("S11 Instagram capture unavailable")
+    playing = bench.load_dump(path)
+    assert playing
+    worker = SimpleNamespace(spec=SimpleNamespace(platform="instagram"))
+    identity = bench.playback_identity(worker, playing, long_form=False)
+    assert identity and all(identity)
+    for chrome in (
+        Element(text="Paid partnership"),
+        Element(desc="Instagram Home Feed"),
+        Element(resource_id="com.instagram.android:id/profile_tab_icon_view"),
+    ):
+        assert bench.playback_identity(worker, playing + [chrome], long_form=False) is None
+    assert bench.playback_identity(worker, [Element(desc="Reel by creator. Double tap to play or pause.")],
+                                   long_form=False) is None
+    # The caption belongs to a child of the caption component with no resource ID.
+    caption = next(e for e in playing if e.says(identity[1]))
+    author_only = [replace(e, text=identity[0], desc="") if e is caption else e for e in playing]
+    assert bench.playback_identity(worker, author_only, long_form=False) is None
+
+
+@pytest.mark.parametrize("name", [name for name, scenario in bench.REPLAY_SCENARIOS.items()
+                                 if scenario["app"] in {"tiktok", "youtube"}])
+def test_legacy_tiktok_and_youtube_have_verified_watches(name):
+    result = bench.run_legacy(name, sample_feed=0)
+    assert result.passed, (result.reason, result.wrong_profiles, result.verified_seeds)
+    assert result.verified_seeds >= 3
+    assert result.niche_watch_s > 0
 
 
 def test_seed_scoring_requires_exact_profile_and_three_distinct_full_watches():
     app = "tiktok"
     handle = pick_seed_targets("vtubers", app)[0].handle
-    screen = SimpleNamespace(elements=lambda: [Element(desc="Pause video")])
+    screen = SimpleNamespace(elements=lambda: [])
     driver = SimpleNamespace(emit=lambda _ev: None, watch_slice_loop=lambda seconds: seconds,
                              item=None, end_item=lambda: None, items_log=[{"kind": "niche", "watched_s": 60}])
     caption = ""
@@ -109,12 +150,14 @@ def test_seed_scoring_requires_exact_profile_and_three_distinct_full_watches():
     def record(title, *, full=True, playing=True):
         nonlocal caption
         caption = title
-        screen.elements = lambda: [Element(desc="Pause video" if playing else "Play video")]
+        screen.elements = lambda: [Element(desc="Pause video" if playing else "Play video"),
+                                   Element(desc="Like video. 500 likes")]
         driver.watch_slice_loop(4)
         driver.emit({"t": "seed_watch", "handle": handle, "full_watch": full})
 
     for _ in range(3):
         record("hololive first")
+    record("Hololive  first")
     record("hololive second", full=False)
     record("hololive third", playing=False)
     record("Loading…")
@@ -251,12 +294,16 @@ def test_live_probe_vpn_stop_releases_lock_and_restores_phone(tmp_path, monkeypa
     monkeypatch.setattr(bench, "AdbPhone", make_phone)
     monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_args, **_kw: trace.append("wake"))
     monkeypatch.setattr(bench, "restore_screen_timeout", lambda _p, user, value: trace.append(("timeout", user, value)))
+    monkeypatch.setattr(bench, "ensure_standby_active", lambda _p, user: trace.append(("standby", user)))
+    monkeypatch.setattr(bench, "ensure_vpn",
+                        lambda *_args, wait_s, **_kw: trace.append(("vpn startup", wait_s)) or False)
     monkeypatch.setattr(bench, "vpn_state", lambda _p, _user: {"up": True, "sfa_alive": False})
     monkeypatch.setattr(bench.timezone, "set_zone", lambda _p, zone: trace.append(("zone", zone)))
     monkeypatch.setattr(bench.U2Screen, "connect", lambda *_args, **_kw: pytest.fail("screen opened after VPN drop"))
     report = bench.run_live("instagram", minutes=3, sample_feed=2, label="fake", out_dir=tmp_path,
                             allow_writes=False, now=lambda: datetime(2026, 12, 15, 4, tzinfo=bench.WIB))
     assert trace == ["lock", ("switch", 11), ("zone", bench.timezone.NEW_YORK), "wake",
+                     ("standby", 11), ("vpn startup", 25.0),
                      ("timeout", 11, "30000"), ("switch", 0), ("stop", 11), ("zone", bench.timezone.JAKARTA), "release"]
     assert report["vpn_drops"] == 1
     assert not report["seed_ok"]

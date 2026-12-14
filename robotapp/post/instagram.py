@@ -83,6 +83,11 @@ HOME = Signature(
 )
 LOGIN = Signature("instagram login", any_of=("Log in", "Log in with Facebook", "Sign up"))
 PROFILE = Signature("instagram profile", any_of=("Edit profile", "Followers", "Following", "Posts"))
+_HANDLE_PROFILE = Signature(
+    "instagram profile handle",
+    any_of=("Edit profile", "Share profile", "Followers", "Posts"),
+    none_of=("Your story", "Instagram Home Feed"),
+)
 REEL_CAMERA = Signature("instagram reel camera", any_of=("REEL", "POST", "Preview", "Gallery"))
 GALLERY = Signature("instagram gallery", any_of=("Select", "Gallery", "Recents", "Next"))
 # A Reels feed says "Original audio" and a profile says "Edit profile": neither is the editor.
@@ -801,13 +806,15 @@ class InstagramPoster(PosterFlowMixin):
         page also has tabs that match 'Reel' (the bug the scripted test caught).
         """
         home_els = self._take_cached_elements()
+        if home_els is None:
+            home_els = self.screen.elements()
         try:
             self._cached_elements = home_els
             if not self._tap_nav("Profile"):
-                return None
-            elements = wait_for(self.screen, PROFILE, 20)
+                return self._own_story_handle(home_els)
+            elements = wait_for(self.screen, _HANDLE_PROFILE, 20)
         except ScreenTimeout:
-            return None
+            return self._own_story_handle(home_els)
         handle = next((e.text.strip() for e in elements if e.text.startswith("@")), None)
         if handle is None:
             # Live 2026-12-14 (Infinix, IG 456): the profile page shows the handle in the top bar WITHOUT an "@"
@@ -823,7 +830,37 @@ class InstagramPoster(PosterFlowMixin):
         feed_els = self._back_to_feed(initial_elements=elements)
         if feed_els is not None and HOME.matches(feed_els) and not self._on_profile_page(feed_els):
             self._note_seen(feed_els)
-        return handle
+        return handle or self._own_story_handle(home_els)
+
+    @staticmethod
+    def _own_story_handle(elements: list[Element]) -> str | None:
+        """Read the handle attached to the own-story label in the Home story tray."""
+        tray = next(
+            (e for e in elements if e.resource_id == f"{INSTAGRAM}:id/reels_tray_container" and e.area),
+            None,
+        )
+        if tray is None:
+            return None
+        left, top, right, bottom = tray.bounds
+        own_label = next(
+            (e for e in elements if e.resource_id == f"{INSTAGRAM}:id/username" and e.says("Your story")
+             and e.area and left <= e.center[0] < right and top <= e.center[1] < bottom),
+            None,
+        )
+        if own_label is None:
+            return None
+        handles = set()
+        for e in elements:
+            x1, y1, x2, y2 = e.bounds
+            if (
+                e.resource_id != f"{INSTAGRAM}:id/avatar_image_view" or not e.area
+                or not x1 <= own_label.center[0] <= x2 or not top <= y1 < y2 <= own_label.bounds[1]
+            ):
+                continue
+            match = re.fullmatch(r"([a-z0-9._]{1,30})['’]s story(?:,.*)?", e.desc.strip(), re.I | re.ASCII)
+            if match:
+                handles.add(match[1].lower())
+        return next(iter(handles)) if len(handles) == 1 else None
 
     def _tap_nav(self, label: str) -> bool:
         """Tap a bottom-bar item by its exact label (the bottom bar only, like TikTok's)."""
