@@ -340,3 +340,67 @@ def test_r3b_tt_users_error_taps_retry_before_swiping() -> None:
     assert tt2._open_seed_profile(["hololive_official"], deadline=c2.now() + 60.0) == ""
     assert s2.retry_taps == 2
     assert not any(ev.get("wrong_profile") for ev in d2.events if ev.get("t") == "seed_profile")
+
+
+def test_r4_tt_retries_users_tab_when_top_stays_selected(tmp_path, monkeypatch) -> None:
+    """Regression for r4_tt screen-0036..0039: retry Users tap if Top stays selected."""
+    top_selected = [
+        Element(desc="Top", bounds=(288, 264, 444, 384), clickable=False, selected=True),
+        Element(text="Top", bounds=(318, 264, 414, 384), clickable=False, selected=True),
+        Element(desc="Users", bounds=(444, 264, 625, 384), clickable=True, selected=False),
+        Element(text="Users", bounds=(474, 264, 595, 384), clickable=False, selected=False),
+    ]
+    user_row = Element(
+        resource_id="com.zhiliaoapp.musically:id/tv_username",
+        text="@hololive_official",
+        bounds=(160, 480, 560, 540),
+        clickable=True,
+    )
+    users_selected = [
+        Element(desc="Top", bounds=(288, 264, 444, 384), clickable=True, selected=False),
+        Element(desc="Users", bounds=(444, 264, 625, 384), clickable=True, selected=True),
+        user_row,
+    ]
+    profile_els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/ta5", text="@hololive_official", bounds=(36, 382, 420, 427)),
+        Element(text="Videos", bounds=(48, 933, 244, 1053), clickable=True),
+    ]
+
+    class TabRetryScreen(XmlReplayScreen):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self._size = (1080, 2460)
+            self.users_taps = 0
+
+        def _elements_for_tiktok(self):
+            if self.screen_state == "results_top":
+                return [
+                    Element(resource_id="com.zhiliaoapp.musically:id/i3_", text="hololive", bounds=(138, 126, 936, 246)),
+                    *top_selected,
+                    Element(text="#hololiveclips sample video", bounds=(36, 1249, 498, 1357)),
+                ]
+            if self.screen_state == "users_results":
+                return list(users_selected)
+            if self.screen_state == "creator_profile":
+                return list(profile_els)
+            return super()._elements_for_tiktok()
+
+        def tap(self, element):
+            if self.screen_state == "results_top" and element.says("Users"):
+                assert element.clickable is True
+                self.users_taps += 1
+                if self.users_taps >= 2:
+                    self.screen_state = "users_results"
+                return
+            if self.screen_state == "users_results" and element == user_row:
+                self.screen_state = "creator_profile"
+                return
+            super().tap(element)
+
+    tt, driver, screen = replay("hololive_official", screen_type=TabRetryScreen, watch_time_s=600)
+    driver.search_ledger_path = tmp_path / "search_ledger.json"
+    monkeypatch.setattr(tt, "_watch_profile_videos", lambda *_args, **_kwargs: 1)
+    target = SeedTarget(query="hololive", handle="hololive_official")
+    assert tt._seed_creator(target, seed_deadline_t=driver.clock() + 180.0) == "hololive_official"
+    assert screen.users_taps == 2
+    assert any(ev.get("t") == "seed_profile" and ev.get("ok") is True for ev in driver.events)

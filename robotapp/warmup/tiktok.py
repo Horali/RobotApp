@@ -457,24 +457,40 @@ class TikTokWarmup:
             return False
 
         _, height = self.screen.size()
-        users_tab = next(
-            (e for e in res_els if e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")),
-            None,
-        )
+
+        def _find_users_tab(els: list[Element]) -> Element | None:
+            hits = [e for e in els if e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")]
+            return next((e for e in hits if e.clickable), hits[0] if hits else None)
+
+        users_tab = _find_users_tab(res_els)
         if users_tab is None:
             users_tab, _, _ = find_with_ocr_fallback(
                 self.screen,
-                lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")), None),
+                _find_users_tab,
                 filter_fn=filter_app_elements,
             )
         if users_tab is None:
             self._return_to_foryou()
             return False
 
-        if not self.driver.safe_tap(users_tab):
-            self._return_to_foryou()
-            return False
-        self.driver.sleep(2.0)
+        for _ in range(3):
+            if not self.driver.safe_tap(users_tab):
+                self._return_to_foryou()
+                return False
+            self.driver.sleep(2.0)
+            tab_els = filter_app_elements(self.screen.elements())
+            if (
+                any(e.resource_id.endswith(":id/tv_username") for e in tab_els)
+                or any(e.bounds[1] < height * 0.32 and e.says("Users") and e.selected for e in tab_els)
+                or not any(
+                    e.bounds[1] < height * 0.32 and e.selected and not e.says("Users")
+                    for e in tab_els
+                )
+            ):
+                break
+            users_tab = _find_users_tab(tab_els)
+            if users_tab is None:
+                break
 
         search_ledger = self.driver.search_ledger_path
         seed_ledger = Path(search_ledger).with_name("recent_seeds.json") if search_ledger is not None else None
