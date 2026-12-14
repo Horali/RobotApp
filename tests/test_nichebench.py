@@ -601,3 +601,50 @@ def test_run_live_aggregates_feed_swipe_checkpoints(tmp_path, monkeypatch):
     assert cp["swipes_total"] == 2
     assert cp["swipes_not_moved"] == 1
     assert cp["swipes_retry_recovered"] == 1
+
+
+def test_sample_probe_feed_stops_before_deadline_and_reuses_guarded_screen(monkeypatch):
+    frames = [
+        [Element(text="clip0")],
+        [Element(text="clip1")],
+        [Element(text="clip2")],
+        [Element(text="clip3")],
+    ]
+    raw_reads = [0]
+    now_t = [datetime(2026, 12, 15, 3, 25, 0, tzinfo=bench.WIB)]
+    deadline = datetime(2026, 12, 15, 3, 25, 14, tzinfo=bench.WIB)
+
+    class RawScreen:
+        def size(self):
+            return (1080, 2400)
+
+        def elements(self, *, force_ocr=False):
+            idx = min(raw_reads[0], len(frames) - 1)
+            raw_reads[0] += 1
+            return list(frames[idx])
+
+    screen = bench.GuardedScreen(RawScreen(), lambda: None, lambda *_a, **_kw: None, False)
+
+    def swipe():
+        # Production swipe_next_feed_item reads elements() to check feed movement, advancing GuardedScreen.current.
+        screen.elements()
+        now_t[0] += timedelta(seconds=7)
+
+    driver = SimpleNamespace(check_environment=lambda: None, swipe_next_feed_item=swipe)
+    gate = SimpleNamespace(
+        driver=driver,
+        platform="instagram",
+        screen=screen,
+        read=lambda: bench.filter_app_elements(screen.elements()),
+        tap=lambda *_args, **_kw: True,
+    )
+    worker = SimpleNamespace(poster=SimpleNamespace(_back_to_feed=lambda: None))
+    monkeypatch.setattr(bench, "PhoneGateReader", lambda _worker: gate)
+    monkeypatch.setattr(bench, "reel_metadata", lambda els: ("hololive", els[0].text))
+
+    result = bench.CaseResult("deadline", "instagram", "seed")
+    bench.sample_probe_feed(worker, result, 10, deadline=deadline, now=lambda: now_t[0])
+    # 0s read(0), swipe (+7s -> read 1), swipe (+14s -> read 2), next iteration has 6s < 8s -> stops!
+    assert result.checkpoints["feed_positions_read"] == 2
+    assert raw_reads[0] == 2
+    assert (result.feed_hits, result.feed_total) == (2, 2)

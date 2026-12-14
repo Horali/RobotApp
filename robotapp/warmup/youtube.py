@@ -443,7 +443,11 @@ class YouTubeWarmup:
             target_niche_share=0.85,
             max_phase_s=MAX_YT_SEED_PHASE_S,
         )
-        return max(0.0, min(remaining, deadline - self.driver.clock()))
+        left = min(remaining, deadline - self.driver.clock())
+        if self.spec.must_finish_by is not None:
+            wall_left = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds() - 55.0
+            left = min(left, wall_left)
+        return max(0.0, left)
 
     def _own_handles(self) -> set[str]:
         return self.spec.own_handles | {self.spec.account_handle, self.driver.handle or ""}

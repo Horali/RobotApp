@@ -1127,7 +1127,14 @@ def cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, event
             attempt("restore Jakarta time", lambda: timezone.set_zone(phone, timezone.JAKARTA))
 
 
-def sample_probe_feed(worker, result: CaseResult, limit: int) -> None:
+def sample_probe_feed(
+    worker,
+    result: CaseResult,
+    limit: int,
+    *,
+    deadline: datetime | None = None,
+    now=lambda: datetime.now(WIB),
+) -> None:
     """Read at most `limit` feed positions, including ads and repeats."""
     if not 0 <= limit <= 20:
         raise ValueError("live feed limit must be between zero and twenty")
@@ -1146,11 +1153,21 @@ def sample_probe_feed(worker, result: CaseResult, limit: int) -> None:
         return
 
     items = []
+    positions_read = 0
     for index in range(limit):
+        if deadline is not None and (deadline - now()).total_seconds() < 8.0:
+            break
         if index:
             gate.driver.check_environment()
+            before_cur = gate.screen.current if isinstance(gate.screen, GuardedScreen) else None
             gate.driver.swipe_next_feed_item()
-        elements = gate.read()
+            if isinstance(gate.screen, GuardedScreen) and gate.screen.current and gate.screen.current is not before_cur:
+                elements = filter_app_elements(gate.screen.current)
+            else:
+                elements = gate.read()
+        else:
+            elements = gate.read()
+        positions_read += 1
         if has_ad(elements):
             continue
         if gate.platform == "instagram":
@@ -1164,7 +1181,7 @@ def sample_probe_feed(worker, result: CaseResult, limit: int) -> None:
         if creator and real_feed_text(caption):
             items.append({"id": stable_target_id(gate.platform, creator, caption), "text": f"{creator} {caption}"})
     score_feed(result, items, limit)
-    result.checkpoints["feed_positions_read"] = limit
+    result.checkpoints["feed_positions_read"] = positions_read
 
 
 def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir: Path,
@@ -1308,7 +1325,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             finally:
                 result.seed_time = max(0.0, (now() - seed_start).total_seconds())
                 watch.score(result)
-            sample_probe_feed(worker, result, sample_feed)
+            sample_probe_feed(worker, result, sample_feed, deadline=deadline, now=now)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
         events.append({"t": "probe_stopped", "reason": reason})

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -404,3 +405,19 @@ def test_two_channels_one_search_and_high_watch_share_on_off_niche_feed(tmp_path
     assert result.watch_stats["niche_watch_share"] >= 0.80
     assert result.watch_stats["off_quick_skips"] > 0
     assert all(1.5 <= item["watched_s"] <= 3.0 for item in yt.driver.items_log if item["kind"] == "off")
+
+
+def test_youtube_seed_watch_left_respects_must_finish_by_wall_bound():
+    clock = SimClock()
+    screen = XmlReplayScreen("youtube", clock=clock)
+    yt = runner(clock, screen, watch_time=600)
+    assert yt.spec.must_finish_by is None
+    assert yt._seed_watch_left(clock.now() + 300.0) == 300.0
+
+    wall = [datetime(2026, 12, 15, 3, 25, 0)]
+    yt.driver.wall_clock = lambda: wall[0]
+    yt.spec.must_finish_by = wall[0] + timedelta(seconds=120)
+    # Leaves 55s margin for sample_probe_feed / cleanup -> 120 - 55 = 65s
+    assert yt._seed_watch_left(clock.now() + 300.0) == 65.0
+    wall[0] += timedelta(seconds=80)
+    assert yt._seed_watch_left(clock.now() + 300.0) == 0.0
