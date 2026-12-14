@@ -242,7 +242,7 @@ class WarmupSpec:
             niche_searches=niche_searches,
             light=light,
             recovery_flag_path=Path(str(body["recovery_flag_path"])) if body.get("recovery_flag_path") else None,
-            search_stream=bool(body.get("search_stream", False)),
+            search_stream=body.get("search_stream") is True,
         )
 
 

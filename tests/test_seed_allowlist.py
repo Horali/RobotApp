@@ -141,7 +141,9 @@ def test_separate_seed_phases_rotate_verified_handles(tmp_path, monkeypatch, exp
     first = seed_driver("instagram", ledger=ledger, serial=serial)
     next_session = seed_driver("instagram", ledger=ledger, serial=serial)
 
-    assert run_seed_phase(first, lambda target, **kwargs: "@KureijiOllie\ufffc", set())
+    first_attempted: set[str] = set()
+    assert run_seed_phase(first, lambda target, **kwargs: "@KureijiOllie\ufffc", first_attempted)
+    assert first_attempted == {"kureijiollie"}
     attempted = set()
     assert run_seed_phase(next_session, lambda target, **kwargs: True, attempted)
     assert attempted == {"hololiveproduction_en"}
@@ -297,3 +299,19 @@ def test_youtube_shorts_container_fallback_respects_blockers(blocker):
 def test_youtube_shorts_requires_all_containers(missing):
     elements = _youtube_player_elements(*(name for name in _SHORTS_CONTAINERS if name != missing))
     assert not is_real_video_player("youtube", [*elements, Element(desc="Remix")])
+
+
+@pytest.mark.parametrize("blocker", [
+    Element(resource_id="com.google.android.youtube:id/immersive_live_preview_player"),
+    Element(resource_id="com.google.android.youtube:id/reel_playback_loading_spinner"),
+    Element(resource_id="com.google.android.youtube:id/search_query"),
+    Element(desc="Image attachment"),
+    Element(text="Please wait"),
+])
+def test_youtube_pause_button_never_overrides_blockers(blocker):
+    elements = _youtube_player_elements(*_SHORTS_CONTAINERS) + [
+        Element(resource_id="com.google.android.youtube:id/reel_play_pause_button", desc="Pause video"),
+        Element(desc="Remix"), Element(desc="Go to channel @example"),
+        blocker,
+    ]
+    assert not is_real_video_player("youtube", elements)

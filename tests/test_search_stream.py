@@ -273,6 +273,8 @@ def test_spec_flag_defaults_off_and_can_be_set_in_json():
     raw = {"proto": 1, "job_id": "search-stream", "platform": "tiktok", "profile_id": "test", "user": 11}
     assert WarmupSpec.from_json(raw).search_stream is False
     assert WarmupSpec.from_json({**raw, "search_stream": True}).search_stream is True
+    for bad in ("false", "true", 1, "1", [], {}):
+        assert WarmupSpec.from_json({**raw, "search_stream": bad}).search_stream is False
 
 
 def test_nichebench_cli_passes_search_stream_to_live_probe(monkeypatch, capsys):

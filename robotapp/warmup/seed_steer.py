@@ -240,7 +240,7 @@ def run_seed_phase(
         if not allowed:
             break
         result = seed_video(target, seed_deadline_t=deadline)
-        chosen = result if isinstance(result, str) else target.handle
+        chosen = norm_handle_strict(result) if isinstance(result, str) else target.handle
         attempted_handles.add(chosen)
         if result:
             verified = verify_allowlisted_handle(chosen, target)
@@ -333,16 +333,15 @@ def is_real_video_player(app: str, elements: list[Element], *, long_form: bool =
                 el.enabled and el.resource_id.endswith(":id/play_pause_button") and el.says("Pause video")
                 for el in elements
             )
+        if ids & {"immersive_live_preview_player", "reel_playback_loading_spinner", "search_query", "search_edit_text"}:
+            return False
+        if labels & {"image attachment", "please wait"}:
+            return False
         if any(el.resource_id.endswith(":id/reel_play_pause_button") for el in elements):
             return any(
                 el.enabled and el.resource_id.endswith(":id/reel_play_pause_button") and el.says("Pause video")
                 for el in elements
             )
-
-        if ids & {"immersive_live_preview_player", "reel_playback_loading_spinner", "search_query", "search_edit_text"}:
-            return False
-        if labels & {"image attachment", "please wait"}:
-            return False
         if not {"reel_watch_player", "reel_player_overlay_root", "reel_time_bar"} <= ids:
             return False
         action = any(

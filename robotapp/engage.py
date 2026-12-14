@@ -60,9 +60,9 @@ _LIVE_PREVIEW_PHRASE_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(p) for p in _LIVE_PREVIEW_PHRASES) + r")\b"
 )
 _LIVE_ADD_COMMENT_RE = re.compile(r"\badd comment\b")
-_LIVE_COMMENT_WORD_RE = re.compile(r"\b(?:live|gifts?|explore|viewers?|hosts?|roses?|watching)\b")
+_LIVE_COMMENT_WORD_RE = re.compile(r"\b(?:live|gift\w*|explore|viewer\w*|host\w*|rose\w*|watching)\b")
 _LIVE_EXPLORE_RE = re.compile(r"\bexplore\b")
-_LIVE_EXPLORE_WORD_RE = re.compile(r"\b(?:comments?|gifts?|follow|watching)\b")
+_LIVE_EXPLORE_WORD_RE = re.compile(r"\b(?:comment\w*|gift\w*|follow\w*|watching)\b")
 _LIVE_PREVIEW_WORD_RE = re.compile(r"\b(?:watching|tap to watch|tap to enter)\b")
 _ENGAGE_POPUP_PHRASES: tuple[str, ...] = (
     "isn't responding",

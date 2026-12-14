@@ -265,6 +265,16 @@ def test_r3_tt_hololive_organic_video_with_add_comment_is_not_flagged_as_live() 
     assert TikTokWarmup._is_ad_or_live(live_room_els) is True
 
 
+def test_live_overlay_word_boundaries_keep_follow_gift_variants() -> None:
+    from robotapp.engage import is_live_overlay_text
+
+    assert is_live_overlay_text("LIVE Explore Following 1.2K") == "live_room"
+    assert is_live_overlay_text("LIVE Explore Gifting") == "live_room"
+    assert is_live_overlay_text("LIVE 1.2K viewers Add comment...") == "live_room"
+    assert is_live_overlay_text("hololive video Add comment... 12 views") == ""
+    assert is_live_overlay_text("Add comment... Follow hololive production") == ""
+
+
 def test_r3b_tt_users_error_taps_retry_before_swiping() -> None:
     """Regression for r3b_tt screen-0038: tap Retry on Users-tab error before scrolling."""
     error_els = [
