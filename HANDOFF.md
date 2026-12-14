@@ -57,6 +57,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- NSF landing (waiting after the exam pause): handoffs/nsf-land-main.md.
 - Niche seed-and-feed exploration, branch `explore/niche-seed-feed` ([NSF], Status: `active`; touches ClipMaker read-only): `handoffs/niche-seed-feed.md`.
 - S11 warmup search and gate repairs (Status: `active`; vtubers only): `handoffs/warmup-s11.md`.
 - Warmup fix S7 final proof (Status: `waiting`; daytime 2026-12-14 sessions done, seed search and gate strictness open; touches ClipMaker): `handoffs/warmup-fix-s7-proof.md`.
