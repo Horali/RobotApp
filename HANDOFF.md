@@ -57,6 +57,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- Land the [NSF] branch on main, Astra orchestrator with Sol vs DeepSeek A/B (Status: `active`): `handoffs/nsf-land-main.md`.
 - Niche text matching, Option 1 (Status: `waiting` until [NSF] lands): `handoffs/niche-text-match.md`.
 - Niche miss rate and image checks, Option 2 (Status: `waiting` on Option 1): `handoffs/niche-image-check.md`.
 - S11 warmup search and gate repairs (Status: `active`; vtubers only): `handoffs/warmup-s11.md`.
