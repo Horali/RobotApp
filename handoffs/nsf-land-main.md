@@ -1,13 +1,13 @@
 # Land the NSF branch on main
 Status: waiting
 Needs user: no
-Updated: 2026-12-15 06:28 WIB
+Updated: 2026-12-15 06:36 WIB
 Agent: T3 Code, GPT 6.3 Astra, NSF landing
 Touches: ClipMaker read-only (76f6f28 already on main)
 
 ## Goal and why
 Land only proven NSF changes. Keep offline-only features off by default. Compare equal review units for Sol and DeepSeek.
-The owner needs the laptop for an exam. Stop this session before 06:45 WIB. No phone, adb or live probes today.
+The owner needs the laptop for an exam. Work paused before 06:45 WIB. No phone, adb or live probes today.
 
 ## Current state
 - Use C:\Users\child\PROJECTS\RobotApp-niche on explore/niche-seed-feed. Original tip e2eb575. Main d792dbd stays untouched.
@@ -23,12 +23,16 @@ The owner needs the laptop for an exam. Stop this session before 06:45 WIB. No p
 - Block landing until missing model metadata fails closed for unverified USB devices. Do not keep permissive behavior only for test doubles.
 - Sol medium, offline isolation complete. Eight guard checks passed. Both excluded tests and the wrong-device test passed in 1.15 s.
 - Local ignored data/offline_pytest.py collected 1,233 tests at that checkpoint. No full run. Sol confirmed late VPN success fails but calls can overrun.
-- Pending at checkpoint: DeepSeek max TikTok and shared search stream.
+- DeepSeek max TikTok/engage and shared search stream complete at 037cd58. Baseline 98 passed. Final 103 passed with one failure excluded.
+- It fixed query rotation, strict JSON opt-in, seed normalization and player blockers. Reported 50 min combined. Worker time estimates overlap and are unreliable.
+- All eight review units and two readiness units finished. No workers remain. Integration, full tests, final report and merge remain open.
+- The worker tried full pytest during concurrent edits. It timed out at 600 s. The S11 OCR test saw zero OCR reads. Cause unconfirmed.
+- Initial A/B view: DeepSeek found useful local bugs. Verify its identity fallback and test exclusions independently before release.
 - No review rework requested yet. The original Sol jobs started at high before the effort change. No final model verdict yet.
 
 ## Next steps
 1. Resume after the exam. Read the branch copy of this file first. Check git status and git log on both checkouts.
-2. Review each remaining diff. Verify saved evidence for S11 seed paths. Gate or omit any unclear behavior. Never loosen is_niche or account gates.
+2. Reproduce tests/test_tiktok_seed_niche.py::test_tiktok_studio_ocr_ready_on_truncated_s11_capture via the launcher. Check 9af3c62 with the flag off and on. Fix without weakening checks. Resolve USB identity refusal. Verify saved evidence for S11 seed paths. Gate or omit any unclear behavior. Never loosen is_niche or account gates.
 3. Merge current main into the reviewed branch in RobotApp-niche. Keep main's active tasks and this branch's latest task notes.
 4. In RobotApp-niche have one worker run python -I -S data/offline_pytest.py -ra --durations=10 with phone access blocked. Fix failures and repeat. Record counts and exclusions.
 5. Write docs/nsf-land-ab-report.md with effort per unit, first/final tests, time, rework, bugs, quality and delegation verdict.
@@ -37,6 +41,7 @@ The owner needs the laptop for an exam. Stop this session before 06:45 WIB. No p
 8. Fast-forward main only to the tested result. Push as Horali. Verify origin/main. Commit named paths only with conventional messages.
 
 ## Open problems
+- Instagram re_q_idx does not advance at instagram.py:1049. Review broad LIVE suffix matches. Opt-in stream can leave the player open or emit duplicate failures.
 - YT Videos-only channels return zero cards. A five-minute TikTok probe cut the third watch short. VPN reconnect or UI reads may exceed ten seconds.
 - ClipMaker does not request extra feed samples. Keep --sample-feed-niche opt-in. Existing gate evidence can still supply feed_niche.
 
