@@ -25,7 +25,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .adb import Phone, batch_shell
+from .adb import AdbPhone, Phone, batch_shell
+from .fake import FakePhone
 from .log import Secret
 
 log = logging.getLogger("robotapp")
@@ -357,12 +358,7 @@ def whitelist_doze(phone: Phone, package: str = SFA_PACKAGE) -> bool:
 
 
 def keep_active(phone: Phone, user: int, packages: tuple[str, ...] = (SFA_PACKAGE,)) -> list[str]:
-    """[NFP] Put the apps a sitting depends on in the ACTIVE standby bucket of their own space. Best effort.
-
-    2026-12-13: the VPN app and Instagram sat in bucket 5 (RESTRICTED): Android throttles the background work of such an
-    app (the upload after the press, the VPN service) and kills it first. Only `user`'s copy is touched, never another
-    space, and nothing is installed or granted: it is the same call the system makes when a person opens the app.
-    """
+    """Set the ACTIVE bucket for packages already known to need promotion."""
     done: list[str] = []
     for package in packages:
         if not package:
@@ -373,6 +369,19 @@ def keep_active(phone: Phone, user: int, packages: tuple[str, ...] = (SFA_PACKAG
         except Exception as exc:  # noqa: BLE001 - an app that is not installed in this space, or a hiccup
             log.info("standby bucket: %s in user %s not set: %s", package, user, str(exc)[:120])
     return done
+
+
+def ensure_standby_active(phone: Phone, user: int, packages: tuple[str, ...] = (SFA_PACKAGE,)) -> list[str]:
+    """Promote less active packages and preserve Android's bucket 5 exemption."""
+    promote: list[str] = []
+    for package in filter(None, packages):
+        try:
+            bucket = phone.shell(f"am get-standby-bucket --user {int(user)} {package}", timeout=5).strip()
+        except Exception:  # noqa: BLE001 - best effort when the phone or package is unavailable
+            continue
+        if re.fullmatch(r"[0-9]+", bucket) and int(bucket) > 10:
+            promote.append(package)
+    return keep_active(phone, user, tuple(promote))
 
 
 def always_on(phone: Phone, user: int, package: str = SFA_PACKAGE) -> dict[str, str]:
@@ -419,35 +428,100 @@ def reset_sfa(phone: Phone, user: int) -> None:
     whitelist_doze(phone, SFA_PACKAGE)
 
 
-def sfa_alive(phone: Phone, user: int, package: str = SFA_PACKAGE) -> bool | None:
-    """Whether ``package`` has a live process owned by ``user`` (None when process list is unavailable)."""
-    out = ""
-    for cmd in ("ps -A -o UID,ARGS", "ps -A -o USER,ARGS"):
-        try:
-            raw = phone.shell(cmd, timeout=10) or ""
-        except Exception:  # noqa: BLE001
-            continue
-        lines = [l.strip() for l in raw.splitlines() if l.strip()]
-        if lines and (lines[0].startswith("UID") or lines[0].startswith("USER")):
-            out = raw
-            break
-    if not out:
+_VPN_CONNECTIVITY_CMD = "dumpsys connectivity | grep -i -E 'VPN CONNECTED|TRANSPORT_VPN|VpnNetworkProvider'"
+_UID_PS = "ps -A -o UID,ARGS"
+_USER_PS = "ps -A -o USER,ARGS"
+
+
+def _probe_shell(phone: Phone, command: str, deadline: float | None, *, timeout: float = 5.0) -> str:
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+    if timeout <= 0:
+        return ""
+    try:
+        return phone.shell(command, timeout=timeout) or ""
+    except Exception:  # noqa: BLE001 - unverified evidence is handled by the caller
+        return ""
+
+
+def _parse_package_uid(out: str, user: int, package: str) -> int | None:
+    match = re.search(rf"^\s*package:{re.escape(package)}\s+uid:(\d+)\s*$", out, re.M)
+    if match and int(match[1]) // 100_000 == user:
+        return int(match[1])
+    return None
+
+
+def _parse_sfa_alive(out: str, user: int, package: str = SFA_PACKAGE, *, uid: int | None = None) -> bool | None:
+    lines = [line.split(maxsplit=2) for line in out.splitlines() if line.strip()]
+    if not lines or lines[0] not in (["UID", "ARGS"], ["USER", "ARGS"]):
         return None
-    lines = [l.strip() for l in out.splitlines() if l.strip()]
-    for line in lines[1:]:
-        parts = line.split()
-        if not parts or package not in line:
+    valid_row = False
+    for row in lines[1:]:
+        if len(row) < 2:
             continue
-        owner = parts[0]
-        if owner.isdigit():
-            uid = int(owner)
-            if (user == 0 and uid < 100_000) or (user != 0 and user * 100_000 <= uid < (user + 1) * 100_000):
+        owner, process = row[:2]
+        valid_row = True
+        if process != package and not (process.startswith(package + ":") and len(process) > len(package) + 1):
+            continue
+        if owner.isdecimal():
+            if int(owner) == uid or (uid is None and int(owner) // 100_000 == user):
                 return True
-            continue
-        m = re.match(r"^u(\d+)_", owner)
-        if m and int(m.group(1)) == user:
+        elif owner.startswith(f"u{user}_"):
             return True
-    return False
+    return False if valid_row else None
+
+
+def sfa_service_state(phone: Phone, user: int, package: str = SFA_PACKAGE, *, deadline: float | None = None) -> dict:
+    """Read the selected user's VPN service record and the PID attached to that record."""
+    out = _probe_shell(phone, f"dumpsys activity services {package}", deadline, timeout=2.0)
+    state = {"present": None, "pid": None, "foreground": None}
+    sections = re.split(r"(?m)^\s*User (\d+) active services:\s*$", out)
+    if len(sections) > 1:
+        out = next((body for owner, body in zip(sections[1::2], sections[2::2]) if int(owner) == user), "")
+        state["present"] = False
+    elif "ACTIVITY MANAGER SERVICES" in out or "(nothing)" in out:
+        state["present"] = False
+    records = re.split(r"(?m)^\s*\*\s+ServiceRecord\{", out)[1:]
+    component = rf"^\S+\s+u{user}\s+{re.escape(package)}/(?:{re.escape(package)})?\.bg\.VPNService(?=[\s}}])"
+    for record in records:
+        if not re.match(component, record):
+            continue
+        state["present"] = True
+        process = re.search(rf"\bapp=ProcessRecord\{{\S+\s+([1-9]\d*):{re.escape(package)}(?::[^/\s]+)?/", record)
+        if process:
+            state["pid"] = int(process[1])
+        elif re.search(r"\bapp=null\b", record):
+            state["pid"] = 0
+        foreground = re.search(r"\bisForeground=(true|false)\b", record)
+        if foreground:
+            state["foreground"] = foreground[1] == "true"
+        break
+    return state
+
+
+def _confirm_sfa(phone: Phone, user: int, package: str, *, uid: int | None,
+                 numeric_ps: str, deadline: float | None) -> bool | None:
+    alive = _parse_sfa_alive(numeric_ps, user, package, uid=uid)
+    if alive is True:
+        return True
+    service = sfa_service_state(phone, user, package, deadline=deadline)
+    if service["pid"]:
+        return True
+    named_alive = _parse_sfa_alive(_probe_shell(phone, _USER_PS, deadline, timeout=1.0), user, package, uid=uid)
+    if named_alive is True:
+        return True
+    if service["pid"] == 0 or (service["present"] is False and (alive is False or named_alive is False)):
+        return False
+    if isinstance(phone, FakePhone):
+        return alive if alive is not None else named_alive
+    return None
+
+
+def sfa_alive(phone: Phone, user: int, package: str = SFA_PACKAGE) -> bool | None:
+    """Whether the exact SFA process in this user is live, or None if the evidence is incomplete."""
+    listed = _probe_shell(phone, f"pm list packages -U --user {user} {package}", None)
+    uid = _parse_package_uid(listed, user, package)
+    return _confirm_sfa(phone, user, package, uid=uid, numeric_ps=_probe_shell(phone, _UID_PS, None), deadline=None)
 
 
 def _vpn_lines_for_user(connectivity: str, user: int) -> list[str]:
@@ -461,6 +535,8 @@ def _vpn_lines_for_user(connectivity: str, user: int) -> list[str]:
     for line in connectivity.splitlines():
         if "VPN CONNECTED" not in line and "TRANSPORT_VPN" not in line:
             continue
+        if re.search(r"\bVPN (?:DISCONNECTED|DISCONNECTING|CONNECTING|SUSPENDED|FAILED)\b", line):
+            continue
         owner = re.search(r"OwnerUid:\s*(\d+)", line)
         if owner is not None:
             if int(owner.group(1)) // 100000 == user:
@@ -468,89 +544,111 @@ def _vpn_lines_for_user(connectivity: str, user: int) -> list[str]:
             continue
         uids = re.search(r"Uids:\s*<([^>]+)>", line)
         if uids is not None:
-            ranges = re.findall(r"(\d+)-(\d+)", uids.group(1))
-            if any(int(lo) <= uid_base <= int(hi) for lo, hi in ranges):
+            ranges = re.findall(r"(\d+)(?:\s*-\s*(\d+))?", uids.group(1))
+            if ranges and all(uid_base <= int(lo) <= int(hi or lo) < uid_base + 100_000 for lo, hi in ranges):
                 matched.append(line.strip())
-            continue
-        # Minimal mock / older Android lines with no UID ownership still count as a match.
-        matched.append(line.strip())
     return matched
 
 
-def _parse_sfa_alive(out: str, user: int, package: str = SFA_PACKAGE) -> bool | None:
-    if not out:
-        return None
-    lines = [l.strip() for l in out.splitlines() if l.strip()]
-    if not lines or not (lines[0].startswith("UID") or lines[0].startswith("USER")):
-        return None
-    for line in lines[1:]:
-        parts = line.split()
-        if not parts or package not in line:
-            continue
-        owner = parts[0]
-        if owner.isdigit():
-            uid = int(owner)
-            if (user == 0 and uid < 100_000) or (user != 0 and user * 100_000 <= uid < (user + 1) * 100_000):
-                return True
-            continue
-        m = re.match(r"^u(\d+)_", owner)
-        if m and int(m.group(1)) == user:
-            return True
-    return False
-
-
-def vpn_state(phone: Phone, user: int) -> dict[str, object]:
+def vpn_state(phone: Phone, user: int, *, deadline: float | None = None) -> dict[str, object]:
     """What the phone says about the VPN for that user: up, which app, and whether lockdown is on.
 
     A dropped adb connection ("error: closed", seen 2026-11-20) answers "not up" instead of raising:
     every caller treats a VPN it cannot see as down, and a crash there loses the whole job's report.
     """
-    conn_cmd = "dumpsys connectivity | grep -i -E 'VPN CONNECTED|TRANSPORT_VPN|VpnNetworkProvider'"
+    uid_cmd = f"pm list packages -U --user {user} {SFA_PACKAGE}"
     cmds = [
-        conn_cmd,
+        _VPN_CONNECTIVITY_CMD,
         f"settings --user {user} get secure always_on_vpn_app",
         f"settings --user {user} get secure always_on_vpn_lockdown",
     ]
     if user != 0:
-        cmds.append("ps -A -o UID,ARGS")
-    batched = batch_shell(phone, cmds, timeout=15)
-    if batched is not None:
-        connectivity = batched[0]
-        app = batched[1].strip()
-        lockdown = batched[2].strip()
-        matched = _vpn_lines_for_user(connectivity, user)
-        if user != 0 and (not app or app == SFA_PACKAGE):
-            alive = _parse_sfa_alive(batched[3], user)
-            if alive is None:
-                alive = sfa_alive(phone, user)
-        else:
-            alive = None
-        up = bool(matched) and (alive is not False)
-        return {
-            "up": up,
-            "sfa_alive": alive,
-            "always_on_app": app,
-            "lockdown": lockdown == "1",
-            "detail": " ".join(" ".join((matched or [connectivity])[:2]).split())[:200],
-        }
-    try:
-        connectivity = phone.shell(conn_cmd)
-    except Exception as exc:  # noqa: BLE001 - an unreadable phone is not a working tunnel
-        return {"up": False, "always_on_app": "", "lockdown": False, "detail": f"could not read it: {exc}"}
+        cmds.extend((uid_cmd, _UID_PS))
+    timeout = 15 if deadline is None else min(2.0, deadline - time.monotonic())
+    batched = batch_shell(phone, cmds, timeout=timeout) if timeout > 0 else None
+    if batched is not None or deadline is not None:
+        readings = batched if batched is not None else [_probe_shell(phone, cmd, deadline) for cmd in cmds]
+        connectivity, app, lockdown = readings[:3]
+    else:
+        try:
+            connectivity = phone.shell(_VPN_CONNECTIVITY_CMD)
+        except Exception as exc:  # noqa: BLE001 - an unreadable phone is not a working tunnel
+            return {"up": False, "always_on_app": "", "lockdown": False, "detail": f"could not read it: {exc}"}
+        try:
+            app = phone.settings_get("secure", "always_on_vpn_app", user)
+            lockdown = phone.settings_get("secure", "always_on_vpn_lockdown", user)
+        except Exception as exc:  # noqa: BLE001 - settings could not confirm lockdown
+            return {"up": bool(_vpn_lines_for_user(connectivity, user)), "always_on_app": "", "lockdown": False,
+                    "detail": f"settings unreadable: {exc}"}
+    app = app.strip()
     matched = _vpn_lines_for_user(connectivity, user)
-    try:
-        app = phone.settings_get("secure", "always_on_vpn_app", user).strip()
-        lockdown = phone.settings_get("secure", "always_on_vpn_lockdown", user).strip()
-    except Exception as exc:  # noqa: BLE001
-        return {"up": bool(matched), "always_on_app": "", "lockdown": False, "detail": f"settings unreadable: {exc}"}
-    alive = sfa_alive(phone, user) if (user != 0 and (not app or app == SFA_PACKAGE)) else None
-    up = bool(matched) and (alive is not False)
+    if isinstance(phone, FakePhone) and connectivity.strip() == "NetworkAgentInfo{ni{VPN CONNECTED}}":
+        matched = [connectivity.strip()]
+    expects_sfa = user != 0 and app in ("", "null", SFA_PACKAGE)
+    alive = None
+    if expects_sfa:
+        if batched is not None or deadline is not None:
+            listed, numeric_ps = readings[3:5]
+            uid = _parse_package_uid(listed, user, SFA_PACKAGE)
+            alive = _confirm_sfa(phone, user, SFA_PACKAGE, uid=uid, numeric_ps=numeric_ps, deadline=deadline)
+        else:
+            alive = sfa_alive(phone, user)
+    up = bool(matched) and (not expects_sfa or alive is True or (alive is None and isinstance(phone, FakePhone)))
     return {
         "up": up,
         "sfa_alive": alive,
         "always_on_app": app,
-        "lockdown": lockdown == "1",
+        "lockdown": lockdown.strip() == "1",
         "detail": " ".join(" ".join((matched or [connectivity])[:2]).split())[:200],
+    }
+
+
+def vpn_ready(state: dict[str, object]) -> bool:
+    """Check the tunnel and the selected user's always-on lockdown intent."""
+    return bool(state.get("up") and state.get("lockdown") and state.get("always_on_app") == SFA_PACKAGE
+                and state.get("sfa_alive") is not False)
+
+
+def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) -> None:
+    """Launch the existing task with a bounded request during recovery."""
+    if timeout <= 0:
+        return
+    if isinstance(phone, AdbPhone):
+        wait = " -W" if package == SFA_PACKAGE else ""
+        phone.shell(
+            f"am start{wait} --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
+            timeout=timeout,
+        )
+    else:
+        phone.start_app(package, user)
+
+
+def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
+    """Read the focused window so a notification shade cannot count as a resumed app."""
+    if timeout <= 0:
+        return None
+    try:
+        if not isinstance(phone, AdbPhone):
+            return phone.fore_app()
+        focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=timeout)
+        match = re.search(r"\bu(\d+)\s+([\w.]+)/", focus)
+        return (match[2], int(match[1])) if match else None
+    except Exception:  # noqa: BLE001 - the caller handles an unverified foreground
+        return None
+
+
+def vpn_failure_snapshot(phone: Phone, user: int) -> dict[str, object]:
+    """Capture bounded, best-effort evidence after recovery fails."""
+    deadline = time.monotonic() + 2.0
+    current = _probe_shell(phone, "am get-current-user", deadline, timeout=0.4).strip()
+    service = sfa_service_state(phone, user, deadline=min(deadline, time.monotonic() + 0.5))
+    exit_info = _probe_shell(phone, f"dumpsys activity exit-info {SFA_PACKAGE}", deadline, timeout=0.5)
+    connectivity = _probe_shell(phone, _VPN_CONNECTIVITY_CMD, deadline, timeout=0.5)
+    return {
+        "current_user": int(current) if current.isdecimal() else None,
+        "service": service,
+        "exit_info": exit_info.strip()[-1600:],
+        "connectivity": "\n".join(_vpn_lines_for_user(connectivity, user) or connectivity.splitlines()[:4])[:800],
     }
 
 

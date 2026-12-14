@@ -775,10 +775,38 @@ def setup_vpn(
                 pass
 
 
-def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None) -> None:
+def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, deadline: float | None = None) -> None:
     """SFA's big button is the only tap the robot needs on this app; names differ between versions."""
-    from .ui import find_exact
+    from .ui import find_exact, parse_hierarchy_xml
     from .vpn import SFA_PACKAGE
+
+    start_labels = ("Start", "Enable", "Connect", "Turn on", "Start service")
+    if deadline is not None and isinstance(phone, AdbPhone):
+        from .vpn import recovery_foreground
+
+        if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+            return
+        timeout = min(2.5, deadline - time.monotonic())
+        if timeout <= 0:
+            return
+        path = f"/data/local/tmp/robotapp-vpn-{int(user)}.xml"
+        xml = phone.shell(f"rm -f {path}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}", timeout=timeout)
+        elements = parse_hierarchy_xml(xml)
+        if find_exact(elements, "Started") is not None:
+            return
+        for label in start_labels:
+            button = find_exact(elements, label)
+            if button is None or not button.enabled or not button.area:
+                continue
+            if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+                return
+            timeout = min(0.8, deadline - time.monotonic())
+            if timeout > 0:
+                x, y = button.center
+                phone.shell(f"input tap {x} {y}", timeout=timeout)
+                emit({"t": "info", "name": "tapped", "label": label})
+            return
+        return
 
     elements = screen.elements()
     text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
@@ -815,7 +843,7 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None) 
             screen.tap(prompt_btn)
             emit({"t": "info", "name": "tapped", "label": label})
             return
-    for label in ("Start", "Enable", "Connect", "Turn on", "Start service"):
+    for label in start_labels:
         button = find_exact(elements, label)
         if button is not None:
             screen.tap(button)
@@ -1742,24 +1770,91 @@ def _save_fixture(name: str, screen) -> Path:
     return path
 
 
+def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock, sleep) -> bool:
+    from .vpn import SFA_PACKAGE, start_recovery_app, vpn_failure_snapshot, vpn_ready, vpn_state
+
+    started = clock()
+    deadline = started + wait_s
+    live_phone = isinstance(phone, AdbPhone)
+
+    def check() -> dict:
+        try:
+            return vpn_state(phone, user, deadline=deadline) if live_phone else vpn_state(phone, user)
+        except Exception as exc:  # noqa: BLE001 - keep polling if a probe fails
+            return {"up": False, "detail": f"{type(exc).__name__}: {str(exc)[:120]}"}
+
+    def recovered(state: dict) -> bool:
+        if not vpn_ready(state) or clock() > deadline:
+            return False
+        emit({"t": "info", "name": "vpn ok", "user": user, "elapsed_s": round(clock() - started, 2)})
+        return True
+
+    state = check()
+    if recovered(state):
+        return True
+    emit({"t": "warning", "name": "vpn recovering", "user": user, **state})
+    grace = min(started + 2.0, deadline) - clock()
+    if grace > 0:
+        sleep(grace)
+    if clock() < deadline:
+        state = check()
+        if recovered(state):
+            return True
+
+    phase = "stored_profile"
+    if phone is not None and clock() < deadline:
+        try:
+            if live_phone:
+                current = phone.shell("am get-current-user", timeout=min(0.5, deadline - clock())).strip()
+                same_user = current == str(user)
+            else:
+                current_user = getattr(phone, "current_user", None)
+                same_user = current_user is None or current_user() == user
+            if not same_user:
+                phase = "user_not_in_foreground"
+            else:
+                start_recovery_app(phone, SFA_PACKAGE, user, min(2.0, deadline - clock()))
+                if screen is not None and clock() < deadline:
+                    if live_phone:
+                        _tap_start_if_present(screen, emit, phone=phone, user=user, deadline=deadline)
+                    else:
+                        _tap_start_if_present(screen, emit, phone=phone, user=user)
+        except Exception as exc:  # noqa: BLE001 - Android may still start the stored profile on its own
+            emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
+
+    while clock() < deadline:
+        state = check()
+        if phase != "user_not_in_foreground" and recovered(state):
+            return True
+        remaining = deadline - clock()
+        if remaining > 0:
+            sleep(min(0.5, remaining))
+    elapsed = round(clock() - started, 2)
+    emit({"t": "warning", "name": "vpn recovery failed", "user": user, "elapsed_s": elapsed,
+          "phase": phase, **state, "snapshot": vpn_failure_snapshot(phone, user)})
+    return False
+
+
 def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit, rebuild=None,
-               wait_s: float = 25.0, sleep=time.sleep) -> bool:
+               wait_s: float | None = None, sleep=time.sleep, *, in_run: bool = False, clock=time.monotonic) -> bool:
     """Before a space's first post: the VPN must be up, always-on and locked down. Rebuild it once if not.
 
     2026-11-30: Speed's space showed "Disconnected from always-on VPN" and Timmy's Instagram upload sat
     73 minutes until the VPN was rebuilt by hand. With lockdown on nothing leaks, but nothing uploads
     either. Returns False when the VPN is still not up (the sitting must not post then).
     """
-    from .vpn import SFA_PACKAGE, vpn_state, whitelist_doze
+    from .vpn import SFA_PACKAGE, vpn_ready, vpn_state, whitelist_doze
 
-    def ready(s: dict) -> bool:
-        return bool(s.get("up") and s.get("lockdown") and s.get("always_on_app") == SFA_PACKAGE)
+    if in_run:
+        return _recover_vpn_in_run(phone, screen, user, emit, wait_s=10.0 if wait_s is None else wait_s,
+                                   clock=clock, sleep=sleep)
+    wait_s = 25.0 if wait_s is None else wait_s
 
     state = vpn_state(phone, user)
     # 2026-12-01: Android stops a space in the background, and its always-on VPN comes back by itself a
     # few seconds after the robot enters the space again. Wait for that (or kick dead SFA awake) before
     # paying for a full profile rebuild.
-    if not ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
+    if not vpn_ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
         if state.get("sfa_alive") is False and phone is not None:
             emit({"t": "warning", "name": "sfa dead, restarting", "user": user})
             try:
@@ -1769,7 +1864,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             whitelist_doze(phone, SFA_PACKAGE)
         waited = 0.0
         polls = 0
-        while waited < wait_s and not ready(state):
+        while waited < wait_s and not vpn_ready(state):
             sleep(2.5)
             waited += 2.5
             polls += 1
@@ -1779,7 +1874,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
                 except Exception:  # noqa: BLE001
                     pass
             state = vpn_state(phone, user)
-    if ready(state):
+    if vpn_ready(state):
         emit({"t": "info", "name": "vpn ok", "user": user})
         return True
     emit({"t": "warning", "name": "vpn not ready", "user": user, **state})
@@ -1928,10 +2023,12 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 log.info("sitting start: checking the space VPN")
                 if not isinstance(phone, FakePhone) and sitting.user:
                     from .post.tiktok import tiktok_package
-                    from .vpn import SFA_PACKAGE, keep_active
+                    from .vpn import SFA_PACKAGE, ensure_standby_active
 
-                    keep_active(phone, sitting.user, (SFA_PACKAGE, "com.google.android.youtube", "com.instagram.android",
-                                                      sitting.tiktok_package or tiktok_package(sitting.user)))
+                    ensure_standby_active(phone, sitting.user, (
+                        SFA_PACKAGE, "com.google.android.youtube", "com.instagram.android",
+                        sitting.tiktok_package or tiktok_package(sitting.user),
+                    ))
                 if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
                     emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
                     return EXIT_ERROR
@@ -2080,10 +2177,12 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
 
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     """Run one native Android account warmup session inside 00:00-05:00 WIB (never posts)."""
+    from .vpn import ensure_standby_active, whitelist_doze
     from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
+    from .warmup import creators
     from .warmup.base import SessionCutoff
     from .warmup.fake_screen import FakeWarmupScreen
-    from .warmup.first_post import collect as collect_first_post
+    from .warmup.first_post import PhoneGateReader, collect as collect_first_post
     from .warmup.search_budget import default_ledger_path
 
     body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
@@ -2133,15 +2232,17 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
                 journal.set_state(spec.job_id, "failed")
                 emit({"t": "error", "reason_code": "owner_vpn_active", "reason": "owner user 0 has an active VPN; refusing G2G warmup"})
                 return EXIT_ERROR
-            vpn_ok = lambda: True  # noqa: E731
+            vpn_ok = None
         elif is_fake:
-            vpn_ok = lambda: True  # noqa: E731
+            vpn_ok = None
         else:
-            if not ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit):
+            ensure_standby_active(phone, spec.user)
+            whitelist_doze(phone)
+            if not ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit, wait_s=25.0):
                 journal.set_state(spec.job_id, "failed")
                 emit({"t": "error", "reason_code": "vpn_down", "reason": f"space {spec.user} VPN is not up: refusing warmup"})
                 return EXIT_ERROR
-            vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit)  # noqa: E731
+            vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit, in_run=True)  # noqa: E731
 
         # Detach UiAutomation before opening social apps so AccessibilityManager.isEnabled() starts false
         # (prevents Instagram X.00iV from latching permanent is_accessibility_enabled=true on cold start).
@@ -2180,6 +2281,23 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
                 result.battery_temp_c = driver.last_battery_temp_c
             except SessionCutoff as stop:
                 result = driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
+        feed = evidence.get("feed", {}).get("value") if evidence is not None else None
+        if evidence is None and result.outcome == "done" and spec.user != 0 and not (is_fake or spec.test_mode or build_mode()):
+            try:
+                feed = PhoneGateReader(worker).feed()
+            except (SessionCutoff, NeedsHuman) as stop:
+                reason_code = stop.reason_code if isinstance(stop, SessionCutoff) else getattr(stop, "kind", "needs_human")
+                warmup_emit({"t": "warning", "name": "feed niche sample stopped", "reason_code": reason_code,
+                             "reason": str(stop), "app": spec.platform, "profile_id": spec.profile_id})
+            except Exception as exc:  # noqa: BLE001 - a sample failure must preserve the completed warmup result
+                log.warning("warmup: feed niche sample failed for %s (%s)", spec.profile_id, type(exc).__name__)
+        if feed is not None:
+            feed = feed[:20]
+            brand_ref = driver.brand_ref()
+            hits = sum(creators.is_niche(item["text"], brand_ref, spec.niche_keywords) for item in feed)
+            total = len(feed)
+            result.feed_niche = {"hits": hits, "total": total, "pct": round(100.0 * hits / total, 1) if total else None}
+            warmup_emit({"t": "feed_niche", "app": spec.platform, "profile_id": spec.profile_id, **result.feed_niche})
         journal.set_state(spec.job_id, "done" if result.ok else "failed")
         event = result.as_event()
         if evidence is not None:

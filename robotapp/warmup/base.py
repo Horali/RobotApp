@@ -13,8 +13,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from ..adb import ABORT_TEMP_C, MAX_TEMP_C, Phone
+from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbPhone, Phone
 from ..errors import NonRecoverableStop, RobotError
+from ..fake import FakePhone
 from ..human import Humanizer
 from ..play_sheet import close_play_sheet
 from ..recovery import detect_non_recoverable
@@ -273,6 +274,7 @@ class WarmupResult:
     writes: int = 0
     writes_refused: dict[str, int] = field(default_factory=dict)
     watch_stats: dict[str, Any] = field(default_factory=dict)
+    feed_niche: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -339,6 +341,7 @@ class WarmupSessionDriver:
         emit: Callable[[dict], None],
         *,
         ensure_vpn: Callable[[], bool] | None = None,
+        vpn_check_interval_s: float = 5.0,
         shots_dir: Path | None = None,
         search_ledger_path: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -352,6 +355,7 @@ class WarmupSessionDriver:
         self.screen = screen
         self.emit = emit
         self.ensure_vpn = ensure_vpn
+        self.vpn_check_interval_s = vpn_check_interval_s
         self.shots_dir = shots_dir
         self.search_ledger_path = search_ledger_path
         self._recovery_flag_path = recovery_flag_path or spec.recovery_flag_path
@@ -492,9 +496,10 @@ class WarmupSessionDriver:
         if not item or item["watched_s"] <= 0:
             return
         pct = item["watched_s"] / max(1.0, item["est_len_s"])
-        rec = {**item, "watched_s": round(item["watched_s"], 1), "pct": round(pct, 3)}
+        rec = {**item, "pct": round(pct, 3)}
         self.items_log.append(rec)
-        self.emit({"t": "watch_item", "job": self.spec.job_id, "platform": self.spec.platform, **rec})
+        self.emit({"t": "watch_item", "job": self.spec.job_id, "platform": self.spec.platform, **rec,
+                   "watched_s": round(item["watched_s"], 1)})
 
     def item_pct(self) -> float:
         item = self.item
@@ -502,14 +507,27 @@ class WarmupSessionDriver:
             return 0.0
         return item["watched_s"] / max(1.0, item["est_len_s"])
 
-    def watch_stats(self) -> dict[str, Any]:
-        """Session summary of the per-clip log (estimates: native apps show no progress bar)."""
+    def _watched_items(self) -> list[dict[str, Any]]:
         logs = list(self.items_log)
         if self.item and self.item["watched_s"] > 0:
             logs.append({**self.item, "pct": self.item_pct()})
+        return logs
+
+    def niche_watch_share(self) -> float:
+        """Share of tracked watch time spent on niche items, including the current item."""
+        logs = self._watched_items()
+        total = sum(item["watched_s"] for item in logs)
+        niche = sum(item["watched_s"] for item in logs if item["kind"] == "niche")
+        return niche / total if total > 0 else 0.0
+
+    def watch_stats(self) -> dict[str, Any]:
+        """Session summary of the per-clip log (estimates: native apps show no progress bar)."""
+        logs = self._watched_items()
         niche = [r for r in logs if r["kind"] == "niche"]
         off = [r for r in logs if r["kind"] == "off"]
         skips = [r for r in off if r.get("mode") == "quick_skip"]
+        niche_watch_s = sum(r["watched_s"] for r in niche)
+        total_watch_s = sum(r["watched_s"] for r in logs)
         return {
             "items": len(logs),
             "niche": len(niche),
@@ -522,6 +540,9 @@ class WarmupSessionDriver:
             "unknown": sum(1 for r in logs if r["kind"] == "unknown"),
             "avg_pct": round(sum(r["pct"] for r in logs) / len(logs), 3) if logs else None,
             "len_from_ui": sum(1 for r in logs if r.get("len_src") == "ui"),
+            "niche_watch_s": round(niche_watch_s, 3),
+            "total_watch_s": round(total_watch_s, 3),
+            "niche_watch_share": round(niche_watch_s / total_watch_s, 4) if total_watch_s > 0 else None,
         }
 
     # --- Write gate and caps (steps 6-7) ---------------------------------------------------------------------
@@ -626,8 +647,6 @@ class WarmupSessionDriver:
         if self.spec.must_finish_by and now_dt >= self.spec.must_finish_by:
             raise SessionCutoff("window_cutoff", "warmup deadline reached")
 
-        self._close_play_sheet(elements)
-
         now_mono = self.clock()
         if elements is not None or now_mono - self._last_battery >= 15.0:
             self._last_battery = now_mono
@@ -653,11 +672,11 @@ class WarmupSessionDriver:
                     scope, kind, why = found
                     raise NonRecoverableStop(why, scope=scope, kind=kind)
 
-        if self.spec.user != 0 and self.ensure_vpn is not None and now_mono - self._last_vpn >= 60.0:
-            self._last_vpn = now_mono
-            if not self.ensure_vpn():
-                raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
-            self._resume_app_after_vpn()
+        if (self.spec.user != 0 and self.ensure_vpn is not None
+                and now_mono - self._last_vpn >= self.vpn_check_interval_s):
+            self._check_vpn()
+
+        self._close_play_sheet(elements)
 
         if now_mono - self._last_beat >= 30.0:
             self._last_beat = now_mono
@@ -700,25 +719,64 @@ class WarmupSessionDriver:
                 "the installed TikTok is missing a dynamic module (install the bundle variant)",
             )
 
-    def _resume_app_after_vpn(self) -> None:
-        """A VPN restart puts the sing-box app in front; bring the session's own app back before reading it."""
-        package = self.app_package
-        if not package or self.spec.user == 0:
-            return
+    def _check_vpn(self) -> None:
+        from ..vpn import vpn_ready, vpn_state
+
+        self._last_vpn = self.clock()
         try:
-            front, _ = self.phone.fore_app()
-        except Exception:  # noqa: BLE001 - a phone (or fake) that cannot say: nothing to fix
+            if isinstance(self.phone, AdbPhone):
+                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 1.5)
+            else:
+                state = vpn_state(self.phone, self.spec.user)
+            ready = vpn_ready(state)
+        except Exception:  # noqa: BLE001 - a failed probe takes the same recovery path as a down tunnel
+            ready = False
+        if ready:
             return
-        if not front or front == package:
-            return
-        if front == "com.android.vending" and self.spec.platform == "tiktok":
-            self._close_play_sheet(None)
-            return
+        deadline = self.clock() + 10.0
+        if not self.ensure_vpn():
+            raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
+        if not self._resume_app_after_vpn(deadline):
+            raise SessionCutoff("vpn_resume_failed", f"space {self.spec.user} VPN recovered but {self.app_package} lost focus")
+        self._last_vpn = self.clock()
+
+    def _resume_app_after_vpn(self, deadline: float) -> bool:
+        """Restore the same app and user after SFA or the notification shade takes focus."""
+        from ..vpn import recovery_foreground, start_recovery_app
+
+        if not self.app_package:
+            return True
+        user = self.spec.user
+        if isinstance(self.phone, FakePhone):
+            # FakePhone records the launch without simulating a change of Android window.
+            if self.phone.fore_app()[0] != self.app_package:
+                self.phone.start_app(self.app_package, user)
+            return True
+        target = (self.app_package, user)
+
+        def foreground() -> tuple[str, int] | None:
+            return recovery_foreground(self.phone, min(0.6, deadline - self.clock()))
+
+        if foreground() == target:
+            return self.clock() <= deadline
+        timeout = min(0.6, deadline - self.clock())
+        if timeout <= 0:
+            return False
         try:
-            self.phone.start_app(package, self.spec.user)
-            self.sleep(1.5)
+            self.phone.shell("cmd statusbar collapse", timeout=timeout)
+        except Exception:  # noqa: BLE001 - the shade may already be closed
+            pass
+        if foreground() == target:
+            return self.clock() <= deadline
+        try:
+            start_recovery_app(self.phone, self.app_package, user, min(1.5, deadline - self.clock()))
         except Exception as exc:  # noqa: BLE001
-            log.info("warmup: could not bring %s back after the VPN restart (%s)", package, type(exc).__name__)
+            log.info("warmup: could not bring %s back after the VPN restart (%s)", self.app_package, type(exc).__name__)
+        while self.clock() < deadline:
+            if foreground() == target:
+                return self.clock() <= deadline
+            self.sleep(min(0.25, max(0.0, deadline - self.clock())))
+        return False
 
     def pause(self, base_s: float, *, jitter: float = 0.28, min_s: float = 0.15) -> float:
         """Sleep for a jittered human reaction pause instead of a machine-exact constant delay."""
@@ -745,7 +803,7 @@ class WarmupSessionDriver:
         self.phone.shell("input keyevent 66", timeout=15)
 
     def watch_slice_loop(self, total_s: float) -> float:
-        """Sleep through a video watch in <=5 s slices while detaching u2 during long passive watches."""
+        """Sleep through a video watch in <=5 s VPN-guarded slices while detaching u2 during long passive watches."""
         if total_s <= 0:
             return 0.0
         if total_s >= 4.0:
@@ -755,10 +813,11 @@ class WarmupSessionDriver:
                     detach()
                 except Exception:  # noqa: BLE001
                     pass
+        slice_hi = 5.0 if self.ensure_vpn is not None else 5.5
         spent = 0.0
         while spent < total_s:
             self.check_environment()
-            chunk = min(self.rng.uniform(4.2, 5.5), total_s - spent)
+            chunk = min(self.rng.uniform(4.2, slice_hi), total_s - spent)
             self.sleep(chunk)
             spent += chunk
             self.watch_s += chunk
