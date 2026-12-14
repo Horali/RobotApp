@@ -233,3 +233,16 @@ def test_after_a_vpn_restart_the_app_is_brought_back_to_the_front() -> None:
     driver._last_vpn = -1000.0
     driver.check_environment()
     assert any("-p com.google.android.youtube" in c for c in phone.commands)
+
+
+# --- seed handle check: TikTok's verified badge is an inline image (U+FFFC) after the handle ----------------------
+
+
+def test_a_handle_with_the_verified_badge_mark_still_matches() -> None:
+    """Live 2026-12-14: the re-seed opened the right profile "@hololive_official￼" and backed out as 'wrong'."""
+    from robotapp.warmup.seed_steer import handles_equal
+
+    assert handles_equal("@hololive_official￼", "hololive_official")
+    assert handles_equal("‎@Hololive_Official‏", "hololive_official")
+    assert not handles_equal("@hololive_jp￼", "hololive_official")
+    assert not handles_equal("￼", "")

@@ -30,9 +30,16 @@ _PHRASE_TAILS_RE = re.compile(
 )
 
 
+# U+FFFC is an inline image in the text (TikTok's verified badge after a handle, seen live 2026-12-14 as
+# "@hololive_official\ufffc"): it is not a bidi mark, but it is never part of a handle either.
+_NOT_HANDLE_CHARS = frozenset("\ufffc")
+
+
 def strip_bidi(text: str) -> str:
-    """Remove Unicode format/bidi control chars (e.g. LRM/LRI/PDI) from handles."""
-    return "".join(ch for ch in (text or "") if unicodedata.category(ch) != "Cf").strip()
+    """Remove Unicode format/bidi control chars (e.g. LRM/LRI/PDI) and inline-image marks from handles."""
+    return "".join(
+        ch for ch in (text or "") if unicodedata.category(ch) != "Cf" and ch not in _NOT_HANDLE_CHARS
+    ).strip()
 
 
 def norm_handle_strict(text: str) -> str:
