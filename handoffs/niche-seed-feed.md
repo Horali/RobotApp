@@ -1,26 +1,27 @@
 # Niche seed and feed warmup exploration ([NSF])
 
-Status: active
-Needs user: no
-Updated: 2026-12-15 05:05 WIB
+Status: waiting
+Needs user: Review `docs/niche-seed-feed-report.md` and approve Phase 2 PR split onto `main`
+Updated: 2026-12-15 05:28 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (`tools/phone_warmup.py` committed at `76f6f28`)
 
-## Current state (`explore/niche-seed-feed` @ `60f19b6`)
+## Current state (`explore/niche-seed-feed` @ `cc76c17`)
 
-- **`60f19b6`**: Verified/retried TikTok `Users` tab selection in `robotapp/warmup/tiktok.py` (`161 passed`). Ready for `r5_tt` (`~05:10+`).
-- **`9be4231`**: Restricted YT Shorts tiles below channel tab bar (`188 passed`). Ready for `r3b_yt` (clear NOW).
-- **Live probes (`0` VPN drops across all 13 runs)**:
-  - **IG `2/3`**: `r3_ig` (`kobokanaeru`) + `r4_ig` (`moonahoshinova`) PASS; `r5_ig` (`04:59–05:02`) FAIL `search_ok=False` (`swipes=19`, `0->0`, `feed_niche=0/15`, `vpn_drops=0`). Root cause: after 4 rotated IG creators in `recent_seeds.json`, `pick_seed_targets` chose `"Vestia Zeta"` -> `vestiazeta`, whose `"Vestia Zeta"` search showed 35+ lookalike fan accounts and zero `@vestiazeta`.
-  - **YT `0/3`**: ready for `r3b_yt` (clear NOW).
-  - **TT `0/3`**: ready for `r5_tt` (`~05:10+`).
-- **Phone (`05:04 WIB`)**: `User 0`, `Asleep`, `43.5 C` (cooling since `05:02:07`), `92%`, `PhoneLock` free. Never touch `SM_S936B`.
-- **Budgets left (`6/day`, 20m gap)**: `YT 2/6` (clear NOW), `TT 1/6` (`~05:10+`), `IG 1/6` (`~05:20+`).
+- **Final offline gate (`05:25 WIB`)**: **471 passed** across 24 `RobotApp-niche` files (`PYTEST_RC=0`, `0` failed/skipped); `nichebench --app all` passed **9/9 legacy scenarios** (`NB_RC=0`, up from `2/9` baseline; `27/27` S11 replayed); `ClipMaker` **40 passed** (`CM_RC=0`).
+- **Live results (17 runs, `2026-12-15` WIB, `0` VPN drops on all 17 runs, swipe retry `13/13` recovered across `173` swipes)**:
+  - **IG**: `2/6` pass (`r3_ig` `kobokanaeru`, `r4_ig` `moonahoshinova`, `100%` watch share, `0` feed hits); `r5_ig` failed on `vestiazeta` buried by fan pages (fixed offline in `cc76c17`).
+  - **TT**: `r2_tt` `3/3` `114/114s`, `r5_tt` `@hololive_official` `3` watches (`2` full + `1` partial `19.4s` = `95.4s`/`100%` share, `1/65` feed hits). `efd3fa5`, `d85e09e`, `60f19b6` verified live.
+  - **YT**: `r3_yt` (`hololiveenglish`), `r3b_yt` (`ahoyvtuber`) opened & verified channels (`0` `write_guard`), blocked on `ahoyvtuber` having no `Shorts` tab and `_video_cards` returning `[]`.
+  - **`--search-stream`**: implemented & offline-tested (`5ca0c4b`), live probe deferred by daily budget/`05:30` cap.
+- **Phone (`05:25 WIB`, `0953925324001286`)**: `User 0` (`RUNNING_UNLOCKED`), `User 11` `SHUTDOWN`, `Asia/Jakarta`, `mWakefulness=Asleep`, `phone.lock` absent. `SM_S936B` untouched.
+- **Full report**: `docs/niche-seed-feed-report.md` (with baseline vs final tables, all 17 evidence dirs, helper summary, and 6-PR split plan).
 
-## Next steps (before `05:30 WIB` hard stop, push <= `05:45`)
+## Next steps (to land on `main`)
 
-1. Hand back via `enter_plan_mode` for handling `vestiazeta` / IG target selection + final slots (`r3b_yt`, `r5_tt`, `r5b_ig`) <= `05:24 WIB`.
-2. Stop phone `<= 05:30 WIB` (`User 0`, `Asia/Jakarta`, `Asleep`, lock free), run full offline gate, write `docs/niche-seed-feed-report.md`.
+1. Fix `YouTubeWarmup._video_cards` on channel `Videos` rows (see `r3b_yt screen-0040`).
+2. Run 1 clean daytime/night verification pass for YT, TT (`>= 6m`), IG (`cc76c17`), and `--search-stream` once daily `6/app` search budget resets.
+3. Land `explore/niche-seed-feed` + `ClipMaker` `76f6f28` on `main` using the 6 small PRs in `docs/niche-seed-feed-report.md`.
 
 ## Decisions and lessons (keep)
 
