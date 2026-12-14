@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from ..errors import NeedsHuman
 from .base import SessionCutoff, filter_app_elements
+from .instagram import reel_metadata
 from .plan import norm_handle, stable_target_id
 
 log = logging.getLogger("robotapp")
@@ -49,15 +50,20 @@ def account_health(platform: str, elements) -> str:
     return ""
 
 
-def feed_sample(read, advance, *, limit: int = 20) -> list[dict]:
-    """Collect consecutive items. A duplicate or unreadable item ends this sample."""
+def feed_sample(read, advance, *, limit: int = 20, retries: int = 0, pause=None) -> list[dict]:
+    """Read consecutive items. Retry the same item before ending an unreadable sample."""
     out = []
     seen = set()
     for index in range(limit):
         if index and not advance():
             break
-        item = read()
-        if item is None or item["id"] in seen:
+        for attempt in range(retries + 1):
+            item = read()
+            if item is not None and item["id"] not in seen:
+                break
+            if attempt < retries and pause is not None:
+                pause()
+        else:
             break
         seen.add(item["id"])
         out.append(item)
@@ -102,7 +108,12 @@ class PhoneGateReader:
         if not self.worker.poster._tap_nav("Profile"):
             return False
         self.driver.pause(1.5)
-        return any(e.says("Edit profile") for e in self.read())
+        elements = self.read()
+        if self.platform == "tiktok":
+            height = self.screen.size()[1]
+            if any(e.enabled and e.says("Profile menu") and e.center[1] < height * 0.25 for e in elements):
+                return True
+        return any(e.says("Edit profile") for e in elements)
 
     def feed(self) -> list[dict]:
         self.driver.check_environment()
@@ -119,6 +130,12 @@ class PhoneGateReader:
             elements = self.read()
             if self.platform == "tiktok" and not self.worker._on_foryou(elements):
                 return None
+            if self.platform == "instagram":
+                creator, caption = reel_metadata(elements)
+                if not creator:
+                    return None
+                return {"id": stable_target_id(self.platform, creator, caption),
+                        "text": f"{creator} {caption}".strip()}
             key, text = self.metadata(elements)
             return {"id": key, "text": text} if key else None
 
@@ -127,6 +144,8 @@ class PhoneGateReader:
             self.driver.swipe_next_feed_item()
             return True
 
+        if self.platform == "instagram":
+            return feed_sample(read_item, advance, retries=3, pause=lambda: self.driver.sleep(0.65))
         return feed_sample(read_item, advance)
 
     def metadata(self, elements) -> tuple[str, str]:
@@ -186,8 +205,12 @@ class PhoneGateReader:
             if not self.scroll_to("Account Status", "Settings and activity"):
                 return ""
         else:
-            entered = self.tap("Menu", "Settings and privacy", "More options") and self.tap("TikTok Studio")
-            if not entered or not self.scroll_to("Account check", "TikTok Studio"):
+            height = self.screen.size()[1]
+            entered = self.tap("Profile menu", "Menu", "More options",
+                               in_band=lambda e: e.center[1] < height * 0.25)
+            if not entered or not self.tap("TikTok Studio"):
+                return ""
+            if not self.scroll_to("Account check", "TikTok Studio"):
                 return ""
         return account_health(self.platform, self.read())
 

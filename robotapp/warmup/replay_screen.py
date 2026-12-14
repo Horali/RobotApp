@@ -501,10 +501,13 @@ class XmlReplayScreen(FakeScreen):
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "yt_channel_videos_hololive.xml")
         if self.screen_state == "creator_shorts":
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "yt_channel_shorts_hololive.xml")
-        if self.screen_state in ("long_watch", "seed_watch"):
+        if self.screen_state in ("long_watch", "creator_long_watch", "seed_watch"):
+            is_short = self.screen_state == "seed_watch"
+            control = "reel_play_pause_button" if is_short else "play_pause_button"
             return [
-                Element(text=f"hololive VTuber stream highlights #{self.profile_video_idx + 1}", bounds=(30, 720, 1020, 810)),
-                Element(text="@hololive", bounds=(30, 820, 420, 870), clickable=True),
+                Element(text=f"hololive VTuber stream highlights #{self.profile_video_idx + 1}", bounds=(30, 1840, 860, 1980)),
+                Element(text="@hololive", bounds=(30, 1740, 420, 1810), clickable=True),
+                Element(desc="Pause video", resource_id=f"com.google.android.youtube:id/{control}", bounds=(30, 960, 100, 1030)),
                 Element(desc="Like", bounds=(60, 960, 220, 1050), clickable=True),
             ]
         # Shorts feed
@@ -533,7 +536,13 @@ class XmlReplayScreen(FakeScreen):
         if self.screen_state in ("results_top", "results_accounts", "results_reels"):
             if self.query.strip().lower() in _PHRASE_NO_RESULTS:
                 return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_results_phrase_no_results.xml")
-            return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_results_accounts_hololive.xml")
+            rows = load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_results_accounts_hololive.xml")
+            if self.screen_state != "results_accounts" or self.query.strip().lower() != "hololive":
+                return rows
+            names = ("robocosan_hololive", "momosuzunene_hololive", "yukihanalamy_hololive", "kureijiollie")
+            return rows + [Element(text=name, resource_id="com.instagram.android:id/row_search_user_username",
+                                   bounds=(190, y, 580, y + 54), clickable=True)
+                           for name, y in zip(names, (1000, 1220, 1440, 1660))]
         if self.screen_state == "creator_profile":
             els = load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_creator_profile_hololive.xml")
             if self.current_profile_handle and self.current_profile_handle != "hololive_official":
@@ -555,7 +564,8 @@ class XmlReplayScreen(FakeScreen):
         if self.screen_state == "seed_watch":
             creator = self.current_profile_handle or "hololive_official"
             return [
-                Element(text=creator, desc=creator, bounds=(40, 1860, 480, 1930), clickable=True),
+                Element(desc=f"Reel by {creator}. Double tap to play or pause.", resource_id="com.instagram.android:id/clips_video_container", bounds=(0, 108, 1080, 2196)),
+                Element(text=creator, resource_id="com.instagram.android:id/clips_author_username", bounds=(40, 1860, 480, 1930), clickable=True),
                 Element(
                     text=f"{creator} #vtuber hololive reel clip #{self.profile_video_idx + 1}",
                     resource_id="com.instagram.android:id/clips_caption_text",
@@ -653,7 +663,8 @@ class XmlReplayScreen(FakeScreen):
         self.screen_state = "creator_profile"
         if clean:
             self.metrics.opened_profile_handles.append(clean)
-            if self.expected_seed_handles and clean not in self.expected_seed_handles:
+            expected = self.expected_seed_handles + self.metrics.expected_seed_handles
+            if expected and clean not in expected:
                 self.metrics.wrong_profile_opens.append(clean)
 
     def tap_xy(self, x: int, y: int) -> None:
@@ -704,8 +715,10 @@ class XmlReplayScreen(FakeScreen):
         if self.overlays:
             self._dismiss_active_overlay("back")
             return
-        if self.screen_state in ("seed_watch",):
-            self.screen_state = "creator_videos" if self.app == "youtube" else ("creator_reels" if self.app == "instagram" else "creator_profile")
+        if self.screen_state == "creator_long_watch":
+            self.screen_state = "creator_videos"
+        elif self.screen_state == "seed_watch":
+            self.screen_state = "creator_shorts" if self.app == "youtube" else ("creator_reels" if self.app == "instagram" else "creator_profile")
         elif self.screen_state in ("creator_videos", "creator_shorts", "creator_reels"):
             self.screen_state = "creator_profile"
         elif self.screen_state in ("creator_profile",):
@@ -851,7 +864,7 @@ class XmlReplayScreen(FakeScreen):
                     self.screen_state = "creator_shorts"
                     return
                 if element.bounds[1] >= 390 and element.area >= 50000:
-                    self.screen_state = "seed_watch"
+                    self.screen_state = "creator_long_watch" if self.screen_state == "creator_videos" else "seed_watch"
                     return
 
         if self.app == "instagram":
@@ -862,11 +875,14 @@ class XmlReplayScreen(FakeScreen):
                 if element.says("Reels"):
                     self.screen_state = "results_reels"
                     return
-                if rid.endswith(":id/row_search_user_container") or "hololive" in label:
+                if rid.endswith(":id/row_search_user_username"):
+                    self._open_creator_profile(norm_handle_text(element.text))
+                    return
+                if rid.endswith(":id/row_search_user_container"):
                     self._open_creator_profile("hololive_official")
                     return
             if self.screen_state in ("creator_profile", "creator_reels"):
-                if element.says("Reels") or "reels" in label:
+                if element.says("Reels"):
                     self.screen_state = "creator_reels"
                     return
                 if rid.endswith(":id/image_button") or "reel by" in label:

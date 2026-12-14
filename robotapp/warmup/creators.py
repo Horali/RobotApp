@@ -77,7 +77,12 @@ BRANDS: dict[str, dict[str, Any]] = {
                 },
             ],
             "instagram": [
-                {"name": "hololive", "handle": "hololive_official", "role": "related"},
+                {
+                    "name": "hololive", "handle": "hololive_official", "role": "related",
+                    "alternate_handles": (
+                        "robocosan_hololive", "momosuzunene_hololive", "yukihanalamy_hololive", "kureijiollie",
+                    ),
+                },
             ],
         },
     },
@@ -170,6 +175,7 @@ def seed_creators(brand: str, *, platform: str = "") -> list[dict[str, Any]]:
                     "handle": norm_handle(str(c.get("handle") or "")),
                     "role": str(c.get("role") or "related"),
                     "verified_title": str(c.get("verified_title") or ""),
+                    "alternate_handles": c.get("alternate_handles", ()),
                 }
             )
     for role, items in (("main", [entry["main"]]), ("fan_page", entry["fan_pages"]), ("related", entry["related"])):

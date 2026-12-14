@@ -61,6 +61,7 @@ class SeedTarget:
     query: str
     handle: str
     verified_title: str = ""
+    alternate_handles: tuple[str, ...] = ()
 
 
 def creator_query_from_text(raw: str) -> str:
@@ -79,19 +80,26 @@ def pick_seed_targets(
     seen = {norm_handle_strict(handle) for handle in used_handles or ()}
     targets = []
     for entry in seed_creators(brand, platform=app):
-        handle = norm_handle_strict(str(entry.get("handle") or ""))
-        if handle and handle not in seen:
+        handles = []
+        for raw in (entry.get("handle"), *entry.get("alternate_handles", ())):
+            handle = norm_handle_strict(str(raw or ""))
+            if not handle or handle in seen:
+                continue
             seen.add(handle)
-            targets.append(SeedTarget(
-                query=str(entry.get("name") or handle), handle=handle,
-                verified_title=str(entry.get("verified_title") or ""),
-            ))
+            handles.append(handle)
+        if not handles:
+            continue
+        primary, *alternates = handles
+        targets.append(SeedTarget(
+            query=str(entry.get("name") or primary), handle=primary,
+            verified_title=str(entry.get("verified_title") or ""), alternate_handles=tuple(alternates),
+        ))
     return targets
 
 
 def run_seed_phase(
     driver: WarmupSessionDriver,
-    seed_video: Callable[..., bool],
+    seed_video: Callable[..., bool | str],
     attempted_handles: set[str],
     *,
     max_phase_s: float = MAX_SEED_PHASE_S,
@@ -101,7 +109,9 @@ def run_seed_phase(
     start = driver.clock()
     remaining_watch = float(spec.targets.get("watch_time_s") or 0) - driver.watch_s
     deadline = start + min(max_phase_s, max(0.0, remaining_watch))
-    targets = pick_seed_targets(driver.brand_ref(), spec.platform, used_handles=attempted_handles)
+    own_handles = spec.own_handles | {spec.account_handle}
+    excluded = attempted_handles | {norm_handle_strict(handle) for handle in own_handles}
+    targets = pick_seed_targets(driver.brand_ref(), spec.platform, used_handles=excluded)
     for target in targets:
         if driver.clock() >= deadline:
             break
@@ -110,11 +120,13 @@ def run_seed_phase(
         allowed, _ = live_search_allowed(driver.phone, spec.platform, ledger_path=driver.search_ledger_path, now=driver.wall_clock())
         if not allowed:
             break
-        attempted_handles.add(target.handle)
-        if seed_video(target, seed_deadline_t=deadline):
+        result = seed_video(target, seed_deadline_t=deadline)
+        chosen = result if isinstance(result, str) else target.handle
+        attempted_handles.add(chosen)
+        if result:
             driver.emit({
                 "t": "seed_phase_done", "app": spec.platform, "ok": True,
-                "seeded_handles": [target.handle], "seed_phase_s": round(driver.clock() - start, 2),
+                "seeded_handles": [chosen], "seed_phase_s": round(driver.clock() - start, 2),
             })
             return True
     driver.emit({
