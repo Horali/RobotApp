@@ -22,6 +22,7 @@ from .. import timezone
 from ..adb import AdbPhone
 from ..cli import ensure_vpn
 from ..errors import NeedsHuman, NonRecoverableStop
+from ..reconnect import is_wifi_serial, load_transport_cache
 from ..recovery import detect_non_recoverable
 from ..spaces import restore_screen_timeout, wake_screen_stealth
 from ..ui import Element, U2Screen
@@ -903,6 +904,24 @@ def discover_serial(adb: Path) -> str:
     return select_serial(inventory)
 
 
+_MDNS_USB_RE = re.compile(r"^adb-([A-Za-z0-9]+)-")
+
+
+def _extract_usb_serial(serial: str, cache_path: Path | None = None) -> str:
+    """Derive the pinned USB serial from an active transport or `transports.json`."""
+    if serial and serial != "fake" and not is_wifi_serial(serial):
+        return serial
+    match = _MDNS_USB_RE.match(serial or "")
+    if match:
+        return match.group(1)
+    cached, _ = load_transport_cache(cache_path)
+    for entry in cached:
+        match = _MDNS_USB_RE.match(entry)
+        if match:
+            return match.group(1)
+    return ""
+
+
 def select_serial(inventory: str) -> str:
     matching = []
     for line in inventory.splitlines():
@@ -912,7 +931,13 @@ def select_serial(inventory: str) -> str:
             matching.append(parts[0])
     if not matching:
         raise RuntimeError(f"no connected {MODEL} transport")
-    return matching[0]
+
+    def rank(item: tuple[int, str]) -> tuple[int, int]:
+        idx, serial = item
+        tier = 0 if not is_wifi_serial(serial) else (1 if serial.endswith(":5555") else 2)
+        return tier, idx
+
+    return min(enumerate(matching), key=rank)[1]
 
 
 PERMANENT_BLOCK = re.compile(r"^(?:post|share|upload|download|publish|join|save to device)\b", re.I)
@@ -1183,7 +1208,15 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if not allowed:
             raise SessionCutoff("search_budget", why)
         serial = discover_serial(adb)
-        phone = AdbPhone(adb, serial, guard)
+        cache_path = SHARED_DATA / "transports.json"
+        phone = AdbPhone(
+            adb,
+            serial,
+            guard,
+            usb_serial=_extract_usb_serial(serial, cache_path),
+            expected_model=MODEL,
+            transport_cache=cache_path,
+        )
         battery = phone.battery()
         if battery.temperature_c >= 42.0 or battery.level < 26:
             raise SessionCutoff("startup_limits", "requires under 42 C and at least 26% battery")

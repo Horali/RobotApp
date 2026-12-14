@@ -592,6 +592,7 @@ class Reconnector:
         pool: Iterable[str] = (),
         budget_s: float = 9.0,
         cable_fallback: bool = True,
+        expected_model: str = "",
     ) -> tuple[str, list[str]]:
         """Switch away from a failed transport to any live transport of THIS phone within ~`budget_s`.
 
@@ -603,6 +604,7 @@ class Reconnector:
         """
         deadline = self._clock() + max(2.0, float(budget_s))
         cached, cached_model = load_transport_cache(self.cache_path)
+        exp_model = (expected_model or self.expected_model or cached_model or "").strip()
         ordered_pool = _dedupe(
             [
                 usb_serial,
@@ -615,20 +617,54 @@ class Reconnector:
         )
         other_candidates = [s for s in ordered_pool if s != failed_serial]
 
+        def _allowed(
+            cand: str,
+            *,
+            newly_connected: bool = False,
+            long_map: dict[str, dict[str, str]] | None = None,
+        ) -> bool:
+            long_devs = self.devices_long() if long_map is None else long_map
+            if not long_devs:
+                return True
+            ok, model = self._matches_this_phone(
+                cand,
+                usb_serial=usb_serial,
+                expected_model=exp_model,
+                long_map=long_devs,
+            )
+            if ok:
+                return True
+            log.warning(
+                "adb switch_transport refused non-matching transport %s (model=%s, expected=%s)",
+                cand,
+                model or "?",
+                exp_model or usb_serial or "?",
+            )
+            if newly_connected and is_wifi_serial(cand):
+                self.disconnect(cand)
+            return False
+
         # 1. Instant fast-path: any alternative transport already listed as "device".
         devs = self.devices()
+        long_devs = self.devices_long()
         for cand in other_candidates:
-            if devs.get(cand) == "device":
+            if devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
                 self.remember([cand])
                 return cand, _dedupe([cand, *ordered_pool])
 
         # 1b. [NFP] 2026-12-14: Wireless debugging came back on a NEW ip:port that no pool, cache or mDNS list held,
         # while `adb devices -l` already showed it as "device". Take an online Wi-Fi transport that is THIS model.
-        want_model = (self.expected_model or cached_model or "").strip().lower()
+        want_model = exp_model.lower()
         if want_model:
-            for serial, meta in self.devices_long().items():
-                if (serial != failed_serial and is_wifi_serial(serial) and meta.get("state") == "device"
-                        and str(meta.get("model") or "").strip().lower() == want_model):
+            for serial, meta in long_devs.items():
+                model_str = str(meta.get("model") or "").strip()
+                if (
+                    serial != failed_serial
+                    and is_wifi_serial(serial)
+                    and meta.get("state") == "device"
+                    and not _is_forbidden_model(model_str)
+                    and model_str.lower() == want_model
+                ):
                     self.remember([serial])
                     return serial, _dedupe([serial, *ordered_pool])
 
@@ -636,8 +672,9 @@ class Reconnector:
         if any(devs.get(c) == "offline" for c in ordered_pool) and self._clock() < deadline:
             self.reconnect_offline()
             devs = self.devices()
+            long_devs = self.devices_long()
             for cand in other_candidates:
-                if devs.get(cand) == "device":
+                if devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
                     self.remember([cand])
                     return cand, _dedupe([cand, *ordered_pool])
 
@@ -647,60 +684,79 @@ class Reconnector:
                 break
             if not is_wifi_serial(cand):
                 continue
+            if cand in long_devs and not _allowed(cand, long_map=long_devs):
+                continue
             rem = max(1.0, min(2.5, deadline - self._clock()))
-            if self.connect(cand, timeout=rem):
+            if self.connect(cand, timeout=rem) and _allowed(cand, newly_connected=True):
                 self.remember([cand])
                 return cand, _dedupe([cand, *ordered_pool])
 
         # 4. mDNS discovery for this phone (catches DHCP IP shifts + TLS port changes + `:5555`).
+        forbidden_ips: set[str] = set()
         if self._clock() < deadline:
+            long_devs = self.devices_long()
+            forbidden_ips = {
+                s.split(":")[0]
+                for s in long_devs
+                if is_wifi_serial(s)
+                and not self._matches_this_phone(s, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs)[0]
+            }
             mdns_addrs = self.mdns_candidates(usb_serial=usb_serial)
             for addr in mdns_addrs:
-                if addr not in ordered_pool:
-                    ordered_pool.append(addr)
-                if addr == failed_serial:
+                if addr == failed_serial or addr.split(":")[0] in forbidden_ips:
                     continue
                 if devs.get(addr) == "device":
-                    self.remember([addr])
-                    return addr, _dedupe([addr, *ordered_pool])
+                    if _allowed(addr, long_map=long_devs):
+                        self.remember([addr])
+                        return addr, _dedupe([addr, *ordered_pool])
+                    forbidden_ips.add(addr.split(":")[0])
             for addr in mdns_addrs:
                 if self._clock() >= deadline:
                     break
-                if addr == failed_serial or addr in other_candidates:
+                if addr == failed_serial or addr in other_candidates or addr.split(":")[0] in forbidden_ips:
                     continue
                 rem = max(1.0, min(2.5, deadline - self._clock()))
-                if self.connect(addr, timeout=rem):
+                already = devs.get(addr) == "device"
+                if not already and not self.connect(addr, timeout=rem):
+                    continue
+                if _allowed(addr, newly_connected=not already):
                     self.remember([addr])
                     return addr, _dedupe([addr, *ordered_pool])
+                forbidden_ips.add(addr.split(":")[0])
 
         # 4b. Fast LAN `:5555` fallback if mDNS slept and DHCP moved the phone's IP.
         if self.lan_scan and self._clock() < deadline:
             lan_found = self.find_on_lan_5555(
                 configured_serial or failed_serial,
                 usb_serial=usb_serial,
-                exclude={failed_serial},
+                exclude={failed_serial, *(f"{ip}:5555" for ip in forbidden_ips)},
                 budget_s=max(1.5, deadline - self._clock()),
             )
-            if lan_found:
+            if lan_found and _allowed(lan_found[0], newly_connected=True):
                 return lan_found[0], _dedupe([lan_found[0], *ordered_pool])
 
         # 5. Last resort within budget: quick bounce of failed Wi-Fi serial, or re-check USB/cable.
         if self._clock() < deadline and is_wifi_serial(failed_serial):
             self.disconnect(failed_serial)
             rem = max(1.0, min(2.5, deadline - self._clock()))
-            if self.connect(failed_serial, timeout=rem):
+            if self.connect(failed_serial, timeout=rem) and _allowed(failed_serial, newly_connected=True):
                 self.remember([failed_serial])
                 return failed_serial, _dedupe([failed_serial, *ordered_pool])
 
         if self._clock() < deadline and cable_fallback:
             devs = self.devices()
-            if usb_serial and devs.get(usb_serial) == "device":
+            long_devs = self.devices_long()
+            if usb_serial and devs.get(usb_serial) == "device" and _allowed(usb_serial, long_map=long_devs):
                 return usb_serial, _dedupe([usb_serial, *ordered_pool])
             if self.tcpip_from_cable(configured_serial, usb_serial=usb_serial):
                 for cand in _dedupe([configured_serial, _tcp_5555_candidate(configured_serial), *other_candidates]):
                     if self._clock() >= deadline:
                         break
-                    if is_wifi_serial(cand) and self.connect(cand, timeout=max(1.0, min(2.5, deadline - self._clock()))):
+                    if (
+                        is_wifi_serial(cand)
+                        and self.connect(cand, timeout=max(1.0, min(2.5, deadline - self._clock())))
+                        and _allowed(cand, newly_connected=True)
+                    ):
                         self.remember([cand])
                         return cand, _dedupe([cand, *ordered_pool])
 

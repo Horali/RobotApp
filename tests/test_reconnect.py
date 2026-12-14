@@ -325,3 +325,105 @@ def test_poisoned_samsung_cache_is_ignored_and_reconnect_refuses_samsung(tmp_pat
     r_only_sam.connect = lambda *a, **k: False
     r_only_sam.ensure_server = lambda: None
     assert r_only_sam.reconnect("192.168.1.8:5555", cable_fallback=False, usb_serial="") == ""
+
+
+@pytest.mark.parametrize("expected_model", ["Infinix_X6815D", ""])
+def test_switch_transport_refuses_samsung_mdns_when_usb_serial_empty(tmp_path, expected_model) -> None:
+    """Reproduces 2026-12-15 r2_ig: dropped Infinix Wi-Fi must never jump to Samsung on mDNS."""
+    samsung_wifi = "192.168.1.67:46501"
+    connect_calls: list[str] = []
+    disconnected: list[str] = []
+
+    r = Reconnector(tmp_path / "adb.exe", expected_model=expected_model)
+    r.devices = lambda: {samsung_wifi: "device"}
+    r.devices_long = lambda: {samsung_wifi: {"state": "device", "model": "SM_S936B"}}
+    r.mdns_services = lambda: parse_mdns(
+        "List of discovered mdns services\n"
+        f"adb-RRCY1032Y6F-Wj1Car\t_adb-tls-connect._tcp\t{samsung_wifi}\n"
+    )
+    r.connect = lambda s, **k: connect_calls.append(s) or False
+    r.disconnect = lambda s: disconnected.append(s)
+
+    found, pool = r.switch_transport(
+        "192.168.1.52:36065",
+        configured_serial="",
+        usb_serial="",
+        pool=["192.168.1.52:36065"],
+        budget_s=2.0,
+        cable_fallback=False,
+    )
+    assert found == ""
+    assert not any(c.startswith("192.168.1.67:") for c in connect_calls)
+    assert samsung_wifi not in pool
+    assert "192.168.1.67:5555" not in pool
+
+    # Also test when Samsung was not yet connected until mDNS connect() succeeds -> must disconnect and refuse.
+    connected: set[str] = set()
+    r2 = Reconnector(tmp_path / "adb.exe", expected_model=expected_model)
+    r2.devices = lambda: {s: "device" for s in connected}
+    r2.devices_long = lambda: {s: {"state": "device", "model": "SM_S936B"} for s in connected}
+    r2.mdns_services = r.mdns_services
+
+    def fake_connect(s, **k):
+        if s == samsung_wifi:
+            connected.add(s)
+            return True
+        return False
+
+    r2.connect = fake_connect
+    r2.disconnect = lambda s: (connected.discard(s), disconnected.append(s))
+
+    found2, pool2 = r2.switch_transport(
+        "192.168.1.52:36065",
+        configured_serial="",
+        usb_serial="",
+        pool=["192.168.1.52:36065"],
+        budget_s=2.0,
+        cable_fallback=False,
+    )
+    assert found2 == ""
+    assert samsung_wifi in disconnected
+    assert samsung_wifi not in connected
+    assert samsung_wifi not in pool2
+
+
+def test_adb_phone_relink_passes_expected_model_and_refuses_wrong_device(tmp_path, monkeypatch) -> None:
+    from robotapp.adb import AdbPhone
+
+    samsung_wifi = "192.168.1.67:46501"
+    monkeypatch.setattr(Reconnector, "devices", lambda self: {samsung_wifi: "device"})
+    monkeypatch.setattr(Reconnector, "devices_long", lambda self: {samsung_wifi: {"state": "device", "model": "SM_S936B"}})
+    monkeypatch.setattr(
+        Reconnector,
+        "mdns_services",
+        lambda self: parse_mdns(
+            "List of discovered mdns services\n"
+            f"adb-RRCY1032Y6F-Wj1Car\t_adb-tls-connect._tcp\t{samsung_wifi}\n"
+        ),
+    )
+    monkeypatch.setattr(Reconnector, "connect", lambda self, *a, **k: False)
+    monkeypatch.setattr(Reconnector, "disconnect", lambda self, *a, **k: None)
+
+    seen_models: list[str] = []
+    orig_switch = Reconnector.switch_transport
+
+    def spy_switch(self, *args, **kwargs):
+        seen_models.append(self.expected_model)
+        return orig_switch(self, *args, **kwargs)
+
+    monkeypatch.setattr(Reconnector, "switch_transport", spy_switch)
+
+    phone = AdbPhone(
+        tmp_path / "adb.exe",
+        "192.168.1.52:36065",
+        usb_serial="",
+        expected_model="Infinix_X6815D",
+        transport_cache=tmp_path / "transports.json",
+    )
+    phone.guard = type("G", (), {"check": lambda *a, **k: None})()
+    monkeypatch.setattr(phone, "close", lambda: None)
+
+    assert phone._relink(wait_s=2.0) is False
+    assert seen_models == ["Infinix_X6815D"]
+    assert phone.serial == "192.168.1.52:36065"
+    assert samsung_wifi not in phone.transports

@@ -288,7 +288,7 @@ def test_live_probe_vpn_stop_releases_lock_and_restores_phone(tmp_path, monkeypa
     active = [0]
     lock = SimpleNamespace(acquire=lambda **_kw: trace.append("lock"), release=lambda: trace.append("release"))
 
-    def make_phone(_adb, _serial, guard):
+    def make_phone(_adb, _serial, guard, **_kw):
         return SimpleNamespace(
             guard=guard,
             shell=lambda command: str(active[0]) if command == "am get-current-user" else "30000",
@@ -339,7 +339,7 @@ def test_live_probe_opens_via_poster_and_budgets_remaining_time(tmp_path, monkey
         size=lambda: (1080, 2460),
     )
 
-    def make_phone(_adb, _serial, guard):
+    def make_phone(_adb, _serial, guard, **_kw):
         return SimpleNamespace(
             guard=guard,
             shell=lambda cmd: str(active[0]) if cmd == "am get-current-user" else "30000",
@@ -496,3 +496,52 @@ def test_playback_identity_unpacks_youtube_long_form_title_then_creator():
     )
     els = [Element(resource_id="com.google.android.youtube:id/play_pause_button", desc="Pause video")]
     assert bench.playback_identity(worker, els, long_form=True) == ("hoshimachi suisei", "Suisei Karaoke Stream")
+
+
+def test_select_serial_prefers_usb_then_5555_then_wifi():
+    sam = "192.168.1.67:46501 device product:pa2qxxx model:SM_S936B device:pa2q"
+    tls = "adb-0953925324001286-5g4Eab._adb-tls-connect._tcp device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D"
+    ephem = "192.168.1.52:36065 device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D"
+    tcp5555 = "192.168.1.52:5555 device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D"
+    usb = "0953925324001286 device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D"
+    assert bench.select_serial("\n".join([sam, tls, ephem, tcp5555, usb])) == "0953925324001286"
+    assert bench.select_serial("\n".join([sam, tls, ephem, tcp5555])) == "192.168.1.52:5555"
+    assert bench.select_serial("\n".join([sam, tls, ephem])) == "adb-0953925324001286-5g4Eab._adb-tls-connect._tcp"
+
+
+def test_run_live_pins_adb_phone_to_infinix_model_and_cache(tmp_path, monkeypatch):
+    captured = {}
+    cache_file = tmp_path / "transports.json"
+    cache_file.write_text(
+        json.dumps({"transports": ["adb-0953925324001286-5g4Eab._adb-tls-connect._tcp"], "device_model": "Infinix_X6815D"}),
+        encoding="utf-8",
+    )
+
+    def capture_phone(adb, serial, guard, **kwargs):
+        captured.update({"adb": adb, "serial": serial, **kwargs})
+        return SimpleNamespace(
+            guard=guard,
+            shell=lambda command: "0" if command == "am get-current-user" else "30000",
+            switch_user=lambda _u: None,
+            stop_user=lambda _u: None,
+            battery=lambda: SimpleNamespace(temperature_c=36.0, level=90),
+        )
+
+    monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
+    monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
+    monkeypatch.setattr(bench, "discover_serial", lambda _adb: "192.168.1.52:36065")
+    monkeypatch.setattr(bench, "AdbPhone", capture_phone)
+    monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "restore_screen_timeout", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "ensure_standby_active", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "ensure_vpn", lambda *_args, **_kw: False)
+    monkeypatch.setattr(bench, "vpn_state", lambda *_args, **_kw: {"up": False, "sfa_alive": False})
+    monkeypatch.setattr(bench.timezone, "set_zone", lambda *_args, **_kw: None)
+
+    bench.run_live("instagram", minutes=3, sample_feed=0, label="pin", out_dir=tmp_path,
+                   allow_writes=False, now=lambda: datetime(2026, 12, 15, 3, 5, tzinfo=bench.WIB))
+    assert captured["serial"] == "192.168.1.52:36065"
+    assert captured["usb_serial"] == "0953925324001286"
+    assert captured["expected_model"] == bench.MODEL
+    assert captured["transport_cache"] == cache_file

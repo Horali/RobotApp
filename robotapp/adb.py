@@ -277,6 +277,7 @@ class AdbPhone:
         *,
         usb_serial: str = "",
         configured_serial: str = "",
+        expected_model: str = "",
         transports: Iterable[str] = (),
         transport_cache: Path | None = None,
         link_dead_limit_s: float = LINK_DEAD_LIMIT_S,
@@ -293,6 +294,7 @@ class AdbPhone:
         self.guard = guard or WindowGuard()
         self.usb_serial = usb_serial
         self.configured_serial = configured_serial
+        self.expected_model = (expected_model or "").strip()
         self.transport_cache = transport_cache
         self.link_dead_limit_s = max(1.0, float(link_dead_limit_s))
         self._clock = clock
@@ -712,6 +714,7 @@ class AdbPhone:
                 clock=self._clock,
                 cache_path=self.transport_cache,
                 lan_scan=bool(self.transport_cache is not None),
+                expected_model=self.expected_model,
             )
             if rec_mod.Reconnector.reconnect is not rec_mod._DEFAULT_RECONNECT:
                 # Preserve tests that monkeypatch Reconnector.reconnect directly.
@@ -790,6 +793,7 @@ class AdbPhone:
                 clock=self._clock,
                 cache_path=self.transport_cache,
                 lan_scan=bool(self.transport_cache is not None),
+                expected_model=self.expected_model,
             )
             res = sync_phone_wifi_to_laptop(
                 self,

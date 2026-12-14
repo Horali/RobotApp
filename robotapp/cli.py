@@ -162,15 +162,20 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post", s
             guard = fake_guard()
         phone = FakePhone(guard=guard)
         return phone, None
+    from .reconnect import load_transport_cache
+
     serial, pool = resolve_transports(settings, emit_event=not getattr(args, "json", False))
+    cache_path = settings.data_dir / "transports.json"
+    _, cached_model = load_transport_cache(cache_path)
     phone = AdbPhone(
         settings.adb,
         serial,
         guard=WindowGuard(mode=mode),
         usb_serial=settings.usb_serial,
         configured_serial=settings.serial,
+        expected_model=cached_model,
         transports=pool,
-        transport_cache=settings.data_dir / "transports.json",
+        transport_cache=cache_path,
         persistent_socket=bool(getattr(settings, "adb_persistent_socket", False)),
     )
     if sync_wifi:
