@@ -17,6 +17,7 @@ the action again (`docs/self-healing.md` §4).
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ from . import incidents, popups
 from .adb import ABORT_TEMP_C, AdbLinkLostError, Battery, batch_shell
 from .errors import AbortPost, NonRecoverableStop, StepFailed
 from .ui import Element, Signature
+
+log = logging.getLogger("robotapp")
 
 T = TypeVar("T")
 Phase = Literal["pre_post", "press_post", "post_press"]
@@ -526,6 +529,16 @@ class StepRunner(Generic[T]):
         engine._guard0(els)
         return els
 
+    def _log_step_error(self, step: Step, exc: BaseException) -> None:
+        """[NFP] The first error of a step, with what the screen showed. The incident bundle only keeps the LAST state,
+        after the recovery has already moved the app (2026-12-13: a lost Instagram editor left no trace of its cause)."""
+        try:
+            texts = [f"{e.text or e.desc}" for e in (self.ctx.screen.elements() or []) if (e.text or e.desc)][:30]
+        except Exception:  # noqa: BLE001 - diagnostics must never change the outcome
+            texts = []
+        log.warning("step '%s' (%s) raised %s: %s | screen: %s", step.name, step.phase, type(exc).__name__,
+                    str(exc)[:160], texts)
+
     def run(self, step: Step[T], *, reuse_seen: bool = False) -> T:
         engine = RecoveryEngine(self.ctx)
         engine.step = step
@@ -586,6 +599,7 @@ class StepRunner(Generic[T]):
                     engine._note("guard0", "adb_lost", False)
                     raise NonRecoverableStop(why, scope="phone", kind="adb_lost") from exc
                 pressed = self.ctx.pressed()
+                self._log_step_error(step, exc)
                 # A post_press step (wait for upload, read link) may recover after the press; it never
                 # runs Create or the press action, so recovery here cannot post twice (§4 rule 4).
                 if step.phase == "press_post" or (pressed and step.phase != "post_press") or budget <= 0:

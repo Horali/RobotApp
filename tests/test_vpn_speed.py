@@ -57,7 +57,7 @@ def test_ensure_vpn_speed_rebuilds_once_and_recovers() -> None:
 def test_ensure_vpn_speed_fails_after_one_rebuild_when_still_slow() -> None:
     events: list[dict] = []
     rebuilds: list[int] = []
-    samples = iter([14.0, 22.5])
+    samples = iter([14.0, 22.5, 20.0, 25.0])   # [NFP] two spaced re-probes after the rebuild also miss the floor
     ok, kbps = vpn.ensure_vpn_speed(
         FakePhone(guard=fake_guard()),
         None,
@@ -67,10 +67,33 @@ def test_ensure_vpn_speed_fails_after_one_rebuild_when_still_slow() -> None:
         floor_kbps=60.0,
         measure=lambda: next(samples),
         rebuild=lambda: rebuilds.append(1) or {"up": True},
+        sleep=lambda s: None,
     )
     assert ok is False
-    assert kbps == 22.5
+    assert kbps == 25.0
     assert len(rebuilds) == 1
+
+
+def test_a_noisy_probe_after_the_rebuild_does_not_skip_the_brand_if_a_later_probe_meets_the_floor() -> None:
+    """[NFP] 2026-12-13 17:10: 54 KB/s, rebuild, a probe with no answer (0.0): the brand was skipped on noise."""
+    events: list[dict] = []
+    rebuilds: list[int] = []
+    samples = iter([54.3, 0.0, 180.0])
+    waits: list[float] = []
+    ok, kbps = vpn.ensure_vpn_speed(
+        FakePhone(guard=fake_guard()),
+        None,
+        11,
+        "proxy-us",
+        events.append,
+        floor_kbps=60.0,
+        measure=lambda: next(samples),
+        rebuild=lambda: rebuilds.append(1) or {"up": True},
+        sleep=waits.append,
+    )
+    assert ok is True and kbps == 180.0
+    assert len(rebuilds) == 1 and waits == [20.0]
+    assert any(e.get("name") == "vpn speed" and e.get("attempt") == 3 for e in events)
 
 
 def test_measure_vpn_upload_kbps_roundtrip_over_local_probe_server() -> None:

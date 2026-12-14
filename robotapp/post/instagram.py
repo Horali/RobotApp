@@ -321,7 +321,8 @@ class InstagramPoster(PosterFlowMixin):
             self._run(runner, "caption", lambda: self._write_caption(spec), expect_before=CAPTION, budget=2,
                       keep=_CAPTION_KEEP, reuse_seen=True)
             # Before the press: the Share button must be found and enabled (self-healing §4 rule 2).
-            share_btn = self._run(runner, "find share", self._find_share, expect_before=CAPTION, budget=1,
+            share_btn = self._run(runner, "find share", lambda: (self._vpn_gate(), self._find_share())[1],
+                                  expect_before=CAPTION, budget=1,
                                   keep=_CAPTION_KEEP, unknown_dismiss=False)
         except NeedsHuman:
             raise
@@ -521,6 +522,17 @@ class InstagramPoster(PosterFlowMixin):
                     self.screen.press_back()
                     time.sleep(0.35)
                     continue
+                if any((e.text or "").strip().lower().startswith("processing") for e in elements):
+                    # [NFP] 2026-12-14 bench: "Processing..." lasts up to ~45 s over the VPN; the old 0.7 s wait left
+                    # the editor and the retry started from the feed. Wait for it to end.
+                    next_elements = poll_elements(
+                        self.screen,
+                        lambda cur: cur if not any((e.text or "").strip().lower().startswith("processing") for e in cur) else None,
+                        timeout_s=45.0,
+                        reconnect=self._reconnect_screen,
+                        fallback_last=True,
+                    )
+                    continue
                 if clear_blockers(self.screen, elements, _EDITOR_KEEP, platform="instagram"):
                     continue
                 has_disabled_next = any(
@@ -573,7 +585,10 @@ class InstagramPoster(PosterFlowMixin):
         log.warning("instagram: no audio could be added; posting without it")
 
     def _open(self) -> None:
+        from .base import wake_if_asleep
         from .permissions import grant_all
+
+        wake_if_asleep(self.phone)
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         if self.already_open:
@@ -1404,18 +1419,10 @@ class InstagramPoster(PosterFlowMixin):
     ) -> tuple[bool, str | None]:
         """Try one untried menu/share opener on a Reel viewer (including Unicode '…'). Returns (opened, url)."""
         app_seen = [e for e in seen if not (e.resource_id or "").startswith("com.android.systemui:")]
-        # 2026-11-30 / 2026-12-10: Instagram's Reels viewer uses Unicode ellipsis "…" (\u2026),
-        # "More options", "More", "Options", or the paper-plane "Share" sheet for "Copy link".
-        raw_candidates = [
-            find_exact(app_seen, "\u2026"),
-            find_exact(app_seen, "..."),
-            find(app_seen, "More options"),
-            find_exact(app_seen, "More"),
-            find_exact(app_seen, "Options"),
-            find_exact(app_seen, "Share"),
-            find(app_seen, "Send post"),
-            find(app_seen, "Share"),
-        ]
+        # [NFP] 2026-12-13 bench: the old list tapped the caption's "more" (find_exact "More") and, back on the profile,
+        # "Options" -> "Share profile" -> "Copy link", which saved the PROFILE link. Openers are now taken only on a
+        # Reel viewer, paper-plane first, and never "More"/"Options"/"Share profile".
+        raw_candidates = self._reel_viewer_openers(app_seen)
         candidates: list[Element] = []
         seen_keys: set[tuple[str, str, tuple[int, int, int, int]]] = set()
         for cand in raw_candidates:
@@ -1433,9 +1440,17 @@ class InstagramPoster(PosterFlowMixin):
         self.screen.tap(opener)
         sheet: list[Element] | None = None
         try:
-            sheet = wait_for(self.screen, SHARE_SHEET, 12, clear=False)
+            # [NFP] 2026-12-14 bench: over the VPN the first tap on the paper plane sometimes opens nothing
+            # (the viewer is still loading). Wait 5 s, tap the same button once more, then wait 10 s.
+            sheet = wait_for(self.screen, SHARE_SHEET, 5, clear=False)
         except Exception:  # noqa: BLE001 - try the next opener / a pop-up below
             pass
+        if sheet is None and self._has_reel_opener(self._safe_elements()):
+            self.screen.tap(opener)
+            try:
+                sheet = wait_for(self.screen, SHARE_SHEET, 10, clear=False)
+            except Exception:  # noqa: BLE001
+                pass
         if sheet is None:
             sheet = self._safe_elements()
         link = find_exact(sheet, "Copy link") or find(sheet, "Copy link") or find(sheet, "Link")
@@ -1444,6 +1459,18 @@ class InstagramPoster(PosterFlowMixin):
             old_link = self._link_baseline(_instagram_link)
             self.screen.tap(link)
             time.sleep(0.15)
+            # [NFP] 2026-12-14 bench: the sheet was still on screen 3 s after "Copy link" and the paste then found an
+            # empty clipboard: the tap had not landed. "Copy link" is safe to repeat, so tap it once more.
+            still = poll_elements(
+                self.screen,
+                lambda cur: None if find_exact(cur, "Copy link") is not None else cur,
+                timeout_s=2.5,
+            )
+            if still is None:
+                again = find_exact(self._safe_elements(), "Copy link")
+                if again is not None:
+                    self.screen.tap(again)
+                    time.sleep(0.4)
             return True, self._clipboard(old_link)
         self.screen.press_back()
         time.sleep(0.2)
@@ -1490,20 +1517,33 @@ class InstagramPoster(PosterFlowMixin):
             els = self._safe_elements()
         return els
 
-    @staticmethod
-    def _has_reel_opener(elements: list[Element]) -> bool:
+    @classmethod
+    def _is_reel_viewer(cls, app_els: list[Element]) -> bool:
+        """False on the profile page (its "Options" -> "Share profile" saved a PROFILE link on 2026-12-13)."""
+        words = " ".join(f"{e.text} {e.desc}" for e in app_els).lower()
+        if "edit profile" in words or "share profile" in words or cls._on_profile_page(app_els):
+            return False
+        return True
+
+    @classmethod
+    def _reel_viewer_openers(cls, app_seen: list[Element]) -> list[Element | None]:
+        if not cls._is_reel_viewer(app_seen):
+            return []
+        def starts(prefix: str) -> Element | None:
+            return next((e for e in app_seen if e.enabled and (e.desc or "").lower().startswith(prefix)), None)
+        return [
+            starts("send post"),
+            starts("more actions for this post"),
+            starts("more options"),
+            find_exact(app_seen, "\u2026"),
+            find_exact(app_seen, "..."),
+            find_exact(app_seen, "Share"),
+        ]
+
+    @classmethod
+    def _has_reel_opener(cls, elements: list[Element]) -> bool:
         app_seen = [e for e in elements if not (e.resource_id or "").startswith("com.android.systemui:")]
-        return (
-            SHARE_SHEET.matches(app_seen)
-            or find_exact(app_seen, "\u2026") is not None
-            or find_exact(app_seen, "...") is not None
-            or find(app_seen, "More options") is not None
-            or find_exact(app_seen, "More") is not None
-            or find_exact(app_seen, "Options") is not None
-            or find_exact(app_seen, "Share") is not None
-            or find(app_seen, "Send post") is not None
-            or find(app_seen, "Share") is not None
-        )
+        return SHARE_SHEET.matches(app_seen) or any(c is not None for c in cls._reel_viewer_openers(app_seen))
 
     def _read_link(self) -> str | None:
         """Copy link directly if already on the post-share own-Reel viewer, else Profile -> Reels -> newest."""
@@ -1527,7 +1567,13 @@ class InstagramPoster(PosterFlowMixin):
                 self._cached_elements = cur_els
                 if not self._tap_nav("Profile"):
                     self._tap_desc("Profile")
-                profile_els = wait_for(self.screen, PROFILE, 20)
+                try:
+                    profile_els = wait_for(self.screen, PROFILE, 8)
+                except Exception:  # noqa: BLE001
+                    # [NFP] 2026-12-14 bench: the Profile tap was ignored (a feed Reel stayed on screen). Tap once more.
+                    if not self._tap_nav("Profile"):
+                        self._tap_desc("Profile")
+                    profile_els = wait_for(self.screen, PROFILE, 20)
             else:
                 profile_els = cur_els
         else:
@@ -1551,10 +1597,31 @@ class InstagramPoster(PosterFlowMixin):
         seen: list[Element] = []
         tried_openers: set[tuple[str, str, tuple[int, int, int, int]]] = set()
         for attempt in range(3):
-            if attempt == 0:
+            if attempt > 0 and self._on_profile_page(self._safe_elements()):
+                # [NFP] 2026-12-14 bench: the paper-plane tap opened no sheet, the back press left the viewer and the
+                # next attempts looked for openers on the profile. Open the Reel again, with fresh openers.
+                grid = self._safe_elements()
+                tried_openers.clear()
+                attempt_tile = True
+            else:
+                attempt_tile = attempt == 0
+            if attempt_tile:
                 tiles = [e for e in grid if re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
                          and e.bounds[1] > height * 0.3 and e.area > 0]
                 tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
+                if not tiles:
+                    # [NFP] 2026-12-13 bench: over the VPN the profile grid fills in slowly (436 KB/s): the tile was on
+                    # screen a few seconds after the first read, and the blind tap that followed hit a suggestion card.
+                    # Wait for the tile (up to 10 s) before any blind tap.
+                    waited = poll_elements(
+                        self.screen,
+                        lambda cur: [e for e in cur if re.search(r"\b(reel|video|clip)\b.*\bby\b|\breel\b", e.desc or "", re.I)
+                                     and e.bounds[1] > height * 0.3 and e.area > 0] or None,
+                        timeout_s=10.0,
+                        reconnect=self._reconnect_screen,
+                    )
+                    if waited:
+                        tiles = sorted(waited, key=lambda e: (e.bounds[1], e.bounds[0]))
                 if tiles:
                     self.screen.tap(tiles[0])
                 else:

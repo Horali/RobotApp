@@ -374,6 +374,7 @@ def _run_posts(
     publish_latch: set[str] = set()
     seen_urls: set[str] = set()
     pruned = False
+    futile_cool_c: float | None = None   # [NFP] the temperature a cooling that did not help ended at
     for index, spec in enumerate(sitting.posts, start=1):
         package: str | None = None
         emit({"t": "step", "job": sitting.job_id, "post": spec.upload_id, "n": index, "of": len(sitting.posts), "name": "start"})
@@ -418,17 +419,29 @@ def _run_posts(
                 "temp_c": bat.temperature_c,
                 "level": bat.level,
             })
-            cool_trigger_c = 39.2 if dry_run else 42.0
+            # [NFP] 2026-12-13: a dry run must behave like the real run it stands for (42 C). At 39.2 the bench spent
+            # about two thirds of every sitting waiting. The hard heat stop is untouched (46.5 C, `_guard_phone`).
+            cool_trigger_c = 42.0
             should_cool = (
                 cool_space is not None
                 and bat.temperature_c >= cool_trigger_c
                 and (not dry_run or (index > 1 and user != 0))
+                # [NFP] 2026-12-13: a cooling that left the phone as hot as it was (a warm room, a case) only cost the
+                # space's VPN and a rebuild. Do not repeat it until the phone is a full degree hotter than it was then.
+                and (futile_cool_c is None or bat.temperature_c >= futile_cool_c + 1.0)
             )
             if should_cool:
                 cooled = True
                 new_screen = cool_space()
                 if new_screen is not None:
                     screen = new_screen
+                try:
+                    after_c = phone.battery().temperature_c
+                except Exception:  # noqa: BLE001 - the guard below reads the phone again
+                    after_c = None
+                if after_c is not None and after_c >= bat.temperature_c - 0.5:
+                    futile_cool_c = after_c
+                    emit({"t": "info", "name": "cooling did not help", "temp_c": after_c})
                 if dry_run and last_remote:
                     refreshed = find_media_uri(phone, user, last_remote)
                     if refreshed:
@@ -729,6 +742,8 @@ def _run_posts(
 
         try:
             result = poster.post(spec, dry_run=dry_run)
+            if dry_run and result.outcome == "dry_run":
+                _nfp_link_probe(poster, spec, emit)
         except NeedsHuman as stop:
             _stop_sitting(
                 sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
@@ -1038,6 +1053,36 @@ def _stop_sitting(sitting: Sitting, spec: PostSpec, stop: NeedsHuman, journal: J
     # (heat, flat battery) must let go at once, so the phone can cool or charge.
     if stop.scope == "brand" and not dry_run and any(r.outcome in (POSTED, UNSURE) for r in results):
         hold(sitting, emit, vpn_ok=vpn_ok, vpn_every_s=30.0, restore_app=restore_app)
+
+
+def _nfp_link_probe(poster, spec, emit) -> None:
+    """[NFP] Bench only: after a dry run, read the newest post's link without posting (`ROBOTAPP_NFP_LINK_PROBE=1`).
+
+    Emits one `link_probe` event per platform: ok / url / match / seconds / error. Nothing is pressed that
+    publishes; the poster's `probe_link` restarts the app and runs the real link-read path.
+    """
+    import json as _json
+    import os as _os
+
+    if _os.environ.get("ROBOTAPP_NFP_LINK_PROBE", "").strip() not in ("1", "true", "yes", "on"):
+        return
+    try:
+        expected = (_json.loads(_os.environ.get("ROBOTAPP_NFP_EXPECTED", "") or "{}")).get(spec.platform)
+    except ValueError:
+        expected = None
+    probe = getattr(poster, "probe_link", None)
+    if not callable(probe):
+        return
+    trace_dir = _os.environ.get("ROBOTAPP_NFP_TRACE", "").strip()
+    if trace_dir and getattr(poster, "screen", None) is not None:
+        try:
+            from .nfp.probe import _install_trace
+
+            _install_trace(poster.screen, Path(trace_dir) / f"trace-{spec.upload_id}.txt")
+        except Exception:  # noqa: BLE001 - a trace that cannot be written must not change the probe
+            pass
+    res = probe(expected)
+    emit({"t": "link_probe", "post": spec.upload_id, "platform": spec.platform, **res})
 
 
 def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.sleep, beat_s: float = 30.0,

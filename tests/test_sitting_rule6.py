@@ -276,7 +276,7 @@ def test_dry_run_secondary_space_cools_on_owner_user_with_space_stopped_between_
     monkeypatch.setattr(cli, "_close_popups", lambda phone: None)
     sitting = _sitting(tmp_path)
     phone = FakePhone(guard=fake_guard())
-    phone.battery_temp = 402
+    phone.battery_temp = 432   # [NFP] a dry run cools at the real run's 42 C now
     phone.current = 10
     phone.user_rows = [
         "Users:",

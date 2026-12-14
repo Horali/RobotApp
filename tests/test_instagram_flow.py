@@ -480,7 +480,8 @@ def test_read_link_does_not_dismiss_share_sheet_and_falls_back_to_share_button(j
 
     assert url == "https://www.instagram.com/reel/C1xYzAbCdEf/"
     assert "Dismiss" not in screen.taps
-    assert screen.taps.count("More") == 1
+    # [NFP] 2026-12-13: a bare "More" is the caption's "more" on a real reel, never a menu opener: it is not tapped.
+    assert screen.taps.count("More") == 0
     assert screen.taps.count("Share") == 1
     assert "Copy link" in screen.taps
 
