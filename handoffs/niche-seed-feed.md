@@ -2,24 +2,25 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 04:28 WIB
+Updated: 2026-12-15 04:46 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (`tools/phone_warmup.py` committed at `76f6f28`)
 
-## Current state (`explore/niche-seed-feed` @ `fd52854`)
+## Current state (`explore/niche-seed-feed` @ `d85e09e`)
 
-- **Live probes (`0` VPN drops across all 9 runs)**:
-  - **IG `1/3`**: `r3_ig` PASS (`kobokanaeru`, `102/102s`, `feed_niche=0/16`, `swipes=21`, `2->2` recovered).
-  - **TT `0/3`**: `r3b_tt` (`04:22–04:25 WIB`) FAIL `seed_ok=False` (`0/3` watches, `feed_niche=0/20`, `swipes=19`, `1->1`, `vpn_drops=0`). Root cause: `screen-0038..0039` on Search -> `Users` showed `zw5='Something went wrong'` / `message_tv='Try again later'` / `vt6='Retry'`, and `tiktok.py` `_open_seed_profile` scrolled instead of tapping `Retry`.
-  - **YT `0/3`**: `r2b_yt` fixed at `e40cdc4` (`187 passed`, `nichebench --app yt` legacy pass `NB_RC=0`); ready for `r3_yt` (`~04:31+`).
-- **Phone (`04:26 WIB`)**: `User 0`, `Asleep`, `42.0 C` (cooling), `92%`, `PhoneLock` free. Never touch `SM_S936B`.
-- **Budgets left (`6/day`, 20m gap)**: `IG 3/6` (clear now), `YT 3/6` (clears `~04:31 WIB`), `TT 2/6` (clears `~04:44 WIB` — only 2 left).
+- **`d85e09e`**: Fixed TikTok Users-tab `"Something went wrong"` / `Retry` tap (`160 passed`). Ready to test on `r4_tt` (`~04:47+`).
+- **Live probes (`0` VPN drops across all 11 runs)**:
+  - **IG `2/3`**: `r3_ig` PASS (`kobokanaeru`) + `r4_ig` (`04:30–04:36 WIB`) PASS (`moonahoshinova`, `3/3`, `102/102s`, `100%`, `feed_niche=0/16`, `swipes=21`, `1->1`, `vpn_drops=0`).
+  - **YT `0/3`**: `r3_yt` (`04:41–04:44 WIB`) searched `"hololive"`, filtered/opened & verified `hololiveenglish` (`ok=True`, `wrong_profiles=[]`), then tripped `write_guard` in `_watch_seed_channel` (`youtube.py:866`): `tiles` included `Description`, header spacer, and `Subscribe to hololive English.` (`y1=1009`) above `Shorts` tab (`y2=1297`), instead of portrait Shorts below `shorts.bounds[3]`.
+  - **TT `0/3`**: `r3b_tt` fixed at `d85e09e`, waiting for `r4_tt`.
+- **Phone (`04:44 WIB`)**: `User 0`, `Asleep`, `42.4 C` (cooling), `92%`, `PhoneLock` free. Never touch `SM_S936B`.
+- **Budgets left (`6/day`, 20m gap)**: `IG 2/6` (`04:51+`), `TT 2/6` (clear NOW), `YT 2/6` (`05:02+`).
 
 ## Next steps (before `05:30 WIB` hard stop, push <= `05:45`)
 
-1. Hand back via `enter_plan_mode` for TT `Something went wrong` / `Retry` fix in `robotapp/warmup/tiktok.py` while continuing `r4_ig` (clear now) and `r3_yt` (`~04:31+`).
-2. After TT cooldown (`~04:44+`), run remaining TT/YT/IG probes + `--search-stream` trial within `<= 05:24 WIB`.
-3. Stop phone `<= 05:30 WIB` (`User 0`, `Asia/Jakarta`, `Asleep`, lock free), run full offline gate, write `docs/niche-seed-feed-report.md`.
+1. Hand back via `enter_plan_mode` for 1-place `_watch_seed_channel` tile filter fix (`y1 >= shorts.bounds[3]`, portrait/play Short, no `Subscribe`/`Description`) in `robotapp/warmup/youtube.py` + regression test.
+2. Run `r4_tt`, `r5_ig` (`04:51+`), `r3b_yt` (`05:02+`), `r5_tt` (`~05:10+`), `ss1_ig` / `r4_yt` (`~05:23`) respecting `<= 05:30 WIB` phone stop.
+3. Verify `User 0` + `Asia/Jakarta` + `Asleep` + free lock `<= 05:30 WIB`; run full offline gate + write `docs/niche-seed-feed-report.md`.
 
 ## Decisions and lessons (keep)
 
