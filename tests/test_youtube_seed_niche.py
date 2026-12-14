@@ -185,11 +185,159 @@ def test_filtered_result_ocr_and_channel_title_match():
     matches = yt._find_channel_results(identities, filtered=True, deadline=clock.now() + 30)
     assert matches[0][0] == "hololiveenglish"
     assert matches[0][1].says("@hololiveEnglish")
+    assert screen.metrics.swipes == 0
     target = SeedTarget(query="hololive", handle="hololiveenglish", verified_title="hololive English")
     tabs = [Element(text="Videos", bounds=(250, 1550, 420, 1610))]
     header = Element(text="hololive English", bounds=(285, 410, 790, 485))
     assert yt._match_hidden_handle_channel([*tabs, header], target, 2460) == target.handle
     assert yt._match_hidden_handle_channel([*tabs, replace(header, text="hololive English Fans")], target, 2460) is None
+
+
+def _hololive_channel_buttons(y1: int, y2: int) -> list[Element]:
+    return [
+        Element(desc="Subscribe to hololive English.", bounds=(36, y1, 528, y2), clickable=True),
+        Element(desc="View Channel", bounds=(552, y1, 1044, y2), clickable=True),
+    ]
+
+
+@pytest.mark.parametrize(("ad_bottom", "button_y", "ocr_bounds", "expected_steps"), [
+    pytest.param(1855, (2167, 2196), (288, 2023, 565, 2065), ["swipe", "ocr"], id="r1-0035-0037"),
+    pytest.param(1172, (1484, 1604), (288, 1340, 564, 1383), ["ocr"], id="s11e"),
+])
+def test_filtered_channel_results_scroll_past_tall_sponsored_card(ad_bottom, button_y, ocr_bounds, expected_steps):
+    # Project the r1 and S11 captures onto the ad, channel buttons, and OCR handle.
+    sponsored = Element(desc="Sponsored - example", bounds=(0, 276, 1080, ad_bottom), clickable=True)
+    buttons = _hololive_channel_buttons(*button_y)
+    clipped_ocr = Element(text="@hololiveEnglish", resource_id="vision:ocr", bounds=ocr_bounds, clickable=True)
+    mid_ocr = replace(clipped_ocr, bounds=(288, 1000, 565, 1042))
+    exposed_link = Element(desc="Go to channel hololive English", bounds=(36, 1915, 252, 2131), clickable=True)
+    steps = []
+
+    class SponsoredResults(XmlReplayScreen):
+        def elements(self, *, force_ocr=False):
+            moved = self.metrics.swipes > 0
+            page = _hololive_channel_buttons(1144, 1264) if moved else [sponsored, *buttons]
+            if not moved and ad_bottom == 1855:
+                page.append(exposed_link)
+            if force_ocr:
+                steps.append("ocr")
+                page.append(mid_ocr if moved else clipped_ocr)
+            return page
+
+        def swipe_curve(self, plan):
+            steps.append("swipe")
+            assert plan.points[0][1] == pytest.approx(2460 * 0.72, abs=25)
+            assert plan.points[-1][1] == pytest.approx(2460 * 0.28, abs=25)
+            super().swipe_curve(plan)
+
+    clock = SimClock()
+    screen = SponsoredResults("youtube", clock=clock, start_screen="channels_results")
+    screen._size = (1080, 2460)
+    yt = runner(clock, screen)
+    identities = {"hololiveenglish": "hololive English"}
+    if ad_bottom == 1855:
+        assert yt._channel_result_matches([sponsored, *buttons], identities, filtered=True) == []
+    matches = yt._find_channel_results(identities, filtered=True, deadline=clock.now() + 30)
+    assert steps == expected_steps
+    assert matches == [("hololiveenglish", mid_ocr if "swipe" in steps else clipped_ocr)]
+
+
+@pytest.mark.parametrize("ad", [
+    Element(desc="\u200eSponsored - example", bounds=(0, 276, 1080, 2071)),
+    Element(text="Install", bounds=(36, 1879, 1044, 1999)),
+])
+def test_channel_matches_ignore_accessibility_and_ocr_elements_inside_ads(ad):
+    clock = SimClock()
+    screen = XmlReplayScreen("youtube", clock=clock, start_screen="channels_results")
+    screen._size = (1080, 2460)
+    yt = runner(clock, screen)
+    identities = {"hololiveenglish": "hololive English"}
+    fake_link = Element(desc="Go to channel hololive English", bounds=(120, 1890, 370, 1960), clickable=True)
+    fake_ocr = Element(text="@hololiveEnglish", bounds=fake_link.bounds, resource_id="vision:ocr")
+    buttons = _hololive_channel_buttons(1879, 1999)
+    assert yt._channel_result_matches([fake_link, ad], identities, direct_only=True) == []
+    assert yt._channel_result_matches([fake_ocr, *buttons, ad], identities, filtered=True, ocr=True) == []
+
+
+@pytest.mark.parametrize(("chooser", "returns_to_search"), [
+    (Element(text="Open with", resource_id="android:id/title", bounds=(1152, 1738, 1992, 1803)), True),
+    (Element(text="Palm Store", resource_id="com.transsion.resolver:id/text1", bounds=(1156, 2041, 1309, 2082)), False),
+])
+def test_seed_channel_dismisses_external_chooser_before_retry_or_exit(tmp_path, monkeypatch, chooser, returns_to_search):
+    # r1-0038 opened the r1-0039 Android app chooser before YouTube returned a profile.
+    target = SeedTarget(query="hololive", handle="hololiveenglish", verified_title="hololive English")
+    candidate = Element(desc="Go to channel hololive English", bounds=(36, 1000, 252, 1216), clickable=True)
+    steps = []
+
+    class ExternalChooser(XmlReplayScreen):
+        def _elements_for_youtube(self):
+            if self.screen_state == "chooser":
+                return [chooser]
+            if self.screen_state == "results_top":
+                return [
+                    Element(text="hololive", resource_id="com.google.android.youtube:id/search_query",
+                            bounds=(168, 132, 672, 228)),
+                    Element(resource_id="com.google.android.youtube:id/chip_bar_container"),
+                    candidate,
+                ]
+            return super()._elements_for_youtube()
+
+        def tap(self, element):
+            if element == candidate:
+                steps.append("candidate")
+                if self.metrics.swipes:
+                    self._open_creator_profile(target.handle)
+                else:
+                    self.screen_state = "chooser"
+                return
+            super().tap(element)
+
+        def press_back(self):
+            if self.screen_state == "chooser":
+                steps.append("dismiss")
+                self.screen_state = "results_top" if returns_to_search else "home"
+                return
+            super().press_back()
+
+        def swipe_curve(self, plan):
+            assert self.screen_state == "results_top"
+            steps.append("swipe")
+            super().swipe_curve(plan)
+
+    clock = SimClock()
+    screen = ExternalChooser("youtube", clock=clock)
+    screen._size = (1080, 2460)
+    yt = runner(clock, screen)
+    yt.driver.search_ledger_path = tmp_path / "search.json"
+    monkeypatch.setattr(yt, "_watch_seed_channel", lambda *_args, **_kwargs: 1)
+    assert yt._seed_channel(target, seed_deadline_t=clock.now() + 90) is returns_to_search
+    assert steps == (["candidate", "dismiss", "swipe", "candidate"] if returns_to_search else ["candidate", "dismiss"])
+    assert screen.screen_state == "home"
+    profile_events = [event for event in yt.driver.events if event["t"] == "seed_profile"]
+    if returns_to_search:
+        assert len(profile_events) == 1
+        assert profile_events[0]["ok"]
+        assert profile_events[0]["display_name"] == "hololive English"
+    else:
+        assert not profile_events
+
+
+@pytest.mark.parametrize(("labels", "expected_creator"), [
+    (["Tap to watch live", "Subscribe to @PebbleSonaa."], "@PebbleSonaa"),
+    (["Go to channel Its_Eniix"], "Its_Eniix"),
+    (["Subscribe to hololive English."], "hololive English"),
+    (["Subscribe to hololive English.", "Go to channel @hololiveEnglish"], "@hololiveEnglish"),
+    (["Subscribe to ."], ""),
+])
+def test_shorts_metadata_ignores_live_ring_and_prefers_handle(labels, expected_creator):
+    clock = SimClock()
+    screen = XmlReplayScreen("youtube", clock=clock)
+    screen._size = (1080, 2460)
+    yt = runner(clock, screen)
+    caption = "I Challenged Biboo to Edit Her Own Clips"
+    elements = [Element(desc=label, bounds=(48, 1842, 737, 1962)) for label in labels]
+    elements.append(Element(desc=caption, bounds=(48, 1986, 888, 2040)))
+    assert yt._extract_shorts_meta(elements) == (expected_creator, caption)
 
 
 @pytest.mark.parametrize("shorts", [False, True])
@@ -214,7 +362,8 @@ def test_two_channels_one_search_and_high_watch_share_on_off_niche_feed(tmp_path
     class TwoChannels(XmlReplayScreen):
         def _elements_for_youtube(self):
             if self.screen_state in {"results_top", "channels_results"}:
-                return s11 + [Element(desc="Go to channel hololive English", bounds=(30, 1510, 280, 1720), clickable=True)]
+                # Place the second organic link between the video row and the sponsored card.
+                return s11 + [Element(desc="Go to channel hololive English", bounds=(36, 1268, 252, 1328), clickable=True)]
             if self.screen_state == "shorts":
                 items = super()._elements_for_youtube()
                 caption = "Kobo Kanaeru VTuber karaoke" if self.feed_idx % 11 == 10 else f"Football replay {self.feed_idx}"

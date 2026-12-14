@@ -522,7 +522,7 @@ class YouTubeWarmup:
             if handle and not is_own_account(handle, self._own_handles())
             and norm_handle_strict(handle) not in self._seed_attempted
         }
-        _, height = self.screen.size()
+        width, height = self.screen.size()
         # All results can have a real channel link nested inside a video result.
         direct = self._channel_result_matches(results, identities, direct_only=True)
         filtered = False
@@ -550,14 +550,32 @@ class YouTubeWarmup:
                 break
             self.driver.sleep(2.2)
             page = filter_app_elements(self.screen.elements())
+            if any(
+                e.says(label)
+                for e in page
+                for label in ("Open with", "Palm Store", "Google Play Store", "Just once", "Always")
+            ):
+                self.screen.press_back()
+                self.driver.sleep(1.2)
+                current = filter_app_elements(self.screen.elements())
+                if (
+                    index == 0 and self._seed_watch_left(seed_deadline_t) and hasattr(self.screen, "swipe_curve")
+                    and self._is_seed_search_results(current, target.query, height)
+                ):
+                    self._scroll_channel_results(width, height)
+                    continue
+                break
             if self._is_server_error_screen(page):
                 log.warning("youtube seed: server error opening channel candidate; backing out")
                 break
             actual = self._verify_seed_channel(handle, identities[handle])
-            self.driver.emit({
+            profile_event = {
                 "t": "seed_profile", "app": "youtube", "expected": handle, "actual": actual or "",
                 "ok": actual == handle, "wrong_profile": actual != handle,
-            })
+            }
+            if identities[handle]:
+                profile_event["display_name"] = identities[handle]
+            self.driver.emit(profile_event)
             if actual != handle:
                 log.warning("youtube seed: wrong channel %r (expected %r); backing out", actual, handle)
                 break
@@ -593,14 +611,18 @@ class YouTubeWarmup:
     def _emit_seed_search_attempt(self, handle: str) -> None:
         self.driver.emit({"t": "seed_search_attempt", "app": "youtube", "expected": handle})
 
+    @staticmethod
+    def _is_seed_search_results(els: list[Element], query: str, height: int) -> bool:
+        return any(e.resource_id.endswith(":id/search_query") for e in els) or (
+            any(e.says(query) and e.bounds[1] < height * 0.12 for e in els)
+            and any(e.says("filters") or e.resource_id.endswith(":id/chip_bar_container") for e in els)
+        )
+
     def _back_to_search(self, query: str) -> bool:
-        width, height = self.screen.size()
+        _, height = self.screen.size()
         for _ in range(5):
             els = filter_app_elements(self.screen.elements())
-            if any(e.resource_id.endswith(":id/search_query") for e in els) or (
-                any(e.says(query) and e.bounds[1] < height * 0.12 for e in els)
-                and any(e.says("filters") or e.resource_id.endswith(":id/chip_bar_container") for e in els)
-            ):
+            if self._is_seed_search_results(els, query, height):
                 return True
             if not any(e.says("Navigate up") or e.says("Back") for e in els) and any(
                 e.says("Home") and e.bounds[1] > height * 0.85 for e in els
@@ -615,9 +637,21 @@ class YouTubeWarmup:
         filtered: bool = False, direct_only: bool = False, ocr: bool = False,
     ) -> list[tuple[str, Element]]:
         width, height = self.screen.size()
+        sponsored_boxes = [
+            el.bounds for el in els if el.area
+            and any(label.startswith("sponsored") or label == "install"
+                    for label in (strip_bidi(value).casefold() for value in (el.text, el.desc) if value))
+        ]
+
+        def inside_sponsored_box(el: Element) -> bool:
+            x, y = el.center
+            return any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in sponsored_boxes)
+
         candidates = []
         for el in els:
             if not el.enabled or not el.area or not height * 0.15 <= el.center[1] <= height * 0.85:
+                continue
+            if inside_sponsored_box(el):
                 continue
             labels = [strip_bidi(label).casefold() for label in (el.text, el.desc) if label]
             if not labels:
@@ -657,12 +691,13 @@ class YouTubeWarmup:
             # corresponding View Channel button with the same row bounds.
             for el in els:
                 label = strip_bidi(el.desc or el.text).casefold()
-                if not label.startswith("subscribe to ") or not el.enabled:
+                if not label.startswith("subscribe to ") or not el.enabled or inside_sponsored_box(el):
                     continue
                 title_label = label.removeprefix("subscribe to ")
                 view = next((e for e in els if e.enabled and e.clickable and e.says("View Channel")
+                             and height * 0.15 <= e.center[1] <= height * 0.85
                              and abs(e.center[1] - el.center[1]) < height * 0.02
-                             and e.center[0] > el.center[0]), None)
+                             and e.center[0] > el.center[0] and not inside_sponsored_box(e)), None)
                 if view is None:
                     continue
                 for handle, title in identities.items():
@@ -680,8 +715,16 @@ class YouTubeWarmup:
             if not self._seed_watch_left(deadline):
                 break
             els = filter_app_elements(self.screen.elements())
+            can_scroll = attempt < 3 and hasattr(self.screen, "swipe_curve")
+            sponsored_bottom = max((
+                e.bounds[3] for e in els if e.area and e.bounds[1] >= height * 0.10
+                and any(strip_bidi(v).casefold().startswith("sponsored") for v in (e.text, e.desc) if v)
+            ), default=0)
             matches = self._channel_result_matches(els, identities, filtered=filtered)
-            if filtered and (not matches or all(e.says("View Channel") for _, e in matches)):
+            if can_scroll and sponsored_bottom > height * 0.60:
+                # The bottom of the screen can expose a channel row under an expanded Install card.
+                matches = [(handle, el) for handle, el in matches if el.center[1] < height * 0.60]
+            elif filtered and (not matches or all(e.says("View Channel") for _, e in matches)):
                 def read_ocr_matches(cur: list[Element]) -> list[tuple[str, Element]] | None:
                     hits = self._channel_result_matches(cur, identities, filtered=True, ocr=True)
                     return [(handle, el) for handle, el in hits if not el.says("View Channel")] or None
@@ -691,14 +734,17 @@ class YouTubeWarmup:
                     matches = ocr_matches
             if matches:
                 return matches
-            if attempt == 3 or not hasattr(self.screen, "swipe_curve"):
+            if not can_scroll:
                 break
-            self.screen.swipe_curve(self.driver.human.curve_swipe(
-                (width * 0.5, height * 0.72), (width * 0.5, height * 0.28),
-                width=width, height=height, duration_s=0.55,
-            ))
-            self.driver.sleep(1.5)
+            self._scroll_channel_results(width, height)
         return []
+
+    def _scroll_channel_results(self, width: int, height: int) -> None:
+        self.screen.swipe_curve(self.driver.human.curve_swipe(
+            (width * 0.5, height * 0.72), (width * 0.5, height * 0.28),
+            width=width, height=height, duration_s=0.55,
+        ))
+        self.driver.sleep(1.5)
 
     def _verify_seed_channel(self, expected: str, title: str) -> str | None:
         height = self.screen.size()[1]
@@ -1185,6 +1231,7 @@ class YouTubeWarmup:
 
     _SHORTS_META_IGNORE = frozenset({
         "please wait",
+        "tap to watch live",
         "vpn on.",
         "ringer silent.",
         "subscribe",
@@ -1395,6 +1442,7 @@ class YouTubeWarmup:
     def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()
         creator = ""
+        display_name = ""
         title_parts: list[str] = []
         for e in els:
             if e.resource_id.endswith(":id/reel_playback_loading_spinner"):
@@ -1409,6 +1457,11 @@ class YouTubeWarmup:
                         if len(handle_tok) > 1:
                             creator = handle_tok
                             break
+                    if not display_name:
+                        for prefix in ("go to channel ", "subscribe to "):
+                            if raw_val.casefold().startswith(prefix):
+                                display_name = raw_val[len(prefix):].rstrip(".").strip()
+                                break
             val = t or d
             if creator and val.startswith(creator):
                 val = val[len(creator):].strip(" -|·")
@@ -1424,4 +1477,4 @@ class YouTubeWarmup:
                 and val not in title_parts
             ):
                 title_parts.append(val)
-        return creator, " ".join(title_parts).strip()
+        return creator or display_name, " ".join(title_parts).strip()

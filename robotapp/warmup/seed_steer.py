@@ -324,11 +324,40 @@ def is_real_video_player(app: str, elements: list[Element], *, long_form: bool =
     if any(_AD_LABEL.match(label) for label in labels):
         return False
 
-    if app == "youtube":
-        control = ":id/play_pause_button" if long_form else ":id/reel_play_pause_button"
-        return any(el.enabled and el.resource_id.endswith(control) and el.says("Pause video") for el in elements)
-
     ids = {el.resource_id.rsplit("/", 1)[-1] for el in elements if el.resource_id}
+    if app == "youtube":
+        if labels & {"i'm not interested in this ad.", "i'm interested in this ad."}:
+            return False
+        if long_form:
+            return any(
+                el.enabled and el.resource_id.endswith(":id/play_pause_button") and el.says("Pause video")
+                for el in elements
+            )
+        if any(el.resource_id.endswith(":id/reel_play_pause_button") for el in elements):
+            return any(
+                el.enabled and el.resource_id.endswith(":id/reel_play_pause_button") and el.says("Pause video")
+                for el in elements
+            )
+
+        if ids & {"immersive_live_preview_player", "reel_playback_loading_spinner", "search_query", "search_edit_text"}:
+            return False
+        if labels & {"image attachment", "please wait"}:
+            return False
+        if not {"reel_watch_player", "reel_player_overlay_root", "reel_time_bar"} <= ids:
+            return False
+        action = any(
+            label == "like this video" or label.startswith("like this video ")
+            or (label.startswith("view ") and "comment" in label)
+            or label in {"save", "share this video", "remix"} or label.startswith("remix this short")
+            for label in labels
+        )
+        organic = any(
+            label in {"remix", "subscribed"}
+            or label.startswith(("remix this short", "go to channel ", "subscribe to ", "channel @"))
+            for label in labels
+        )
+        return action and organic
+
     pause = bool(labels & {"pause", "pause video"})
     if app == "instagram":
         if "profile_tab_icon_view" in ids or "instagram home feed" in labels:

@@ -236,3 +236,64 @@ def test_youtube_requires_pause_on_correct_player_and_rejects_preroll():
     assert not is_real_video_player("yt", [paused], long_form=True)
     assert not is_real_video_player("yt", [Element(desc="Pause video")], long_form=True)
     assert not is_real_video_player("yt", [], long_form=True)
+
+
+def _youtube_player_elements(*ids: str) -> list[Element]:
+    return [Element(resource_id=f"com.google.android.youtube:id/{name}") for name in ids]
+
+
+_SHORTS_CONTAINERS = ("reel_watch_player", "reel_player_overlay_root", "reel_time_bar")
+
+
+@pytest.mark.parametrize(("containers", "descs", "expected"), [
+    pytest.param(_SHORTS_CONTAINERS, (
+        "Tap to watch live", "Subscribe to @PebbleSonaa.",
+        "like this video along with 5 thousand other people", "Remix",
+    ), True, id="r1-0046-live-avatar-ring"),
+    pytest.param(_SHORTS_CONTAINERS, (
+        "Go to channel @landonrayford", "Subscribe to @landonrayford.",
+        "like this video along with 329 other people", "Remix this Short along with 634 thousand other remixes",
+    ), True, id="r1-0047-organic-short"),
+    pytest.param(_SHORTS_CONTAINERS, (), False, id="r1-0051-transition"),
+    pytest.param(_SHORTS_CONTAINERS, (
+        "Adobe Firefly\nAd", "like this video along with 493 other people",
+    ), False, id="r1-0052-ad-without-channel"),
+    pytest.param(_SHORTS_CONTAINERS, (
+        "Netlify\nAd", "like this video along with 904 other people",
+        "I'm not interested in this ad.", "I'm interested in this ad.",
+    ), False, id="r1-0059-ad-feedback"),
+    pytest.param(("reel_time_bar",), (
+        "Image attachment", "Go to channel Its_Eniix", "Subscribe to Its_Eniix.",
+        "like this video along with 39 thousand other people",
+    ), False, id="r1-0072-community-post"),
+    pytest.param(("reel_watch_player", "reel_time_bar", "immersive_live_preview_player"), (
+        "Tap to watch live", "250 watching",
+    ), False, id="r1-0079-live-preview"),
+])
+def test_youtube_shorts_against_r1_capture(containers, descs, expected):
+    elements = _youtube_player_elements(*containers) + [Element(desc=label) for label in descs]
+    assert is_real_video_player("youtube", elements) is expected
+
+
+@pytest.mark.parametrize("blocker", [
+    *_youtube_player_elements(
+        "immersive_live_preview_player", "reel_playback_loading_spinner", "search_query", "search_edit_text",
+    ),
+    Element(desc="Image attachment"),
+    Element(text="Please wait"),
+    Element(desc="I'm not interested in this ad."),
+    Element(desc="I'm interested in this ad."),
+    Element(resource_id="com.google.android.youtube:id/reel_play_pause_button", desc="Play video"),
+    Element(resource_id="com.google.android.youtube:id/reel_play_pause_button", desc="Pause video", enabled=False),
+])
+def test_youtube_shorts_container_fallback_respects_blockers(blocker):
+    elements = _youtube_player_elements(*_SHORTS_CONTAINERS)
+    elements.extend([Element(desc="View 123 comments"), Element(desc="Channel @example")])
+    assert is_real_video_player("youtube", elements)
+    assert not is_real_video_player("youtube", [*elements, blocker])
+
+
+@pytest.mark.parametrize("missing", _SHORTS_CONTAINERS)
+def test_youtube_shorts_requires_all_containers(missing):
+    elements = _youtube_player_elements(*(name for name in _SHORTS_CONTAINERS if name != missing))
+    assert not is_real_video_player("youtube", [*elements, Element(desc="Remix")])
