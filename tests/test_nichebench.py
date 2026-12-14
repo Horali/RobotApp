@@ -22,7 +22,7 @@ from robotapp.warmup.seed_steer import pick_seed_targets
 @pytest.mark.parametrize("strict, status", [(False, 0), (True, 1)])
 def test_cli_exit_reports_failed_replays(tmp_path, strict, status):
     args = [sys.executable, str(bench.ROOT / "tools/nichebench.py"), "--app", "yt",
-            "--s11-dir", str(tmp_path), "--sample-feed", "0", "--json"]
+            "--s11-dir", str(tmp_path / "missing-captures"), "--sample-feed", "0", "--json"]
     if strict:
         args.append("--strict")
     run = subprocess.run(args, cwd=bench.ROOT, capture_output=True, encoding="utf-8", timeout=45)
@@ -178,6 +178,7 @@ def test_seed_scoring_requires_exact_profile_and_three_distinct_full_watches():
 
 def test_vpn_drop_count_collapses_duplicate_tracebacks():
     assert bench.count_vpn_drops("sfa_alive=false\nvpn_dropped\nVPN user 11 recovered\nvpn down\nvpn not ready") == 2
+    assert bench.count_vpn_drops('{"sfa_alive": false}\n{"name": "vpn ok"}\nvpn_dropped') == 2
 
 
 def test_guard_rejects_protected_and_unidentified_coordinates():
@@ -197,7 +198,34 @@ def test_guard_rejects_protected_and_unidentified_coordinates():
     screen.tap_xy(60, 20)
     with pytest.raises(SessionCutoff, match="refused"):
         screen.tap_xy(20, 20)
+    nodes[:] = [Element(text="Repost", bounds=(0, 0, 50, 50)),
+                Element(resource_id="com.test:id/post_button", bounds=(50, 0, 100, 50), clickable=True)]
+    for x in (20, 60):
+        with pytest.raises(SessionCutoff, match="refused"):
+            screen.tap_xy(x, 20)
     assert taps[-1] == (60, 20)
+
+
+@pytest.mark.parametrize("field,focused,expect_enter", [("search_edit_text", "true", True),
+                                                       ("search_edit_text", "false", False),
+                                                       ("comment_field", "true", False)])
+def test_probe_enter_requires_focused_search_control(field, focused, expect_enter):
+    package = "com.google.android.youtube"
+    xml = (f'<hierarchy><node resource-id="{package}:id/{field}" focused="{focused}" '
+           'enabled="true"/></hierarchy>')
+    screen = SimpleNamespace(elements=lambda: [Element(text="Search")], dump_xml=lambda: xml)
+    commands = []
+    phone = SimpleNamespace(shell=lambda command, **_kw: commands.append(command))
+    driver = bench.ProbeDriver(build_vtubers_spec("youtube"), phone, screen, lambda _ev: None,
+                               verify=lambda: None)
+    driver.app_package = package
+    if expect_enter:
+        driver.submit_search()
+        assert commands == ["input keyevent 66"]
+    else:
+        with pytest.raises(SessionCutoff, match="search field is not focused"):
+            driver.submit_search()
+        assert commands == []
 
 
 @pytest.mark.parametrize("app, threshold", [("instagram", 0.70), ("tiktok", 0.80), ("youtube", 0.75)])

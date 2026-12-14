@@ -54,8 +54,8 @@ RUNNERS = {"instagram": InstagramWarmup, "tiktok": TikTokWarmup, "youtube": YouT
 ALIASES = {"ig": "instagram", "tt": "tiktok", "yt": "youtube"}
 DUMP_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.[a-zA-Z]{2,}")
-VPN_DROP = re.compile(r"vpn_dropped|sfa dead|sfa_alive\s*[=:]\s*false|vpn (?:is )?down|vpn not ready", re.I)
-VPN_UP = re.compile(r"vpn (?:user 11 )?(?:recovered|restored)", re.I)
+VPN_DROP = re.compile(r'vpn_dropped|sfa dead|sfa_alive["\']?\s*[=:]\s*false|vpn (?:is )?down|vpn not ready', re.I)
+VPN_UP = re.compile(r"\bvpn (?:user 11 )?(?:ok|recovered|restored)\b", re.I)
 CHROME = re.compile(r"^(?:discover|see more|home|reels|shorts|for you|message|loading|please wait|"
                     r"no results|something went wrong|try again|placeholder|\W*)(?:[ .…]*)$", re.I)
 ADS = re.compile(r"^(?:sponsored\b|paid partnership\b|advertisement\b|ad(?:\s+\d+\s+of\s+\d+)?$)", re.I)
@@ -123,6 +123,9 @@ def load_dump(path: Path) -> list[Element] | None:
             raise ValueError("UI node has no bounds")
         if len(row["bounds"]) != 4 or any(not isinstance(value, int) for value in row["bounds"]):
             raise ValueError("UI node has invalid bounds")
+        if any(row.get(key) is not None and not isinstance(row[key], str)
+               for key in ("text", "desc", "resource_id", "id")):
+            raise ValueError("UI node has a non-text label or resource ID")
     return [
         Element(
             text=row.get("text") or "", desc=row.get("desc") or "",
@@ -833,7 +836,10 @@ def summarize(cases: list[CaseResult], apps: list[str]) -> dict:
 
 def run_offline(apps: list[str], s11_dir: Path, sample_feed: int) -> dict:
     digest = frozen_checksum()
-    folders = {p.name: p for p in s11_dir.iterdir() if p.is_dir()}
+    try:
+        folders = {p.name: p for p in s11_dir.iterdir() if p.is_dir()}
+    except FileNotFoundError:
+        folders = {}
     cases = []
     for name in sorted(CASES.keys() | folders.keys()):
         app = ALIASES.get(name[:2])
@@ -947,12 +953,18 @@ def select_serial(inventory: str) -> str:
     return min(enumerate(matching), key=rank)[1]
 
 
-PERMANENT_BLOCK = re.compile(r"^(?:post|share|upload|download|publish|join|save to device)\b", re.I)
+PERMANENT_BLOCK = re.compile(r"^(?:post|repost|share|upload|download|publish|join|save to device)\b", re.I)
 OPTIONAL_WRITE = re.compile(r"^(follow|subscribe|like|comment|save|send)\b", re.I)
+PUBLISH_IDS = {"post_button", "repost_button", "share_button", "upload_button", "publish_button"}
 WRITE_IDS = {"ufr": "follow", "fvz": "follow", "ggb": "like", "row_search_user_follow_button": "follow",
              "profile_header_follow_button": "follow"}
 WRITE_TARGETS = {"follow": "follows", "subscribe": "subscribes", "like": "likes", "save": "saves",
                  "comment": "comments", "send": "comments"}
+SEARCH_INPUT_IDS = {
+    "instagram": {"action_bar_search_edit_text", "search_bar_text", "search_edit_text"},
+    "tiktok": {"i3_", "i2t"},
+    "youtube": {"search_edit_text"},
+}
 
 
 class GuardedScreen:
@@ -979,10 +991,12 @@ class GuardedScreen:
 
     def _forbidden(self, element: Element) -> bool:
         labels = [v.strip() for v in (element.text, element.desc)]
+        control = element.resource_id.rsplit("/", 1)[-1]
         if (element.resource_id.startswith("com.android.systemui:")
+                or control in PUBLISH_IDS
                 or any(PERMANENT_BLOCK.match(label) for label in labels)):
             return True
-        action = WRITE_IDS.get(element.resource_id.rsplit("/", 1)[-1])
+        action = WRITE_IDS.get(control)
         if not action:
             action = next((match[1].lower() for label in labels if (match := OPTIONAL_WRITE.match(label))), None)
         return bool(action and (not self.allow_writes or not self.permit_write(action)))
@@ -1056,9 +1070,17 @@ class ProbeDriver(WarmupSessionDriver):
         super().check_environment(elements)
 
     def submit_search(self):
-        # Production submit_search catches tap_xy errors and falls back to
-        # Enter. Do not turn a probe refusal into an unguarded input.
-        self.screen.elements()
+        # Enter can also submit a comment. Verify the focused search field before sending it.
+        elements = self.screen.elements()
+        try:
+            tree = ElementTree.fromstring(self.screen.dump_xml() if elements else "")
+        except ElementTree.ParseError:
+            raise SessionCutoff("write_guard", "search field focus is unreadable") from None
+        ids = {f"{self.app_package}:id/{name}" for name in SEARCH_INPUT_IDS[self.spec.platform]}
+        if not any(node.get("resource-id") in ids and node.get("focused") == "true"
+                   and node.get("enabled") == "true" for node in tree.iter("node")):
+            raise SessionCutoff("write_guard", "search field is not focused")
+        self.verify()
         self.phone.shell("input keyevent 66", timeout=15)
 
 
@@ -1146,6 +1168,9 @@ def sample_probe_feed(
     if not 0 <= limit <= 20:
         raise ValueError("live feed limit must be between zero and twenty")
     if not limit:
+        return
+    if deadline is not None and (deadline - now()).total_seconds() < 8.0:
+        result.checkpoints["feed_positions_read"] = 0
         return
     gate = PhoneGateReader(worker)
     gate.driver.check_environment()
@@ -1289,7 +1314,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         verify()
         ensure_standby_active(phone, USER)
         startup_ok = ensure_vpn(phone, None, None, None, USER, "", events.append,
-                                wait_s=25.0, sleep=guarded_sleep)
+                                wait_s=25.0, sleep=guarded_sleep, require_lockdown=True)
         status = vpn_state(phone, USER)
         if not startup_ok or not status.get("up") or status.get("sfa_alive") is False:
             result.vpn_drops += 1
