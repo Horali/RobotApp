@@ -163,3 +163,38 @@ Run by the S7 test sub-agent on the Infinix (user 11, vtubers) from about 14:20 
 - **Play download (owner cancelled the task):** I tapped "Download from Play" ONCE before the cancel arrived. Nothing changed: TikTok stays 48.1.4, `lastUpdateTime` 2026-12-13 07:58, 66 splits before and after. I did not touch Play again.
 - **Phone facts:** the Infinix is on Wi-Fi "Kos gk atas" (192.168.1.8), the laptop on "Pribadi". The robot's Wi-Fi sync would switch the phone to Pribadi and drop adb, so every live run used a scratch `sitecustomize` hook that turns the sync off for that run only (no repo change). The phone sits at 41-44 C while charging; heat held the work twice. The sing-box VPN dies about 1-2 min into a session on this phone; the recovery restarts it.
 - **Test suite:** full RobotApp run passes (rc=0 before the Play fix; after it, 1 failure that only came from my own live run holding the phone lock; it passes alone).
+
+## S7 Part A + B (daytime 2026-12-14) - final note
+
+Same sub-agent, same evidence dir `data/s7-proof-2026-12-14/` (not in git). Owner moved Part B to daytime. All runs: vtubers only, Android user 11, build mode (`build=True`), one real session per app, no Post/Share/Upload, no password or CAPTCHA step. Restart needed: **no** (RobotApp code only; RobotApp starts a new process for each job).
+
+**Commits (RobotApp):** `966153d` browse default flipped; `51fb6f3` IG handle from `action_bar_title`; `02b9b25` Play sheet closes at once; `6a31a3b` seed handle ignores the TikTok badge mark (U+FFFC); `66d793c` YouTube restarts the app once before it says "logged out"; `7bf070c` interim note.
+
+**Real sessions (live `warmup.db`, Day 1 each):**
+
+| App | Time (WIB) | Watched | Items | Off-niche quick skips | Writes | Result |
+|---|---|---|---|---|---|---|
+| IG | 16:13-16:43 (29.7 min) | 1117 s | 84 (niche 0, off 80) | 32/80 = 40% | 0 | Day 1 done. Day 2 at 2026-12-15 13:43 WIB. |
+| TT | 16:46-17:18 (32 min) | 1098 s | 82 (niche 3, off 63) | 29/63 = 46% | 0 | Day 1 stays open (quota not met). Due again tonight. |
+| YT | 17:35-17:55 (20 min) | 914 s | 30 (niche 14, off 6, unknown 10) | 1/6 = 17% | 0 | Day 1 done. Day 2 at 2026-12-15 11:55 WIB. |
+
+**Part B checks:**
+- One session per account, all under the 40 min cap: **pass**.
+- Seed and steer: IG search "hololive" failed (`ok:false`, no seeded creator). YT search "hololive" failed. TT seed worked (exact profile `@suisei_hosimati_hololive`, 3 full watches of about 38 s), but the re-seed failed on the badge mark (fixed in `6a31a3b`). **IG and YT seed search is still unproven.** Cause not found.
+- Off-niche skip rate 30-40%: IG 40% (in band), TT 46% (above), YT 17% (below; only 6 off-niche items, so a weak sample).
+- Writes after 70-80% watched: **not testable**. IG was watch-only (a checkpoint in the last 168 h), TT saw no niche item in the steer phase, YT Day 1 allows 0 writes. Caps were never close.
+- One profile field: **not testable** (no profile field on Day 1).
+- Feed niche share (session `watch_stats`, not a gate read): IG 0/84, TT 3/82 (all 3 were the seed watches), YT 14/30. Night 1 was TT 0/20 and YT 0/20. YT is better. IG and TT are not. The 70% target is **not met** on any app. A gate read on TT after the session was 1/20 (fail). I did not run a new gate read after the YT session (phone heat 40-44 C).
+- Heat: no session reached 45 C. One run began at 43 C because my own shell chain ignored a failed cool-wait (it ended at 44.9 C). Lesson: chain `wait_cool` with `&&`.
+
+**Live DB changes (backup `ClipMaker/data/warmup.db.bak-s7-yt-false-logout-2026-12-14`):** YouTube raised logout flag #12 on a false alarm (the You tab showed "VTubers Clips"). I resolved the flag (`false_alarm`), resumed the profile and released 1 counted error run. `66d793c` stops the false alarm.
+
+**Laptop workers (step 4): not run live.** The 3 vtubers profile ids are shared by the phone and the laptop. A laptop run would use the one session of the WIB day and could move the account to a second device. The fake-page proof of S8 stands.
+
+**First-post gate reads:** no live `warmup_first_post_gates` row was written (checks are due only on IG day 6, TT day 4, YT day 5). Unreadable never passed. IG feed sample reads 2 of 20 reels; IG Account Status page is not clear to the reader. TT account check is unreadable. These are findings; I did not loosen the gates (owner decision).
+
+**Tonight's night run (2026-12-15 00:00 WIB):**
+- IG: Day 2 is due 13:43 WIB, so tonight skips IG. Same as the old plan.
+- TT: Day 1 is still open, so tonight runs TT Day 1 again. This is correct.
+- YT: Day 2 is due 11:55 WIB, so tonight skips YT.
+- No phone pause in `data/robot_pause.json` (brands `{}`). Nothing blocks the 06:00 posting. No fix needed.

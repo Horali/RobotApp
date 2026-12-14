@@ -58,7 +58,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Warmup fix S7 final proof (Status: `waiting`; Part A offline done, live phone browse/gates blocked on Infinix ADB reconnect; touches ClipMaker): `handoffs/warmup-fix-s7-proof.md`.
+- Warmup fix S7 final proof (Status: `waiting`; daytime 2026-12-14 sessions done, seed search and gate strictness open; touches ClipMaker): `handoffs/warmup-fix-s7-proof.md`.
 - Warmup seed-and-steer exploration, branch `explore/warmup-seed-steer` ([SST], Status: `active`; touches ClipMaker read-only so far): `handoffs/warmup-seed-steer.md`.
 - Never-fail posting exploration, branch `explore/never-fail-posting` ([NFP], Status: `active`; touches ClipMaker read-only): `handoffs/never-fail-posting.md`.
 - Warmup vs Neon research gap map (Status: `active`, Wave 1 S1+S2 running; touches ClipMaker): `handoffs/warmup-research-gaps.md`.

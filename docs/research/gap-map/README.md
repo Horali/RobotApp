@@ -61,3 +61,19 @@ Auditors: 3 x GPT-6.2 Sol. Claude spot-checked the frozen plans, the waiver, the
 7. Google Search/Maps/Gmail, Stories, Creator switch, grid photo: automate or manual checklist?
 8. Waiver: should it still allow posting after a measured 0-5 result, and which rule wins inside a hard recovery pause?
 9. Tier 2 recovery: what evidence of a fixed environment starts the clock?
+
+## Status after S7 daytime proof (2026-12-14)
+Evidence: `fix-sessions.md` ("S7 Part A + B"). "Proven" means seen on the real phone (vtubers, user 11).
+
+| # | Theme | Status |
+|---|---|---|
+| 1 | Frozen old plans | Fixed in code (S1/S2); stamped plan reached all 3 sessions. Proven. |
+| 2 | Warmup barely ran | 3 real sessions ran today (IG, TT, YT). Proven. |
+| 3 | No session split | Code ready (S3). Not proven: one session per app today. |
+| 4 | Niche steering too weak | Browse default flipped (`966153d`). Skip rate IG 40%, TT 46%, YT 17%. Feed niche IG 0/84, TT 3/82, YT 14/30. Partial. |
+| 5 | Write guardrails | Code in place. Not proven: no write happened. |
+| 6 | Gates | Gate reads run read-only. IG/TT unreadable or fail on day 1 (correct, never pass). Partial. |
+| 7 | Profile setup stacks fields | Code in place. Not proven: no profile field on Day 1. |
+| 8 | Missing recipe steps | Not done (owner choice). |
+| 9 | Search | TT seed worked live. IG and YT seed search failed (`ok:false`). Open. |
+| 10 | Posting browse | Passed on all 3 apps; default flipped. Proven. |
