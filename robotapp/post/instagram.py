@@ -1553,7 +1553,13 @@ class InstagramPoster(PosterFlowMixin):
                 self._cached_elements = cur_els
                 if not self._tap_nav("Profile"):
                     self._tap_desc("Profile")
-                profile_els = wait_for(self.screen, PROFILE, 20)
+                try:
+                    profile_els = wait_for(self.screen, PROFILE, 8)
+                except Exception:  # noqa: BLE001
+                    # [NFP] 2026-12-14 bench: the Profile tap was ignored (a feed Reel stayed on screen). Tap once more.
+                    if not self._tap_nav("Profile"):
+                        self._tap_desc("Profile")
+                    profile_els = wait_for(self.screen, PROFILE, 20)
             else:
                 profile_els = cur_els
         else:
