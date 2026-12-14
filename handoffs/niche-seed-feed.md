@@ -2,25 +2,23 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 03:52 WIB
+Updated: 2026-12-15 04:04 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (`tools/phone_warmup.py` committed at `76f6f28`)
 
-## Current state (`explore/niche-seed-feed` @ `7c40d8d`)
+## Current state (`explore/niche-seed-feed` @ `1f78aa6`)
 
-- **Final-code commit (`7c40d8d`)**: verified YouTube `:id/search_edit_text` open/retry (`126` offline tests pass; `369` core tests pass before YT retry, `9/9` legacy `nichebench` pass).
-- **`r3_ig` PASS (`03:46–03:51 WIB`, USB `0953925324001286`, `6m`)**:
-  - `seed_ok=True`, `kobokanaeru` (3rd distinct IG creator after `hololiveproduction_en`, `kureijiollie`), `verified_seeds=3`, `niche_watch_s=102.0/102.0s` (`100.0%`), `feed_niche=0/16` (`20/20` positions read), `swipes=21` (`2` missed -> `2` retry recovered), `vpn_drops=0`.
-- **Previous final-code / pre-fix live checks**:
-  - `r2_tt`: seed `3/3` (`suisei_hosimati_hololive`), `114/114s` (`100%`), `vpn_drops=0`, `swipes=9` (`1`->`1`), `window_cutoff` during `sample_probe_feed` -> fixed `f5e161f`.
-  - `r2_yt`: `TimeoutError` on missed Search tap -> fixed `7c40d8d`.
-- **Phone state (`03:52 WIB`)**: `User 0`, `Asleep`, `41.5 C`, `92%`, `PhoneLock` free. Never touch Samsung (`SM_S936B`).
-- **Budget left (`2026-12-15`)**: `IG 3/6` (`04:07+`), `TT 4/6` (clear now), `YT 4/6` (`04:00:21+`).
+- **Full offline gate (`03:58 WIB`)**: `410` `RobotApp-niche` tests pass (`0` failed, `0` skipped), `9/9` `nichebench` legacy pass, `40` `ClipMaker` tests pass.
+- **`r3_ig` PASS (`03:46–03:51 WIB`, `6m`)**: `kobokanaeru` (3rd IG creator), `3/3` (`102/102s`, `100%`), `feed_niche=0/16` (`20/20` read), `swipes=21` (`2`->`2`), `vpn_drops=0`.
+- **`r3_tt` (`03:58–04:02 WIB`, `3m52s`)**: `hololive_official` (`hololive production`) verified profile `ok=True`, tapped 6 real videos (`0039..0054`) but `0/3` watched, `feed_niche=1/12`, `swipes=19` (`1`->`1`), `vpn_drops=0`.
+  - **Root cause (`robotapp/engage.py:100`)**: `"add comment" in low and any(w in low for w in ("live", ...))` matched `"hololive"` (`"live"` substring) alongside `"Add comment..."`, misclassifying every `hololive production` video as `"live_room"`!
+- **Phone state (`04:02 WIB`)**: `User 0`, `Asleep`, `42.9 C`, `92%`, `PhoneLock` free. Never touch Samsung (`SM_S936B`).
+- **Budget left (`2026-12-15`)**: `YT 4/6` (clear now), `IG 3/6` (`04:07+`), `TT 3/6` (`04:19+`).
 
 ## Next steps
 
-1. Run `r3_tt` once battery drops `< 41.0 C` (or `< 41.8 C`), then `r2b_yt` after `04:00:30 WIB`.
-2. Finish `3/3` live runs per app + 1 live `--search-stream` run before `05:30 WIB` hard stop (`05:45 WIB` report/push).
+1. Fix `engage.py:100` word-boundary live detection + offline regression test from `r3_tt` (`0039`/`0051`).
+2. Run `r2b_yt`, `r4_ig`, and post-cooldown `r3b_tt` + `r3_yt` + `r4_yt`/`r4b_tt` + `--search-stream` (`05:30 WIB` hard stop).
 
 ## Decisions and lessons (keep)
 
