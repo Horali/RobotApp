@@ -4,7 +4,6 @@ RobotApp drives a real Android phone (Infinix X6815D, Android 13) over adb + Vis
 posts clips through the phone's own Instagram / TikTok / YouTube apps (no web APIs) and reads
 back post links. ClipMaker owns the schedule and hands RobotApp a JSON "sitting" job.
 Repo: github.com/Horali/RobotApp, branch `main`.
-
 ## Entry points
 - `.\.venv\Scripts\python.exe -m robotapp.cli <cmd>` (add `--fake` to run against the fake phone).
 - Sandboxed harness: venv python can hit `0xC0000142`; run base Python 3.12 with `PYTHONPATH` set
@@ -58,6 +57,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- S11 warmup search and gate repairs (Status: `active`; vtubers only): `handoffs/warmup-s11.md`.
 - Warmup fix S7 final proof (Status: `waiting`; daytime 2026-12-14 sessions done, seed search and gate strictness open; touches ClipMaker): `handoffs/warmup-fix-s7-proof.md`.
 - Warmup seed-and-steer exploration, branch `explore/warmup-seed-steer` ([SST], Status: `active`; touches ClipMaker read-only so far): `handoffs/warmup-seed-steer.md`.
 - Never-fail posting exploration, branch `explore/never-fail-posting` ([NFP], Status: `active`; touches ClipMaker read-only): `handoffs/never-fail-posting.md`.
