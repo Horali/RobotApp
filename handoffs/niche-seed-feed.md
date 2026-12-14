@@ -2,24 +2,22 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 03:22 WIB
+Updated: 2026-12-15 03:26 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (`tools/phone_warmup.py` committed at `76f6f28`)
 
-## Current state (`explore/niche-seed-feed` @ `652ac0f`)
+## Current state (`explore/niche-seed-feed` @ `f5e161f`)
 
-- **Offline gate (`03:15 WIB`)**: `351` passed (`0` failed, `0` skipped) across 17 gate files; `nichebench` offline `9/9` legacy PASS (`NB_RC=0`).
-- **`r2_tt` (`03:16–03:21 WIB`, USB `0953925324001286`, 5.5m)**:
-  - **Seed SUCCEEDED (`3/3`)**: `suisei_hosimati_hololive` (`星街すいせい(本物)`), `114.0/114.0s` (`100.0%`), `wrong_profiles=[]`, `vpn_drops=0`, `seed_time=228.1s`.
-  - **Swipes**: `swipes_total=9`, `swipes_not_moved=1`, `swipes_retry_recovered=1`.
-  - **Why `seed_ok=False`**: hit `window_cutoff` at 9/20 in `sample_probe_feed` (`5.5m` budget expired after ~60s startup + `228.1s` seed + `~40s` for 9 feed dumps; note `r2_ig` only happened to escape because it crashed earlier). Waiting on plan review to use `--minutes 6 --sample-feed 10` (or separate timing) before `r2_yt`/`r3_ig`.
+- **Step 1 pushed (`f5e161f`)**: `nichebench.sample_probe_feed` reuses `GuardedScreen.current` (no duplicate feed dumps) and stops cleanly at `<8s` left; `youtube._seed_watch_left` respects `must_finish_by - 55s` (`68` tests pass).
+- **`r2_tt` (`03:16–03:21 WIB`, USB `0953925324001286`)**: seed **`3/3`** (`suisei_hosimati_hololive`), `114/114s` (`100%`), `vpn_drops=0`, `swipes=9` (`1` missed -> `1` retry recovered!), hit `window_cutoff` during `sample_probe_feed` 9/20 (fixed `f5e161f`).
+- **Active helper (`nsf-search-stream-02`)**: `codex_pro2` / `gpt-6.2-sol`, thread `thread:delegated-task:command%3Amcp%3Ae4932697-99bb-42b3-a2f5-d44cbe89c3aa%3Adelegate-task%3Ansf-search-stream-02`, implementing PM Notes 1 & 3 opt-in `search_stream` in `RobotApp-niche` while Infinix cools.
 - **Phone state (`03:21 WIB`)**: `User 0`, `Asleep`, `41.4 C` (`90%`), `PhoneLock` free. Never touch Samsung (`SM_S936B`).
 - **Budget left (`2026-12-15`)**: `TT 4/6` (`03:37+`), `YT 5/6` (clear), `IG 4/6` (clear).
 
 ## Next steps
 
-1. Decide probe timing (`--minutes 6` + `--sample-feed 10`, or check why `sample_probe_feed` ran out) and cool `< 41 C`.
-2. Run `r2_yt`, `r3_ig`, `r3_tt`, `r3_yt` + launch Sol D directly in `RobotApp-niche` during cooldown (`05:30 WIB` hard stop, `05:45 WIB` final report/push).
+1. Verify and commit Sol D (`search_stream`), run full 18-file offline gate + `nichebench` offline.
+2. Run live rounds (`r2_yt`, `r3_ig`, `r3_tt`, `r3_yt`, Round 4, + 1 live `--search-stream` trial) until `3/3` pass/app (`05:30 WIB` hard stop, `05:45 WIB` final report/push).
 
 ## Decisions and lessons (keep)
 
