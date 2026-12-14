@@ -36,10 +36,12 @@ from ..upload_watch import (
 from ..window import WIB
 from .base import (
     trace_foreign_front,
+    FirstPostExpired,
     PossiblePublish,
     PostResult,
     PostSpec,
     PosterFlowMixin,
+    RecoveryBlocked,
     bring_app_to_front,
     detach_screen,
     detect_resumed_upload,
@@ -282,6 +284,13 @@ class YouTubePoster(PosterFlowMixin):
             self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
             return result
         try:
+            spec.check_recovery_flag()
+        except RecoveryBlocked as exc:
+            result.outcome, result.reason = FAILED, str(exc)
+            log.warning("youtube: refused before open (%s)", exc)
+            self.journal.mark(self.job_id, FAILED, spec.upload_id, spec.platform, {"reason": result.reason})
+            return result
+        try:
             self._baseline_notif = read_upload_notifications(self.phone, self.package, self.user)
         except Exception:  # noqa: BLE001
             self._baseline_notif = UploadStatus()
@@ -353,6 +362,8 @@ class YouTubePoster(PosterFlowMixin):
             press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press upload", elements=press_els,
                                          video=spec.video, wait_if_active=False)
+            spec.check_first_post()
+            spec.check_recovery_flag()
             self._pressed_epoch = self._wall_epoch()
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
@@ -366,6 +377,9 @@ class YouTubePoster(PosterFlowMixin):
                       budget=0, unknown_dismiss=False)
         except NeedsHuman:
             raise
+        except (FirstPostExpired, RecoveryBlocked) as exc:
+            result.outcome, result.reason = FAILED, str(exc)
+            return result
         except Exception as exc:  # noqa: BLE001
             result.outcome = UNSURE
             result.reason = refused[0] if refused else f"could not confirm the Upload tap: {exc}"

@@ -171,7 +171,16 @@ def _find_form_field(elements: list[Element], y_min: float, y_max: float) -> Ele
 def _extract_setup(driver: WarmupSessionDriver) -> tuple[bool, str, str, str, str, set[str]]:
     cfg = driver.spec.profile_setup or {}
     raw_fields = cfg.get("fields")
-    fields = {str(f).strip().lower() for f in raw_fields if str(f).strip()} if raw_fields else {"avatar", "name", "bio"}
+    ordered = [str(f).strip().lower() for f in raw_fields if str(f).strip()] if raw_fields else ["avatar", "name", "bio"]
+    # One profile field a day (ClipMaker stamped plans send max_fields=1): never stack edits in one visit, even if
+    # a caller sends more.  The first field in the caller's order wins.
+    try:
+        max_fields = int(cfg.get("max_fields") or 0)
+    except (TypeError, ValueError):
+        max_fields = 0
+    if max_fields > 0:
+        ordered = ordered[:max_fields]
+    fields = set(ordered)
     return (
         bool(cfg.get("dry_run")),
         str(cfg.get("display_name") or cfg.get("name") or "").strip(),
@@ -194,6 +203,7 @@ def _evaluate_setup_verified(
     bio: str,
     avatar_path: str,
     verified: dict[str, Any],
+    banner_path: str = "",
 ) -> tuple[bool, str]:
     wanted: list[str] = []
     if "avatar" in fields and avatar_path:
@@ -202,18 +212,22 @@ def _evaluate_setup_verified(
         wanted.append("name")
     if "bio" in fields and bio:
         wanted.append("bio")
+    if "banner" in fields and banner_path:
+        wanted.append("banner")
     if not wanted:
         return False, "no profile fields requested"
 
     avatar_ok = verified.get("avatar") is True
     bio_ok = verified.get("bio") is True
+    banner_ok = verified.get("banner") is True
     name_val = verified.get("name")
     non_name_wanted = [w for w in wanted if w != "name"]
-    non_name_ok = all((avatar_ok if w == "avatar" else bio_ok) for w in non_name_wanted)
+    ok_of = {"avatar": avatar_ok, "bio": bio_ok, "banner": banner_ok}
+    non_name_ok = all(ok_of[w] for w in non_name_wanted)
     name_ok = (bool(name_val) and name_val != "cooldown") or (
         name_val == "cooldown" and bool(non_name_wanted) and non_name_ok
     )
-    passed = {"avatar": avatar_ok, "name": name_ok, "bio": bio_ok}
+    passed = {"avatar": avatar_ok, "name": name_ok, "bio": bio_ok, "banner": banner_ok}
     failed = [w for w in wanted if not passed[w]]
     if failed:
         return False, f"missing: {', '.join(failed)}"
@@ -649,7 +663,7 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 verified["avatar"] = _pick_recent_photo_and_confirm(driver)
                 _back_until(driver, _on_edit_channel, max_steps=3)
 
-        if ("avatar" in fields or "banner" in fields) and banner_path and Path(banner_path).is_file():
+        if "banner" in fields and banner_path and Path(banner_path).is_file():
             banner_p = Path(banner_path)
             push_image(driver.phone, banner_p, driver.spec.user, name=_natural_image_name(driver, banner_p))
             banner_btn = find(filter_app_elements(driver.screen.elements()), "Update channel banner")
@@ -669,6 +683,6 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
             _safe_tap(driver, home_tab)
         driver.sleep(1.5)
 
-    ok, err = _evaluate_setup_verified(fields, display_name, bio, avatar_path, verified)
+    ok, err = _evaluate_setup_verified(fields, display_name, bio, avatar_path, verified, banner_path)
     driver.emit_profile_setup(ok, dry_run=False, verified=verified, error=err)
     return ok

@@ -39,8 +39,9 @@ def _spec(platform: str, **overrides) -> WarmupSpec:
         "account_handle": "vtubersclips70" if platform == "tiktok" else ("vtubersclips90" if platform == "instagram" else "HoraliCript"),
         "day_index": 1,
         "targets": {
-            "watch_time_s": 18,
-            "likes": 1,
+            "watch_time_s": 40,
+            # S2: saves <= floor(likes done * 0.35), so 1 save needs 3 likes first.
+            "likes": 3,
             "saves": 1 if platform in ("tiktok", "instagram") else 0,
             "follows": 1 if platform == "tiktok" else 0,
             "subscribes": 1 if platform == "youtube" else 0,
@@ -510,6 +511,26 @@ def test_tiktok_tap_nav_skips_systemui_and_yt_cards_accept_action_menu_and_long_
     cards = yt._video_cards(els, 1080, 2400)
     assert len(cards) == 1
     assert "Best VTuber Shorts Moments" in cards[0].text
+
+
+@pytest.mark.parametrize(
+    ("stamp", "use_override", "value", "expected"),
+    [
+        (None, False, None, False),
+        ("", False, None, False),
+        ("1", False, None, True),
+        ("1", True, False, False),
+        (None, True, True, False),
+    ],
+)
+def test_seed_and_steer_defaults_to_stamped_plans(stamp, use_override, value, expected) -> None:
+    body = {
+        "proto": 1, "job_id": "job", "user": 11, "profile_id": "profile",
+        "platform": "youtube", "plan_version": stamp,
+    }
+    if use_override:
+        body["seed_and_steer"] = value
+    assert WarmupSpec.from_json(body).seed_and_steer is expected
 
 
 def test_off_niche_streak_five_triggers_mid_session_research() -> None:

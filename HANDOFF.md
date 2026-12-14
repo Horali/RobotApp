@@ -58,7 +58,10 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Warmup vs Neon research gap map (Status: `waiting` on Queen Hora's answers; touches ClipMaker): `handoffs/warmup-research-gaps.md`.
+- Warmup fix S7 final proof (Status: `waiting`; Part A offline done, live phone browse/gates blocked on Infinix ADB reconnect; touches ClipMaker): `handoffs/warmup-fix-s7-proof.md`.
+- Warmup seed-and-steer exploration, branch `explore/warmup-seed-steer` ([SST], Status: `active`; touches ClipMaker read-only so far): `handoffs/warmup-seed-steer.md`.
+- Never-fail posting exploration, branch `explore/never-fail-posting` ([NFP], Status: `active`; touches ClipMaker read-only): `handoffs/never-fail-posting.md`.
+- Warmup vs Neon research gap map (Status: `active`, Wave 1 S1+S2 running; touches ClipMaker): `handoffs/warmup-research-gaps.md`.
 - 2026-12-11 late-run fixes (Status: `waiting` on the 2026-12-12 live check): `handoffs/run-fixes-2026-12-11.md` (touches ClipMaker).
 - 2026-12-10 morning-run fixes (Status: `waiting` on Queen Hora's decision on Private G2G YouTube Short `a8778a67b7194e45aa821801f5c3a587`): `handoffs/morning-run-2026-12-10.md` (touches ClipMaker).
 - Phone uploader reliability and the morning posts: `handoffs/phone-robot-posting.md` (touches ClipMaker).
@@ -73,8 +76,5 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - `PLAN.md` — source of truth (Progress section first).
 - `README.md` — commands, layout, tests.
 - Old handoffs (kept for history, read newest first):
-  - `docs/handoff-2026-11-24.md`
-  - `docs/handoff-2026-11-23.md`
-  - `docs/handoff-2026-11-21.md`
-  - `docs/handoff-prompt.md`
-  - `docs/proxy-udp-handoff-prompt.md`
+  - `docs/handoff-2026-11-24.md`, `docs/handoff-2026-11-23.md`, `docs/handoff-2026-11-21.md`
+  - `docs/handoff-prompt.md`, `docs/proxy-udp-handoff-prompt.md`

@@ -1,6 +1,7 @@
 """Native Android warmup flows for YouTube, TikTok, and Instagram."""
 
 from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, WarmupSpec
+from .creators import is_niche, niche_terms, seed_creators
 from .instagram import InstagramWarmup
 from .plan import (
     G2G_BRAND_ID,
@@ -37,11 +38,13 @@ __all__ = [
     "WarmupSpec",
     "YouTubeWarmup",
     "action_probability",
+    "is_niche",
     "is_off_niche",
     "is_own_account",
     "likes_owed",
     "niche_keywords",
     "niche_match",
+    "niche_terms",
     "norm_handle",
     "off_niche_quota",
     "off_niche_shortfall",
@@ -50,6 +53,7 @@ __all__ = [
     "plan_short_watch_s",
     "save_delay_s",
     "save_probability",
+    "seed_creators",
     "setup_instagram_profile",
     "setup_tiktok_profile",
     "setup_youtube_profile",

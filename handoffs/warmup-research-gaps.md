@@ -1,7 +1,7 @@
 # Warmup vs research gaps
 Status: waiting
-Needs user: ask for the S1 prompt (open points answered)
-Updated: 2026-12-13 15:30
+Needs user: owner says when the phone is free for the dry runs; then resume S7 Part B (thread "Warmup fix S7: final proof (Neon)", brief docs/briefs/warmup-fix-s7-proof.md)
+Updated: 2026-12-14 03:55
 Agent: T3 Code, Claude Opus 5.5 (parent)
 Touches: ClipMaker
 
@@ -25,27 +25,25 @@ Gap map: `docs/research/gap-map/README.md` (180 findings, ids like IG-SEARCH-2).
   quick-skip off-niche. Re-seed after about 5 off-niche in a row. The laptop IG worker already does a version
   (seed reel + DEEP_DIVE_REELS 3-4 + OFF_STREAK_SEARCH 6); the phone has no profile path yet.
 
-## Session plan (prompts not written yet; owner asks for them one by one)
-- S1 Plan foundation (ClipMaker warmup_db + presets, RobotApp profile_setup.py): new enrollments get the current
-  preset with a version stamp; clear plan names; first post on the `post: true` day (TT-PLAN-2); one session/day
-  rule; drop Google steps; IG post-login settle (IG-PLAN-4); one profile field per day reaches the phone
-  (IG-PROFILE-1/4/7, YT-SETUP-1); re-enroll vtubers on the new plan.
-- S2 Watch and actions (RobotApp warmup/plan.py, base.py, runner engage code): skip 30-40% off-niche, rewatch,
-  creator-list niche detection, watch-% estimate, 70-80% before like/save, 15 writes/session cap, 1 comment/session,
-  delays between actions.
-- S3 Search, phone (RobotApp runners search code + ClipMaker personas/seeds): seed-and-steer on IG, TikTok
-  (fix the search button) and YouTube (more long-form). Seed list per brand. Live proof on vtubers.
-- S4 Gates (RobotApp + ClipMaker graduation/launch): IG Like-Stick, niche-feed, Account Status; TT Account Check,
-  FYP min samples, Like-Stick needs data; YT feed 70%. Fail blocks the first post; unreadable asks on Telegram.
-- S5 Posting browse (RobotApp sitting.py, engage.py): IG Reels tab + niche skip, TT For You check. Keep 3-5 min.
-- S6 Recovery, cadence, environment (ClipMaker phone_posts.py, warmup_db recovery): ALL-REC, IG/TT/YT-POST,
-  ALL-ENV / TT-ENV for new brands.
-- S8 Laptop parity (ClipMaker warmup_worker*.py, Chameleon): same rules as S1-S4 in the browser workers
-  (IG-DESKTOP, TT-BROWSER, YouTube worker): skip rate, watch-% from real playback, write caps, seed-and-steer,
-  one field per day, gates where the web shows them. Shared numbers come from one place.
-- S7 Final proof: full fake run, live vtubers dry runs on phone AND laptop, a fresh Sol re-audit of every gap id,
-  update the gap map.
-- Order: S1 + S2 in parallel -> S3 + S5 + S6 in parallel -> S4 + S8 in parallel -> S7. Total 8 sessions.
+## Session plan (detail and every done note: `docs/research/gap-map/fix-sessions.md`; add done notes THERE)
+Models (owner 22:45: save Claude tokens): remaining Claude sessions move to Codex gpt-6.2-sol high; S3 stays Neon. Briefs: `docs/briefs/warmup-fix-s*.md`.
+- Done: S1 plan, S2 watch, S5 browse (new surface OFF until S7 live proof), S6 recovery/pace.
+- S3 night 1 live (vtubers, 0 writes): TT search right profile, 3 seeds 2.5 min, feed niche 0/20; YT search backed out (no @handle, fixed offline f9db24d), feed 0/20; IG off. Ran on Gemini Flash, not Neon.
+- S3b DONE (Sol): seed-and-steer on main (`seed_and_steer` ON for stamped plans), PR #12 closed. Bridge restarted 00:45.
+- S7 proof (Sol high) started 00:50: Part A now (fake run, browse proof, gates, laptop); Part B after the 2026-12-15 night. Brief `docs/briefs/warmup-fix-s7-proof.md`.
+- S8 laptop parity: DONE on Sol (ClipMaker `b8cda12` `9050cb6` `6598c1b`); S4 gate hooks in `ClipMaker/laptop_session.py` (all `not_checked`).
+- S4 gates: DONE on Sol (results table `warmup_first_post_gates`; note in fix-sessions.md). Bridge + ui_background restarted 2026-12-14 00:07.
+- Next: S7 final proof (Sol high + a separate Sol re-audit) last.
+- Bridge restarted 21:55 (S1 + S6) and 22:34 (S8); ui_background restarted 21:55. vtubers YT re-signed in by owner 22:30.
+- vtubers IG 499b269e: checkpoint flag #11 (Dec 5 "Confirm you're human") resolved 2026-12-14 01:10 after a screen check showed the logged-in profile (handle horalixscripts8); profile resumed. Backup `ClipMaker/data/warmup.db.bak-ig-checkpoint-2026-12-14`.
+- 2026-12-14 01:30: Antigravity quota hit (resets ~03:50) and Codex out of credits. Re-audit stopped (nothing written): rerun on Neon after reset.
+  S9 leftovers: committed RobotApp d9c9c1c (recovery flags in warmup + posting), ClipMaker c4ff343, 514694b; the YT upload age gate was unfinished: saved as ClipMaker `data/s9-paused-upload-gate.patch`, files restored. Live tests pass (111 RobotApp, 38 ClipMaker; the 1 failure is a test with a fixed date).
+  S7 Part A done (fake runs, gates, laptop pass; browse proof blocked by adb). Bridge restarted 01:23.
+- S9b done (YT upload age gate, ClipMaker bb2dae3); bridge + ui restarted 02:08. Re-audit done (Sonnet): `docs/research/gap-map/reaudit-2026-12-14.md` (59 fixed, 43 partial, 7 open). S10 (Sonnet high) fixes YT long-form watch + lost preset numbers; brief `docs/briefs/warmup-fix-s10-reaudit-fixes.md`.
+- S10 done (YT long-form 3-5.5 min, plan search/off-niche numbers reach the phone). Bridge + ui restarted 03:23. Infinix adb back at 192.168.1.52:34421 (03:23). Browse proof still to run (S7 Part B, phone lock was held by the NFP bench).
+- 2026-12-14 03:40 (owner): vtubers Chameleon profiles (IG/TT/YT) moved to the New York proxy `dbe4201d` (us-ps-2-newyork; Virginia 7d8a1a48 was failing). vtubers IG warmup handle set to `horalixscripts8` (the account signed in on user 11; owner: any test account is fine, horalixscripts8 is also the sign-up/login test account). TikTok stays `vtubersclips70`, YouTube `vtubersclips90`. Backup `ClipMaker/data/warmup.db.bak-ig-handle-2026-12-14`.
+- Owner 2026-12-14: Speed `skip_warmup_days_check_until` 2027-12-31 is intended as "until I say stop"; leave it.
+- Bridge log warns "Free RAM below 3 GB - deferring launches" (laptop warmup launches wait for RAM).
 
 ## Decisions and lessons (keep)
 - Preset edits do not reach enrolled accounts: `warmup_days` rows are copied at enrollment

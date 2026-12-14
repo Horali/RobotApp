@@ -11,6 +11,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ..errors import AbortPost
@@ -21,6 +22,14 @@ log = logging.getLogger("robotapp")
 POSTED = "posted"
 UNSURE = "unsure_after_post"
 FAILED = "failed_before_post"
+
+
+class FirstPostExpired(AbortPost):
+    """The first-post checks expired before the robot claimed the publish tap."""
+
+
+class RecoveryBlocked(AbortPost):
+    """Recovery flag blocks upload or requires human check before pressing publish."""
 
 
 class PossiblePublish(AbortPost):
@@ -733,6 +742,18 @@ class PostSpec:
     media_uri: str | None = None  # content:// of the pushed clip, for a share intent
     expect_handle: str = ""  # the account the row belongs to; a different signed-in handle stops before Post
     profile_id: str = ""  # Chameleon profile UUID for mid-run session recovery (auto_login)
+    first_post_valid_until: datetime | None = None
+
+    def check_first_post(self, now: datetime | None = None) -> None:
+        if self.first_post_valid_until is not None and (now or datetime.now(timezone.utc)) >= self.first_post_valid_until:
+            raise FirstPostExpired("the first-post check deadline has passed")
+
+    def check_recovery_flag(self, now: datetime | None = None, path: Path | None = None) -> None:
+        from ..recovery_flags import upload_block_reason
+
+        why = upload_block_reason(self.profile_id, now=now, path=path)
+        if why:
+            raise RecoveryBlocked(why)
 
     @property
     def full_caption(self) -> str:

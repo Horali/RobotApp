@@ -20,6 +20,7 @@ import logging
 import os
 import random
 import re
+import sqlite3
 import sys
 import time
 import uuid
@@ -1845,6 +1846,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
         phone, _ = build(args, settings, sync_wifi=False)
     else:
         phone, _ = build(args, settings)
+    is_fake = bool(getattr(args, "fake", False))
     log.info("sitting start: phone found (%.1fs)", time.monotonic() - started)
     _wake_screen(phone)
     screen = screen_for(phone, settings)
@@ -1883,7 +1885,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 phone, screen, journal, chameleon, emit=emit, shots_dir=settings.shots_dir,
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
-                cool_space=None if args.dry_run else (lambda: _cool_screen_off(phone, emit)),
+                cool_space=None if (args.dry_run or is_fake) else (lambda: _cool_screen_off(phone, emit)),
                 skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
                 reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
             ).run(sitting, dry_run=args.dry_run)
@@ -1909,63 +1911,74 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
                 cool_space=(
-                    (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
-                    if args.dry_run
-                    else (lambda: _cool_screen_off(phone, emit))
+                    None
+                    if is_fake
+                    else (
+                        (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
+                        if args.dry_run
+                        else (lambda: _cool_screen_off(phone, emit))
+                    )
                 ),
                 skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
                 reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
             )
         else:
-            log.info("sitting start: checking the space VPN")
-            if not isinstance(phone, FakePhone) and sitting.user:
-                from .post.tiktok import tiktok_package
-                from .vpn import SFA_PACKAGE, keep_active
+            vpn_ok = lambda: True  # noqa: E731
+            if not is_fake:
+                log.info("sitting start: checking the space VPN")
+                if not isinstance(phone, FakePhone) and sitting.user:
+                    from .post.tiktok import tiktok_package
+                    from .vpn import SFA_PACKAGE, keep_active
 
-                keep_active(phone, sitting.user, (SFA_PACKAGE, "com.google.android.youtube", "com.instagram.android",
-                                                  sitting.tiktok_package or tiktok_package(sitting.user)))
-            if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
-                emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
-                return EXIT_ERROR
-            if not isinstance(phone, FakePhone):
-                from .vpn import MIN_VPN_UPLOAD_KBPS, ensure_vpn_speed
+                    keep_active(phone, sitting.user, (SFA_PACKAGE, "com.google.android.youtube", "com.instagram.android",
+                                                      sitting.tiktok_package or tiktok_package(sitting.user)))
+                if not ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit):
+                    emit({"t": "error", "reason": "the space's VPN is not up: not posting (nothing was pressed)"})
+                    return EXIT_ERROR
+                if not isinstance(phone, FakePhone):
+                    from .vpn import MIN_VPN_UPLOAD_KBPS, ensure_vpn_speed
 
-                speed_ok, kbps = ensure_vpn_speed(
-                    phone,
-                    screen,
-                    sitting.user,
-                    sitting.proxy_id,
-                    emit,
-                    rebuild=lambda: setup_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
-                )
-                if not speed_ok:
-                    measured = f"{kbps:.1f} KB/s" if kbps is not None else "unreadable"
-                    why = (
-                        f"space {sitting.user} VPN upload speed is {measured} "
-                        f"(below {MIN_VPN_UPLOAD_KBPS:.0f} KB/s floor even after 1 rebuild): skipping brand"
+                    speed_ok, kbps = ensure_vpn_speed(
+                        phone,
+                        screen,
+                        sitting.user,
+                        sitting.proxy_id,
+                        emit,
+                        rebuild=lambda: setup_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
                     )
-                    emit({
-                        "t": "needs",
-                        "kind": "human",
-                        "scope": "brand",
-                        "reason_code": "vpn_slow",
-                        "brand": sitting.brand,
-                        "user": sitting.user,
-                        "upload_kbps": kbps,
-                        "floor_kbps": MIN_VPN_UPLOAD_KBPS,
-                        "why": why,
-                    })
-                    return EXIT_NEEDS
+                    if not speed_ok:
+                        measured = f"{kbps:.1f} KB/s" if kbps is not None else "unreadable"
+                        why = (
+                            f"space {sitting.user} VPN upload speed is {measured} "
+                            f"(below {MIN_VPN_UPLOAD_KBPS:.0f} KB/s floor even after 1 rebuild): skipping brand"
+                        )
+                        emit({
+                            "t": "needs",
+                            "kind": "human",
+                            "scope": "brand",
+                            "reason_code": "vpn_slow",
+                            "brand": sitting.brand,
+                            "user": sitting.user,
+                            "upload_kbps": kbps,
+                            "floor_kbps": MIN_VPN_UPLOAD_KBPS,
+                            "why": why,
+                        })
+                        return EXIT_NEEDS
+                vpn_ok = lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit)  # noqa: E731
             results = run_sitting(
                 sitting, phone, screen, journal, chameleon, emit, shots_dir=settings.shots_dir,
                 dry_run=args.dry_run,
-                vpn_ok=lambda: ensure_vpn(phone, screen, chameleon, settings, sitting.user, sitting.proxy_id, emit),
+                vpn_ok=vpn_ok,
                 incidents_dir=settings.data_dir / "incidents",
                 reconnect_screen=reattach,
                 cool_space=(
-                    (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
-                    if args.dry_run
-                    else (lambda: _cool_screen_off(phone, emit))
+                    None
+                    if is_fake
+                    else (
+                        (lambda: _cool_secondary_space(phone, sitting.user, reattach, emit))
+                        if args.dry_run
+                        else (lambda: _cool_screen_off(phone, emit))
+                    )
                 ),
                 skip_poster_engage_with_post_stay=bool(getattr(settings, "skip_poster_engage_with_post_stay", False)),
                 reuse_prebrowse_app=bool(getattr(settings, "reuse_prebrowse_app", False)),
@@ -2068,7 +2081,10 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     """Run one native Android account warmup session inside 00:00-05:00 WIB (never posts)."""
     from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
+    from .warmup.base import SessionCutoff
     from .warmup.fake_screen import FakeWarmupScreen
+    from .warmup.first_post import collect as collect_first_post
+    from .warmup.search_budget import default_ledger_path
 
     body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
     spec = WarmupSpec.from_json(body, force_test_mode=bool(getattr(args, "test_mode", False)))
@@ -2081,8 +2097,21 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         spec.job_id,
         "warmup",
         brand=spec.brand,
-        payload={"platform": spec.platform, "profile_id": spec.profile_id, "user": spec.user},
+        payload={"platform": spec.platform, "profile_id": spec.profile_id, "user": spec.user, "brand_id": spec.brand_id},
     )
+    seed_events: list[dict] = []
+    seed_event_types = {
+        "seed_search_attempt", "seed_profile", "seed_watch", "seed_phase_done", "search_btn_missing", "feed_item",
+    }
+    audit_seed = spec.seed_and_steer and not (is_fake or spec.test_mode or build_mode())
+
+    def warmup_emit(event: dict) -> None:
+        emit(event)
+        if audit_seed:
+            if event["t"] == "warmup_done":
+                seed_events.append({key: event[key] for key in ("t", "outcome", "watch_s")})
+            elif event["t"] in seed_event_types:
+                seed_events.append(event)
 
     package = ""
     try:
@@ -2127,9 +2156,10 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             spec,
             phone,
             screen,
-            emit,
+            warmup_emit,
             ensure_vpn=vpn_ok,
             shots_dir=settings.shots_dir,
+            search_ledger_path=None if is_fake else default_ledger_path(settings.data_dir),
             sleep=(lambda _s: None) if is_fake else time.sleep,
         )
         if spec.platform == "tiktok":
@@ -2142,8 +2172,18 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         if is_fake:
             worker.poster._open = lambda: None  # skip real-phone splash sleep in fake integration runs
         result = worker.run()
+        evidence = None
+        if spec.first_post_checks is not None and result.outcome == "done":
+            try:
+                evidence = collect_first_post(worker, spec.first_post_checks.get("expected_likes") or [])
+                result.battery_temp_c = driver.last_battery_temp_c
+            except SessionCutoff as stop:
+                result = driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
         journal.set_state(spec.job_id, "done" if result.ok else "failed")
-        emit(result.as_event())
+        event = result.as_event()
+        if evidence is not None:
+            event["first_post_evidence"] = evidence
+        warmup_emit(event)
         return EXIT_OK if result.ok else EXIT_ERROR
     except NeedsHuman as stop:
         emit({
@@ -2156,6 +2196,11 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
     finally:
+        if seed_events:
+            try:
+                journal.mark(spec.job_id, "warmup_seed_evidence", platform=spec.platform, detail={"events": seed_events})
+            except sqlite3.Error:
+                log.warning("warmup: seed evidence could not be saved for %s", spec.job_id)
         _cleanup_space(
             phone,
             screen=screen,

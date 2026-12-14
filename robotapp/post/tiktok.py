@@ -36,10 +36,12 @@ from ..upload_watch import (
 from ..window import WIB
 from .base import (
     trace_foreign_front,
+    FirstPostExpired,
     PossiblePublish,
     PostResult,
     PostSpec,
     PosterFlowMixin,
+    RecoveryBlocked,
     bring_app_to_front,
     detach_screen,
     detect_resumed_upload,
@@ -343,6 +345,13 @@ class TikTokPoster(PosterFlowMixin):
             log.warning("tiktok: %s", result.reason)
             self.journal.mark(self.job_id, UNSURE, spec.upload_id, spec.platform, {"reason": result.reason})
             return result
+        try:
+            spec.check_recovery_flag()
+        except RecoveryBlocked as exc:
+            result.outcome, result.reason = FAILED, str(exc)
+            log.warning("tiktok: refused before open (%s)", exc)
+            self.journal.mark(self.job_id, FAILED, spec.upload_id, spec.platform, {"reason": result.reason})
+            return result
         self._baseline_notif = read_upload_notifications(self.phone, self.package, self.user)
         runner = self._runner(spec)
         try:
@@ -434,6 +443,8 @@ class TikTokPoster(PosterFlowMixin):
             press_els = self._fresh_elements()
             self._guard_no_prior_publish("before press post", elements=press_els,
                                          video=spec.video, wait_if_active=False)
+            spec.check_first_post()
+            spec.check_recovery_flag()
             self._pressed_epoch = self._wall_epoch()
             may_press, why_not = self.journal.claim_press(self.job_id, spec.upload_id, spec.platform)
             if not may_press:
@@ -448,6 +459,9 @@ class TikTokPoster(PosterFlowMixin):
                       budget=0, unknown_dismiss=False)
         except NeedsHuman:
             raise
+        except (FirstPostExpired, RecoveryBlocked) as exc:
+            result.outcome, result.reason = FAILED, str(exc)
+            return result
         except Exception as exc:  # noqa: BLE001
             result.outcome = UNSURE
             result.reason = refused[0] if refused else f"could not confirm the Post tap: {exc}"
