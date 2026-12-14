@@ -23,6 +23,12 @@ def main() -> None:
     finish = "2026-12-13T22:20:00+00:00"
     if "--finish-by" in rest:
         i = rest.index("--finish-by"); finish = rest[i + 1]; rest = rest[:i] + rest[i + 2:]
+    only = None
+    if "--only" in rest:
+        i = rest.index("--only"); only = rest[i + 1].split(","); rest = rest[:i] + rest[i + 2:]
+    engage = None
+    if "--engage" in rest:
+        i = rest.index("--engage"); engage = float(rest[i + 1]); rest = rest[:i] + rest[i + 2:]
     clips = rest[:3]
     body = json.loads((ROOT / "docs/never-fail-posting/vtubers_template.json").read_text(encoding="utf-8"))
     body["job_id"] = f"nfp-real-{tag}"
@@ -31,6 +37,8 @@ def main() -> None:
     by_plat = {p["platform"]: p for p in body["posts"]}
     posts = []
     for plat, clip in zip(("youtube", "instagram", "tiktok"), clips):
+        if only and plat not in only:
+            continue
         path = OUT_DIR / clip
         assert path.exists(), path
         p = dict(by_plat[plat])
@@ -38,6 +46,8 @@ def main() -> None:
                  caption="A great moment from the stream\n\n#clips #shorts #vtubers", title="A great moment from the stream")
         posts.append(p)
     body["posts"] = posts
+    if engage is not None:
+        body["engage_minutes"] = [engage, engage]
     Path(out).write_text(json.dumps(body, ensure_ascii=True, indent=1), encoding="utf-8")
     for p in posts:
         print(p["platform"], p["length_s"], p["upload_id"], Path(p["video"]).name)
