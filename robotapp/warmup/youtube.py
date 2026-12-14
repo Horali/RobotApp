@@ -12,7 +12,7 @@ from ..journal import Journal
 from ..post.base import keyboard_visible
 from ..post.youtube import HOME, YOUTUBE, YouTubePoster
 from ..ui import Element, find, find_exact
-from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked
+from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked, is_safe_warmup_target
 from .creators import platform_seed_allowlist
 from .plan import (
     AVG_FEED_ITEM_S,
@@ -880,19 +880,42 @@ class YouTubeWarmup:
 
         shorts = channel_tab("Shorts")
         can_subscribe = False
-        if shorts is not None and self._seed_watch_left(deadline) and self.driver.safe_tap(shorts):
-            self.driver.sleep(1.5)
+        if shorts is not None and self._seed_watch_left(deadline) and (shorts.selected or self.driver.safe_tap(shorts)):
+            if not shorts.selected:
+                self.driver.sleep(1.5)
             seen = set()
             max_shorts = 1 if self.spec.test_mode else 3
             for index in range(1 if self.spec.test_mode else 6):
                 if watched >= max_shorts or not self._seed_watch_left(deadline):
                     break
                 els = filter_app_elements(self.screen.elements())
-                tiles = sorted(
-                    (e for e in els if e.enabled and e.clickable and e.bounds[1] >= height * 0.16
-                     and e.area >= width * height * 0.03 and not any(e.says(tab) for tab in ("Shorts", "Videos", "Home"))),
-                    key=lambda e: (e.bounds[1], e.bounds[0]),
+                tab_bottom = max(
+                    (
+                        e.bounds[3]
+                        for e in els
+                        if height * 0.08 <= e.bounds[1] <= height * 0.72
+                        and (e.bounds[3] - e.bounds[1]) <= 220
+                        and any(e.says(tab) for tab in ("Shorts", "Videos", "Home"))
+                    ),
+                    default=shorts.bounds[3],
                 )
+                min_tile_top = max(height * 0.16, tab_bottom)
+                tiles = []
+                for e in els:
+                    if not (e.enabled and e.clickable and is_safe_warmup_target(e)):
+                        continue
+                    if e.bounds[1] < min_tile_top or e.bounds[3] > height * 0.90:
+                        continue
+                    if any(e.says(tab) for tab in ("Shorts", "Videos", "Home", "Latest", "Popular", "Oldest")):
+                        continue
+                    low = f"{e.text} {e.desc}".casefold()
+                    if any(bad in low for bad in ("subscribe", "description", "more actions", "action menu", "join ")):
+                        continue
+                    is_play_short = "play short" in low and e.area >= width * height * 0.015
+                    is_portrait = e.area >= width * height * 0.03 and (e.bounds[3] - e.bounds[1]) > (e.bounds[2] - e.bounds[0])
+                    if is_play_short or is_portrait:
+                        tiles.append(e)
+                tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
                 if index >= len(tiles) or not self.driver.safe_tap(tiles[index]):
                     break
                 self.driver.sleep(1.8)

@@ -664,3 +664,65 @@ def test_watch_seed_channel_advances_past_third_tile_to_reach_three_watches() ->
     watched = yt._watch_seed_channel("ahoyvtuber", "Ahoy VTuber Ch.", clock.now() + 180.0, max_long=0)
     assert watched == 3
     assert screen.tapped_tiles == [0, 1, 2, 3, 4]
+
+
+def test_watch_seed_channel_skips_channel_header_subscribe_and_picks_portrait_shorts_only() -> None:
+    """Regression for r3_yt screen-0050: never tap Description/spacer/Subscribe above Shorts tab."""
+    header_and_tabs = [
+        Element(desc="Description. ■hololive...tap for more.", bounds=(48, 810, 1032, 900), clickable=True),
+        Element(bounds=(48, 900, 1032, 985), clickable=True),
+        Element(desc="Subscribe to hololive English.", bounds=(48, 1009, 1032, 1129), clickable=True),
+        Element(desc="Home", bounds=(48, 1153, 192, 1297), clickable=True),
+        Element(desc="Videos", bounds=(192, 1153, 412, 1297), clickable=True),
+        Element(desc="Shorts", bounds=(412, 1153, 628, 1297), clickable=True, selected=True),
+        Element(desc="Latest", bounds=(48, 1345, 239, 1441), clickable=True),
+        Element(desc="Popular", bounds=(263, 1345, 482, 1441), clickable=True),
+        Element(desc="Oldest", bounds=(506, 1345, 701, 1441), clickable=True),
+    ]
+    short_tiles = [
+        Element(desc="Milkmaids clip #1 #hololive - play Short", bounds=(0, 1465, 358, 2062), clickable=True),
+        Element(desc="More actions", bounds=(292, 1489, 346, 1543), clickable=True),
+        Element(desc="Prank clip #2 #hololive - play Short", bounds=(361, 1465, 719, 2062), clickable=True),
+        Element(desc="Live stage clip #3 #hololive - play Short", bounds=(722, 1465, 1080, 2062), clickable=True),
+    ]
+
+    class R3YtChannelScreen(XmlReplayScreen):
+        def __init__(self, clock: SimClock) -> None:
+            super().__init__("youtube", clock=clock)
+            self._size = (1080, 2460)
+            self.stage = "channel_shorts"
+            self.current_short = -1
+            self.taps: list[str] = []
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "channel_shorts":
+                return [*header_and_tabs, *short_tiles]
+            play_els = [
+                Element(desc="Go to channel @hololiveEnglish", bounds=(48, 1866, 340, 1962)),
+                Element(desc="Pause video", resource_id="com.google.android.youtube:id/reel_play_pause_button"),
+                Element(desc=f"hololive Short clip #{self.current_short + 1}", bounds=(48, 1986, 888, 2040)),
+            ]
+            return play_els
+
+        def tap(self, element):
+            self.taps.append(element.desc or element.text or str(element.bounds))
+            if element.says("Subscribe") or element.says("Description") or element.bounds == (48, 900, 1032, 985):
+                raise AssertionError(f"forbidden header tap: {element}")
+            if "play Short" in element.desc:
+                self.current_short = [t for t in short_tiles if "play Short" in t.desc].index(element)
+                self.stage = "short_player"
+
+        def press_back(self):
+            if self.stage == "short_player":
+                self.stage = "channel_shorts"
+
+    clock = SimClock()
+    screen = R3YtChannelScreen(clock)
+    yt = runner(clock, screen, watch_time=600)
+    watched = yt._watch_seed_channel("hololiveenglish", "hololive English", clock.now() + 180.0, max_long=0)
+    assert watched == 3
+    assert screen.taps == [
+        "Milkmaids clip #1 #hololive - play Short",
+        "Prank clip #2 #hololive - play Short",
+        "Live stage clip #3 #hololive - play Short",
+    ]
