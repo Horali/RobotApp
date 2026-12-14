@@ -508,6 +508,17 @@ class InstagramPoster(PosterFlowMixin):
                     self.screen.press_back()
                     time.sleep(0.35)
                     continue
+                if any((e.text or "").strip().lower().startswith("processing") for e in elements):
+                    # [NFP] 2026-12-14 bench: "Processing..." lasts up to ~45 s over the VPN; the old 0.7 s wait left
+                    # the editor and the retry started from the feed. Wait for it to end.
+                    next_elements = poll_elements(
+                        self.screen,
+                        lambda cur: cur if not any((e.text or "").strip().lower().startswith("processing") for e in cur) else None,
+                        timeout_s=45.0,
+                        reconnect=self._reconnect_screen,
+                        fallback_last=True,
+                    )
+                    continue
                 if clear_blockers(self.screen, elements, _EDITOR_KEEP, platform="instagram"):
                     continue
                 has_disabled_next = any(

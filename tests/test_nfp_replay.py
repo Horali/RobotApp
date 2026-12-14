@@ -312,3 +312,24 @@ def test_the_apps_of_a_sitting_are_put_in_the_active_standby_bucket_of_their_own
     assert done == [vpn.SFA_PACKAGE, "com.instagram.android"]
     assert phone.commands.count(f"am set-standby-bucket --user 11 {vpn.SFA_PACKAGE} active") == 1
     assert all("--user 11 " in c for c in phone.commands if "set-standby-bucket" in c)
+
+
+def test_the_instagram_editor_waits_out_the_processing_screen(monkeypatch):
+    """[NFP] 2026-12-14 10:28: "Processing..." (no Next) lasted ~20 s; the poster left the editor after 0.7 s."""
+    p = ig.InstagramPoster(FakePhone(guard=fake_guard()), SimpleNamespace(), Journal(Path(":memory:")), "job", user=11)
+    caption = [el(text="Write a caption...", bounds=(0, 100, 900, 300))]
+    processing = [el(text="Processing\u2026")]
+    polls = []
+
+    def fake_poll(screen, fn, timeout_s=0, **kw):
+        polls.append(timeout_s)
+        return caption   # the processing screen ended
+
+    monkeypatch.setattr(ig, "poll_elements", fake_poll)
+    monkeypatch.setattr(ig.time, "sleep", lambda s: None)
+    seq = iter([processing])
+    monkeypatch.setattr(p, "_screen_past_sheets", lambda initial_elements=None: initial_elements or next(seq, caption))
+    monkeypatch.setattr(p, "_add_sound_if_asked", lambda spec: None)
+    monkeypatch.setattr(ig.CAPTION, "matches", lambda els: any((e.text or "").startswith("Write a caption") for e in els))
+    p._editor_to_caption(SimpleNamespace(sound=None))
+    assert polls == [45.0]
