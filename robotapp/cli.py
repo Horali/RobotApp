@@ -792,28 +792,46 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
     if deadline is not None and isinstance(phone, AdbPhone):
         from .vpn import recovery_foreground
 
+        def _read_recovery_elements() -> list:
+            if screen is not None and callable(getattr(screen, "elements", None)):
+                try:
+                    return list(screen.elements())
+                except Exception:  # noqa: BLE001 - fall back to raw uiautomator dump
+                    pass
+            rem = min(2.5, deadline - time.monotonic())
+            if rem <= 0:
+                return []
+            path = f"/data/local/tmp/robotapp-vpn-{int(user)}.xml"
+            xml = phone.shell(
+                f"rm -f {path}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
+                timeout=rem,
+            )
+            if not (xml or "").strip() or "<" not in xml:
+                return []
+            return parse_hierarchy_xml(xml)
+
         if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
             return
-        timeout = min(2.5, deadline - time.monotonic())
-        if timeout <= 0:
-            return
-        path = f"/data/local/tmp/robotapp-vpn-{int(user)}.xml"
-        xml = phone.shell(f"rm -f {path}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}", timeout=timeout)
-        elements = parse_hierarchy_xml(xml)
-        if find_exact(elements, "Started") is not None:
-            return
-        for label in start_labels:
-            button = find_exact(elements, label)
-            if button is None or not button.enabled or not button.area:
-                continue
-            if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+        for attempt in range(2):
+            elements = _read_recovery_elements()
+            if find_exact(elements, "Started") is not None:
                 return
-            timeout = min(0.8, deadline - time.monotonic())
-            if timeout > 0:
-                x, y = button.center
-                phone.shell(f"input tap {x} {y}", timeout=timeout)
-                emit({"t": "info", "name": "tapped", "label": label})
-            return
+            for label in start_labels:
+                button = find_exact(elements, label)
+                if button is None or not button.enabled or not button.area:
+                    continue
+                if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+                    return
+                timeout = min(0.8, deadline - time.monotonic())
+                if timeout > 0:
+                    x, y = button.center
+                    phone.shell(f"input tap {x} {y}", timeout=timeout)
+                    emit({"t": "info", "name": "tapped", "label": label})
+                return
+            if attempt == 0 and deadline - time.monotonic() > 1.2:
+                time.sleep(0.4)
+                if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+                    return
         return
 
     elements = screen.elements()

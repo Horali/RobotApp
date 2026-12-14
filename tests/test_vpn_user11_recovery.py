@@ -350,3 +350,57 @@ def test_cmd_warmup_emits_nightly_feed_niche_without_second_scroll(tmp_path, mon
         assert not feed_events
         assert done["feed_niche"] is None
         assert done["outcome"] == ("partial" if sample_mode == "partial" else "done")
+
+
+def test_start_recovery_app_resolves_and_caches_component_for_adb_phone():
+    from robotapp.adb import AdbPhone
+
+    phone = object.__new__(AdbPhone)
+    phone._component_cache = {}
+    commands: list[tuple[str, float]] = []
+
+    def fake_shell(command: str, timeout: float = 20) -> str:
+        commands.append((command, timeout))
+        if command.startswith("cmd package resolve-activity"):
+            return "priority=0 preferredOrder=0 match=0x108000\nio.nekohasekai.sfa/.compose.MainActivity\n"
+        return "Starting: Intent { cmp=io.nekohasekai.sfa/.compose.MainActivity }"
+
+    phone.shell = fake_shell
+    vpn.start_recovery_app(phone, SFA, 11, 2.0)
+    assert phone._component_cache[(11, SFA)] == "io.nekohasekai.sfa/.compose.MainActivity"
+    assert commands[0][0] == f"cmd package resolve-activity --brief --user 11 {SFA}"
+    assert commands[1][0] == "am start -W --user 11 -n 'io.nekohasekai.sfa/.compose.MainActivity'"
+
+    # Subsequent recovery launch uses the cached component directly without re-resolving.
+    commands.clear()
+    vpn.start_recovery_app(phone, SFA, 11, 2.0)
+    assert commands == [("am start -W --user 11 -n 'io.nekohasekai.sfa/.compose.MainActivity'", 2.0)]
+
+
+def test_tap_start_if_present_uses_screen_and_guards_empty_xml(monkeypatch):
+    import time
+    from robotapp.adb import AdbPhone
+
+    phone = object.__new__(AdbPhone)
+    tapped: list[str] = []
+
+    def fake_shell(command: str, timeout: float = 20) -> str:
+        tapped.append(command)
+        return ""
+
+    phone.shell = fake_shell
+    monkeypatch.setattr(vpn, "recovery_foreground", lambda *_a: (SFA, 11))
+
+    # Observed live Infinix SFA node: clickable=False, enabled=True, desc='Start' at (912, 1932, 984, 2004).
+    screen = SimpleNamespace(
+        elements=lambda: [Element(desc="Start", bounds=(912, 1932, 984, 2004), clickable=False, enabled=True)]
+    )
+    events: list[dict] = []
+    cli._tap_start_if_present(screen, events.append, phone=phone, user=11, deadline=time.monotonic() + 5.0)
+    assert tapped == ["input tap 948 1968"]
+    assert events == [{"t": "info", "name": "tapped", "label": "Start"}]
+
+    # Empty XML from shell uiautomator dump must never raise ParseError when screen is absent.
+    tapped.clear()
+    cli._tap_start_if_present(None, [].append, phone=phone, user=11, deadline=time.monotonic() + 0.5)
+    assert any("uiautomator dump" in cmd for cmd in tapped)

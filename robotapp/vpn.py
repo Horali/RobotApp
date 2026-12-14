@@ -610,17 +610,49 @@ def vpn_ready(state: dict[str, object]) -> bool:
 
 
 def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) -> None:
-    """Launch the existing task with a bounded request during recovery."""
+    """Launch the existing task via its resolved launcher component within `timeout` during recovery."""
     if timeout <= 0:
         return
-    if isinstance(phone, AdbPhone):
-        wait = " -W" if package == SFA_PACKAGE else ""
-        phone.shell(
-            f"am start{wait} --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
-            timeout=timeout,
-        )
-    else:
+    if not isinstance(phone, AdbPhone):
         phone.start_app(package, user)
+        return
+    deadline = time.monotonic() + timeout
+    cache = getattr(phone, "_component_cache", None)
+    cache_key = (int(user), package)
+    component = cache.get(cache_key, "") if isinstance(cache, dict) else ""
+    wait = " -W" if package == SFA_PACKAGE else ""
+    if component:
+        rem = min(timeout, deadline - time.monotonic())
+        if rem <= 0:
+            return
+        out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=rem).strip()
+        if "error:" not in out.lower() and "does not exist" not in out.lower():
+            return
+        if isinstance(cache, dict):
+            cache.pop(cache_key, None)
+    rem = min(timeout, deadline - time.monotonic())
+    if rem <= 0:
+        return
+    resolved = phone.shell(
+        f"cmd package resolve-activity --brief --user {user} {package}",
+        timeout=min(rem, 1.5),
+    )
+    component = next(
+        (line.strip() for line in resolved.splitlines() if "/" in line and " " not in line.strip()),
+        "",
+    )
+    if not component:
+        raise RuntimeError(f"could not resolve launcher activity for {package} in user {user}")
+    if isinstance(cache, dict):
+        cache[cache_key] = component
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return
+    out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=rem).strip()
+    if "error:" in out.lower() or "does not exist" in out.lower():
+        if isinstance(cache, dict):
+            cache.pop(cache_key, None)
+        raise RuntimeError(out)
 
 
 def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
