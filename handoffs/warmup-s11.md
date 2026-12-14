@@ -17,7 +17,9 @@ Fix Instagram and YouTube seed search, Instagram feed reads, and TikTok Account 
 - YT handles an exact `:id/text` suggestion when IME submit leaves the editor open. It can swipe the chip bar to find Channels or use the existing filter menu. It preserves the verified-title fallback and checks playback controls before counting seed watches. TT accepts `Profile menu` above the profile and still requires an explicit Account Check result.
 - Focused rerun passed five RobotApp replay tests (YouTube profile and two-long/three-Short seed and replay metrics for all three apps). The earlier RobotApp run had seven replay failures before the replay fix. The full targeted rerun is still due. ClipMaker `tests/test_warmup_gates.py` passed 22.
 - Cheap Haiku diagnosed the Infinix (`192.168.1.8:43661`) at 42.0 C at 19:15. It released the lock. User 0 stayed active. The default post guard blocked its diagnostic. Scoped build mode is already in the probe below.
-- Haiku live probe delegate `Run guarded TikTok and Instagram probes` started. Wait for its completion event or read its result if settled. It runs TT health, IG seed, then IG feed in sequence. It has no YT assignment. Its link is in the Hop 2 conversation and its `childThreadId` ends in `f20ad552-921d-4d9d-8635-01b384a518b2`.
+- Haiku live probe finished. User 11 VPN recovered with lockdown on. TT started at 39.8 C and ended at 41.2 C. IG started at 40.2 C. Both returned User 0 and freed the lock. No write taps were recorded.
+- TT account matched. `tt-health-s11a/result.json` was empty. The reader reached Studio, then saw `Join Now`, `More ways to get paid`, and `Start creating`. No `Account Check` row appeared. Inspect `tt-health-s11a/read-001.json` through `read-008.json` and the run log. Guard the real Studio surface before any scroll and abort on promo or enrollment pages.
+- IG `ig-seed-s11a.run.log` stopped at the account guard. No search, seed watch, or ledger entry. Check the expected handle from the spec against the brief (`horalixscripts8`). Add a redacted pre-guard diagnostic and verify the correct profile before retry. IG feed and YT did not run.
 
 ## Next steps
 
@@ -30,7 +32,7 @@ Fix Instagram and YouTube seed search, Instagram feed reads, and TikTok Account 
 
 ## Open problems
 
-- No live pass confirmed yet. First TT probe at 19:10 stopped because the User 11 VPN stayed down. It returned User 0 and released the lock. The active delegate will report whether the new scoped recovery works.
+- The scoped VPN recovery works. No seed or gate pass has live proof. The first TT probe at 19:10 stopped on VPN and released the lock. The second reached Studio but did not find a result.
 - For captions with no visible text, a verified reel author can count once. A later same-author reel needs distinct evidence. If it remains unreadable, the feed sample must stop.
 - Avoid saving unsafe raw dumps. ClipMaker has unrelated local changes. Leave them alone.
 
