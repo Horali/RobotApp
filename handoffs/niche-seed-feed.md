@@ -2,22 +2,25 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 03:43 WIB
+Updated: 2026-12-15 03:52 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (`tools/phone_warmup.py` committed at `76f6f28`)
 
-## Current state (`explore/niche-seed-feed` @ `5ca0c4b`)
+## Current state (`explore/niche-seed-feed` @ `7c40d8d`)
 
-- **Sol D committed (`5ca0c4b`)**: opt-in `search_stream=False` default across `base.py`, `search_stream.py`, `instagram.py`, `tiktok.py`, `youtube.py`, `nichebench.py` (`369` offline tests pass; `nichebench` offline `9/9` legacy PASS).
-- **`r2_yt` (`03:39–03:41 WIB`, USB `0953925324001286`)**: stopped at `39.3s` with `TimeoutError`, `vpn_drops=0`. Root cause: `Safe tap` on `Search` (`screen-0017`, `[936,108,1080,252]`) left YouTube on `Home` (`screen-0018`, `:id/search_edit_text` absent); `_seed_channel` / `_submit_results_query` called `type_text` without verifying `:id/search_edit_text`, timing out in `U2Screen._write_with_self_heal`.
-- **Previous TT (`r2_tt`)**: seed `3/3` (`suisei_hosimati_hololive`), `114/114s`, `vpn_drops=0`, `swipes=9` (`1` missed -> `1` retry recovered). Previous IG (`r2_ig`): `3/3` `kureijiollie` before ADB drop.
-- **Phone state (`03:41 WIB`)**: `User 0`, `Asleep`, `39.6 C`, `92%`, `PhoneLock` free. Never touch Samsung (`SM_S936B`).
-- **Budget left (`2026-12-15`)**: `IG 4/6` (clear now), `TT 4/6` (clear now), `YT 4/6` (`04:00:21+`).
+- **Final-code commit (`7c40d8d`)**: verified YouTube `:id/search_edit_text` open/retry (`126` offline tests pass; `369` core tests pass before YT retry, `9/9` legacy `nichebench` pass).
+- **`r3_ig` PASS (`03:46–03:51 WIB`, USB `0953925324001286`, `6m`)**:
+  - `seed_ok=True`, `kobokanaeru` (3rd distinct IG creator after `hololiveproduction_en`, `kureijiollie`), `verified_seeds=3`, `niche_watch_s=102.0/102.0s` (`100.0%`), `feed_niche=0/16` (`20/20` positions read), `swipes=21` (`2` missed -> `2` retry recovered), `vpn_drops=0`.
+- **Previous final-code / pre-fix live checks**:
+  - `r2_tt`: seed `3/3` (`suisei_hosimati_hololive`), `114/114s` (`100%`), `vpn_drops=0`, `swipes=9` (`1`->`1`), `window_cutoff` during `sample_probe_feed` -> fixed `f5e161f`.
+  - `r2_yt`: `TimeoutError` on missed Search tap -> fixed `7c40d8d`.
+- **Phone state (`03:52 WIB`)**: `User 0`, `Asleep`, `41.5 C`, `92%`, `PhoneLock` free. Never touch Samsung (`SM_S936B`).
+- **Budget left (`2026-12-15`)**: `IG 3/6` (`04:07+`), `TT 4/6` (clear now), `YT 4/6` (`04:00:21+`).
 
 ## Next steps
 
-1. Fix YT search box guard/retry (`:id/search_edit_text` check before `type_text`) with `r2_yt` `0016–0018` regression test.
-2. Run `r3_ig` + `r3_tt` while YT cooldown clears, then complete `3/3` live runs per app + 1 `--search-stream` run (`05:30 WIB` hard stop).
+1. Run `r3_tt` once battery drops `< 41.0 C` (or `< 41.8 C`), then `r2b_yt` after `04:00:30 WIB`.
+2. Finish `3/3` live runs per app + 1 live `--search-stream` run before `05:30 WIB` hard stop (`05:45 WIB` report/push).
 
 ## Decisions and lessons (keep)
 
