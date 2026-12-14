@@ -384,6 +384,10 @@ def test_engage_auto_escapes_tiktok_live_room_and_live_preview(monkeypatch) -> N
     assert engage_mod.is_live_overlay_text("Tap to watch LIVE") == "live_preview"
     assert engage_mod.is_live_overlay_text("Creator LIVE now") == "live_preview"
     assert engage_mod.is_live_overlay_text("funny airport clip #travel") == ""
+    assert engage_mod.is_live_overlay_text(
+        "Add comment... Follow hololive production Original sound by hololive production"
+    ) == ""
+    assert engage_mod.is_live_overlay_text("hololive video Add comment... 12 views") == ""
 
     wib = timezone(timedelta(hours=7))
     now = [0.0]

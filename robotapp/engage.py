@@ -53,6 +53,17 @@ _LIVE_PREVIEW_PHRASES: tuple[str, ...] = (
     "tap to enter live",
     "live video",
 )
+_LIVE_ROOM_PHRASE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(p) for p in _LIVE_ROOM_PHRASES) + r")\b"
+)
+_LIVE_PREVIEW_PHRASE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(p) for p in _LIVE_PREVIEW_PHRASES) + r")\b"
+)
+_LIVE_ADD_COMMENT_RE = re.compile(r"\badd comment\b")
+_LIVE_COMMENT_WORD_RE = re.compile(r"\b(?:live|gifts?|explore|viewers?|hosts?|roses?|watching)\b")
+_LIVE_EXPLORE_RE = re.compile(r"\bexplore\b")
+_LIVE_EXPLORE_WORD_RE = re.compile(r"\b(?:comments?|gifts?|follow|watching)\b")
+_LIVE_PREVIEW_WORD_RE = re.compile(r"\b(?:watching|tap to watch|tap to enter)\b")
 _ENGAGE_POPUP_PHRASES: tuple[str, ...] = (
     "isn't responding",
     "not responding",
@@ -95,15 +106,15 @@ def is_live_overlay_text(text: str) -> str:
     low = " ".join((text or "").lower().replace("\u2019", "'").split())
     if not low:
         return ""
-    if any(p in low for p in _LIVE_ROOM_PHRASES):
+    if _LIVE_ROOM_PHRASE_RE.search(low):
         return "live_room"
-    if "add comment" in low and any(w in low for w in ("live", "gift", "explore", "viewer", "host", "rose", "watching")):
+    if _LIVE_ADD_COMMENT_RE.search(low) and _LIVE_COMMENT_WORD_RE.search(low):
         return "live_room"
-    if _LIVE_WORD_RE.search(low) and "explore" in low and any(w in low for w in ("comment", "gift", "follow", "watching")):
+    if _LIVE_WORD_RE.search(low) and _LIVE_EXPLORE_RE.search(low) and _LIVE_EXPLORE_WORD_RE.search(low):
         return "live_room"
-    if any(p in low for p in _LIVE_PREVIEW_PHRASES):
+    if _LIVE_PREVIEW_PHRASE_RE.search(low):
         return "live_preview"
-    if _LIVE_WORD_RE.search(low) and any(w in low for w in ("watching", "tap to watch", "tap to enter")):
+    if _LIVE_WORD_RE.search(low) and _LIVE_PREVIEW_WORD_RE.search(low):
         return "live_preview"
     return ""
 

@@ -1216,10 +1216,12 @@ class TikTokWarmup:
                 caption_parts.append(t)
         return creator, " ".join(caption_parts).strip()
 
+    _AD_OR_LIVE_RE = re.compile(r"\b(?:tap to watch live|live now|sponsored|shop now|learn more)\b")
+
     @classmethod
     def _is_ad_or_live(cls, els: list[Element]) -> bool:
         app = filter_app_elements(els)
         if cls._tiktok_live_kind(app):
             return True
         words = " ".join(f"{e.text} {e.desc}".lower() for e in app if not e.resource_id.endswith((":id/title", ":id/desc")))
-        return any(m in words for m in ("tap to watch live", "live now", "sponsored", "shop now", "learn more"))
+        return bool(cls._AD_OR_LIVE_RE.search(words))

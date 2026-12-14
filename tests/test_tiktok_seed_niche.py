@@ -238,3 +238,28 @@ def test_tiktok_studio_ocr_ready_on_truncated_s11_capture():
     assert reader.health() == ""
     assert ocr_reads > 0
     assert swipes > 0  # Studio was ready, but the saved capture ends before Account Check.
+
+
+def test_r3_tt_hololive_organic_video_with_add_comment_is_not_flagged_as_live() -> None:
+    """Regression for r3_tt screen-0051: 'hololive' must not match 'live' in is_live_overlay_text."""
+    els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/long_press_layout", desc="Video", clickable=True),
+        Element(resource_id="com.zhiliaoapp.musically:id/user_avatar", desc="hololive production profile", clickable=True),
+        Element(resource_id="com.zhiliaoapp.musically:id/j40", desc="Follow hololive production", clickable=True),
+        Element(resource_id="com.zhiliaoapp.musically:id/ggb", desc="Like video. 1,277 likes", clickable=True),
+        Element(resource_id="com.zhiliaoapp.musically:id/exn", desc="Read or add comments. 17 comments", clickable=True),
+        Element(resource_id="com.zhiliaoapp.musically:id/psc", desc="Original sound by hololive production", clickable=True),
+        Element(resource_id="com.zhiliaoapp.musically:id/es8", text="Add comment..."),
+        Element(resource_id="com.zhiliaoapp.musically:id/title", text="hololive production"),
+        Element(resource_id="com.zhiliaoapp.musically:id/tv_post_time", text="· 6d ago"),
+        Element(resource_id="com.zhiliaoapp.musically:id/desc", text="hololive RECORDS MUSIC STAGE 2027"),
+    ]
+    assert TikTokWarmup._tiktok_live_kind(els) == ""
+    assert TikTokWarmup._is_ad_or_live(els) is False
+
+    live_room_els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/es8", text="Add comment..."),
+        Element(resource_id="com.zhiliaoapp.musically:id/top_viewers", text="LIVE 1.2K viewers"),
+    ]
+    assert TikTokWarmup._tiktok_live_kind(live_room_els) == "live_room"
+    assert TikTokWarmup._is_ad_or_live(live_room_els) is True
