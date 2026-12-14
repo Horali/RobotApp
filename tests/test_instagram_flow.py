@@ -754,3 +754,22 @@ def test_login_taps_use_another_profile_and_save(monkeypatch) -> None:
     assert "Not now" not in screen.taps
     assert "horalixscripts6@gmail.com" in screen.typed
     assert screen.secrets == [PASSWORD]
+
+
+def test_profile_handle_is_read_from_the_top_bar_when_it_has_no_at_sign(journal, monkeypatch) -> None:
+    """Live 2026-12-14: the IG profile shows `horalixscripts8` in `action_bar_title`, no "@" anywhere."""
+    from robotapp.fake import FakeScreen
+    from robotapp.post import instagram as ig
+
+    profile = [
+        Element(text="Edit profile"),
+        Element(text="horalixscripts8", desc="horalixscripts8", resource_id="com.instagram.android:id/action_bar_title"),
+        Element(text="4", resource_id="com.instagram.android:id/row_profile_header_textview_post_count"),
+    ]
+    poster = InstagramPoster.__new__(InstagramPoster)
+    poster.screen = FakeScreen(profile)
+    monkeypatch.setattr(poster, "_take_cached_elements", lambda: None, raising=False)
+    monkeypatch.setattr(poster, "_tap_nav", lambda label: True, raising=False)
+    monkeypatch.setattr(poster, "_back_to_feed", lambda initial_elements=None: None, raising=False)
+    monkeypatch.setattr(ig, "wait_for", lambda screen, sig, timeout: profile)
+    assert poster._handle() == "horalixscripts8"

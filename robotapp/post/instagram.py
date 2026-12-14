@@ -809,6 +809,17 @@ class InstagramPoster(PosterFlowMixin):
         except ScreenTimeout:
             return None
         handle = next((e.text.strip() for e in elements if e.text.startswith("@")), None)
+        if handle is None:
+            # Live 2026-12-14 (Infinix, IG 456): the profile page shows the handle in the top bar WITHOUT an "@"
+            # (`:id/action_bar_title`), so the warmup read None and every first-post gate came back unreadable.
+            handle = next(
+                (
+                    (e.text or e.desc or "").strip()
+                    for e in elements
+                    if e.resource_id.endswith(":id/action_bar_title") and (e.text or e.desc or "").strip()
+                ),
+                None,
+            )
         feed_els = self._back_to_feed(initial_elements=elements)
         if feed_els is not None and HOME.matches(feed_els) and not self._on_profile_page(feed_els):
             self._note_seen(feed_els)
