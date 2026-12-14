@@ -169,6 +169,9 @@ def judge(platform: dict, probe_on: bool) -> tuple[bool, str]:
 def run_one(template: dict, idx: int, stamp: str, probe: bool, out_dir: Path, expected: dict[str, str],
             timeout_s: float) -> dict:
     body = json.loads(json.dumps(template))
+    # [NFP] a stored template carries an old deadline ("the sitting's deadline has passed"): always give 2 h from now.
+    from datetime import datetime, timedelta, timezone
+    body["must_finish_by"] = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="seconds")
     body["job_id"] = f"nfp-bench-{stamp}-{idx:02d}"
     for post in body["posts"]:
         post["upload_id"] = f"{body['job_id']}-{post['platform'][:2]}"
