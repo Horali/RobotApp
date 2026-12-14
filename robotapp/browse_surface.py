@@ -10,7 +10,7 @@ short-video surface instead: Instagram Reels, TikTok For You, YouTube Shorts (ow
 3. On ANY failure it runs the old ``_back_to_feed()`` again and returns; the browse still runs. A broken surface
    step never stops a post.
 
-Switches (all default to the OLD behavior until the live proof passes; ``DEFAULT_SURFACES`` / ``DEFAULT_NICHE_SKIP``):
+Switches (default to the NEW surface and niche skip since the live proof of 2026-12-14; ``DEFAULT_SURFACES`` / ``DEFAULT_NICHE_SKIP``):
 - ``upload_sandwich.browse_surface`` in the sitting JSON: one string (``"new"`` / ``"old"``) or a per-platform dict
   ``{"instagram": "reels", "tiktok": "foryou", "youtube": "shorts"}``. ``"home"`` is the old behavior.
 - ``upload_sandwich.browse_niche_skip`` (bool): niche watching in ``engage`` (``browse_niche.py``).
@@ -36,9 +36,10 @@ PLATFORMS = ("instagram", "tiktok", "youtube")
 OLD = "home"
 NEW_SURFACE = {"instagram": "reels", "tiktok": "foryou", "youtube": "shorts"}
 
-# The shipped defaults. Switch to NEW_SURFACE / True only after the live proof (task file S5 step 7).
-DEFAULT_SURFACES: dict[str, str] = {p: OLD for p in PLATFORMS}
-DEFAULT_NICHE_SKIP = False
+# The shipped defaults. Switched to the new surface and niche skip after the live proof (S7 Part A, 2026-12-14:
+# instagram/youtube selected, tiktok selected on the 2nd run; the cold-start miss falls back to the old browse).
+DEFAULT_SURFACES: dict[str, str] = dict(NEW_SURFACE)
+DEFAULT_NICHE_SKIP = True
 DEFAULT_IN_DRY_RUN = False
 
 ENV_SURFACE = "ROBOTAPP_BROWSE_SURFACE"

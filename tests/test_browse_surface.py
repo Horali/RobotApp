@@ -25,10 +25,11 @@ def _el(text="", desc="", y=0, selected=False, rid="") -> Element:
 
 
 # --- switches -----------------------------------------------------------------------------------------------------
-def test_defaults_are_the_old_browse() -> None:
+def test_defaults_are_the_new_browse() -> None:
+    # Flipped after the S7 live proof (2026-12-14). The dry-run hook stays OFF (the NFP bench relies on it).
     cfg = bs.BrowseConfig.resolve({}, env={})
-    assert cfg.surfaces == {"instagram": "home", "tiktok": "home", "youtube": "home"}
-    assert cfg.niche_skip is False
+    assert cfg.surfaces == {"instagram": "reels", "tiktok": "foryou", "youtube": "shorts"}
+    assert cfg.niche_skip is True
     assert cfg.in_dry_run is False
 
 
@@ -37,7 +38,9 @@ def test_json_switch_string_and_dict() -> None:
     assert new.surfaces == {"instagram": "reels", "tiktok": "foryou", "youtube": "shorts"}
     assert new.niche_skip is True
     one = bs.BrowseConfig.resolve({"browse_surface": {"instagram": "reels", "youtube": "home"}}, env={})
-    assert one.surfaces == {"instagram": "reels", "tiktok": "home", "youtube": "home"}
+    assert one.surfaces == {"instagram": "reels", "tiktok": "foryou", "youtube": "home"}
+    old = bs.BrowseConfig.resolve({"browse_surface": "old", "browse_niche_skip": False}, env={})
+    assert set(old.surfaces.values()) == {"home"} and old.niche_skip is False
 
 
 def test_env_wins_over_json_and_a_bad_word_keeps_the_old_browse() -> None:
@@ -185,7 +188,8 @@ def test_youtube_taps_the_shorts_tab() -> None:
 def test_old_setting_runs_only_the_posters_feed_return() -> None:
     poster, events = _Poster(), []
     screen = _TapScreen(_ig_home())
-    res = bs.start_browse(poster, screen, "instagram", bs.BrowseConfig(), phase="pre_browse", emit=events.append)
+    old_cfg = bs.BrowseConfig.resolve({"browse_surface": "old", "browse_niche_skip": False}, env={})
+    res = bs.start_browse(poster, screen, "instagram", old_cfg, phase="pre_browse", emit=events.append)
     assert res.reached == "home" and res.proof == "old"
     assert poster.feed_calls == 1 and screen.taps == [] and events == []
 
@@ -429,11 +433,23 @@ def _run_two_post_sitting(tmp_path, monkeypatch, sandwich_extra=None, dry_run=Fa
     return calls, events, feed_returns
 
 
-def test_default_sitting_uses_the_old_browse(tmp_path, monkeypatch) -> None:
+def test_default_sitting_uses_the_new_browse(tmp_path, monkeypatch) -> None:
     for name in (bs.ENV_SURFACE, bs.ENV_NICHE, bs.ENV_DRY):
         monkeypatch.delenv(name, raising=False)
     calls, events, feed_returns = _run_two_post_sitting(tmp_path, monkeypatch)
     assert len(calls) == 2  # pre-browse + post-stay
+    assert all(isinstance(c.get("niche"), NicheBrowse) for c in calls)
+    assert [e["phase"] for e in events if e.get("name") == "browse_surface"] == ["pre_browse", "post_stay"]
+    assert feed_returns  # the poster's own feed return still ran
+
+
+def test_old_switch_in_json_keeps_the_old_browse(tmp_path, monkeypatch) -> None:
+    for name in (bs.ENV_SURFACE, bs.ENV_NICHE, bs.ENV_DRY):
+        monkeypatch.delenv(name, raising=False)
+    calls, events, feed_returns = _run_two_post_sitting(
+        tmp_path, monkeypatch, {"browse_surface": "old", "browse_niche_skip": False},
+    )
+    assert len(calls) == 2
     assert all("niche" not in c for c in calls)
     assert feed_returns == ["feed", "feed"]
     assert not any(e.get("name") == "browse_surface" for e in events)
