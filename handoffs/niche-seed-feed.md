@@ -2,30 +2,29 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 03:08 WIB
+Updated: 2026-12-15 03:15 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (`tools/phone_warmup.py` committed at `76f6f28`)
 
-## Current state (`explore/niche-seed-feed` @ `4a9f2b3`)
+## Current state (`explore/niche-seed-feed`)
 
-- **Fix A pushed (`4a9f2b3`)**: `reconnect.py`, `adb.py`, `cli.py`, `nichebench.py` (`68 passed, 0 failed` across `test_reconnect.py`, `test_adb_relink.py`, `test_transport_resilience.py`, `test_nichebench.py`).
-- **Live probes (`2026-12-15` WIB, User 11, `0` VPN drops across all 5 probes)**:
-  - `r1_ig` (`02:19`, 35s): `account_guard` -> fixed `dc9ea7a`.
-  - `r1_ig_b` (`02:24`, 5m46s): `search_ok` (`hololiveproduction_en`), `2/3` (`68s`) -> collab fix `99f11ec`.
-  - `r1_tt` (`02:30`, 4m15s): `search_ok` (`@suisei_hosimati_hololive`), `0/3` -> display-name fix `99f11ec`.
-  - `r1_yt` (`02:47`, 3m24s): `search_ok=False` (tall Sponsored ad + Shorts surface) -> Sol C fixing now.
-  - `r2_ig` (`02:51`, 4m23s): `kureijiollie` `3/3` (`102/102s`, `100.0%`), Wi-Fi dropped and jumped to Samsung -> fixed `4a9f2b3`.
-- **Phone state (`03:08:42 WIB`)**: Infinix `X6815D` (`0953925324001286`) recovered to **`User 0`**, User 11 stopped, **`Asia/Jakarta`**, `mWakefulness=Asleep`, **`39.9 C`**, **`90%`**, `PhoneLock` free.
-- **Budget left (`2026-12-15`)**: `TT 5/6` (clear), `YT 5/6` (`03:08:34+`, clear), `IG 4/6` (`03:11:36+`).
-- **Active helper**: `nsf-live-yt-fix-01` (`codex_pro2` / `gpt-6.2-sol`, thread `thread:delegated-task:command%3Amcp%3Ae4932697-99bb-42b3-a2f5-d44cbe89c3aa%3Adelegate-task%3Ansf-live-yt-fix-01`).
+- **Offline gate (`03:15 WIB`)**: `351` passed (`0` failed, `0` skipped) across 17 gate files; `nichebench` offline `9/9` legacy PASS (`NB_RC=0`).
+- **Sol C + PM Note 2 ready**:
+  - `seed_steer.py` + `youtube.py`: tall Sponsored ad scroll-past + chooser Back recovery + live Shorts container HUD detection (`0046`/`0047` vs ads/`0051`/`0072`/`0079`).
+  - `base.py` + `nichebench.py`: `feed_swipe` `moved` logging + immediate first-miss slow/long retry + checkpoint counts.
+- **Live probes (`2026-12-15` WIB, User 11, `0` VPN drops across 5 runs)**:
+  - `r1_ig` (`account_guard` -> `dc9ea7a`), `r1_ig_b` (`2/3` `hololiveproduction_en` -> `99f11ec`), `r1_tt` (`0/3` display name -> `99f11ec`), `r1_yt` (`0/3` Sponsored+Shorts -> Sol C), `r2_ig` (`kureijiollie` `3/3`, `102/102s`, ADB Samsung jump -> `4a9f2b3`).
+- **Phone state (`03:08:42 WIB`)**: Infinix `X6815D` (`0953925324001286`) at `User 0`, `Asia/Jakarta`, `Asleep`, `39.9 C`, `90%`, `PhoneLock` free.
+- **Budget left (`2026-12-15`)**: `TT 5/6` (clear), `YT 5/6` (clear), `IG 4/6` (clear).
 
 ## Next steps
 
-1. Verify Sol C (`nsf-live-yt-fix-01`) + full core suite + `nichebench` offline, then commit/push on `explore/niche-seed-feed`.
-2. Run `r2_tt`, `r2_yt`, `r3_ig`, `r3_tt`, `r3_yt` (+ Round 4 if needed) until `3/3` pass/app (`05:30 WIB` hard stop, `05:45 WIB` final report/push).
+1. Run Sol D (`nsf-search-stream-01`) in an isolated worktree for opt-in `search_stream` (PM Notes 1 & 3).
+2. Run sequential Round 2/3 live probes (`r2_tt`, `r2_yt`, `r3_ig`) on USB `0953925324001286` (`05:30 WIB` hard stop, `05:45 WIB` final report/push).
 
 ## Decisions and lessons (keep)
 
+- **PM Notes 1–3 (`search_stream` flag):** opt-in `search_stream=False` default watches inside search results streams (YT Shorts, TT Videos, IG keyword Reels -> account fallback) with 5-item drift window (leave at `3/5` off-niche, Back to grid unwatched tile first before new search within 6/day 20m cap), longer niche watches, fast off-niche skips, keeping short home feed for `feed_niche` and untouched frozen gates.
 - **Sol/Luna/Terra break-even rules (`codex_pro2` only; workers never edit code or start subagents):**
   1. If a job takes Sol **1–2 tool calls** with a small output, Sol does it itself.
   2. If it takes **3+ tool calls** or has big output (screen dumps, logs, long files), Sol gives it to `gpt-6-luna` (`reasoningEffort: "low"`).

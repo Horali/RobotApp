@@ -272,3 +272,50 @@ def test_warmup_feed_that_does_not_move_presses_back_then_stops_cleanly() -> Non
             driver.swipe_next_feed_item()
     assert stop.value.reason_code == "feed_stuck"
     assert len(backs) == 2
+
+
+def test_feed_swipe_logs_movement_and_retries_first_miss_slow_and_long() -> None:
+    spec = WarmupSpec.from_json({
+        "proto": 1, "job_id": "swipe-retry-1", "brand": "Speed", "brand_id": "b1", "user": 10,
+        "profile_id": "yt_prof", "platform": "youtube", "day_index": 2, "targets": {"watch_time_s": 60},
+    })
+    events: list[dict] = []
+    plans = []
+
+    class _RetryScreen(FakeScreen):
+        def __init__(self) -> None:
+            super().__init__([Element(text="Video 0", bounds=(50, 200, 900, 300))])
+            self.item_idx = 0
+
+        def swipe_curve(self, plan) -> None:
+            plans.append(plan)
+            # First swipe (fast normal) leaves Video 0 stuck; retry (slower) advances to Video 1;
+            # subsequent swipe advances directly to Video 2.
+            if len(plans) >= 2:
+                self.item_idx += 1
+
+        def elements(self, *, force_ocr: bool = False):
+            return [Element(text=f"Video {self.item_idx}", bounds=(50, 200, 900, 300))]
+
+    screen = _RetryScreen()
+    screen._size = (1080, 2400)
+    driver = WarmupSessionDriver(spec, FakePhone(guard=fake_warmup_guard()), screen, events.append,
+                                 sleep=lambda _: None)
+
+    driver.swipe_next_feed_item()
+    assert len(plans) == 2
+    retry = plans[1]
+    assert 0.45 <= retry.duration_s <= 0.60
+    assert retry.points[0][1] >= 0.75 * 2400
+    assert retry.points[-1][1] <= 0.25 * 2400
+    assert getattr(driver, "_feed_stuck", 0) == 0
+
+    driver.swipe_next_feed_item()
+    assert len(plans) == 3
+
+    swipes = [ev for ev in events if ev.get("t") == "feed_swipe"]
+    assert swipes == [
+        {"t": "feed_swipe", "app": "youtube", "moved": False, "retry": False},
+        {"t": "feed_swipe", "app": "youtube", "moved": True, "retry": True},
+        {"t": "feed_swipe", "app": "youtube", "moved": True, "retry": False},
+    ]

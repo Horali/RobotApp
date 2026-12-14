@@ -865,11 +865,7 @@ class WarmupSessionDriver:
         self.screen.tap(element)
         return True
 
-    def swipe_next_feed_item(self) -> None:
-        """Execute a human Bezier feed swipe and natural post-swipe pause."""
-        self.end_item()
-        width, height = self.screen.size()
-        plan = self.human.feed_swipe(width, height)
+    def _do_swipe_plan(self, plan) -> None:
         if hasattr(self.screen, "swipe_curve"):
             self.screen.swipe_curve(plan)
         else:
@@ -877,7 +873,32 @@ class WarmupSessionDriver:
             x1, y1 = plan.points[-1]
             self.phone.swipe(x0, y0, x1, y1, int(round(plan.duration_s * 1000)))
         self.sleep(max(0.35, self.human.post_tap_pause_s() * self.rng.uniform(0.8, 1.8)))
-        self._check_feed_moved()
+
+    def swipe_next_feed_item(self) -> None:
+        """Execute a human Bezier feed swipe and natural post-swipe pause, retrying once if stuck."""
+        self.end_item()
+        width, height = self.screen.size()
+        before_fp = self._last_feed_fp if getattr(self, "_last_feed_fp", None) is not None else self._feed_fingerprint()
+        self._do_swipe_plan(self.human.feed_swipe(width, height))
+        after_fp = self._feed_fingerprint()
+        moved = before_fp is None or after_fp is None or after_fp != before_fp
+        self.emit({"t": "feed_swipe", "app": self.spec.platform, "moved": moved, "retry": False})
+        if not moved:
+            x_center = self.human.persona.swipe_x_bias if self.human.persona is not None else 0.54
+            x0 = max(0.22 * width, min(0.78 * width, x_center * width))
+            retry_plan = self.human.curve_swipe(
+                (x0, 0.80 * height),
+                (x0, 0.20 * height),
+                width=width,
+                height=height,
+                duration_s=self.rng.uniform(0.45, 0.60),
+                clamp_edges=True,
+            )
+            self._do_swipe_plan(retry_plan)
+            after_fp = self._feed_fingerprint()
+            retry_moved = before_fp is None or after_fp is None or after_fp != before_fp
+            self.emit({"t": "feed_swipe", "app": self.spec.platform, "moved": retry_moved, "retry": True})
+        self._check_feed_moved(fp=after_fp, prev=before_fp)
 
     # 2026-12-11: the posting robot swiped on non-feed screens ("screen did not change") and nobody noticed for
     # minutes. Warmup had no check at all. 3 swipes on the same screen -> one Back press to leave the page;
@@ -897,9 +918,10 @@ class WarmupSessionDriver:
         )
         return tuple(words) or None
 
-    def _check_feed_moved(self) -> None:
-        fp = self._feed_fingerprint()
-        last = getattr(self, "_last_feed_fp", None)
+    def _check_feed_moved(self, *, fp: tuple[str, ...] | None = None, prev: tuple[str, ...] | None = None) -> None:
+        if fp is None:
+            fp = self._feed_fingerprint()
+        last = getattr(self, "_last_feed_fp", None) if prev is None else prev
         self._last_feed_fp = fp
         if fp is None or last is None or fp != last:
             self._feed_stuck = 0

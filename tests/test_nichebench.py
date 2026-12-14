@@ -545,3 +545,59 @@ def test_run_live_pins_adb_phone_to_infinix_model_and_cache(tmp_path, monkeypatc
     assert captured["usb_serial"] == "0953925324001286"
     assert captured["expected_model"] == bench.MODEL
     assert captured["transport_cache"] == cache_file
+
+
+def test_run_live_aggregates_feed_swipe_checkpoints(tmp_path, monkeypatch):
+    def make_phone(_adb, _serial, guard, **_kw):
+        return SimpleNamespace(
+            guard=guard,
+            shell=lambda command: "11" if command == "am get-current-user" else "30000",
+            switch_user=lambda _u: None,
+            stop_user=lambda _u: None,
+            battery=lambda: SimpleNamespace(temperature_c=36.0, level=90),
+        )
+
+    raw_screen = SimpleNamespace(
+        elements=lambda *, force_ocr=False: [Element(text="YouTube")],
+        detach=lambda: None,
+        size=lambda: (1080, 2460),
+    )
+
+    class SwipeWorker:
+        package = "com.google.android.youtube"
+
+        def __init__(self, driver):
+            self.driver = driver
+            self.spec = driver.spec
+            self.poster = SimpleNamespace(_open=lambda: None, _back_to_feed=lambda: None)
+
+        def _read_you_channel_and_handle(self):
+            return ("vtubers", "vtubersclips90")
+
+        def _run_seed_phase(self):
+            self.driver.emit({"t": "feed_swipe", "app": "youtube", "moved": False, "retry": False})
+            self.driver.emit({"t": "feed_swipe", "app": "youtube", "moved": True, "retry": True})
+            self.driver.emit({"t": "feed_swipe", "app": "youtube", "moved": True, "retry": False})
+
+    monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
+    monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
+    monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")
+    monkeypatch.setattr(bench, "AdbPhone", make_phone)
+    monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "restore_screen_timeout", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "ensure_standby_active", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench, "ensure_vpn", lambda *_args, **_kw: True)
+    monkeypatch.setattr(bench, "vpn_state", lambda *_args, **_kw: {"up": True, "sfa_alive": True})
+    monkeypatch.setattr(bench, "vpn_ready", lambda _st: True)
+    monkeypatch.setattr(bench.timezone, "set_zone", lambda *_args, **_kw: None)
+    monkeypatch.setattr(bench.U2Screen, "connect", lambda *_args, **_kw: raw_screen)
+    monkeypatch.setitem(bench.RUNNERS, "youtube", SwipeWorker)
+    monkeypatch.setattr(bench, "default_ledger_path", lambda _p: tmp_path / "ledger.json")
+
+    report = bench.run_live("youtube", minutes=3, sample_feed=0, label="swipes", out_dir=tmp_path,
+                            allow_writes=False, now=lambda: datetime(2026, 12, 15, 3, 12, tzinfo=bench.WIB))
+    cp = report["cases"][0]["checkpoints"]
+    assert cp["swipes_total"] == 2
+    assert cp["swipes_not_moved"] == 1
+    assert cp["swipes_retry_recovered"] == 1

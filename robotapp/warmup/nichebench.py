@@ -1324,6 +1324,12 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 except (RuntimeError, OSError) as exc:
                     events.append({"t": "cleanup_error", "action": "release phone lock", "error": type(exc).__name__})
 
+    first_swipes = [ev for ev in events if ev.get("t") == "feed_swipe" and not ev.get("retry")]
+    retry_swipes = [ev for ev in events if ev.get("t") == "feed_swipe" and ev.get("retry")]
+    result.checkpoints["swipes_total"] = len(first_swipes)
+    result.checkpoints["swipes_not_moved"] = sum(not ev.get("moved", True) for ev in first_swipes)
+    result.checkpoints["swipes_retry_recovered"] = sum(bool(ev.get("moved")) for ev in retry_swipes)
+
     cleanup_failed = any(ev["t"] == "cleanup_error" for ev in events)
     result.passed = result.passed and not cleanup_failed and not reason
     result.reason = reason or ("three distinct verified seed watches" if result.passed else
