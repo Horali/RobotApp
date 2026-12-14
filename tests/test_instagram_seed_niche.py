@@ -8,6 +8,7 @@ import pytest
 
 from robotapp.post import instagram as post_instagram
 from robotapp.ui import Element, ScreenTimeout
+from robotapp.warmup import instagram
 from robotapp.warmup.creators import platform_seed_allowlist
 from robotapp.warmup.instagram import InstagramWarmup, reel_metadata
 from robotapp.warmup.replay_screen import ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen, build_vtubers_spec
@@ -42,10 +43,10 @@ def _row(handle: str, y: int) -> Element:
     return _el("row_search_user_username", (220, y, 630, y + 53), text=handle, clickable=True)
 
 
-def _player(handle: str, caption: str) -> list[Element]:
+def _player(handle: str, caption: str, *, author_label: str | None = None) -> list[Element]:
     return [
-        _el("clips_video_container", (0, 108, 1080, 2196), desc=f"Reel by {handle}. Double tap to play or pause."),
-        _el("clips_author_username", (180, 1900, 550, 1955), text=handle, clickable=True),
+        _el("clips_media_component", (0, 108, 1080, 2196), desc=f"Reel by {handle}. Double tap to play or pause."),
+        _el("clips_author_username", (180, 1900, 550, 1955), text=author_label or handle, clickable=True),
         _el("clips_caption_text", (48, 2000, 900, 2125), text=caption),
         _el("like_button", (960, 1300, 1050, 1420), desc="Like", clickable=True),
     ]
@@ -233,9 +234,98 @@ def test_s11_playback_accepts_real_reels_and_rejects_profile_grid_and_ads():
         assert driver.watch_s == 0
         assert driver.item is None
 
+    screen.screen_state = "seed_watch"
     screen.player_frame = player
     assert warmup._watch_creator_reels(creator, count=1, deadline=driver.clock() + 40, seed=True) == 1
     assert driver.watch_stats()["niche_watch_share"] == 1.0
+
+
+def test_collab_reel_counts_for_the_seeded_creator():
+    warmup, screen, driver = _warmup()
+    screen.screen_state = "seed_watch"
+    frame = _player(
+        "braceyourselfgames", "A Hololive collaboration",
+        author_label="braceyourselfgames and hololiveproduction_en",
+    )
+    screen.player_frame = frame
+
+    assert warmup._watch_creator_reels(
+        "hololiveproduction_en", count=1, deadline=driver.clock() + 60, seed=True,
+    ) == 1
+    assert instagram.reel_authors(frame) == ("braceyourselfgames", "hololiveproduction_en")
+    assert reel_metadata(frame) == ("braceyourselfgames", "A Hololive collaboration")
+
+
+@pytest.mark.parametrize(("label", "expected"), [
+    ("@First and @SECOND, Verified", ("first", "second")),
+    ("first, second", ("first", "second")),
+    ("first, second, and third", ("first", "second", "third")),
+    ("first and 2 others", ("first",)),
+    ("first, second and 2 others", ("first", "second")),
+])
+def test_reel_author_labels_resolve_only_named_handles(label, expected):
+    frame = _player("first", "A clip", author_label=label)
+    assert instagram.reel_authors(frame) == expected
+
+
+def test_reel_authors_require_a_player_whose_handles_match():
+    frame = _player("second", "A clip", author_label="first and second")
+    assert instagram.reel_authors(frame) == ("first", "second")
+    assert reel_metadata(frame) == ("first", "A clip")
+    assert instagram.reel_authors(frame[1:]) == ()
+    assert instagram.reel_authors(frame + [Element(text="Sponsored")]) == ()
+    stale_player = _player("outside", "A clip")[0]
+    assert instagram.reel_authors(frame + [stale_player]) == ()
+
+
+def test_profile_grid_prefers_solo_reels_in_grid_order():
+    warmup, _, _ = _warmup()
+    grid = [("collab_one", 0, 800), (ROBOCO, 360, 800), ("collab_two", 720, 800), (ROBOCO, 0, 1250)]
+    tiles = [
+        _el("image_button", (x, y, x + 350, y + 440), desc=f"Reel by {handle}. Clip", clickable=True)
+        for handle, x, y in grid
+    ]
+
+    assert warmup._select_profile_reel_tiles(tiles[::-1], expected_handle=f"@{ROBOCO.upper()}") == [
+        tiles[1], tiles[3], tiles[0], tiles[2],
+    ]
+
+
+@pytest.mark.parametrize("extra_bad_reel", [False, True])
+def test_creator_watch_skips_at_most_four_reels(extra_bad_reel, monkeypatch):
+    warmup, screen, driver = _warmup()
+    screen.screen_state = "seed_watch"
+    reels = [
+        _player(ROBOCO, "First clip"), _player(ROBOCO, "Second clip"),
+        _player("outside", "Different creator"), _player(ROBOCO, ""),
+        _player(ROBOCO, "Second clip"), _player("outside", "Another creator"),
+    ]
+    if extra_bad_reel:
+        reels.append(_player("outside", "Fifth skip candidate"))
+    reels.append(_player(ROBOCO, "Third clip"))
+    monkeypatch.setattr(screen, "elements", lambda: reels[screen.metrics.swipes])
+
+    assert warmup._watch_creator_reels(ROBOCO, count=3, deadline=driver.clock() + 260, seed=True) == (
+        2 if extra_bad_reel else 3
+    )
+    assert screen.metrics.swipes == 6
+
+
+@pytest.mark.parametrize("watch_counts", [(2, 1), (1, 1, 1)])
+def test_partial_seed_watches_continue_with_the_same_accounts_search(watch_counts, monkeypatch):
+    handles = ["hololiveproduction_en", "moricalliope_official", ROBOCO][:len(watch_counts)]
+    warmup, screen, driver = _warmup([_row(handle, 400 + 200 * i) for i, handle in enumerate(handles)])
+    watched_by_handle = dict(zip(handles, watch_counts))
+
+    def watch_creator(handle, *, count, deadline, seed):
+        assert screen.screen_state == "seed_watch"
+        assert seed and count == 3
+        return watched_by_handle[handle]
+
+    monkeypatch.setattr(warmup, "_watch_creator_reels", watch_creator)
+    assert warmup._seed_creator(SeedTarget("hololive", handles[0]), seed_deadline_t=driver.clock() + 260) == handles[0]
+    assert screen.metrics.opened_profile_handles == warmup._phase_seeded_handles == handles
+    assert [query["text"] for query in screen.metrics.typed_queries] == ["hololive"]
 
 
 @pytest.mark.parametrize("off_niche", [False, True])

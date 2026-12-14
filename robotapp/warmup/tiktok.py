@@ -72,6 +72,7 @@ class TikTokWarmup:
         self.driver = driver
         self._seed_attempted: set[str] = set()
         self._chained_creators: set[str] = set()
+        self._verified_display_names: dict[str, str] = {}
         self._seeded = False
         self.spec = driver.spec
         self.phone = driver.phone
@@ -378,6 +379,10 @@ class TikTokWarmup:
             self.driver.safe_tap(row)
 
     def _verify_creator_profile_handle(self) -> str:
+        handle, _ = self._read_creator_profile()
+        return handle
+
+    def _read_creator_profile(self) -> tuple[str, list[Element]]:
         _, height = self.screen.size()
 
         def _find_handle(els: list[Element]) -> str | None:
@@ -389,8 +394,25 @@ class TikTokWarmup:
                 return strip_bidi(at_el.text or at_el.desc)
             return None
 
-        found, _, _ = find_with_ocr_fallback(self.screen, _find_handle, filter_fn=filter_app_elements)
-        return found or ""
+        found, elements, _ = find_with_ocr_fallback(self.screen, _find_handle, filter_fn=filter_app_elements)
+        return found or "", elements
+
+    @staticmethod
+    def _profile_display_name(elements: list[Element], height: int) -> str:
+        handle = next((e for e in elements if e.resource_id.endswith(":id/ta5")
+                       and strip_bidi(e.text).startswith("@")), None)
+        if handle is None:
+            return ""
+
+        chrome = {"notifications", "share", "back", "follow", "following", "message"}
+        top = handle.bounds[1]
+        min_top = max(top - 180, height * 0.08)
+        for element in sorted(elements, key=lambda e: e.bounds[1], reverse=True):
+            if min_top <= element.bounds[1] < top:
+                name = strip_bidi(element.text)
+                if name and not name.startswith("@") and name.casefold() not in chrome:
+                    return name
+        return ""
 
     def _seed_creator(self, target: SeedTarget, *, seed_deadline_t: float) -> str | bool:
         allowed, why = reserve_live_search(
@@ -501,11 +523,14 @@ class TikTokWarmup:
                     continue
                 self._tap_user_row(row, width)
                 self.driver.sleep(2.2)
-                actual = self._verify_creator_profile_handle()
+                actual, profile_elements = self._read_creator_profile()
                 verified = verify_allowlisted_handle(actual, SeedTarget("", handle))
+                display_name = self._profile_display_name(profile_elements, height) if verified else ""
+                if display_name:
+                    self._verified_display_names[verified] = display_name
                 self.driver.emit({
                     "t": "seed_profile", "app": "tiktok", "expected": handle, "actual": actual,
-                    "ok": bool(verified), "wrong_profile": not verified,
+                    "ok": bool(verified), "wrong_profile": not verified, "display_name": display_name,
                 })
                 if not verified:
                     log.warning("tiktok seed: wrong profile %r (expected %r)", actual, handle)
@@ -542,7 +567,8 @@ class TikTokWarmup:
             key=lambda e: (e.bounds[1], e.bounds[0]),
         )
         watched_full = 0
-        seen_captions: set[str] = set()
+        seen_videos: set[tuple[str, str, str]] = set()
+        display_name_key = self._verified_display_names.get(norm_handle_strict(handle), "").casefold()
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         for tile in tiles:
             if watched_full >= count or self.driver.clock() >= deadline or self.driver.watch_s >= target_watch_s:
@@ -554,14 +580,22 @@ class TikTokWarmup:
             self.driver.check_environment(cur)
             creator, caption = self._extract_meta(cur)
             caption_key = " ".join(caption.casefold().split())
+            post_time, music_text = (
+                next((strip_bidi(e.text).casefold() for e in cur if e.resource_id.endswith(field) and e.text), "")
+                for field in (":id/tv_post_time", ":id/ptm")
+            )
+            video_key = (caption_key, post_time, music_text)
+            creator_matches = handles_equal(creator, handle) or (
+                bool(display_name_key) and strip_bidi(creator).casefold() == display_name_key
+            )
             if (is_real_video_player("tiktok", cur) and not self._is_ad_or_live(cur)
-                    and handles_equal(creator, handle) and caption_key and caption_key not in seen_captions):
+                    and creator_matches and caption_key and video_key not in seen_videos):
                 item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
                 try:
                     watch_s = min(item["est_len_s"], deadline - self.driver.clock(), target_watch_s - self.driver.watch_s)
                     spent = self.driver.watch_slice_loop(watch_s)
                     if spent > 0:
-                        seen_captions.add(caption_key)
+                        seen_videos.add(video_key)
                         self.driver.videos_seen += 1
                         full_watch = spent >= item["est_len_s"]
                         watched_full += int(full_watch)

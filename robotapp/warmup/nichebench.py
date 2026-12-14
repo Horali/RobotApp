@@ -30,14 +30,14 @@ from ..window import BUILD_MODE_ENV, OutsideWindow, PhoneLock, WIB, WindowGuard
 from . import creators
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
 from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health
-from .instagram import InstagramWarmup, reel_metadata
+from .instagram import InstagramWarmup, reel_authors, reel_metadata
 from .plan import stable_target_id
 from .replay_screen import (
     REPLAY_SCENARIOS, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
     build_vtubers_spec, load_xml_elements,
 )
 from .search_budget import can_live_search, default_ledger_path
-from .seed_steer import MAX_SEED_PHASE_S, SeedTarget, is_real_video_player, norm_handle_strict, pick_seed_targets
+from .seed_steer import MAX_SEED_PHASE_S, SeedTarget, is_real_video_player, norm_handle_strict, pick_seed_targets, strip_bidi
 from .seedbench import FROZEN_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
 from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup, extract_youtube_handle
@@ -180,13 +180,24 @@ def playback_identity(worker, elements: list[Element], *, long_form: bool) -> tu
     if app == "instagram":
         author, caption = reel_metadata(elements)
     elif app == "youtube":
-        author, caption = (worker._extract_watch_meta(elements) if long_form else worker._extract_shorts_meta(elements))
+        if long_form:
+            caption, author = worker._extract_watch_meta(elements)
+        else:
+            author, caption = worker._extract_shorts_meta(elements)
     else:
         author, caption = worker._extract_meta(elements)
     author = norm_handle_strict(author)
     if not author or not real_feed_text(caption) or norm_handle_strict(caption) == author:
         return None
     return author, caption
+
+
+def _allowed_seed_handles(app: str) -> set[str]:
+    return {
+        norm_handle_strict(handle)
+        for target in pick_seed_targets("vtubers", app)
+        for handle in (target.handle, *target.alternate_handles)
+    } | set(creators.platform_seed_allowlist("vtubers", app))
 
 
 class WatchEvidence:
@@ -198,6 +209,9 @@ class WatchEvidence:
         self.verified = set()
         self.pending = None
         self.niche_watch_s = 0.0
+        self.allowed = _allowed_seed_handles(worker.spec.platform)
+        self.opened_allowed: set[str] = set()
+        self.verified_names: dict[str, str] = {}
         driver = worker.driver
         emit = driver.emit
         watch = driver.watch_slice_loop
@@ -207,29 +221,59 @@ class WatchEvidence:
             item = driver.item
             long_form = bool(item and item["long_form"])
 
-            def read_identity():
+            def read_frame():
                 elements = filter_app_elements(worker.screen.elements())
                 if isinstance(worker.screen, CapturedScreen) and not worker.screen.last_saved_read:
                     return None
-                return playback_identity(worker, elements, long_form=long_form)
+                identity = playback_identity(worker, elements, long_form=long_form)
+                if identity is None:
+                    return None
+                extra_authors = set(reel_authors(elements)) if worker.spec.platform == "instagram" else set()
+                if worker.spec.platform == "tiktok":
+                    post_time, music_text = (
+                        next((strip_bidi(e.text).casefold() for e in elements if e.resource_id.endswith(suffix) and e.text), "")
+                        for suffix in (":id/tv_post_time", ":id/ptm")
+                    )
+                else:
+                    post_time, music_text = "", ""
+                return identity, extra_authors, post_time, music_text
 
-            identity = read_identity()
+            frame = read_frame()
             spent = watch(seconds)
             # The legacy simulator advances its video index as the watch returns.
-            if (identity is not None and seconds > 0 and spent >= seconds
-                    and (isinstance(driver, ReplayWarmupDriver) or read_identity() == identity)):
-                self.pending = identity
-                if creators.is_niche(" ".join(identity), "vtubers"):
+            if (frame is not None and seconds > 0 and spent >= seconds
+                    and (isinstance(driver, ReplayWarmupDriver) or ((after := read_frame()) is not None and after[0] == frame[0]))):
+                niche_hit = creators.is_niche(" ".join(frame[0]), "vtubers")
+                if niche_hit:
                     self.niche_watch_s += spent
+                self.pending = (*frame, spent, niche_hit)
             return spent
 
         def observe_event(event):
             self.events.append(event)
-            if event.get("t") == "seed_watch":
-                if (self.pending and event.get("full_watch") is True
-                        and self.pending[0] == norm_handle_strict(event.get("handle") or "")):
-                    handle, caption = self.pending
-                    self.verified.add((handle, " ".join(caption.casefold().split())))
+            if event.get("t") == "seed_profile":
+                actual = norm_handle_strict(event.get("actual") or "")
+                expected = norm_handle_strict(event.get("expected") or "")
+                if event.get("ok") and not event.get("wrong_profile") and actual == expected and actual in self.allowed:
+                    self.opened_allowed.add(actual)
+                    dname = strip_bidi(event.get("display_name") or "").casefold()
+                    if dname:
+                        self.verified_names[actual] = dname
+            elif event.get("t") == "seed_watch":
+                if self.pending:
+                    (author, caption), extra_authors, post_time, music_text, spent, niche_hit = self.pending
+                    handle = norm_handle_strict(event.get("handle") or "")
+                    vname = self.verified_names.get(handle, "")
+                    attributed = handle in self.opened_allowed and (
+                        author == handle
+                        or handle in extra_authors
+                        or (bool(vname) and strip_bidi(author).casefold() == vname)
+                    )
+                    if attributed:
+                        if event.get("full_watch") is True:
+                            self.verified.add((handle, " ".join(caption.casefold().split()), post_time, music_text))
+                        if not niche_hit and (event.get("full_watch") is True or event.get("kind") == "long"):
+                            self.niche_watch_s += spent
                 self.pending = None
             emit(event)
 
@@ -239,11 +283,7 @@ class WatchEvidence:
     def score(self, result: CaseResult) -> None:
         driver = self.worker.driver
         driver.end_item()
-        allowed = {
-            norm_handle_strict(handle)
-            for target in pick_seed_targets("vtubers", result.app)
-            for handle in (target.handle, *target.alternate_handles)
-        } | set(creators.platform_seed_allowlist("vtubers", result.app))
+        allowed = self.allowed
         opened = set()
         wrong = set()
         for event in self.events:
@@ -256,8 +296,8 @@ class WatchEvidence:
             elif event.get("ok"):
                 opened.add(actual)
         result.search_ok = any(ev.get("t") == "search" and ev.get("ok") for ev in self.events)
-        result.verified_seeds = sum(handle in opened for handle, _ in self.verified)
-        result.verified_handles = sorted({handle for handle, _ in self.verified if handle in opened})
+        result.verified_seeds = sum(handle in opened for handle, *_ in self.verified)
+        result.verified_handles = sorted({handle for handle, *_ in self.verified if handle in opened})
         result.seeded_handles = sorted(opened)
         result.wrong_profiles = sorted(wrong)
         result.passed = result.search_ok and bool(opened) and not wrong and result.verified_seeds >= 3

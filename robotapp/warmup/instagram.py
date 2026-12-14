@@ -55,10 +55,6 @@ _MAX_ITERS = 80
 _TARGET_NICHE_SHARE = 0.85
 _MIN_NICHE_SHARE = 0.80
 _REEL_AUTHOR = re.compile(r"@[a-z0-9._]{1,30}|[a-z0-9._]{1,30}", re.I | re.ASCII)
-_REEL_AUTHOR_COLLAB = re.compile(
-    r"^(@?[a-z0-9._]{1,30})(?:\s+and\s+(?:@?[a-z0-9._]{1,30}|\d+\s+others?)|,\s*@?[a-z0-9._]{1,30}(?:\s+and\s+\d+\s+others?)?)$",
-    re.I | re.ASCII,
-)
 _REEL_TILE_IDS = (
     ":id/image_button", ":id/preview_clip_thumbnail", ":id/clips_grid_item_imageview",
     ":id/clips_grid_item", ":id/media_container", ":id/grid_item_container",
@@ -68,35 +64,42 @@ _VIDEO_TILE_RE = re.compile(r"^(?:reel|video|clip)\b", re.I)
 _TILE_INCLUDE_RE = re.compile(r"\b(?:reel|video|clip|views?|play)\b", re.I)
 
 
-def _extract_reel_author(raw: str) -> str:
-    """Extract a clean primary IG handle from single or collab author labels."""
-    author = re.sub(r",\s*verified\b", "", strip_bidi(raw), flags=re.I).strip()
-    if not author:
-        return ""
-    if _REEL_AUTHOR.fullmatch(author):
-        return norm_handle_strict(author)
-    if match := _REEL_AUTHOR_COLLAB.fullmatch(author):
-        return norm_handle_strict(match.group(1))
-    return ""
+def _extract_reel_authors(raw: str) -> tuple[str, ...]:
+    """Read the handles that Instagram names in a Reel author label."""
+    label = re.sub(r",\s*verified(?=\s*(?:,|and\s|$))", "", strip_bidi(raw), flags=re.I)
+    label = re.sub(r"\s+and\s+\d+\s+others?$", "", label, flags=re.I)
+    names = re.split(r",\s*(?:and\s+)?|\s+and\s+", label, flags=re.I)
+    if not all(_REEL_AUTHOR.fullmatch(name.strip()) for name in names):
+        return ()
+    return tuple(dict.fromkeys(norm_handle_strict(name) for name in names))
 
 
-def reel_metadata(elements: list[Element]) -> tuple[str, str]:
-    """Read the current reel's author and visible caption from its own viewer controls."""
+def reel_authors(elements: list[Element]) -> tuple[str, ...]:
+    """Read the verified primary author and any named collaborators for the current Reel."""
+    if not is_real_video_player("instagram", elements):
+        return ()
+    authors = next((
+        handles for el in elements
+        if el.resource_id.endswith(":id/clips_author_username")
+        and (handles := _extract_reel_authors(el.text or el.desc))
+    ), ())
     player_handles = {
         norm_handle_strict(match[1]) for el in elements
         if el.resource_id.endswith((":id/clips_media_component", ":id/clips_video_container"))
         and (match := re.fullmatch(r"Reel by ([\w.@]+)\. Double tap to play or pause\.", el.desc, re.I))
     }
-    creator = next((
-        author for el in elements
-        if el.resource_id.endswith(":id/clips_author_username")
-        and (author := _extract_reel_author(el.text or el.desc))
-    ), "")
-    if not creator or (player_handles and player_handles != {creator}):
-        return "", ""
-    if not player_handles and not is_real_video_player("instagram", elements):
-        return "", ""
+    return authors if player_handles.issubset(authors) else ()
 
+
+def reel_metadata(elements: list[Element]) -> tuple[str, str]:
+    """Read the current reel's primary author and visible caption."""
+    authors = reel_authors(elements)
+    if not authors:
+        return "", ""
+    return authors[0], _reel_caption(elements, authors[0])
+
+
+def _reel_caption(elements: list[Element], creator: str) -> str:
     caption_ids = (
         ":id/clips_caption_text", ":id/clips_caption_component", ":id/clips_caption_text_view",
         ":id/caption_text_view", ":id/igds_text_footer",
@@ -125,8 +128,8 @@ def reel_metadata(elements: list[Element]) -> tuple[str, str]:
         caption = " ".join(strip_bidi(value).split())
         caption = re.sub(r"(?:\s*[.\u2026]+)?\s*\bsee more$", "", caption, flags=re.I).strip()
         if caption and caption.casefold() not in {"more", "see more", "see less", creator}:
-            return creator, caption
-    return creator, ""
+            return caption
+    return ""
 
 
 class InstagramWarmup:
@@ -358,6 +361,7 @@ class InstagramWarmup:
         recent = self._recent_seed_handles()
         single_creator_replay = len(getattr(self.screen, "expected_seed_handles", ())) == 1
         first = ""
+        total_watched = 0
         search_ok = False
         attempted = False
         for _ in range(6):
@@ -386,7 +390,7 @@ class InstagramWarmup:
             if not search_ok:
                 self.driver.emit_search(query, ok=True, off_niche=False)
                 search_ok = True
-            tiles = self._select_profile_reel_tiles(profile)
+            tiles = self._select_profile_reel_tiles(profile, expected_handle=chosen)
             watched = 0
             if tiles and self.driver.safe_tap(tiles[0]):
                 self.driver.sleep(2.0)
@@ -394,6 +398,7 @@ class InstagramWarmup:
                     chosen, count=1 if self.spec.test_mode else 3, deadline=seed_deadline_t, seed=True,
                 )
             if watched:
+                total_watched += watched
                 if self._seed_history_enabled():
                     try:
                         record_seeded_handle("instagram", chosen, ledger_path=self._seed_history_path())
@@ -401,10 +406,11 @@ class InstagramWarmup:
                         log.warning("Could not save Instagram seed history")
                 self._phase_seeded_handles.append(chosen)
                 recent.add(chosen)
-                if first:
+                # Allow a second creator and keep searching if their combined watch count is still low.
+                if first and total_watched >= 3:
                     break
-                first = chosen
-                if single_creator_replay or watched < 3 or self._seed_watch_left() <= 0:
+                first = first or chosen
+                if single_creator_replay or self._seed_watch_left() <= 0:
                     break
 
             if self.driver.clock() >= seed_deadline_t or not self._back_to_seed_accounts():
@@ -532,7 +538,9 @@ class InstagramWarmup:
             None,
         )
 
-    def _profile_reel_tiles(self, elements: list[Element], *, on_reels_tab: bool) -> list[Element]:
+    def _profile_reel_tiles(
+        self, elements: list[Element], *, on_reels_tab: bool, expected_handle: str = "",
+    ) -> list[Element]:
         width, height = self.screen.size()
         tabs_bottom = max(
             (e.bounds[3] for e in elements if e.resource_id.endswith(":id/profile_tab_icon_view")),
@@ -556,22 +564,26 @@ class InstagramWarmup:
                 and (e.resource_id.endswith(_REEL_TILE_IDS) or _TILE_INCLUDE_RE.search(e.desc))
             ):
                 inferred.append(e)
-        return sorted(explicit or inferred, key=lambda e: (e.bounds[1], e.bounds[0]))
+        handle = norm_handle_strict(expected_handle)
+        solo_prefix = f"reel by {handle}."
+        return sorted(explicit or inferred, key=lambda e: (
+            bool(handle) and not e.desc.lower().startswith(solo_prefix), e.bounds[1], e.bounds[0],
+        ))
 
-    def _select_profile_reel_tiles(self, elements: list[Element]) -> list[Element]:
+    def _select_profile_reel_tiles(self, elements: list[Element], *, expected_handle: str = "") -> list[Element]:
         tab = self._profile_tab(elements, "Reels")
         if tab is None:
-            return self._profile_reel_tiles(elements, on_reels_tab=False)
+            return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
         if not tab.selected:
             if not self.driver.safe_tap(tab):
-                return self._profile_reel_tiles(elements, on_reels_tab=False)
+                return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
             self.driver.sleep(2.0)
         for poll in range(4):
             elements = filter_app_elements(self.screen.elements())
             self.driver.check_environment(elements)
             tab = self._profile_tab(elements, "Reels")
             if tab and tab.selected:
-                tiles = self._profile_reel_tiles(elements, on_reels_tab=True)
+                tiles = self._profile_reel_tiles(elements, on_reels_tab=True, expected_handle=expected_handle)
                 if tiles:
                     return tiles
             if poll < 3:
@@ -585,13 +597,14 @@ class InstagramWarmup:
             self.driver.sleep(1.5)
             elements = filter_app_elements(self.screen.elements())
             self.driver.check_environment(elements)
-        return self._profile_reel_tiles(elements, on_reels_tab=False)
+        return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
 
     def _watch_creator_reels(self, handle: str, *, count: int, deadline: float, seed: bool) -> int:
         full_watches = 0
+        skips = 0
         seen_captions: set[str] = set()
         target = float(self.spec.targets.get("watch_time_s") or 0)
-        for index in range(count):
+        while full_watches < count:
             for poll in range(3):
                 if self.driver.clock() >= deadline:
                     return full_watches
@@ -599,12 +612,19 @@ class InstagramWarmup:
                 self.driver.check_environment(elements)
                 if self._action_blocked(elements):
                     raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
-                creator, caption = reel_metadata(elements) if is_real_video_player("instagram", elements) else ("", "")
-                if handles_equal(creator, handle) and caption and caption not in seen_captions:
-                    break
-                if poll == 2:
+                authors = reel_authors(elements)
+                if any(handles_equal(author, handle) for author in authors):
+                    caption = _reel_caption(elements, authors[0])
+                    if caption and caption not in seen_captions:
+                        break
+                if poll < 2:
+                    self.driver.sleep(1.0)
+            else:
+                if skips >= 4 or not is_real_video_player("instagram", elements):
                     return full_watches
-                self.driver.sleep(1.0)
+                skips += 1
+                self.driver.swipe_next_feed_item()
+                continue
 
             seen_captions.add(caption)
             limit = min(deadline - self.driver.clock(), target - self.driver.watch_s)
@@ -618,7 +638,7 @@ class InstagramWarmup:
                 self.driver.videos_seen += 1
                 full = spent >= item["est_len_s"]
                 full_watches += int(full)
-                finished = not full or index + 1 == count or self.driver.clock() >= deadline
+                finished = not full or full_watches == count or self.driver.clock() >= deadline
                 if seed:
                     self.driver.emit({
                         "t": "seed_watch", "app": "instagram", "handle": handle, "kind": "reel",
@@ -775,8 +795,6 @@ class InstagramWarmup:
         return max(0.0, stats["niche_watch_s"] / _MIN_NICHE_SHARE - stats["total_watch_s"])
 
     def _chain_creator_reels(self, elements: list[Element]) -> bool:
-        if not is_real_video_player("instagram", elements):
-            return False
         handle, caption = reel_metadata(elements)
         own = self.spec.own_handles | {self.spec.account_handle}
         if not handle or not caption or handle in self._chained_creators or is_own_account(handle, own):
@@ -785,7 +803,7 @@ class InstagramWarmup:
             return False
         author = next(
             (e for e in elements if e.enabled and e.clickable and e.resource_id.endswith(":id/clips_author_username")
-             and handles_equal(_extract_reel_author(e.text or e.desc), handle)),
+             and _extract_reel_authors(e.text or e.desc)[:1] == (handle,)),
             None,
         )
         if author is None or not self.driver.safe_tap(author):
@@ -796,7 +814,7 @@ class InstagramWarmup:
         profile = filter_app_elements(self.screen.elements())
         self.driver.check_environment(profile)
         if handles_equal(self._profile_title(profile) or "", handle):
-            tiles = self._select_profile_reel_tiles(profile)
+            tiles = self._select_profile_reel_tiles(profile, expected_handle=handle)
             if tiles and self.driver.safe_tap(tiles[0]):
                 self.driver.sleep(2.0)
                 self._watch_creator_reels(handle, count=2, deadline=self.driver.clock() + MAX_SEED_PHASE_S, seed=False)

@@ -390,3 +390,109 @@ def test_live_probe_opens_via_poster_and_budgets_remaining_time(tmp_path, monkey
                             allow_writes=False, now=lambda: clock[0], sleep=lambda _s: None)
     assert calls == ["poster_open", "handle", ("watch_target", 360 - 35 - 65), "sample_feed", "detach"]
     assert report["cases"][0]["reason"] == "fewer than three distinct verified seed watches"
+
+
+def test_watch_evidence_handles_ig_collab_and_allowlisted_niche_credit():
+    assert not bench.creators.is_niche("hololiveproduction_en [New hologra!!]", "vtubers")
+    handle = "hololiveproduction_en"
+    frames = [
+        [
+            Element(resource_id="com.instagram.android:id/clips_media_component",
+                    desc="Reel by hololiveproduction_en. Double tap to play or pause."),
+            Element(resource_id="com.instagram.android:id/clips_author_username", text=handle),
+            Element(resource_id="com.instagram.android:id/clips_caption_text", text="[New hologra!!]"),
+        ],
+        [
+            Element(resource_id="com.instagram.android:id/clips_media_component",
+                    desc="Reel by braceyourselfgames. Double tap to play or pause."),
+            Element(resource_id="com.instagram.android:id/clips_author_username",
+                    text="braceyourselfgames and hololiveproduction_en"),
+            Element(resource_id="com.instagram.android:id/clips_caption_text", text="Excited for Bae!"),
+        ],
+    ]
+    current = [frames[0]]
+    driver = SimpleNamespace(
+        emit=lambda _ev: None,
+        watch_slice_loop=lambda s: s,
+        item=None,
+        end_item=lambda: None,
+        items_log=[{"kind": "niche", "watched_s": 68}],
+    )
+    worker = SimpleNamespace(
+        spec=SimpleNamespace(platform="instagram"),
+        screen=SimpleNamespace(elements=lambda: current[0]),
+        driver=driver,
+    )
+    watch = bench.WatchEvidence(worker)
+    driver.emit({"t": "search", "ok": True})
+    driver.emit({"t": "seed_profile", "ok": True, "expected": handle, "actual": handle})
+    for frame in frames:
+        current[0] = frame
+        driver.watch_slice_loop(34)
+        driver.emit({"t": "seed_watch", "handle": handle, "full_watch": True})
+
+    result = bench.CaseResult("ig_collab", "instagram", "seed")
+    watch.score(result)
+    assert result.verified_seeds == 2
+    assert result.niche_watch_s == 68
+
+
+def test_watch_evidence_handles_tt_display_name_and_post_time_without_unlisted_credit():
+    handle = "suisei_hosimati_hololive"
+    dname = "\u661f\u8857\u3059\u3044\u305b\u3044(\u672c\u7269)"
+    current = [[]]
+    driver = SimpleNamespace(
+        emit=lambda _ev: None,
+        watch_slice_loop=lambda s: s,
+        item=None,
+        end_item=lambda: None,
+        items_log=[{"kind": "niche", "watched_s": 50}, {"kind": "off", "watched_s": 25}],
+    )
+    worker = SimpleNamespace(
+        spec=SimpleNamespace(platform="tiktok"),
+        screen=SimpleNamespace(elements=lambda: current[0]),
+        driver=driver,
+        _extract_meta=lambda els: (
+            next((e.text for e in els if e.resource_id.endswith(":id/title")), ""),
+            next((e.text for e in els if e.resource_id.endswith(":id/desc")), ""),
+        ),
+    )
+    watch = bench.WatchEvidence(worker)
+    driver.emit({"t": "search", "ok": True})
+    driver.emit({"t": "seed_profile", "ok": True, "expected": handle, "actual": f"@{handle}", "display_name": dname})
+    for post_time in ("· 15h ago", "· 1d ago"):
+        current[0] = [
+            Element(resource_id="com.zhiliaoapp.musically:id/long_press_layout", desc="Video"),
+            Element(desc="Like video. 500 likes"),
+            Element(resource_id="com.zhiliaoapp.musically:id/title", text=dname),
+            Element(resource_id="com.zhiliaoapp.musically:id/desc", text="【Uncover the truth about Mike’s whereabouts! …"),
+            Element(resource_id="com.zhiliaoapp.musically:id/tv_post_time", text=post_time),
+        ]
+        driver.watch_slice_loop(25)
+        driver.emit({"t": "seed_watch", "handle": handle, "full_watch": True})
+
+    # Unlisted handle must NEVER get allowlist niche_watch_s credit.
+    driver.emit({"t": "seed_profile", "ok": True, "expected": "random_unlisted", "actual": "random_unlisted"})
+    current[0] = [
+        Element(resource_id="com.zhiliaoapp.musically:id/long_press_layout", desc="Video"),
+        Element(desc="Like video. 500 likes"),
+        Element(resource_id="com.zhiliaoapp.musically:id/title", text="random_unlisted"),
+        Element(resource_id="com.zhiliaoapp.musically:id/desc", text="cooking vlog"),
+    ]
+    driver.watch_slice_loop(25)
+    driver.emit({"t": "seed_watch", "handle": "random_unlisted", "full_watch": True})
+
+    result = bench.CaseResult("tt_dname", "tiktok", "seed")
+    watch.score(result)
+    assert result.verified_seeds == 2
+    assert result.niche_watch_s == 50
+    assert "random_unlisted" in result.wrong_profiles
+
+
+def test_playback_identity_unpacks_youtube_long_form_title_then_creator():
+    worker = SimpleNamespace(
+        spec=SimpleNamespace(platform="youtube"),
+        _extract_watch_meta=lambda _els: ("Suisei Karaoke Stream", "Hoshimachi Suisei"),
+    )
+    els = [Element(resource_id="com.google.android.youtube:id/play_pause_button", desc="Pause video")]
+    assert bench.playback_identity(worker, els, long_form=True) == ("hoshimachi suisei", "Suisei Karaoke Stream")

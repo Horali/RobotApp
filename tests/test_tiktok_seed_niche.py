@@ -17,6 +17,8 @@ from robotapp.warmup.tiktok import TikTokWarmup, _MAX_ITERS
 PRIMARY = "suisei_hosimati_hololive"
 RECENT = "hololive_official"
 SECOND = "nekomataokayu_hololive"
+DISPLAY_NAME = "星街すいせい(本物)"
+TRUNCATED_CAPTION = "【Uncover the truth about Mike’s whereabouts! …"
 
 
 def replay(*handles, screen_type=XmlReplayScreen, watch_time_s=1200):
@@ -28,6 +30,87 @@ def replay(*handles, screen_type=XmlReplayScreen, watch_time_s=1200):
     driver = ReplayWarmupDriver(spec, phone, screen, clock)
     driver.rng.seed(0)
     return TikTokWarmup(driver), driver, screen
+
+
+class SeedProfileScreen(XmlReplayScreen):
+    def tap(self, element):
+        if self.screen_state == "creator_profile" and element.resource_id.endswith(":id/f_g"):
+            x, y, _, _ = element.bounds
+            self.video_index = (y - 1000) // 400 * 3 + x // 350
+        super().tap(element)
+
+    def _elements_for_tiktok(self):
+        if self.screen_state == "creator_profile":
+            tiles = []
+            for index in range(len(self.videos)):
+                row, column = divmod(index, 3)
+                x, y = column * 350, 1000 + row * 400
+                tiles.append(Element(resource_id="tiktok:id/f_g", clickable=True, bounds=(x, y, x + 350, y + 400)))
+            return [
+                Element(text="Notifications", bounds=(36, 338, 220, 374)),
+                Element(text=f"\u2066{DISPLAY_NAME}\u2069", bounds=(36, 292, 668, 376)),
+                Element(text=f"@{self.current_profile_handle}", resource_id="tiktok:id/ta5",
+                        bounds=(36, 382, 493, 427)),
+                *tiles,
+            ]
+        if self.screen_state == "seed_watch":
+            creator, caption, post_time, music = self.videos[self.video_index]
+            return [
+                Element(desc="Pause video"),
+                Element(desc="Like video."),
+                Element(text=creator, resource_id="tiktok:id/title"),
+                Element(text=caption, resource_id="tiktok:id/desc"),
+                Element(text=post_time, resource_id="tiktok:id/tv_post_time"),
+                Element(text=music, resource_id="tiktok:id/ptm"),
+            ]
+        return super()._elements_for_tiktok()
+
+
+def test_seed_watches_a_player_with_the_verified_profile_display_name():
+    worker, driver, screen = replay(PRIMARY, screen_type=SeedProfileScreen)
+    screen.screen_state = "users_results"
+    screen.videos = [(DISPLAY_NAME, TRUNCATED_CAPTION, "· 15h ago", "")]
+    deadline = driver.clock() + 180
+
+    handle = worker._open_seed_profile([PRIMARY], deadline=deadline)
+    assert handle == PRIMARY
+    assert worker._watch_profile_videos(f"@{handle.upper()}", deadline=deadline, count=1, seed=True) == 1
+    event = next(event for event in driver.events if event["t"] == "seed_profile")
+    assert event["display_name"] == DISPLAY_NAME
+
+
+@pytest.mark.parametrize("verified,creator", [(False, DISPLAY_NAME), (True, "Another creator")])
+def test_seed_rejects_unverified_or_unrelated_display_names(verified, creator):
+    worker, driver, screen = replay(PRIMARY, screen_type=SeedProfileScreen)
+    screen.screen_state = "users_results"
+    screen.videos = [(creator, TRUNCATED_CAPTION, "· 15h ago", "")]
+    deadline = driver.clock() + 180
+
+    if verified:
+        assert worker._open_seed_profile([PRIMARY], deadline=deadline) == PRIMARY
+    else:
+        screen.screen_state = "creator_profile"
+        screen.current_profile_handle = PRIMARY
+
+    assert worker._watch_profile_videos(PRIMARY, deadline=deadline, count=1, seed=True) == 0
+    assert not any(event["t"] == "seed_watch" for event in driver.events)
+
+
+@pytest.mark.parametrize("post_times,music_tracks", [
+    (("· 15h ago", "· 1d ago", "· 2d ago"), ("Same track",) * 3),
+    (("· 15h ago",) * 3, ("First track", "Second track", "Third track")),
+])
+def test_seed_watches_distinct_videos_with_the_same_caption(post_times, music_tracks):
+    worker, driver, screen = replay(PRIMARY, screen_type=SeedProfileScreen)
+    screen.screen_state = "creator_profile"
+    screen.current_profile_handle = PRIMARY
+    screen.videos = [(PRIMARY, TRUNCATED_CAPTION, post_time, music)
+                     for post_time, music in zip(post_times, music_tracks)]
+    screen.videos.insert(1, (PRIMARY, TRUNCATED_CAPTION, f"\u2066{post_times[0]}\u2069", music_tracks[0].upper()))
+    screen.videos.append((PRIMARY, "", "· 3d ago", "Another track"))
+
+    assert worker._watch_profile_videos(PRIMARY, deadline=driver.clock() + 180, count=5, seed=True) == 3
+    assert sum(event["t"] == "seed_watch" for event in driver.events) == 3
 
 
 def test_authentic_tiktok_player_rejects_nonvideo_surfaces():

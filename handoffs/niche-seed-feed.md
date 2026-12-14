@@ -2,24 +2,32 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 02:21 WIB
+Updated: 2026-12-15 02:47 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (`tools/phone_warmup.py` committed at `76f6f28`)
 
-## Current state (`explore/niche-seed-feed` @ `db29760`)
+## Current state (`explore/niche-seed-feed` @ `pending commit`)
 
-- **Wave 3 committed (`db29760`)**: repaired IG/TT/YT seed-steer, replay-phone ledger guard, Shorts-first YouTube channel watch order, and `WatchEvidence` player/metadata checks.
-- **Offline verification (`2026-12-15 02:19 WIB`)**:
-  - 16 core warmup/seed/nichebench test files: all pass (`PYTEST_RC=0`, `321` tests).
-  - Previously verified on disk before final 4-file replay/YT tweak: 76 Batch 2 files, `test_instagram_flow.py` (`20/20`), `test_youtube_flow.py` (`20/20`).
-  - `ClipMaker`: `tests/test_warmup_gates.py` + `tests/test_phone_warmup_niche_log.py` pass (`40/40`).
-  - `nichebench` offline (`27/27` S11, `9/9` legacy, `RC=0`): `IG 1/6 (32.7%, feed 0/29, 5/8)`, `TT 6/6 (90.1%, feed 3/20)`, `YT 1/6 (9.0%, feed 1/5)`, legacy `9/9 PASS`.
-- **Phone & budget state**: Infinix `0953925324001286` at `User 0`, `91%`, `35.2C`, `PhoneLock=None`; live search ledger `0/6` on `2026-12-15` for IG, TT, YT.
-- **Active helpers**: none (starting Round 1 live probes now).
+- **IG/TT/WatchEvidence fixes verified (`02:46 WIB`)**:
+  - `instagram.py`: collab Reel authors (`reel_authors`), solo-first grid order, up to 4 swipes past mismatches, `<3` creator fallback (`91` IG/replay tests pass).
+  - `tiktok.py`: verified profile display-name attribution (`星街すいせい(本物)`) and `(caption, post_time, music)` dedupe (`74` TT/replay tests pass).
+  - `nichebench.py`: YT `long_form` `(caption, author)` fix + allowlisted `WatchEvidence` credit (`creators.is_niche` / `feed_niche` untouched).
+  - **Offline gates**: `16` RobotApp core files `342 passed, 0 failed, 0 skipped`; `nichebench` offline `RC=0` (`9/9` legacy PASS); `ClipMaker` `40 passed`.
+- **Round 1 live probes (Infinix `0953925324001286`, User 11)**:
+  - `r1_ig` (`02:19`, 35s): failed `account_guard` (0 searches) -> fixed `dc9ea7a`.
+  - `r1_ig_b` (`02:24`, 5m46s): `vpn_drops=0`, `search_ok=True` (`hololiveproduction_en`), `2/3` seeds (`68s`), `feed_niche=0/11` (collab Reel #3 -> fixed).
+  - `r1_tt` (`02:30`, 4m15s): `vpn_drops=0`, `search_ok=True` (`@suisei_hosimati_hololive`), `0/3` watches (display name -> fixed), `feed_niche=0/14`.
+  - `r1_yt`: starting now (`37.1C`, `90%`, `PhoneLock=None`). Remaining searches `2026-12-15`: IG `5/6`, TT `5/6`, YT `6/6`.
+- **Active helpers**: none.
 
 ## Next steps
 
-1. Run Round 1 guarded `--live` 6-min probes (`ig` -> `tt` -> `yt`, `>= 20m` per-app spacing, `< 42C` start, `45C` stop).
-2. Triage any live failure from `data/nichebench/*/events.json` + `screen-*.json`, add offline replay test first, fix via `codex_pro2` (`gpt-6.2-sol`) or direct edit, verify & commit.
-3. Repeat interleaved rounds until `3/3` live passes per app (`>= 2` creators, `>= 80%` niche watch share, `0` unrecovered VPN drops).
-4. Stop all phone use by `05:30 WIB` (User 0, U11 stopped, Jakarta TZ, lock free); write `docs/niche-seed-feed-report.md` & push by `05:45 WIB`.
+1. Run `r1_yt`, then `r2_ig` (`02:46+` clear) and `r2_tt` (`02:51+` clear); sleep screen (`keyevent 223`) between probes if `>= 40.5C`.
+2. Triage any `r1_yt` failure with an offline test first + `codex_pro2` (`gpt-6.2-sol`), then run interleaved rounds until `3/3` passes per app (`05:30 WIB` hard phone stop, `05:45 WIB` report/push).
+
+## Decisions and lessons (keep)
+
+- **Sol/Luna/Terra break-even rules (`codex_pro2` only; workers never edit code or start subagents):**
+  1. If a job takes Sol **1–2 tool calls** with a small output, Sol does it itself.
+  2. If it takes **3+ tool calls** or has big output (screen dumps, logs, long files), Sol gives it to `gpt-6-luna` (`reasoningEffort: "low"`).
+  3. Give multi-step phone work that needs judgment to `gpt-6.1-terra` (`reasoningEffort: "low"`), not Luna (a failed Luna run redone costs more than it saved).
