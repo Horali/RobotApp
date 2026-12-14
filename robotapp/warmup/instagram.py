@@ -344,6 +344,14 @@ class InstagramWarmup:
             log.warning("Could not read Instagram seed history")
             return set()
 
+    def _record_seed_history(self, handle: str) -> None:
+        if not self._seed_history_enabled():
+            return
+        try:
+            record_seeded_handle("instagram", handle, ledger_path=self._seed_history_path())
+        except OSError:
+            log.warning("Could not save Instagram seed history")
+
     def _seed_watch_left(self) -> float:
         return seed_watch_budget_s(
             float(self.spec.targets.get("watch_time_s") or 0),
@@ -455,11 +463,7 @@ class InstagramWarmup:
                 )
             if watched:
                 total_watched += watched
-                if self._seed_history_enabled():
-                    try:
-                        record_seeded_handle("instagram", chosen, ledger_path=self._seed_history_path())
-                    except OSError:
-                        log.warning("Could not save Instagram seed history")
+                self._record_seed_history(chosen)
                 self._phase_seeded_handles.append(chosen)
                 recent.add(chosen)
                 # Allow a second creator and keep searching if their combined watch count is still low.
@@ -475,6 +479,8 @@ class InstagramWarmup:
         if not search_ok:
             if not attempted:
                 self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": target.handle})
+                if self._account_rows(filter_app_elements(self.screen.elements())):
+                    self._record_seed_history(target.handle)
             self.driver.emit_search(query, ok=False, off_niche=False)
         self._open_reels_tab()
         return first or False

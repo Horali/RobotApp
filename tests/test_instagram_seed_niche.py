@@ -12,7 +12,9 @@ from robotapp.warmup import instagram
 from robotapp.warmup.creators import platform_seed_allowlist
 from robotapp.warmup.instagram import InstagramWarmup, reel_metadata
 from robotapp.warmup.replay_screen import ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen, build_vtubers_spec
-from robotapp.warmup.seed_steer import SeedTarget, is_real_video_player, recent_seeded_handles, record_seeded_handle
+from robotapp.warmup.seed_steer import (
+    SeedTarget, is_real_video_player, pick_seed_targets, recent_seeded_handles, record_seeded_handle,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OLLIE = "kureijiollie"
@@ -393,3 +395,31 @@ def test_niche_feed_author_can_chain_two_reels_without_search():
     assert not warmup._chain_creator_reels(screen.elements())
     assert driver.watch_stats()["niche_full"] == 2
     assert not screen.metrics.typed_queries
+
+
+def test_r5_ig_records_unfound_seed_handle_when_lookalikes_load(tmp_path):
+    """Regression for r5_ig screen-0020..0022: rotate past handles buried by lookalikes."""
+    lookalike_rows = [
+        _row("vestia.zetaa", 683),
+        _row("zeta.vestias", 856),
+        _row("vestiazeta.id", 1035),
+        _row("vestiazeta7", 1230),
+    ]
+    warmup, screen, driver = _warmup(lookalike_rows)
+    ledger = tmp_path / "search_ledger.json"
+    driver.search_ledger_path = ledger
+    history = tmp_path / "recent_seeds.json"
+    for handle in ("hololiveproduction_en", "kureijiollie", "kobokanaeru", "moonahoshinova"):
+        record_seeded_handle("instagram", handle, ledger_path=history)
+
+    screen.screen_state = "results_top"
+    results = screen.elements()
+    target = SeedTarget(query="Vestia Zeta", handle="vestiazeta")
+    assert warmup._seed_account_results(target, "Vestia Zeta", results, seed_deadline_t=driver.clock() + 60.0) is False
+    assert not any(ev.get("t") == "seed_profile" for ev in driver.events)
+    assert "vestiazeta" in recent_seeded_handles("instagram", ledger_path=history)
+
+    next_targets = pick_seed_targets(
+        "vtubers", "instagram", recent_handles=recent_seeded_handles("instagram", ledger_path=history),
+    )
+    assert next_targets[0].handle != "vestiazeta"
