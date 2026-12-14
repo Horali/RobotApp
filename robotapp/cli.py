@@ -133,10 +133,8 @@ def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str
                 emit({"t": "info", "name": "serial", "configured": settings.serial, "using": cand, "transports": pool})
             return cand, pool
     serial = reconnector.reconnect(settings.serial, usb_serial=settings.usb_serial, known=pool)
-    if not serial:
-        return settings.serial, pool  # let the command itself report the phone as unreachable
-    if not reconnector._matches_this_phone(serial, usb_serial=settings.usb_serial)[0]:
-        return settings.serial, pool
+    if not serial or not reconnector._matches_this_phone(serial, usb_serial=settings.usb_serial)[0]:
+        raise RobotError("no verified robot phone transport is available")
     if serial not in pool:
         pool.insert(0, serial)
     reconnector.remember([serial])
@@ -790,6 +788,8 @@ def setup_vpn(
 
 def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, deadline: float | None = None) -> None:
     """SFA's big button is the only tap the robot needs on this app; names differ between versions."""
+    from xml.etree.ElementTree import ParseError
+
     from .ui import find_exact, parse_hierarchy_xml
     from .vpn import SFA_PACKAGE
 
@@ -800,7 +800,9 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
         def _read_recovery_elements() -> list:
             if screen is not None and callable(getattr(screen, "elements", None)):
                 try:
-                    return list(screen.elements())
+                    elements = list(screen.elements())
+                    if elements:
+                        return elements
                 except Exception:  # noqa: BLE001 - fall back to raw uiautomator dump
                     pass
             rem = min(2.5, deadline - time.monotonic())
@@ -811,9 +813,10 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
                 f"rm -f {path}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
                 timeout=rem,
             )
-            if not (xml or "").strip() or "<" not in xml:
+            try:
+                return parse_hierarchy_xml(xml)
+            except ParseError:
                 return []
-            return parse_hierarchy_xml(xml)
 
         if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
             return
@@ -1814,8 +1817,19 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
         except Exception as exc:  # noqa: BLE001 - keep polling if a probe fails
             return {"up": False, "detail": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
+    def foreground_user_matches() -> bool:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return False
+        try:
+            if live_phone:
+                return phone.shell("am get-current-user", timeout=min(0.5, remaining)).strip() == str(user)
+            return phone.current_user() == user
+        except Exception:  # noqa: BLE001 - absent or unreadable user cannot confirm recovery
+            return False
+
     def recovered(state: dict) -> bool:
-        if not vpn_ready(state) or clock() > deadline:
+        if not vpn_ready(state) or not foreground_user_matches() or clock() > deadline:
             return False
         emit({"t": "info", "name": "vpn ok", "user": user, "elapsed_s": round(clock() - started, 2)})
         return True
@@ -1835,13 +1849,7 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
     phase = "stored_profile"
     if phone is not None and clock() < deadline:
         try:
-            if live_phone:
-                current = phone.shell("am get-current-user", timeout=min(0.5, deadline - clock())).strip()
-                same_user = current == str(user)
-            else:
-                current_user = getattr(phone, "current_user", None)
-                same_user = current_user is None or current_user() == user
-            if not same_user:
+            if not foreground_user_matches():
                 phase = "user_not_in_foreground"
             else:
                 start_recovery_app(phone, SFA_PACKAGE, user, min(2.0, deadline - clock()))
@@ -1867,7 +1875,8 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
 
 
 def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit, rebuild=None,
-               wait_s: float | None = None, sleep=time.sleep, *, in_run: bool = False, clock=time.monotonic) -> bool:
+               wait_s: float | None = None, sleep=time.sleep, *, in_run: bool = False, clock=time.monotonic,
+               require_lockdown: bool = False) -> bool:
     """Before a space's first post: the VPN must be up, always-on and locked down. Rebuild it once if not.
 
     2026-11-30: Speed's space showed "Disconnected from always-on VPN" and Timmy's Instagram upload sat
@@ -1914,7 +1923,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
                 state.get("detail"))
     if not proxy_id:
         emit({"t": "warning", "name": "vpn", "reason": "the sitting gives no proxy_id: cannot rebuild the VPN"})
-        return bool(state.get("up"))
+        return not require_lockdown and bool(state.get("up"))
     rebuild = rebuild or (lambda: setup_vpn(phone, screen, chameleon, settings, user, proxy_id, emit))
     # Two tries: 2026-12-01 the first rebuild in Timmy's space met SFA's first-start screens and the
     # profile was never fetched; the second try went through.
@@ -1929,7 +1938,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         emit({"t": "vpn", "try": attempt, **state})
         log.info("vpn rebuild try %d (user %s): up=%s detail=%s", attempt, user, state.get("up"),
                  state.get("detail") or state.get("reason"))
-        if state.get("up"):
+        if state.get("up") and (not require_lockdown or vpn_ready(vpn_state(phone, user))):
             return True
     return False
 
@@ -2269,7 +2278,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         else:
             ensure_standby_active(phone, spec.user)
             whitelist_doze(phone)
-            if not ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit, wait_s=25.0):
+            if not ensure_vpn(phone, screen, chameleon, settings, spec.user, spec.proxy_id, emit, wait_s=25.0,
+                              require_lockdown=True):
                 journal.set_state(spec.job_id, "failed")
                 emit({"t": "error", "reason_code": "vpn_down", "reason": f"space {spec.user} VPN is not up: refusing warmup"})
                 return EXIT_ERROR
@@ -2313,7 +2323,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             except SessionCutoff as stop:
                 result = driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
         feed = evidence.get("feed", {}).get("value") if evidence is not None else None
-        if evidence is None and result.outcome == "done" and spec.user != 0 and not (is_fake or spec.test_mode or build_mode()):
+        if (evidence is None and getattr(args, "sample_feed_niche", False) and result.outcome == "done"
+                and spec.user != 0 and not (is_fake or spec.test_mode or build_mode())):
             try:
                 feed = PhoneGateReader(worker).feed()
             except (SessionCutoff, NeedsHuman) as stop:
@@ -2681,6 +2692,7 @@ def parser() -> argparse.ArgumentParser:
     wm = sub.add_parser("warmup", help="one account's warmup session (JSON, 00:00-05:00 WIB)")
     wm.add_argument("--file", default="", help="the warmup JSON; stdin when omitted")
     wm.add_argument("--test-mode", action="store_true", help="short session lengths for smoke verification")
+    wm.add_argument("--sample-feed-niche", action="store_true", help="collect an extra niche sample after a completed warmup")
     wm.set_defaults(func=cmd_warmup)
 
     bd = sub.add_parser("brand", help="the robot's own brand/space registry")

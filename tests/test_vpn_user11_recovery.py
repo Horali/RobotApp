@@ -10,7 +10,7 @@ import pytest
 
 from robotapp import cli, vpn, warmup
 from robotapp.config import Settings
-from robotapp.errors import NeedsHuman
+from robotapp.errors import NeedsHuman, RobotError
 from robotapp.ui import Element
 from robotapp.warmup import first_post
 from robotapp.warmup.base import SessionCutoff, WarmupSessionDriver, WarmupSpec
@@ -160,6 +160,8 @@ def test_connectivity_requires_user_ownership_and_a_real_connection():
     phone.connectivity += f"\n{USER11_VPN}"
     assert vpn._vpn_lines_for_user(phone.connectivity, 11) == [USER11_VPN]
     assert vpn.vpn_state(phone, 11)["up"] is True
+    phone.connectivity = USER11_VPN.replace("OwnerUid: 1110238", "OwnerUid: 1110999")
+    assert vpn.vpn_state(phone, 11)["up"] is False
     phone.connectivity = "TRANSPORT_VPN Uids: <{1110000-1119999}>"
     assert vpn.vpn_state(phone, 11)["up"] is True
     phone.connectivity += " OwnerUid: 1010238"
@@ -197,15 +199,36 @@ def test_always_on_recovers_during_grace_without_opening_sfa():
     assert all(call[0] != "start" for call in phone.calls)
 
 
-def test_in_run_recovery_does_not_open_sfa_if_user11_lost_the_foreground():
+@pytest.mark.parametrize("connects_at", [0.0, 3.0])
+def test_in_run_recovery_does_not_open_sfa_if_user11_lost_the_foreground(connects_at):
     phone = RecordedPhone()
     phone.user = 10
-    phone.connects_at = 3.0
+    phone.connects_at = connects_at
     events = []
     assert not _recover(phone, None, events)
     assert all(call[0] != "start" for call in phone.calls)
     assert events[-1]["phase"] == "user_not_in_foreground"
     assert events[-1]["snapshot"]["current_user"] == 10
+
+
+def test_warmup_startup_rejects_up_vpn_without_lockdown():
+    phone = RecordedPhone()
+    phone.settings_get = lambda _namespace, key, _user: SFA if key == "always_on_vpn_app" else "0"
+    assert not cli.ensure_vpn(phone, None, None, None, 11, "", lambda _event: None, require_lockdown=True)
+
+
+def test_resolve_transports_refuses_rejected_configured_address(tmp_path, monkeypatch):
+    from robotapp.reconnect import Reconnector
+
+    settings = Settings(serial="192.168.1.8:5555", usb_serial="", data_dir=tmp_path)
+    monkeypatch.setattr(Reconnector, "discover_transports", lambda *_a, **_kw: [])
+    monkeypatch.setattr(Reconnector, "devices", lambda _self: {settings.serial: "device"})
+    monkeypatch.setattr(Reconnector, "devices_long", lambda _self: {
+        settings.serial: {"state": "device", "model": "SM_S936B"},
+    })
+    monkeypatch.setattr(Reconnector, "reconnect", lambda *_a, **_kw: "")
+    with pytest.raises(RobotError, match="no verified robot phone transport"):
+        cli.resolve_transports(settings)
 
 
 def _spec_body(**overrides):
@@ -291,7 +314,7 @@ def test_watch_stats_add_niche_watch_seconds_for_closed_and_open_items():
     assert (stats["items"], stats["niche_full"], stats["off_quick_skips"], stats["unknown"]) == (4, 1, 1, 1)
 
 
-@pytest.mark.parametrize("sample_mode", ["nightly", "first_post", "empty", "cutoff", "human", "test_mode", "partial"])
+@pytest.mark.parametrize("sample_mode", ["default", "nightly", "first_post", "empty", "cutoff", "human", "test_mode", "partial"])
 def test_cmd_warmup_emits_nightly_feed_niche_without_second_scroll(tmp_path, monkeypatch, sample_mode):
     phone = RecordedPhone()
     events = []
@@ -335,11 +358,12 @@ def test_cmd_warmup_emits_nightly_feed_niche_without_second_scroll(tmp_path, mon
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps(body), encoding="utf-8")
 
-    assert cli.cmd_warmup(SimpleNamespace(file=spec), Settings(data_dir=tmp_path)) == cli.EXIT_OK
-    assert vpn_calls == [{"wait_s": 25.0}, {"in_run": True}]
+    assert cli.cmd_warmup(SimpleNamespace(file=spec, sample_feed_niche=sample_mode not in ("default", "first_post")),
+                          Settings(data_dir=tmp_path)) == cli.EXIT_OK
+    assert vpn_calls == [{"wait_s": 25.0, "require_lockdown": True}, {"in_run": True}]
     assert ("shell", f"am get-standby-bucket --user 11 {SFA}") in phone.calls
     assert ("shell", f"dumpsys deviceidle whitelist +{SFA}") in phone.calls
-    assert len(feed_calls) == (0 if sample_mode in ("test_mode", "partial") else 1)
+    assert len(feed_calls) == (0 if sample_mode in ("default", "test_mode", "partial") else 1)
     feed_events = [event for event in events if event["t"] == "feed_niche"]
     done = next(event for event in events if event["t"] == "warmup_done")
     if sample_mode in ("nightly", "first_post", "empty"):
@@ -400,7 +424,11 @@ def test_tap_start_if_present_uses_screen_and_guards_empty_xml(monkeypatch):
     assert tapped == ["input tap 948 1968"]
     assert events == [{"t": "info", "name": "tapped", "label": "Start"}]
 
-    # Empty XML from shell uiautomator dump must never raise ParseError when screen is absent.
+    # Empty and partial shell dumps must never raise ParseError.
     tapped.clear()
     cli._tap_start_if_present(None, [].append, phone=phone, user=11, deadline=time.monotonic() + 0.5)
     assert any("uiautomator dump" in cmd for cmd in tapped)
+
+    phone.shell = lambda *_args, **_kwargs: "<hierarchy><node"
+    cli._tap_start_if_present(SimpleNamespace(elements=lambda: []), pytest.fail, phone=phone, user=11,
+                              deadline=time.monotonic() + 0.5)

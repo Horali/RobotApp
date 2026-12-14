@@ -524,7 +524,7 @@ def sfa_alive(phone: Phone, user: int, package: str = SFA_PACKAGE) -> bool | Non
     return _confirm_sfa(phone, user, package, uid=uid, numeric_ps=_probe_shell(phone, _UID_PS, None), deadline=None)
 
 
-def _vpn_lines_for_user(connectivity: str, user: int) -> list[str]:
+def _vpn_lines_for_user(connectivity: str, user: int, *, owner_uid: int | None = None) -> list[str]:
     """Filter `dumpsys connectivity` VPN lines to those belonging to `user`.
 
     Multiple Android spaces can hold separate VPN tunnels simultaneously; matching globally caused
@@ -539,7 +539,8 @@ def _vpn_lines_for_user(connectivity: str, user: int) -> list[str]:
             continue
         owner = re.search(r"OwnerUid:\s*(\d+)", line)
         if owner is not None:
-            if int(owner.group(1)) // 100000 == user:
+            uid = int(owner[1])
+            if uid // 100_000 == user and (owner_uid is None or uid == owner_uid):
                 matched.append(line.strip())
             continue
         uids = re.search(r"Uids:\s*<([^>]+)>", line)
@@ -581,18 +582,20 @@ def vpn_state(phone: Phone, user: int, *, deadline: float | None = None) -> dict
             return {"up": bool(_vpn_lines_for_user(connectivity, user)), "always_on_app": "", "lockdown": False,
                     "detail": f"settings unreadable: {exc}"}
     app = app.strip()
-    matched = _vpn_lines_for_user(connectivity, user)
-    if isinstance(phone, FakePhone) and connectivity.strip() == "NetworkAgentInfo{ni{VPN CONNECTED}}":
-        matched = [connectivity.strip()]
     expects_sfa = user != 0 and app in ("", "null", SFA_PACKAGE)
     alive = None
+    uid = None
     if expects_sfa:
         if batched is not None or deadline is not None:
             listed, numeric_ps = readings[3:5]
-            uid = _parse_package_uid(listed, user, SFA_PACKAGE)
-            alive = _confirm_sfa(phone, user, SFA_PACKAGE, uid=uid, numeric_ps=numeric_ps, deadline=deadline)
         else:
-            alive = sfa_alive(phone, user)
+            listed = _probe_shell(phone, uid_cmd, None)
+            numeric_ps = _probe_shell(phone, _UID_PS, None)
+        uid = _parse_package_uid(listed, user, SFA_PACKAGE)
+        alive = _confirm_sfa(phone, user, SFA_PACKAGE, uid=uid, numeric_ps=numeric_ps, deadline=deadline)
+    matched = _vpn_lines_for_user(connectivity, user, owner_uid=uid)
+    if isinstance(phone, FakePhone) and connectivity.strip() == "NetworkAgentInfo{ni{VPN CONNECTED}}":
+        matched = [connectivity.strip()]
     up = bool(matched) and (not expects_sfa or alive is True or (alive is None and isinstance(phone, FakePhone)))
     return {
         "up": up,
@@ -637,10 +640,8 @@ def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) ->
         f"cmd package resolve-activity --brief --user {user} {package}",
         timeout=min(rem, 1.5),
     )
-    component = next(
-        (line.strip() for line in resolved.splitlines() if "/" in line and " " not in line.strip()),
-        "",
-    )
+    launcher = re.compile(rf"{re.escape(package)}/[\w.$]+")
+    component = next((line for raw in resolved.splitlines() if launcher.fullmatch(line := raw.strip())), "")
     if not component:
         raise RuntimeError(f"could not resolve launcher activity for {package} in user {user}")
     if isinstance(cache, dict):
