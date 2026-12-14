@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 00:29 WIB
+Updated: 2026-12-15 00:41 WIB
 Agent: T3 Code, Antigravity Orchestrator (Neon), overnight /goal run
 Touches: ClipMaker (nightly `feed_niche` logging in `tools/phone_warmup.py`)
 
@@ -10,34 +10,30 @@ Touches: ClipMaker (nightly `feed_niche` logging in `tools/phone_warmup.py`)
 
 Make `vtubers` (`a3fbbea9`, User 11) warmup find and watch real hololive seed creators across IG, TT, and YT (`seed_ok = 100%`), hit `>= 80%` `niche_watch_share` in-session, eliminate unrecovered User 11 VPN drops, and report `feed_niche` per app in nightly runs.
 
-## Current state & numbers
+## Baseline & current state (`explore/niche-seed-feed` @ `497d4e9`)
 
-- Branch: `explore/niche-seed-feed` in `C:\Users\child\PROJECTS\RobotApp-niche` (`1b49655`). Target deadline: `05:30` phone stop, `05:45` push.
-- Baseline: pre-edit offline suites `107 + 97 + 22` passed; Task 1 Hop 1 (`nichebench`) running unmodified S11 + 9 legacy baseline (`docs/niche-seed-feed-baseline.md` pending).
-- Phone state: FREE (`PhoneLock` released), User `0` foreground, User `11` stopped, battery `34.8C` (00:28 WIB), `6/6` live searches left per app on `2026-12-15`.
-- Sol helpers:
-  - Task 1 (initial): `95fc2998-b93d-4771-811c-513ea54f6913` -> `CONTEXT-HANDOFF` hop 1 (`nichebench.py`, CLI).
-  - Task 1 Hop 1 (`[NSF] Finish nichebench tests and baseline (hop 1)`): **running** on `codex` (`taskId: node:delegated-task:command%3Amcp%3A22f30404-8eaa-4aad-bc71-8e1fad265639%3Adelegate-task%3Ac589395e-a7aa-4261-9177-75f5a9082e45`).
-  - Task 2 (`[NSF] Diagnose User 11 VPN drops root cause`): **done** (`docs/vpn-user11-root-cause.md`, `d7bfb763-67c5-45f7-a23b-616da04419d3`).
-  - Raw Infinix VPN check (`task-378`): **done**. Always-on `io.nekohasekai.sfa/.bg.VPNService` (`uid:1110238`) started at ~15s (`1110238 io.nekohasekai.sfa`), `tun0` (`172.19.0.1/30`, `OwnerUid: 1110238`) connected at ~18s.
-  - Task 3 (`5f27a299`): paused (T3 `isolation:"worktree"` defaults to ClipMaker workspace; use disjoint `shared` in `RobotApp-niche` once baseline commits).
+- Measured offline baseline (`tools/nichebench.py`, 27 S11 dirs + 9 legacy scenarios; 80 pytest cases pass):
+  - `instagram`: `seed_ok 0/6 (0.0%)`, `watch_share 0.0% (0.0/1211.6s)`, `feed_niche 0/29`, `vpn_drops 1`, `gate/guard 4/8`
+  - `tiktok`: `seed_ok 0/6 (0.0%)`, `watch_share 0.0% (0.0/2121.8s)`, `feed_niche 3/20`, `vpn_drops 3`, `gate/guard 0/7`
+  - `youtube`: `seed_ok 1/6 (16.7%)`, `watch_share 9.0% (108.0/1204.4s)`, `feed_niche 0/3`, `vpn_drops 1`, `gate/guard 0/3`
+- Phone state: FREE (`PhoneLock` released), User `0`, User `11` stopped, battery `34.8C` (00:28 WIB), `6/6` live searches/app left.
+- Active Wave 2 Sol tasks (`codex`, `gpt-6.2-sol` high, `shared` in `RobotApp-niche`, disjoint files):
+  - **Wave 2A** (`vpn.py`, `cli.py`, `base.py`, `tests/test_vpn_user11_recovery.py`): `node:delegated-task:command%3Amcp%3A22f30404-8eaa-4aad-bc71-8e1fad265639%3Adelegate-task%3A1250e2fb-52aa-4c61-b173-4974e5f7f11d`
+  - **Wave 2B** (`creators.py`, `seed_steer.py`, `tests/test_seed_allowlist.py`): `node:delegated-task:command%3Amcp%3A22f30404-8eaa-4aad-bc71-8e1fad265639%3Adelegate-task%3A9994b3fe-a859-410a-98e5-29e89b3133d4`
 
 ## Next steps
 
-1. When Task 1 Hop 1 completes, verify `tools/nichebench.py` + `pytest tests/test_nichebench.py`, commit baseline + `nichebench` (`[NSF]`) to `explore/niche-seed-feed`.
-2. Run disjoint Wave 2 on `RobotApp-niche` (`codex` Sol): (A) `creators.py` (IG 21, TT 22, YT 34 verified handles) + `seed_steer.py` + `test_seed_allowlist.py`; (B) `vpn.py` + `cli.py` + `base.py` (VPN PID/service scoping + 10s recovery + `niche_watch_share` / `feed_niche`).
-3. Run Wave 3 per-app seed/steer rewrites (`instagram.py`, `youtube.py` + `post/youtube.py`, `tiktok.py`) + S11 replay tests + `ClipMaker/tools/phone_warmup.py` nightly `feed_niche` printing.
-4. Hit `100%` `seed_ok` on offline `nichebench` and 0 regressions across RobotApp + ClipMaker tests.
-5. Run 5-min User 11 VPN stability probe, then guarded `3/3` live probes per app (`>= 2` distinct creators, `>= 80%` `niche_watch_share`, `feed_niche`).
-6. Stop phone by `05:30 WIB` (User 0, Jakarta TZ, lock free); write `docs/niche-seed-feed-report.md`, update handoff, push by `05:45 WIB`.
+1. Wait for Wave 2A & Wave 2B completion, run targeted pytest + offline `nichebench`, commit & push `[NSF]`.
+2. Launch Wave 3 disjoint per-app rewrites: IG (`instagram.py`), YT (`youtube.py` + `post/youtube.py`), TT (`tiktok.py` + `first_post.py` + `nichebench` player/VPN alignment + `test_warmup_search_replay.py`), plus `ClipMaker/tools/phone_warmup.py` nightly `feed_niche` printing.
+3. Pass offline `tools/nichebench.py --strict` (`100%`), full RobotApp suite, and `ClipMaker/tests/test_warmup_gates.py`.
+4. Live phone checks (1 agent on lock, <42C start, 45C stop, 05:30 cutoff): 5-min VPN stability + 10s recovery, then interleaved `3x3` `--live` probes (`IG/TT/YT`).
+5. Return phone to User 0, stop User 11, restore Jakarta TZ, release lock by `05:30`; write `docs/niche-seed-feed-report.md` & push by `05:45`.
 
-## Decisions and lessons
+## Decisions & lessons
 
-- Runtime: Base Python 3.12 (`C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe`) with `PYTHONPATH=C:\Users\child\PROJECTS\RobotApp-niche;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages`.
-- Verified web+dump allowlist staged in scratch (`IG 21`, `TT 22`, `YT 34` w/ `verified_title`); exclude IG `hololive_official` (missing) & `yukihanalamy_hololive` (photo-only).
-- S11 frame causes: `yt-seed-s11e` OCR has `@hololiveEnglish` (`Go to channel` / `View Channel`); `ig-seed-s11c` discarded Grid `Reel by` tiles when Reels tab was slow; `tt_creator_profile_hololive_1.xml` lacks player frames.
-- `creators.niche_terms()` must stay identical to `FROZEN_VTUBERS_TERMS` (reads `main`/`fan_pages`/`related`/`keywords`, NOT `platform_seeds`).
+- Real IG Reels (`ig-feed-s11d/read-002.json`) and TT (`tt_foryou.xml`) have no `"Pause"` label; use `clips_viewer_container`/`Double tap to play or pause` (IG) and `player_view`/`long_press_layout` + `Like video.` (TT). `nichebench.playback_identity` needs this alignment in Wave 3.
+- Infinix User 11 `io.nekohasekai.sfa` (`uid:1110238`) takes ~17-18s for `tun0` after `switch_user`, runs in standby bucket `5` (exempt — never downgrade to `10`), and logs `1110238 io.nekohasekai.sfa`.
 
 ## Where to look
 
-- Goal: `../RobotApp/docs/niche-seed-feed-goal-prompt.md`; VPN diag: `docs/vpn-user11-root-cause.md`; baseline (pending): `docs/niche-seed-feed-baseline.md`.
+- Master plan: scratch `wave2-3-briefs.md`; Baseline: `docs/niche-seed-feed-baseline.md`; VPN diag: `docs/vpn-user11-root-cause.md`.
