@@ -1425,3 +1425,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
     print(json.dumps(report, indent=2) if args.json else format_report(report))
     return int((args.strict or args.live is not None) and any(not r["passed"] for r in report["cases"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -607,12 +607,18 @@ class YouTubeWarmup:
         attempted_profile = False
         verified_result = False
         seeded = False
-        for index in range(2):
+        seeded_count = 0
+        attempts = 0
+        retried_filter = False
+        scroll_retries = 0
+        while seeded_count < 2 and attempts < 4:
+            attempts += 1
             if not self._seed_watch_left(seed_deadline_t):
                 break
-            if index == 1 and not filtered:
+            if attempts > 1 and not filtered and not retried_filter:
                 current = filter_app_elements(self.screen.elements())
                 if not self._channel_result_matches(current, identities, direct_only=True):
+                    retried_filter = True
                     filtered = self._open_channel_filter(current, height)
             matches = self._find_channel_results(identities, filtered, seed_deadline_t)
             if not matches:
@@ -634,12 +640,29 @@ class YouTubeWarmup:
                 self.driver.sleep(1.2)
                 current = filter_app_elements(self.screen.elements())
                 if (
-                    index == 0 and self._seed_watch_left(seed_deadline_t) and hasattr(self.screen, "swipe_curve")
+                    seeded_count == 0 and self._seed_watch_left(seed_deadline_t) and hasattr(self.screen, "swipe_curve")
                     and self._is_seed_search_results(current, target.query, height)
                 ):
                     self._scroll_channel_results(width, height)
                     continue
                 break
+            if self._is_seed_search_results(page, target.query, height):
+                retry_hits = self._channel_result_matches(page, {handle: identities[handle]}, filtered=filtered)
+                if retry_hits and self.driver.safe_tap(retry_hits[0][1]):
+                    self.driver.sleep(2.2)
+                    page = filter_app_elements(self.screen.elements())
+                if self._is_seed_search_results(page, target.query, height):
+                    if not filtered and not retried_filter and self._seed_watch_left(seed_deadline_t):
+                        retried_filter = True
+                        filtered = self._open_channel_filter(page, height)
+                        if filtered:
+                            continue
+                    if scroll_retries < 1 and hasattr(self.screen, "swipe_curve") and self._seed_watch_left(seed_deadline_t):
+                        del identities[handle]
+                        scroll_retries += 1
+                        self._scroll_channel_results(width, height)
+                        continue
+                    break
             if self._is_server_error_screen(page):
                 log.warning("youtube seed: server error opening channel candidate; backing out")
                 break
@@ -659,11 +682,12 @@ class YouTubeWarmup:
                 verified_result = True
             # Leave room for a second creator when one is visible in the same results.
             channel_deadline = seed_deadline_t
-            if index == 0 and len(matches) > 1:
+            if seeded_count == 0 and len(matches) > 1:
                 channel_deadline = min(seed_deadline_t, self.driver.clock() + self._seed_watch_left(seed_deadline_t) * 0.56)
             watched = self._watch_seed_channel(handle, identities[handle], channel_deadline, max_long=1 if channel_deadline < seed_deadline_t else 2)
             if watched:
                 seeded = True
+                seeded_count += 1
                 self._seed_attempted.add(handle)
                 self._seeded_handles.append(handle)
                 if self._uses_seed_history():
@@ -672,7 +696,7 @@ class YouTubeWarmup:
                     except OSError:
                         log.warning("Could not save the YouTube seed history")
             del identities[handle]
-            if index == 1 or watched < 3 or not self._seed_watch_left(seed_deadline_t):
+            if seeded_count >= 2 or watched < 3 or not self._seed_watch_left(seed_deadline_t):
                 break
             if not self._back_to_search(target.query):
                 break
@@ -859,8 +883,9 @@ class YouTubeWarmup:
         if shorts is not None and self._seed_watch_left(deadline) and self.driver.safe_tap(shorts):
             self.driver.sleep(1.5)
             seen = set()
-            for index in range(1 if self.spec.test_mode else 3):
-                if not self._seed_watch_left(deadline):
+            max_shorts = 1 if self.spec.test_mode else 3
+            for index in range(1 if self.spec.test_mode else 6):
+                if watched >= max_shorts or not self._seed_watch_left(deadline):
                     break
                 els = filter_app_elements(self.screen.elements())
                 tiles = sorted(
@@ -1368,6 +1393,20 @@ class YouTubeWarmup:
                 self.driver.pause(1.5)
         return []
 
+    @staticmethod
+    def _clickable_enclosing(els: list[Element], target: Element) -> Element:
+        if target.clickable:
+            return target
+        tx, ty = target.center
+        candidates = [
+            e for e in els
+            if e.enabled and e.clickable and e.area > 0
+            and (e.bounds[3] - e.bounds[1]) <= 300
+            and e.bounds[0] <= tx <= e.bounds[2]
+            and e.bounds[1] <= ty <= e.bounds[3]
+        ]
+        return min(candidates, key=lambda e: e.area) if candidates else target
+
     def _open_channel_filter(self, res_els: list[Element], height: int, *, label: str = "Channels") -> bool:
         """Apply a YouTube result filter via a chip, the filter sheet, or OCR."""
         ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says(label)), None)
@@ -1410,17 +1449,37 @@ class YouTubeWarmup:
         if more_btn is not None and self.driver.safe_tap(more_btn):
             self.driver.sleep(1.0)
             menu_els = filter_app_elements(self.screen.elements())
-            filters_btn = next(
-                (e for e in menu_els if e.enabled and (e.says("Search filters") or e.says("Filters"))),
-                None,
-            )
-            if filters_btn is None or not self.driver.safe_tap(filters_btn):
-                if not any(e.resource_id.endswith(":id/search_query") or e.says("filters") for e in menu_els):
-                    self.screen.press_back()
-                    self.driver.sleep(0.8)
-                return False
-            self.driver.sleep(1.0)
-            sheet_els = filter_app_elements(self.screen.elements())
+
+            def _in_filter_dialog(cur: list[Element]) -> bool:
+                return any(
+                    e.resource_id.endswith(":id/filter_dialog_content")
+                    or e.says("Apply")
+                    or e.says("Type")
+                    or e.says("All")
+                    or e.says(label)
+                    or e.says(label.removesuffix("s"))
+                    for e in cur
+                )
+
+            sheet_els: list[Element] = []
+            for attempt in range(2):
+                filters_btn = next(
+                    (e for e in menu_els if e.enabled and (e.says("Search filters") or e.says("Filters"))),
+                    None,
+                )
+                if filters_btn is None or not self.driver.safe_tap(self._clickable_enclosing(menu_els, filters_btn)):
+                    if attempt == 0 and not any(e.resource_id.endswith(":id/search_query") or e.says("filters") for e in menu_els):
+                        self.screen.press_back()
+                        self.driver.sleep(0.8)
+                    return False
+                self.driver.sleep(1.0)
+                sheet_els = filter_app_elements(self.screen.elements())
+                if _in_filter_dialog(sheet_els):
+                    break
+                if any(e.enabled and (e.says("Search filters") or e.says("Filters")) for e in sheet_els):
+                    menu_els = sheet_els
+                    continue
+                break
             channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
             if channel_opt is None:
                 type_btn = (
@@ -1439,6 +1498,11 @@ class YouTubeWarmup:
                 apply_btn = next((e for e in apply_els if e.enabled and e.says("Apply")), None)
                 if apply_btn is not None and self.driver.safe_tap(apply_btn):
                     self.driver.sleep(2.0)
+                    after_apply = filter_app_elements(self.screen.elements())
+                    if any(e.resource_id.endswith(":id/filter_dialog_content") or e.says("Apply") for e in after_apply):
+                        apply_retry = next((e for e in after_apply if e.enabled and e.says("Apply")), None)
+                        if apply_retry is not None and self.driver.safe_tap(apply_retry):
+                            self.driver.sleep(2.0)
                     return True
             for _ in range(2):
                 cur = filter_app_elements(self.screen.elements())

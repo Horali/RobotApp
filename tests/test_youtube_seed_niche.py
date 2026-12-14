@@ -480,3 +480,187 @@ def test_youtube_seed_retries_search_tap_until_input_opens_or_fails_without_time
     assert s2.search_taps == 3
     assert not s2.typed_without_input
     assert any(ev.get("t") == "search" and ev.get("ok") is False for ev in yt2.driver.events)
+
+
+def test_open_channel_filter_taps_clickable_enclosing_row_and_retries_popup() -> None:
+    """Regression for r2b_yt screen-0024..0027: tap enclosing clickable row and retry once."""
+    results = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228)),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+    ]
+    more_row = Element(bounds=(480, 108, 1068, 252), clickable=True)
+    more_menu = [
+        more_row,
+        Element(text="Search filters", resource_id="com.google.android.youtube:id/title",
+                bounds=(528, 147, 1020, 212), clickable=False),
+        Element(bounds=(480, 252, 1068, 396), clickable=True),
+        Element(text="Help & feedback", resource_id="com.google.android.youtube:id/title",
+                bounds=(528, 291, 1020, 356), clickable=False),
+    ]
+    filter_dialog = [
+        Element(text="Search filters", resource_id="com.google.android.youtube:id/title", bounds=(108, 402, 606, 483)),
+        Element(resource_id="com.google.android.youtube:id/filter_dialog_content", bounds=(108, 483, 972, 1926)),
+        Element(text="Channels", resource_id="com.google.android.youtube:id/spinner_dropdown_item",
+                bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Apply", bounds=(700, 1800, 920, 1900), clickable=True),
+    ]
+
+    class FilterPopupScreen(XmlReplayScreen):
+        def __init__(self, clock: SimClock) -> None:
+            super().__init__("youtube", clock=clock)
+            self._size = (1080, 2460)
+            self.stage = "results"
+            self.filter_taps = 0
+            self.tapped_bounds: list[tuple[int, int, int, int]] = []
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "more_menu":
+                return list(more_menu)
+            if self.stage == "filter_dialog":
+                return list(filter_dialog)
+            return list(results)
+
+        def tap(self, element):
+            self.tapped_bounds.append(element.bounds)
+            if element.says("More options"):
+                self.stage = "more_menu"
+                return
+            if self.stage == "more_menu" and element == more_row:
+                self.filter_taps += 1
+                if self.filter_taps >= 2:
+                    self.stage = "filter_dialog"
+                return
+            if self.stage == "filter_dialog" and element.says("Apply"):
+                self.stage = "results"
+
+    clock = SimClock()
+    screen = FilterPopupScreen(clock)
+    yt = runner(clock, screen)
+    assert yt._open_channel_filter(results, 2460) is True
+    assert screen.filter_taps == 2
+    assert screen.tapped_bounds[1:3] == [(480, 108, 1068, 252), (480, 108, 1068, 252)]
+    assert screen.stage == "results"
+
+
+def test_seed_channel_retries_shifted_channel_tap_without_false_wrong_profile(tmp_path, monkeypatch) -> None:
+    """Regression for r2b_yt screen-0030..0036: retry shifted candidate without emitting wrong_profile."""
+    first_btn = Element(desc="Go to channel Ahoy VTuber Ch.", bounds=(36, 895, 144, 1003), clickable=True)
+    shifted_btn = Element(desc="Go to channel Ahoy VTuber Ch.", bounds=(36, 813, 144, 921), clickable=True)
+    header_els = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228)),
+        Element(resource_id="com.google.android.youtube:id/chip_bar_container", bounds=(0, 252, 1080, 348)),
+    ]
+
+    class ShiftedResultsScreen(XmlReplayScreen):
+        def __init__(self, clock: SimClock, *, wrong_profile_once_opened: bool = False) -> None:
+            super().__init__("youtube", clock=clock)
+            self._size = (1080, 2460)
+            self.shifted = False
+            self.wrong_profile_once_opened = wrong_profile_once_opened
+            self.candidate_taps: list[tuple[int, int, int, int]] = []
+
+        def _elements_for_youtube(self):
+            if self.screen_state in ("results_top", "channels_results"):
+                return [*header_els, shifted_btn if self.shifted else first_btn]
+            if self.screen_state == "wrong_channel":
+                return [
+                    Element(text="@someoneelse", bounds=(48, 320, 420, 380)),
+                    Element(text="Videos", bounds=(48, 1111, 220, 1255), clickable=True),
+                ]
+            return super()._elements_for_youtube()
+
+        def tap(self, element):
+            if self.screen_state in ("results_top", "channels_results") and element.desc == "Go to channel Ahoy VTuber Ch.":
+                self.candidate_taps.append(element.bounds)
+                if not self.shifted:
+                    self.shifted = True
+                    return
+                if self.wrong_profile_once_opened:
+                    self.screen_state = "wrong_channel"
+                else:
+                    self._open_creator_profile("ahoyvtuber")
+                return
+            super().tap(element)
+
+    # Case 1: tap #1 shifts results up 82px and stays on search_results; tap #2 opens Ahoy -> 0 wrong_profile.
+    c1 = SimClock()
+    s1 = ShiftedResultsScreen(c1)
+    yt1 = runner(c1, s1)
+    yt1.driver.search_ledger_path = tmp_path / "search1.json"
+    monkeypatch.setattr(yt1, "_watch_seed_channel", lambda *_args, **_kwargs: 1)
+    target = SeedTarget(query="hololive", handle="ahoyvtuber", verified_title="Ahoy VTuber Ch.")
+    assert yt1._seed_channel(target, seed_deadline_t=c1.now() + 180.0) is True
+    assert s1.candidate_taps == [first_btn.bounds, shifted_btn.bounds]
+    profile_events = [ev for ev in yt1.driver.events if ev.get("t") == "seed_profile"]
+    assert len(profile_events) == 1
+    assert profile_events[0]["ok"] is True
+    assert profile_events[0]["wrong_profile"] is False
+
+    # Case 2: once retry opens a different channel, wrong_profile is still emitted and 0 watches happen.
+    c2 = SimClock()
+    s2 = ShiftedResultsScreen(c2, wrong_profile_once_opened=True)
+    yt2 = runner(c2, s2)
+    yt2.driver.search_ledger_path = tmp_path / "search2.json"
+    assert yt2._seed_channel(target, seed_deadline_t=c2.now() + 180.0) is False
+    bad_events = [ev for ev in yt2.driver.events if ev.get("t") == "seed_profile"]
+    assert len(bad_events) == 1
+    assert bad_events[0]["wrong_profile"] is True
+
+
+def test_watch_seed_channel_advances_past_third_tile_to_reach_three_watches() -> None:
+    """When early Shorts tiles are unreadable or unplayable, _watch_seed_channel reaches 3 across tiles 0..5."""
+    tiles = [
+        Element(desc=f"short {i}", bounds=(24 + (i % 3) * 346, 1300 + (i // 3) * 460, 360 + (i % 3) * 346, 1740 + (i // 3) * 460), clickable=True)
+        for i in range(6)
+    ]
+
+    class SixTileChannelScreen(XmlReplayScreen):
+        def __init__(self, clock: SimClock) -> None:
+            super().__init__("youtube", clock=clock)
+            self._size = (1080, 2460)
+            self.stage = "channel_home"
+            self.current_tile = -1
+            self.tapped_tiles: list[int] = []
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "channel_home":
+                return [
+                    Element(text="Ahoy VTuber Ch.", bounds=(48, 300, 600, 380)),
+                    Element(text="Home", bounds=(48, 1111, 180, 1255), clickable=True),
+                    Element(text="Shorts", bounds=(200, 1111, 380, 1255), clickable=True),
+                ]
+            if self.stage == "channel_shorts":
+                return [
+                    Element(text="Shorts", bounds=(200, 1111, 380, 1255), clickable=True),
+                    *tiles,
+                ]
+            # Tile 1 has no caption, tile 2 is not playing (enabled=False); tiles 0, 3, 4 are valid.
+            playing_enabled = self.current_tile != 2
+            caption = "" if self.current_tile == 1 else f"hololive clip #{self.current_tile + 1}"
+            els = [
+                Element(desc="Go to channel @ahoyvtuber", bounds=(48, 1866, 340, 1962)),
+                Element(desc="Pause video", resource_id="com.google.android.youtube:id/reel_play_pause_button", enabled=playing_enabled),
+            ]
+            if caption:
+                els.append(Element(desc=caption, bounds=(48, 1986, 888, 2040)))
+            return els
+
+        def tap(self, element):
+            if self.stage == "channel_home" and element.says("Shorts"):
+                self.stage = "channel_shorts"
+                return
+            if self.stage == "channel_shorts" and element in tiles:
+                self.current_tile = tiles.index(element)
+                self.tapped_tiles.append(self.current_tile)
+                self.stage = "short_player"
+
+        def press_back(self):
+            if self.stage == "short_player":
+                self.stage = "channel_shorts"
+
+    clock = SimClock()
+    screen = SixTileChannelScreen(clock)
+    yt = runner(clock, screen, watch_time=600)
+    watched = yt._watch_seed_channel("ahoyvtuber", "Ahoy VTuber Ch.", clock.now() + 180.0, max_long=0)
+    assert watched == 3
+    assert screen.tapped_tiles == [0, 1, 2, 3, 4]
