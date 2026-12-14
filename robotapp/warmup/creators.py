@@ -8,12 +8,12 @@ RobotApp never reads ClipMaker files at run time.
 Public API for S3 (search, seed and steer):
 - ``is_niche(text, brand, extra_keywords=None) -> bool``
 - ``niche_terms(brand, extra_keywords=None) -> set[str]``
-- ``seed_creators(brand) -> list[dict]``: ``{"name", "handle", "role"}``; role = main | fan_page | related.
-  Search the ``name``; ``handle`` may be empty when no handle was verified.
+- ``seed_creators(brand)``: ranked seed searches with a name, handle, and role.
+- ``platform_seed_allowlist(brand, platform)``: platform-specific identities by normalized handle.
 
-``fan_pages`` are empty on purpose: we have no verified clip/fan page handles, and an invented handle could
-send the robot to a stranger's or a fake account. S3 fills them after a traced live search. Until then a
-creator handle that contains the main handle (for example ``ishowspeedclips``) counts as a fan page.
+The niche classifier uses the generic creator list and brand keywords. The platform lists supply
+verified search targets. A creator handle that contains the main handle (for example
+``ishowspeedclips``) also counts as a fan page.
 """
 
 from __future__ import annotations
@@ -67,23 +67,205 @@ BRANDS: dict[str, dict[str, Any]] = {
         "gaming": False,
         "platform_seeds": {
             "tiktok": [
-                {"name": "hololive", "handle": "suisei_hosimati_hololive", "role": "related"},
+                {
+                    "name": "hololive", "handle": "suisei_hosimati_hololive", "role": "related",
+                    "alternate_handles": (
+                        "hololive_official", "hololive_en", "hololiveid_official",
+                        "houshoumarine_hololivejp", "nekomataokayu_hololive", "fbkfoxhololive",
+                        "sakamatachloe_hololive", "azki_hololive",
+                    ),
+                },
                 {"name": "hololive", "handle": "hololive_official", "role": "related"},
+                {"name": "hololive English", "handle": "hololive_en"},
+                {"name": "hololive Indonesia", "handle": "hololiveid_official"},
+                {"name": "Houshou Marine", "handle": "houshoumarine_hololivejp"},
+                {"name": "Nekomata Okayu", "handle": "nekomataokayu_hololive"},
+                {"name": "Shirakami Fubuki", "handle": "fbkfoxhololive"},
+                {"name": "Sakamata Chloe", "handle": "sakamatachloe_hololive"},
+                {"name": "AZKi", "handle": "azki_hololive"},
+                {"name": "Kobo Kanaeru", "handle": "kobokanaeru"},
+                {"name": "Kureiji Ollie", "handle": "oll13k"},
+                {"name": "Vestia Zeta", "handle": "vestiazeta"},
+                {"name": "Kaela Kovalskia", "handle": "kaelakovalskia"},
+                {"name": "Moona Hoshinova", "handle": "moonahoshinova_holoid"},
+                {"name": "Ayunda Risu", "handle": "ayundarisuch"},
+                {"name": "Pavolia Reine", "handle": "pavoliareine_holoid"},
+                {"name": "Mori Calliope", "handle": "moricalliope"},
+                {"name": "Gawr Gura", "handle": "gawrgura"},
+                {"name": "Koseki Bijou", "handle": "kosekibijou"},
+                {"name": "Ouro Kronii", "handle": "ourokronii_holoen"},
+                {"name": "Hakos Baelz", "handle": "hakosbaelz_holoen"},
+                {"name": "NIJISANJI", "handle": "nijisanji_official"},
             ],
             "youtube": [
                 {
                     "name": "hololive", "handle": "hololive", "role": "related",
                     "verified_title": "hololive ホロライブ - VTuber Group",
-                    "alternate_handles": ("hololiveEnglish",),
+                    "alternate_handles": ("hololiveEnglish", "hololiveIndonesia"),
+                    "legacy_alternate_handles": ("hololiveEnglish",),
+                },
+                {
+                    "name": "hololive English", "handle": "hololiveEnglish",
+                    "verified_title": "hololive English",
+                },
+                {
+                    "name": "hololive Indonesia", "handle": "hololiveIndonesia",
+                    "verified_title": "hololive Indonesia",
+                },
+                {
+                    "name": "Mori Calliope", "handle": "MoriCalliope",
+                    "verified_title": "Mori Calliope Ch. hololive-EN",
+                },
+                {
+                    "name": "Koseki Bijou", "handle": "KosekiBijou",
+                    "verified_title": "Koseki Bijou Ch. hololive-EN",
+                },
+                {
+                    "name": "FUWAMOCO", "handle": "FUWAMOCOch",
+                    "verified_title": "FUWAMOCO Ch. hololive-EN",
+                },
+                {
+                    "name": "Nerissa Ravencroft", "handle": "NerissaRavencroft",
+                    "verified_title": "Nerissa Ravencroft Ch. hololive-EN",
+                },
+                {
+                    "name": "Ouro Kronii", "handle": "OuroKronii",
+                    "verified_title": "Ouro Kronii Ch. hololive-EN",
+                },
+                {
+                    "name": "Hakos Baelz", "handle": "HakosBaelz",
+                    "verified_title": "Hakos Baelz Ch. hololive-EN",
+                },
+                {
+                    "name": "Takanashi Kiara", "handle": "TakanashiKiara",
+                    "verified_title": "Takanashi Kiara Ch. hololive-EN",
+                },
+                {
+                    "name": "Gawr Gura", "handle": "gawrgura",
+                    "verified_title": "Gawr Gura Ch. hololive-EN",
+                },
+                {
+                    "name": "IRyS", "handle": "IRyS",
+                    "verified_title": "IRyS Ch. hololive-EN",
+                },
+                {
+                    "name": "Ninomae Ina'nis", "handle": "NinomaeInanis",
+                    "verified_title": "Ninomae Ina'nis Ch. hololive-EN",
+                },
+                {
+                    "name": "Shiori Novella", "handle": "ShioriNovella",
+                    "verified_title": "Shiori Novella Ch. hololive-EN",
+                },
+                {
+                    "name": "Elizabeth Rose Bloodflame", "handle": "ElizabethRoseBloodflame",
+                    "verified_title": "Elizabeth Rose Bloodflame Ch. hololive-EN",
+                },
+                {
+                    "name": "Gigi Murin", "handle": "GigiMurin",
+                    "verified_title": "Gigi Murin Ch. hololive-EN",
+                },
+                {
+                    "name": "Raora Panthera", "handle": "RaoraPanthera",
+                    "verified_title": "Raora Panthera Ch. hololive-EN",
+                },
+                {
+                    "name": "Kobo Kanaeru", "handle": "KoboKanaeru",
+                    "verified_title": "Kobo Kanaeru Ch. hololive-ID",
+                },
+                {
+                    "name": "Kureiji Ollie", "handle": "KureijiOllie",
+                    "verified_title": "Kureiji Ollie Ch. hololive-ID",
+                },
+                {
+                    "name": "Vestia Zeta", "handle": "VestiaZeta",
+                    "verified_title": "Vestia Zeta Ch. hololive-ID",
+                },
+                {
+                    "name": "Kaela Kovalskia", "handle": "KaelaKovalskia",
+                    "verified_title": "Kaela Kovalskia Ch. hololive-ID",
+                },
+                {
+                    "name": "Moona Hoshinova", "handle": "MoonaHoshinova",
+                    "verified_title": "Moona Hoshinova hololive-ID",
+                },
+                {
+                    "name": "Ayunda Risu", "handle": "ayunda_risu",
+                    "verified_title": "Ayunda Risu Ch. hololive-ID",
+                },
+                {
+                    "name": "Hoshimachi Suisei", "handle": "HoshimachiSuisei",
+                    "verified_title": "Suisei Channel",
+                },
+                {
+                    "name": "Usada Pekora", "handle": "UsadaPekora",
+                    "verified_title": "Pekora Ch. 兎田ぺこら",
+                },
+                {
+                    "name": "Houshou Marine", "handle": "HoushouMarine",
+                    "verified_title": "Marine Ch. 宝鐘マリン",
+                },
+                {
+                    "name": "Sakura Miko", "handle": "SakuraMiko",
+                    "verified_title": "Miko Ch. さくらみこ",
+                },
+                {
+                    "name": "Shirakami Fubuki", "handle": "ShirakamiFubuki",
+                    "verified_title": "フブキCh。白上フブキ",
+                },
+                {
+                    "name": "Takopon Clips", "handle": "takoponclips", "role": "fan_page",
+                    "verified_title": "Takopon Clips",
+                },
+                {
+                    "name": "Kowkarot", "handle": "Kowkarot", "role": "fan_page",
+                    "verified_title": "Kowkarot",
+                },
+                {
+                    "name": "Sushi Clips", "handle": "SushiHololiveClips", "role": "fan_page",
+                    "verified_title": "Sushi Clips",
+                },
+                {
+                    "name": "Vtube Tengoku", "handle": "VTengoku", "role": "fan_page",
+                    "verified_title": "Vtube Tengoku",
+                },
+                {
+                    "name": "Ahoy VTuber", "handle": "AhoyVTuber", "role": "fan_page",
+                    "verified_title": "Ahoy VTuber Ch.",
+                },
+                {
+                    "name": "Sashimi Clips", "handle": "SashimiClips", "role": "fan_page",
+                    "verified_title": "Sashimi Clips",
                 },
             ],
             "instagram": [
                 {
-                    "name": "hololive", "handle": "hololive_official", "role": "related",
+                    "name": "hololive", "handle": "hololiveproduction_en", "role": "related",
                     "alternate_handles": (
-                        "kureijiollie", "robocosan_hololive", "momosuzunene_hololive",
+                        "hololiveid_official", "kureijiollie", "robocosan_hololive",
+                        "momosuzunene_hololive", "ayunda_risu", "airani_iofifteen",
+                        "hololiverecords", "hololive_official",
                     ),
                 },
+                {"name": "Kureiji Ollie", "handle": "kureijiollie"},
+                {"name": "Kobo Kanaeru", "handle": "kobokanaeru"},
+                {"name": "Moona Hoshinova", "handle": "moonahoshinova"},
+                {"name": "Vestia Zeta", "handle": "vestiazeta"},
+                {"name": "Kaela Kovalskia", "handle": "kaelakovalskia"},
+                {"name": "Ayunda Risu", "handle": "ayunda_risu"},
+                {"name": "Airani Iofifteen", "handle": "airani_iofifteen"},
+                {"name": "Pavolia Reine", "handle": "pavoliareine"},
+                {"name": "Anya Melfissa", "handle": "anyamelfissa"},
+                {"name": "Mori Calliope", "handle": "moricalliope_official"},
+                {"name": "Elizabeth Rose Bloodflame", "handle": "lizrose_holoen"},
+                {"name": "Nerissa Ravencroft", "handle": "nerissa_ravencroft"},
+                {"name": "Raora Panthera", "handle": "raorapanthera_hololiveen"},
+                {"name": "Robocosan", "handle": "robocosan_hololive"},
+                {"name": "Momosuzu Nene", "handle": "momosuzunene_hololive"},
+                {"name": "Hoshimachi Suisei", "handle": "hoshimachisuisei_official"},
+                {"name": "Oozora Subaru", "handle": "oozorasubaru"},
+                {"name": "hololive Indonesia", "handle": "hololiveid_official"},
+                {"name": "hololive Records", "handle": "hololiverecords"},
+                {"name": "NIJISANJI EN", "handle": "nijisanji_en"},
             ],
         },
     },
@@ -177,9 +359,38 @@ def seed_creators(brand: str, *, platform: str = "") -> list[dict[str, Any]]:
                     "role": str(c.get("role") or "related"),
                     "verified_title": str(c.get("verified_title") or ""),
                     "alternate_handles": c.get("alternate_handles", ()),
+                    "legacy_alternate_handles": c.get("legacy_alternate_handles"),
                 }
             )
     for role, items in (("main", [entry["main"]]), ("fan_page", entry["fan_pages"]), ("related", entry["related"])):
         for c in items:
             out.append({"name": str(c.get("name") or ""), "handle": norm_handle(str(c.get("handle") or "")), "role": role})
     return out
+
+
+def platform_seed_allowlist(brand: str, platform: str) -> dict[str, dict[str, Any]]:
+    """Return the platform's seed identities, indexed by normalized handle."""
+    entry = _brand_entry(brand)
+    norm_plat = _PLATFORM_ALIASES.get((platform or "").strip().lower(), "")
+    if entry is None or not norm_plat:
+        return {}
+
+    seeds = entry.get("platform_seeds", {}).get(norm_plat, ())
+    allowed: dict[str, dict[str, Any]] = {}
+    for seed in seeds:
+        raw = seed["handle"]
+        allowed[norm_handle(raw)] = {
+            "name": seed["name"],
+            "handle": raw,
+            "verified_title": seed.get("verified_title", ""),
+            "role": seed.get("role", "related"),
+        }
+    for seed in seeds:
+        for raw in seed.get("alternate_handles", ()):
+            allowed.setdefault(norm_handle(raw), {
+                "name": seed["name"],
+                "handle": raw,
+                "verified_title": "",
+                "role": seed.get("role", "related"),
+            })
+    return allowed

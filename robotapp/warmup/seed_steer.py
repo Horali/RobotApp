@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -11,12 +13,20 @@ from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
 from ..config import Settings
 from ..ui import Element
-from .creators import seed_creators
+from .creators import platform_seed_allowlist, seed_creators
 from .plan import is_own_account
-from .search_budget import can_live_search, default_ledger_path, record_live_search
+from .search_budget import (
+    _atomic_write_json,
+    can_live_search,
+    default_ledger_path,
+    normalize_app,
+    record_live_search,
+)
 
 if TYPE_CHECKING:
     from .base import WarmupSessionDriver
+
+log = logging.getLogger("robotapp")
 
 _T = TypeVar("_T")
 
@@ -62,6 +72,18 @@ class SeedTarget:
     handle: str
     verified_title: str = ""
     alternate_handles: tuple[str, ...] = ()
+    verified_titles: tuple[tuple[str, str], ...] = ()
+
+    def title_for(self, handle: str) -> str:
+        """Return the verified title for this handle, if configured."""
+        for known, title in self.verified_titles:
+            if handles_equal(handle, known):
+                return title
+        return self.verified_title if handles_equal(handle, self.handle) else ""
+
+    def all_handles(self) -> tuple[str, ...]:
+        titled = (handle for handle, _ in self.verified_titles)
+        return tuple(dict.fromkeys((self.handle, *self.alternate_handles, *titled)))
 
 
 def creator_query_from_text(raw: str) -> str:
@@ -74,27 +96,105 @@ def creator_query_from_text(raw: str) -> str:
 
 
 def pick_seed_targets(
-    brand: str, app: str, *, used_handles: set[str] | None = None,
+    brand: str, app: str, *, used_handles: set[str] | None = None, recent_handles: set[str] | None = None,
 ) -> list[SeedTarget]:
-    """Choose configured creator names with handles that can be checked on the profile."""
-    seen = {norm_handle_strict(handle) for handle in used_handles or ()}
-    targets = []
+    """Rank unused creators, putting fresh primary handles before recently watched ones.
+
+    Without a history, keep legacy inline search fallbacks for callers that use them.
+    The verified titles still cover every configured alias.
+    """
+    used = {norm_handle_strict(handle) for handle in used_handles or ()}
+    seen = set(used)
+    recent = {norm_handle_strict(handle) for handle in recent_handles or ()}
+    allowlist = platform_seed_allowlist(brand, app)
+    fresh: list[SeedTarget] = []
+    fallback: list[SeedTarget] = []
     for entry in seed_creators(brand, platform=app):
-        handles = []
-        for raw in (entry.get("handle"), *entry.get("alternate_handles", ())):
-            handle = norm_handle_strict(str(raw or ""))
-            if not handle or handle in seen:
-                continue
-            seen.add(handle)
-            handles.append(handle)
-        if not handles:
+        primary = norm_handle_strict(entry.get("handle") or "")
+        if not primary or primary in seen:
             continue
-        primary, *alternates = handles
-        targets.append(SeedTarget(
-            query=str(entry.get("name") or primary), handle=primary,
-            verified_title=str(entry.get("verified_title") or ""), alternate_handles=tuple(alternates),
-        ))
-    return targets
+        alternates = tuple(
+            handle for raw in entry.get("alternate_handles", ())
+            if (handle := norm_handle_strict(raw)) and handle not in used and handle != primary
+        )
+        if primary not in recent:
+            alternates = tuple(handle for handle in alternates if handle not in recent)
+        titles = tuple(
+            (handle, title) for handle in (primary, *alternates)
+            if (title := allowlist.get(handle, {}).get("verified_title"))
+        )
+        legacy = entry.get("legacy_alternate_handles")
+        if recent_handles is None and legacy is not None:
+            legacy_handles = {norm_handle_strict(handle) for handle in legacy}
+            alternates = tuple(handle for handle in alternates if handle in legacy_handles)
+        target = SeedTarget(
+            query=entry.get("name") or primary,
+            handle=primary,
+            verified_title=entry.get("verified_title") or "",
+            alternate_handles=alternates,
+            verified_titles=titles,
+        )
+        (fallback if primary in recent else fresh).append(target)
+        seen.add(primary)
+    return fresh + fallback
+
+
+def verify_allowlisted_handle(actual_handle: str, target: SeedTarget, *, allowlist: set[str] | None = None) -> str:
+    """Return the normalized identity if the handle matches the target and any supplied allowlist."""
+    raw = strip_bidi(actual_handle)
+    if not raw.isascii():
+        return ""
+    actual = norm_handle_strict(raw)
+    if not actual or not any(handles_equal(actual, expected) for expected in target.all_handles()):
+        return ""
+    if allowlist is not None and not any(handles_equal(actual, allowed) for allowed in allowlist):
+        return ""
+    return actual
+
+
+def _recent_seed_ledger(path: Path | None) -> Path:
+    return Path(path) if path is not None else Settings().data_dir / "sst-tmp" / "recent_seeds.json"
+
+
+def _read_recent_seeds(path: Path) -> dict[str, list[str]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        app: [handle for handle in handles if isinstance(handle, str)]
+        for app, handles in data.items()
+        if isinstance(handles, list)
+    }
+
+
+def recent_seeded_handles(app: str, *, ledger_path: Path | None = None, limit: int = 8) -> set[str]:
+    """Return up to the last limit distinct seed handles for the app."""
+    handles = _read_recent_seeds(_recent_seed_ledger(ledger_path)).get(normalize_app(app), [])
+    return set(handles[:max(0, limit)])
+
+
+def record_seeded_handle(app: str, handle: str, *, ledger_path: Path | None = None) -> None:
+    """Move the verified handle to the front of its app history and atomically save it."""
+    handle = norm_handle_strict(handle)
+    if not handle:
+        return
+    path = _recent_seed_ledger(ledger_path)
+    app = normalize_app(app)
+    data = _read_recent_seeds(path)
+    data[app] = [handle, *(old for old in data.get(app, ()) if old != handle)]
+    _atomic_write_json(path, data)
+
+
+def seed_watch_budget_s(
+    session_target_s: float, *, watched_s: float = 0.0, target_niche_share: float = 0.85,
+    max_phase_s: float = MAX_SEED_PHASE_S,
+) -> float:
+    """Return the time left to reach the desired seed watch share, limited by the phase cap."""
+    target_s = max(0.0, session_target_s) * min(1.0, max(0.0, target_niche_share))
+    return max(0.0, min(max_phase_s, target_s - max(0.0, watched_s)))
 
 
 def run_seed_phase(
@@ -111,7 +211,26 @@ def run_seed_phase(
     deadline = start + min(max_phase_s, max(0.0, remaining_watch))
     own_handles = spec.own_handles | {spec.account_handle}
     excluded = attempted_handles | {norm_handle_strict(handle) for handle in own_handles}
-    targets = pick_seed_targets(driver.brand_ref(), spec.platform, used_handles=excluded)
+    search_ledger = driver.search_ledger_path
+    rotate = search_ledger is not None or not _is_fake_phone(driver.phone)
+    seed_ledger = Path(search_ledger).with_name("recent_seeds.json") if search_ledger is not None else None
+    recent = set()
+    if rotate:
+        try:
+            recent = recent_seeded_handles(spec.platform, ledger_path=seed_ledger)
+        except OSError:
+            log.warning("Could not read the %s seed history", spec.platform)
+    targets = pick_seed_targets(
+        driver.brand_ref(), spec.platform, used_handles=excluded, recent_handles=recent if rotate else None,
+    )
+    if not rotate and attempted_handles:
+        # A replay with no ledger can retry freely, but can only open profiles present in its fixture.
+        fixture_handles = getattr(getattr(driver, "screen", None), "expected_seed_handles", ())
+        if fixture_handles:
+            targets = [
+                target for target in targets
+                if any(verify_allowlisted_handle(handle, target) for handle in fixture_handles)
+            ]
     for target in targets:
         if driver.clock() >= deadline:
             break
@@ -124,6 +243,12 @@ def run_seed_phase(
         chosen = result if isinstance(result, str) else target.handle
         attempted_handles.add(chosen)
         if result:
+            verified = verify_allowlisted_handle(chosen, target)
+            if rotate and verified:
+                try:
+                    record_seeded_handle(spec.platform, verified, ledger_path=seed_ledger)
+                except OSError:
+                    log.warning("Could not save the %s seed history", spec.platform)
             driver.emit({
                 "t": "seed_phase_done", "app": spec.platform, "ok": True,
                 "seeded_handles": [chosen], "seed_phase_s": round(driver.clock() - start, 2),
@@ -170,6 +295,58 @@ def reserve_live_search(
     except (OSError, ValueError):
         return False, "search ledger unavailable"
     return True, reason
+
+
+_AD_LABEL = re.compile(
+    r"^(?:sponsored\b|paid partnership\b|advertisement\b|skip ads?\b|ad(?:\s+\d+(?:\s+of\s+\d+)?)?$)",
+    re.IGNORECASE,
+)
+_IG_REEL_SURFACES = (":id/clips_viewer_container", ":id/clips_media_component", ":id/clips_video_container")
+_IG_REEL_ACTIONS = (":id/clips_author_username", ":id/like_button", ":id/comment_button")
+_TT_VIDEO_SURFACES = (":id/player_view", ":id/video_container_area", ":id/long_press_layout")
+_TT_VIDEO_ACTIONS = ("like video.", "read or add comments.", "share video.", "sound:")
+
+
+def is_real_video_player(app: str, elements: list[Element], *, long_form: bool = False) -> bool:
+    """Check the player controls exposed on the Infinix Android 13 accessibility surface."""
+    try:
+        app = normalize_app(app)
+    except ValueError:
+        return False
+
+    labels = {
+        value.strip().lower()
+        for el in elements
+        if not el.resource_id.endswith((":id/title", ":id/desc", ":id/clips_caption_text"))
+        for value in (el.text, el.desc)
+        if value.strip()
+    }
+    if any(_AD_LABEL.match(label) for label in labels):
+        return False
+
+    if app == "youtube":
+        control = ":id/play_pause_button" if long_form else ":id/reel_play_pause_button"
+        return any(el.enabled and el.resource_id.endswith(control) and el.says("Pause video") for el in elements)
+
+    ids = {el.resource_id.rsplit("/", 1)[-1] for el in elements if el.resource_id}
+    pause = bool(labels & {"pause", "pause video"})
+    if app == "instagram":
+        if "profile_tab_icon_view" in ids or "instagram home feed" in labels:
+            return False
+        reel_surface = any(el.resource_id.endswith(_IG_REEL_SURFACES) for el in elements)
+        reel_action = any(el.resource_id.endswith(_IG_REEL_ACTIONS) for el in elements)
+        player_affordance = pause or any("double tap to play or pause" in label for label in labels)
+        return reel_surface and reel_action and player_affordance
+
+    from ..engage import is_live_overlay_text
+
+    if "tf5" in ids or ("videos" in labels and labels & {"reposted videos", "followers"}):
+        return False
+    overlay = " ".join(sorted(label for label in labels if not label.startswith(_TT_VIDEO_ACTIONS)))
+    if labels & {"live", "live room", "live preview", "photo mode", "photo carousel"} or is_live_overlay_text(overlay):
+        return False
+    player = pause or any(el.resource_id.endswith(_TT_VIDEO_SURFACES) and el.says("Video") for el in elements)
+    return player and any(label.startswith(_TT_VIDEO_ACTIONS) for label in labels)
 
 
 def find_with_ocr_fallback(
