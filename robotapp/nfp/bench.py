@@ -63,7 +63,7 @@ def expected_links(db: Path, brand_hint: str = "vtubers") -> dict[str, str]:
     try:
         for plat in PLATFORMS:
             for (detail,) in con.execute(
-                "select detail from journal where event='posted' and platform=? and job_id like ? order by id desc limit 5",
+                "select detail from journal where event='posted' and platform=? and (job_id like ? or job_id like 'nfp-real%') order by id desc limit 5",
                 (plat, f"%{brand_hint}%"),
             ):
                 try:
