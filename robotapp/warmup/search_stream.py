@@ -1,0 +1,271 @@
+"""Shared search-results playback and drift handling for short videos."""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+
+from ..ui import Element
+from .base import WarmupSessionDriver, filter_app_elements, is_already_liked
+from .plan import AVG_FEED_ITEM_S, action_probability, is_own_account, norm_handle, stable_target_id
+from .seed_steer import is_real_video_player, reserve_live_search
+
+
+def _normalized(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+@dataclass(frozen=True)
+class GridTile:
+    element: Element
+    label: str
+
+    @property
+    def key(self) -> str:
+        return self.label or f"{self.element.resource_id}@{self.element.bounds}"
+
+
+class SearchStreamDrift:
+    def __init__(self, window_size: int = 5, off_threshold: int = 3) -> None:
+        if not 1 <= off_threshold <= window_size:
+            raise ValueError("the threshold must be between one and the window size")
+        self.window: deque[str] = deque(maxlen=window_size)
+        self.off_threshold = off_threshold
+        self.watched_tiles: set[str] = set()
+        self.watched_clips: set[str] = set()
+
+    def record(self, kind: str) -> None:
+        self.window.append(kind)
+
+    @property
+    def off_in_window(self) -> int:
+        return self.window.count("off")
+
+    def should_leave(self) -> bool:
+        return self.off_in_window >= self.off_threshold
+
+    def next_tile(self, tiles: list[GridTile]) -> GridTile | None:
+        return next((tile for tile in tiles if tile.key not in self.watched_tiles), None)
+
+
+def find_results_tab(elements: list[Element], label: str, height: int) -> Element | None:
+    tabs = [
+        e for e in elements
+        if e.enabled and e.area and 0 < e.center[1] < height * 0.32 and e.says(label)
+    ]
+    return next((tab for tab in tabs if tab.clickable), tabs[0] if tabs else None)
+
+
+def video_grid(
+    elements: list[Element],
+    size: tuple[int, int],
+    label: str,
+    *,
+    explicit: Callable[[Element], bool] = lambda _tile: False,
+) -> list[GridTile] | None:
+    """Return visible cards, or None when the results surface cannot be confirmed."""
+    width, height = size
+    tab = find_results_tab(elements, label, height)
+    bottom = tab.bounds[3] if tab else height * 0.16
+    tiles = [
+        tile for tile in elements
+        if tile.enabled and tile.clickable and bottom <= tile.bounds[1] < height * 0.86
+        and tile.area >= width * height * 0.025
+        and (explicit(tile) or (tab is not None and width * 0.24 <= tile.bounds[2] - tile.bounds[0] <= width * 0.64))
+    ]
+    if tab is None and not tiles:
+        return None
+    cards = []
+    for tile in sorted(tiles, key=lambda e: (e.bounds[1], e.bounds[0])):
+        # A cell can expose its caption only on a child of the tap target.
+        label = tile.desc or tile.text
+        if not label:
+            label = next((
+                e.text or e.desc for e in elements
+                if e is not tile and (e.text or e.desc) and e.area < tile.area
+                and tile.bounds[0] <= e.bounds[0] < e.bounds[2] <= tile.bounds[2]
+                and tile.bounds[1] <= e.bounds[1] < e.bounds[3] <= tile.bounds[3]
+            ), "")
+        cards.append(GridTile(tile, _normalized(label)))
+    return cards
+
+
+def _watch_item(
+    driver: WarmupSessionDriver,
+    elements: list[Element],
+    creator: str,
+    caption: str,
+    watch_left: float,
+    metadata: Callable[[list[Element]], tuple[str, str]],
+    like_button: Callable[[list[Element]], Element | None],
+) -> tuple[str, bool] | None:
+    kind = driver.clip_kind(f"{creator} {caption}".strip())
+    item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
+    try:
+        niche = kind == "niche"
+        dwell = max(3.0, item["est_len_s"]) if niche else min(watch_left, driver.rng.uniform(1.5, 3.0))
+        if not 1.5 <= dwell <= watch_left:
+            return None
+        item["mode"] = "full" if niche else "quick_skip"
+        spent = driver.watch_slice_loop(dwell)
+        driver.videos_seen += 1
+        driver.off_niche_videos += int(kind == "off")
+        full = niche and spent >= dwell
+        tid = stable_target_id(driver.spec.platform, creator, caption)
+        likes_left = driver.remaining("likes") if full else 0
+        if (
+            likes_left and tid and driver.watch_s >= driver.spec.engage_after_s
+            and getattr(driver, "allow_writes", True)
+            and not is_own_account(creator, driver.spec.own_handles | {driver.spec.account_handle})
+            and not driver.has_engaged("like", tid)
+            and driver.rng.random() < action_probability(likes_left, max(1.0, watch_left / AVG_FEED_ITEM_S), driver.spec.test_mode)
+        ):
+            current = filter_app_elements(driver.screen.elements())
+            driver.check_environment(current)
+            if is_real_video_player(driver.spec.platform, current) and metadata(current) == (creator, caption):
+                button = like_button(current)
+                if button is not None and not is_already_liked(button) and driver.can_write("like") and driver.safe_tap(button):
+                    driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
+        return kind, full
+    finally:
+        driver.end_item()
+
+
+def run_search_stream(
+    driver: WarmupSessionDriver,
+    *,
+    open_grid: Callable[[str], bool],
+    read_tiles: Callable[[list[Element]], list[GridTile] | None],
+    metadata: Callable[[list[Element]], tuple[str, str]],
+    like_button: Callable[[list[Element]], Element | None],
+    fallback: Callable[[str], bool] | None = None,
+    deadline: datetime | None = None,
+) -> bool:
+    """Watch from the grid until the plan ends, the grid is lost, or the budget blocks a search."""
+    app = driver.spec.platform
+    queries = dict.fromkeys(q.strip() for q in [driver.spec.anchor_query, *driver.spec.search_queries] if q.strip())
+    limits = [limit for limit in (deadline, driver.spec.must_finish_by) if limit is not None]
+    finish_by = min(limits) if limits else None
+    target = float(driver.spec.targets.get("watch_time_s") or 0)
+    watched_any = False
+
+    def watch_left() -> float:
+        left = target - driver.watch_s
+        return min(left, (finish_by - driver.wall_clock()).total_seconds()) if finish_by else left
+
+    def read() -> list[Element]:
+        elements = filter_app_elements(driver.screen.elements())
+        driver.check_environment(elements)
+        return elements
+
+    def read_grid() -> list[GridTile] | None:
+        tiles = read_tiles(read())
+        for _ in range(2):
+            if tiles or watch_left() < 1.5:
+                break
+            driver.sleep(0.8)
+            tiles = read_tiles(read())
+        return tiles
+
+    for query in queries:
+        if watch_left() < 1.5 or not driver.niche_search_left():
+            break
+        driver.check_environment()
+        budget = {"ledger_path": driver.search_ledger_path, "now": driver.wall_clock()}
+        if not reserve_live_search(driver.phone, app, query, **budget)[0] or not driver.take_niche_search():
+            break
+        driver.emit({"t": "step", "job": driver.spec.job_id, "name": "search", "query": query})
+        tiles = read_grid() if open_grid(query) else None
+        if tiles is None:
+            if fallback is not None and watch_left() >= 1.5 and fallback(query):
+                return True
+            driver.emit_search(query, ok=False)
+            break
+
+        state = SearchStreamDrift()
+        watched_query = False
+        for _ in range(80):
+            if watch_left() < 1.5:
+                return watched_any
+            tile = state.next_tile(tiles)
+            if tile is None:
+                if tiles:
+                    width, height = driver.screen.size()
+                    plan = driver.human.curve_swipe(
+                        (width * 0.5, height * 0.78), (width * 0.5, height * 0.28),
+                        width=width, height=height, duration_s=0.5,
+                    )
+                    driver._do_swipe_plan(plan)
+                    next_page = read_grid()
+                    if next_page is None:
+                        return watched_any
+                    if [card.key for card in next_page] != [card.key for card in tiles]:
+                        tiles = next_page
+                        continue
+                    if any(not card.label for card in tiles):
+                        return watched_any  # Identical empty labels cannot prove the grid ended.
+                if not watched_query:
+                    if fallback is not None and fallback(query):
+                        return True
+                    driver.emit_search(query, ok=False)
+                break
+            key = tile.key
+            state.watched_tiles.add(key)
+            if not driver.safe_tap(tile.element):
+                continue
+            driver.sleep(1.5)
+            state.window.clear()
+            for _ in range(80):
+                elements = read()
+                playing = is_real_video_player(app, elements)
+                if not playing:
+                    break
+                creator, caption = metadata(elements)
+                clip_id = stable_target_id(app, creator, caption) if caption else ""
+                if clip_id in state.watched_clips:
+                    break
+                result = _watch_item(driver, elements, creator, caption, watch_left(), metadata, like_button)
+                if result is None:
+                    return watched_any
+                kind, full = result
+                if clip_id:
+                    state.watched_clips.add(clip_id)
+                # Swipes may land on other grid cards. Use an exposed caption to identify them.
+                title = _normalized(caption)
+                if len(title) >= 8:
+                    state.watched_tiles.update(
+                        candidate.key for candidate in tiles if title in candidate.label
+                    )
+                if not watched_query:
+                    driver.emit_search(query, ok=True)
+                    watched_any = watched_query = True
+                driver.emit({
+                    "t": "search_stream_item", "app": app, "kind": kind, "query": query,
+                    "grid_tile": key, "full_watch": full,
+                })
+                state.record(kind)
+                if state.should_leave():
+                    driver.emit({
+                        "t": "search_stream_drift", "app": app,
+                        "off_in_window": state.off_in_window, "window": list(state.window),
+                    })
+                    break
+                if watch_left() < 1.5:
+                    return watched_any
+                driver.swipe_next_feed_item()
+            else:
+                return watched_any
+
+            # Back once to the grid. If playback failed to open, the grid may still be visible.
+            tiles = None if playing else read_tiles(elements)
+            if tiles is None:
+                driver.screen.press_back()
+                driver.sleep(1.0)
+                tiles = read_grid()
+            if tiles is None:
+                return watched_any
+        else:
+            return watched_any
+    return watched_any

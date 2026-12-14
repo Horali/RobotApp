@@ -125,6 +125,7 @@ class WarmupSpec:
     niche_searches: int | None = None
     light: bool = False
     recovery_flag_path: Path | None = None
+    search_stream: bool = False
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -241,6 +242,7 @@ class WarmupSpec:
             niche_searches=niche_searches,
             light=light,
             recovery_flag_path=Path(str(body["recovery_flag_path"])) if body.get("recovery_flag_path") else None,
+            search_stream=bool(body.get("search_stream", False)),
         )
 
 

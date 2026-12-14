@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime
 import time
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from .plan import (
     stable_target_id,
 )
 from .profile_setup import setup_instagram_profile
+from .search_stream import GridTile, find_results_tab, run_search_stream, video_grid
 from .seed_steer import (
     MAX_SEED_PHASE_S,
     SeedTarget,
@@ -190,7 +192,9 @@ class InstagramWarmup:
                     self.driver.videos_seen += 1
                 setup_instagram_profile(self.driver, self.poster)
 
-            if spec.seed_and_steer:
+            if spec.search_stream:
+                self._run_search_stream()
+            elif spec.seed_and_steer:
                 self._run_seed_phase()
             elif spec.anchor_query or spec.search_queries:
                 query = spec.anchor_query or spec.search_queries[0]
@@ -277,6 +281,53 @@ class InstagramWarmup:
         self.driver.check_environment(res_els)
         return res_els
 
+    def _run_search_stream(self, *, deadline: datetime | None = None) -> bool:
+        width, height = self.screen.size()
+        results = None
+
+        def read_tiles(elements: list[Element]) -> list[GridTile] | None:
+            return video_grid(elements, (width, height), "Reels", explicit=lambda e: (
+                bool(_VIDEO_TILE_RE.match(e.desc or e.text))
+            ))
+
+        def open_grid(query: str) -> bool:
+            nonlocal results
+            results = self._enter_search_and_submit(query)
+            tab = find_results_tab(results or [], "Reels", height)
+            if tab is None or not self.driver.safe_tap(tab):
+                return False
+            self.driver.sleep(2.0)
+            return True
+
+        def fallback(query: str) -> bool:
+            if results is None:
+                return False
+            own = {norm_handle_strict(h) for h in self.spec.own_handles | {self.spec.account_handle}}
+            targets = pick_seed_targets(
+                self.driver.brand_ref(), "instagram", used_handles=self._seed_attempted | own,
+                recent_handles=self._recent_seed_handles() if self._seed_history_enabled() else None,
+            )
+            remaining = float(self.spec.targets.get("watch_time_s") or 0) - self.driver.watch_s
+            if deadline is not None:
+                remaining = min(remaining, (deadline - self.driver.wall_clock()).total_seconds())
+            if not targets or remaining <= 0:
+                return False
+            # Switch to Accounts within the keyword results and verify an allowlisted creator.
+            current = filter_app_elements(self.screen.elements())
+            seed_deadline = self.driver.clock() + min(MAX_SEED_PHASE_S, remaining)
+            return bool(self._seed_account_results(targets[0], query, current, seed_deadline_t=seed_deadline))
+
+        def metadata(elements: list[Element]) -> tuple[str, str]:
+            if self._action_blocked(elements):
+                raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
+            return reel_metadata(elements)
+
+        return run_search_stream(
+            self.driver, open_grid=open_grid, read_tiles=read_tiles, metadata=metadata,
+            like_button=lambda els: self._find_rail(els, width, ("like",)),
+            fallback=fallback, deadline=deadline,
+        )
+
     def _seed_history_path(self) -> Path | None:
         ledger = self.driver.search_ledger_path
         return Path(ledger).with_name("recent_seeds.json") if ledger is not None else None
@@ -350,6 +401,11 @@ class InstagramWarmup:
 
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         results = self._enter_search_and_submit(query)
+        return self._seed_account_results(target, query, results, seed_deadline_t=seed_deadline_t)
+
+    def _seed_account_results(
+        self, target: SeedTarget, query: str, results: list[Element] | None, *, seed_deadline_t: float,
+    ) -> str | bool:
         if results is None or any(e.matches("no results") for e in results) or not self._open_seed_accounts(results):
             self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": target.handle})
             self.driver.emit_search(query, ok=False, off_niche=False)
@@ -929,7 +985,7 @@ class InstagramWarmup:
                     self.driver.swipe_next_feed_item()
                     continue
 
-            if off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
+            if not self.spec.search_stream and off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
                 may_reseed = self.spec.seed_and_steer and self.driver.niche_search_left() and live_search_allowed(
                     self.phone, "instagram", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
                 )[0]
@@ -949,7 +1005,7 @@ class InstagramWarmup:
                     self._open_reels_tab()
                     continue
 
-            if not off_searched and off_quota > 0 and self._non_niche_watch_left() >= 1.5:
+            if not self.spec.search_stream and not off_searched and off_quota > 0 and self._non_niche_watch_left() >= 1.5:
                 shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
                 if shortfall > 0:
                     off_searched = True

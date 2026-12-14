@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
@@ -26,6 +27,7 @@ from .plan import (
     stable_target_id,
 )
 from .profile_setup import setup_youtube_profile
+from .search_stream import GridTile, run_search_stream, video_grid
 from .seed_steer import (
     MAX_YT_SEED_PHASE_S,
     SeedTarget,
@@ -134,7 +136,11 @@ class YouTubeWarmup:
 
             # Half Search + long-form watching, half Shorts feed (or seed-channel route first)
             long_target_s = total_watch_s * 0.50 if (spec.anchor_query or spec.search_queries) else 0.0
-            if spec.seed_and_steer:
+            if spec.search_stream:
+                self._run_search_stream()
+                if self.driver.watch_s < total_watch_s:
+                    self._return_to_home()
+            elif spec.seed_and_steer:
                 self._run_seed_phase()
             elif long_target_s > 0:
                 self._search_and_watch_long(long_target_s)
@@ -293,24 +299,10 @@ class YouTubeWarmup:
             if not allowed:
                 log.info("youtube long search skipped by budget (%s)", why)
                 return []
-        _check_youtube_signin_block(self.screen.elements())
-        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
-        search_btn = self._find_search_button_with_ocr()
-        if search_btn is None or not self.driver.safe_tap(search_btn):
-            self.driver.emit_search(query, ok=False)
-            return []
-        self.driver.pause(1.2)
-        self.screen.type_text(query, index=0)
-        self.driver.pause(0.55)
-        self.driver.submit_search()
-        self.driver.pause(2.5)
-
-        width, height = self.screen.size()
-        res_els = self._search_results(query)
+        res_els = self._submit_results_query(query, emit_step=True)
         if not res_els:
-            self.driver.emit_search(query, ok=False)
-            self._return_to_home()
             return []
+        width, height = self.screen.size()
         vchip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.30 and e.says("Videos")), None)
         if vchip is not None and self.driver.safe_tap(vchip):
             self.driver.sleep(2.2)
@@ -339,6 +331,57 @@ class YouTubeWarmup:
             return []
         self.driver.emit_search(query, ok=True)
         return cards
+
+    def _submit_results_query(self, query: str, *, emit_step: bool = False) -> list[Element]:
+        current = filter_app_elements(self.screen.elements())
+        _check_youtube_signin_block(current)
+        if emit_step:
+            self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+        current_query = None if emit_step else next(
+            (e for e in current if e.enabled and e.resource_id.endswith(":id/search_query")), None,
+        )
+        search_btn = current_query or self._find_search_button_with_ocr()
+        if search_btn is None or not self.driver.safe_tap(search_btn):
+            if emit_step:
+                self.driver.emit_search(query, ok=False)
+            return []
+        self.driver.pause(1.2)
+        if current_query is not None:
+            clear = next((
+                e for e in filter_app_elements(self.screen.elements())
+                if e.enabled and e.resource_id.endswith(":id/search_clear")
+            ), None)
+            if clear is not None:
+                self.driver.safe_tap(clear)
+        self.screen.type_text(query, index=0)
+        self.driver.pause(0.55)
+        self.driver.submit_search()
+        self.driver.pause(2.5)
+        elements = self._search_results(query)
+        if not elements and emit_step:
+            self.driver.emit_search(query, ok=False)
+            self._return_to_home()
+        return elements
+
+    def _run_search_stream(self, *, deadline: datetime | None = None) -> bool:
+        width, height = self.screen.size()
+
+        def read_tiles(elements: list[Element]) -> list[GridTile] | None:
+            if not any(e.resource_id.endswith(":id/search_query") for e in elements):
+                return None
+            return video_grid(elements, (width, height), "Shorts", explicit=lambda e: (
+                e.resource_id.endswith((":id/reel_item", ":id/reel_item_container"))
+                or (e.desc or e.text).casefold().rstrip().endswith((" - shorts", ", shorts"))
+            ))
+
+        def open_grid(query: str) -> bool:
+            results = self._submit_results_query(query)
+            return bool(results) and self._open_channel_filter(results, height, label="Shorts")
+
+        return run_search_stream(
+            self.driver, open_grid=open_grid, read_tiles=read_tiles, metadata=self._extract_shorts_meta,
+            like_button=self._find_video_like, deadline=deadline,
+        )
 
     def _search_and_watch_long(self, phase_target_s: float, *, query_override: str | None = None) -> None:
         if query_override is not None:
@@ -1043,7 +1086,7 @@ class YouTubeWarmup:
                 self.driver.swipe_next_feed_item()
                 continue
 
-            if off_streak >= 5 and re_searches < 2 and self.driver.watch_s < total_target_s:
+            if not self.spec.search_stream and off_streak >= 5 and re_searches < 2 and self.driver.watch_s < total_target_s:
                 may_reseed = self.spec.seed_and_steer and self.driver.niche_search_left() and live_search_allowed(
                     self.phone, "youtube", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
                 )[0]
@@ -1098,7 +1141,16 @@ class YouTubeWarmup:
             return
         if self.driver.rng.random() >= action_probability(l_owed, est_left, self.spec.test_mode):
             return
-        like_btn = next(
+        like_btn = self._find_video_like(els)
+        if like_btn is not None:
+            if is_already_liked(like_btn):
+                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
+            elif self.driver.can_write("like") and self.driver.safe_tap(like_btn):
+                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
+
+    @staticmethod
+    def _find_video_like(els: list[Element]) -> Element | None:
+        return next(
             (
                 e for e in els
                 if e.enabled
@@ -1110,12 +1162,6 @@ class YouTubeWarmup:
             ),
             None,
         )
-        if like_btn is not None:
-            if is_already_liked(like_btn):
-                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
-            elif self.driver.can_write("like") and self.driver.safe_tap(like_btn):
-                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
-
     def _subscribe_if_due(self, els: list[Element], creator: str, est_left: float) -> None:
         sub_owed = self.driver.remaining("subscribes")
         ch_key = norm_handle(creator)
@@ -1294,9 +1340,9 @@ class YouTubeWarmup:
                 self.driver.pause(1.5)
         return []
 
-    def _open_channel_filter(self, res_els: list[Element], height: int) -> bool:
-        """Apply YouTube's Channels filter via chip, More options -> Search filters, or OCR."""
-        ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None)
+    def _open_channel_filter(self, res_els: list[Element], height: int, *, label: str = "Channels") -> bool:
+        """Apply a YouTube result filter via a chip, the filter sheet, or OCR."""
+        ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says(label)), None)
         if ch_chip is not None and self.driver.safe_tap(ch_chip):
             self.driver.sleep(2.0)
             return True
@@ -1327,7 +1373,7 @@ class YouTubeWarmup:
                 res_els = filter_app_elements(self.screen.elements())
                 self.driver.check_environment(res_els)
                 ch_chip = next((e for e in res_els if e.enabled and e.area > 0
-                                and e.bounds[1] < height * 0.35 and e.says("Channels")), None)
+                                and e.bounds[1] < height * 0.35 and e.says(label)), None)
                 if ch_chip is not None and self.driver.safe_tap(ch_chip):
                     self.driver.sleep(2.0)
                     return True
@@ -1347,7 +1393,7 @@ class YouTubeWarmup:
                 return False
             self.driver.sleep(1.0)
             sheet_els = filter_app_elements(self.screen.elements())
-            channel_opt = next((e for e in sheet_els if e.enabled and (e.says("Channel") or e.says("Channels"))), None)
+            channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
             if channel_opt is None:
                 type_btn = (
                     next((e for e in sheet_els if e.enabled and e.clickable and e.says("All")), None)
@@ -1358,7 +1404,7 @@ class YouTubeWarmup:
                 if type_btn is not None and self.driver.safe_tap(type_btn):
                     self.driver.sleep(0.8)
                     sheet_els = filter_app_elements(self.screen.elements())
-                    channel_opt = next((e for e in sheet_els if e.enabled and (e.says("Channel") or e.says("Channels"))), None)
+                    channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
             if channel_opt is not None and self.driver.safe_tap(channel_opt):
                 self.driver.sleep(0.8)
                 apply_els = filter_app_elements(self.screen.elements())
@@ -1379,7 +1425,7 @@ class YouTubeWarmup:
             return False
 
         ch_chip, _, _ = self._with_optional_ocr(
-            lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.35 and e.says("Channels")), None),
+            lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.35 and e.says(label)), None),
         )
         if ch_chip is not None and self.driver.safe_tap(ch_chip):
             self.driver.sleep(2.0)

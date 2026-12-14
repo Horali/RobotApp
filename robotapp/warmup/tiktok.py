@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from .plan import (
     stable_target_id,
 )
 from .profile_setup import setup_tiktok_profile
+from .search_stream import GridTile, find_results_tab, run_search_stream, video_grid
 from .seed_steer import (
     MAX_SEED_PHASE_S,
     SeedTarget,
@@ -124,7 +126,11 @@ class TikTokWarmup:
                 setup_tiktok_profile(self.driver, self.poster)
                 self._return_to_foryou()
 
-            if spec.seed_and_steer:
+            if spec.search_stream:
+                self._run_search_stream()
+                if self.driver.watch_s < float(spec.targets.get("watch_time_s") or 0):
+                    self._return_to_foryou()
+            elif spec.seed_and_steer:
                 self._run_seed_phase()
             elif spec.anchor_query or spec.search_queries:
                 query = spec.anchor_query or spec.search_queries[0]
@@ -361,6 +367,26 @@ class TikTokWarmup:
         self.driver.pause(2.5)
         self._dismiss_overlays()
         return filter_app_elements(self.screen.elements())
+
+    def _run_search_stream(self, *, deadline: datetime | None = None) -> bool:
+        width, height = self.screen.size()
+
+        def read_tiles(elements: list[Element]) -> list[GridTile] | None:
+            return video_grid(elements, (width, height), "Videos")
+
+        def open_grid(query: str) -> bool:
+            results = self._enter_search_and_submit(query)
+            tab = find_results_tab(results or [], "Videos", height)
+            if tab is None or not self.driver.safe_tap(tab):
+                return False
+            self.driver.sleep(2.0)
+            return True
+
+        return run_search_stream(
+            self.driver, open_grid=open_grid, read_tiles=read_tiles, metadata=self._extract_meta,
+            like_button=lambda els: self._find_rail_button(els, width, ("like video",)),
+            deadline=deadline,
+        )
 
     def _run_seed_phase(self) -> bool:
         if not self.driver.take_niche_search():
@@ -920,7 +946,7 @@ class TikTokWarmup:
                 self.driver.end_item()
                 self._chain_feed_creator(fresh_els, creator, target_watch_s=target_watch_s)
 
-            if off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
+            if not self.spec.search_stream and off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
                 may_reseed = (
                     self.spec.seed_and_steer
                     and self.driver.niche_watch_share() < 0.85
@@ -942,7 +968,7 @@ class TikTokWarmup:
                     self._search_steer(re_q, off_niche=False, max_videos=1 if self.spec.test_mode else 2)
                     continue
 
-            if not off_searched and off_quota > 0:
+            if not self.spec.search_stream and not off_searched and off_quota > 0:
                 shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
                 if shortfall > 0:
                     off_searched = True

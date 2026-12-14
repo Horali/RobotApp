@@ -208,6 +208,7 @@ class WatchEvidence:
         self.worker = worker
         self.events = []
         self.verified = set()
+        self.stream_verified = set()
         self.pending = None
         self.niche_watch_s = 0.0
         self.allowed = _allowed_seed_handles(worker.spec.platform)
@@ -275,6 +276,12 @@ class WatchEvidence:
                             self.verified.add((handle, " ".join(caption.casefold().split()), post_time, music_text))
                         if not niche_hit and (event.get("full_watch") is True or event.get("kind") == "long"):
                             self.niche_watch_s += spent
+                self.pending = None
+            elif event.get("t") == "search_stream_item":
+                if self.pending and event.get("full_watch") is True:
+                    identity, _, post_time, music_text, _, niche_hit = self.pending
+                    if niche_hit:
+                        self.stream_verified.add((*identity, post_time, music_text))
                 self.pending = None
             emit(event)
 
@@ -806,7 +813,7 @@ def summarize(cases: list[CaseResult], apps: list[str]) -> dict:
     for app in apps:
         rows = [r for r in cases if r.app == app]
         seed = [r for r in rows if r.kind == "seed"]
-        guards = [r for r in rows if r.kind != "seed"]
+        guards = [r for r in rows if r.kind not in {"seed", "search_stream"}]
         times = [r.seed_time for r in seed if r.seed_time is not None]
         totals[app] = {
             "seed_ok": sum(r.passed for r in seed),
@@ -1185,7 +1192,7 @@ def sample_probe_feed(
 
 
 def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir: Path,
-             allow_writes: bool, now=lambda: datetime.now(WIB), sleep=time.sleep) -> dict:
+             allow_writes: bool, search_stream: bool = False, now=lambda: datetime.now(WIB), sleep=time.sleep) -> dict:
     digest = frozen_checksum()
     if app not in RUNNERS or not DUMP_NAME.fullmatch(label) or not 0 < minutes <= 6 or not 0 <= sample_feed <= 20:
         raise ValueError("invalid live app, label, or duration (maximum six minutes)")
@@ -1193,7 +1200,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
-    result = CaseResult(f"live_{label}", app, "seed")
+    result = CaseResult(f"live_{label}", app, "search_stream" if search_stream else "seed")
     out = out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}"
     out.mkdir(parents=True, exist_ok=False)
     lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
@@ -1300,7 +1307,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             return ensure_vpn(phone, raw_screen, None, None, USER, "", events.append,
                               in_run=True, sleep=guarded_sleep)
 
-        spec = build_vtubers_spec(app, watch_time_s=max(1, int(minutes * 60) - (45 if sample_feed else 20)))
+        spec = build_vtubers_spec(
+            app, watch_time_s=max(1, int(minutes * 60) - (45 if sample_feed else 20)),
+            **({"queries": ["hololive", "vtuber"]} if search_stream else {}),
+        )
+        spec.search_stream = bool(search_stream)
         spec.account_handle = HANDLES[app]
         spec.job_id = out.name
         spec.must_finish_by = deadline
@@ -1321,10 +1332,15 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             watch = WatchEvidence(worker)
             seed_start = now()
             try:
-                worker._run_seed_phase()
+                if spec.search_stream:
+                    worker._run_search_stream(deadline=deadline - timedelta(seconds=65 if sample_feed else 5))
+                else:
+                    worker._run_seed_phase()
             finally:
                 result.seed_time = max(0.0, (now() - seed_start).total_seconds())
                 watch.score(result)
+                if spec.search_stream:
+                    result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
             sample_probe_feed(worker, result, sample_feed, deadline=deadline, now=now)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
@@ -1349,18 +1365,30 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
 
     cleanup_failed = any(ev["t"] == "cleanup_error" for ev in events)
     result.passed = result.passed and not cleanup_failed and not reason
+    seed_ok = result.passed
     result.reason = reason or ("three distinct verified seed watches" if result.passed else
                                "fewer than three distinct verified seed watches")
+    if search_stream:
+        verified = result.checkpoints.get("verified_search_stream_watches", 0)
+        stream_ok = result.search_ok and verified >= 3
+        result.passed = (stream_ok or seed_ok) and not cleanup_failed and not reason and not result.wrong_profiles
+        result.reason = reason or (
+            "three distinct verified niche search-stream watches" if stream_ok else
+            "three distinct verified creator fallback watches" if seed_ok else
+            f"{verified}/3 distinct verified niche search-stream watches"
+        )
     if cleanup_failed:
         result.reason += "; cleanup error"
     report = {
         "mode": "live", "frozen_niche_sha256": digest, "output_dir": str(out),
-        "seed_ok": result.passed, "seed_time": result.seed_time, "seeded_handles": result.seeded_handles,
+        "seed_ok": seed_ok, "seed_time": result.seed_time, "seeded_handles": result.seeded_handles,
         "feed_niche": {"hits": result.feed_hits, "total": result.feed_total},
         "niche_watch_share": {"niche_watch_s": result.niche_watch_s, "all_watch_s": result.all_watch_s},
         "vpn_drops": result.vpn_drops,
         "apps": summarize([result], [app]), "cases": [asdict(result)],
     }
+    if search_stream:
+        report["search_stream_ok"] = result.passed and stream_ok
     (out / "events.json").write_text(EMAIL.sub("<email>", json.dumps(events, indent=2)), encoding="utf-8")
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
@@ -1377,6 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sample-feed", type=int, default=20, help="score up to 20 feed items, or 0 to skip")
     parser.add_argument("--label", default="probe", help="letters, digits, hyphen or underscore")
     parser.add_argument("--allow-writes", action="store_true", help="allow the existing plan and write gate")
+    parser.add_argument("--search-stream", action="store_true", help="watch videos in keyword search results during a live probe")
     parser.add_argument("--strict", action="store_true", help="exit 1 if any replay or probe fails")
     args = parser.parse_args(argv)
     if not 0 <= args.sample_feed <= 20:
@@ -1388,7 +1417,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.live:
             report = run_live(ALIASES[args.live], minutes=args.minutes, sample_feed=args.sample_feed,
-                              label=args.label, out_dir=args.out_dir, allow_writes=args.allow_writes)
+                              label=args.label, out_dir=args.out_dir, allow_writes=args.allow_writes,
+                              search_stream=args.search_stream)
         else:
             report = run_offline(normalize_apps(args.app), args.s11_dir, args.sample_feed)
     except (ValueError, OSError, OutsideWindow) as exc:
