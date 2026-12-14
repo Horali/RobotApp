@@ -7,9 +7,9 @@ Draft PR (not merged): https://github.com/Horali/RobotApp/pull/11 , branch `expl
 | # | Target | Result | Evidence |
 |---|---|---|---|
 | 1 | Every past failure class has a passing replay test | **MET: 17 of 17 classes pass, 0 without a test** | `python -m robotapp.nfp.replay`; classes in `robotapp/nfp/classes.py`; tests in `tests/test_nfp_replay.py` |
-| 2 | 30 live dry-run sittings in a row, 0 failures | **NOT MET. Best streak 1 (sitting #4, 12.0 min).** | `data/nfp/bench-*.jsonl` (kept locally, not committed). 70 sittings recorded; 1 clean |
+| 2 | 30 live dry-run sittings in a row, 0 failures | **NOT MET. Best streak 2** (10:34-10:58 on 12-14, 11.6 and 13.4 min, link probe on, all 3 platforms ok) | `data/nfp/bench-*.jsonl` (local, not committed). 77 sittings recorded, 3 clean |
 | 3 | 9 real posts on vtubers, each 1 press and its own link | **8 of 9 posted, each with its own link, every press exactly once. 9th: the TikTok press did not register** | journal `data/robot.db` (rows `nfp-real-*`); table below |
-| 4 | Sitting time 50 % below baseline | **NOT PROVEN.** Best clean sitting 8.7-12.0 min against 14.5 min (dry) / 19.5 min (with link probe). Needs a 30-streak to count | `baseline.md`, bench records |
+| 4 | Sitting time 50 % below baseline | **NOT MET.** Clean sittings with the link probe took 11.6 and 13.4 min against 19.5 min baseline (about 32 % lower); without a probe the baseline is 14.5 min. Heat waits (below) mean a 30-streak would also take about 15 h | `baseline.md`, bench records |
 
 ## Real posts (vtubers, space 11, BUILD MODE, 2026-12-14)
 
@@ -39,6 +39,11 @@ VPN speed noise (two spaced re-probes); cooling trigger 39.2 -> 42.0 C for dry r
 "Copy link" repeated if the sheet stays; adb relink takes an online Wi-Fi transport of the same phone model (new ip:port).
 
 ## What failed and why: the real floor
+
+0. **Heat is the hard floor for a 30-streak (found after 10:00).** A full sitting ends with the phone at 44-46 C (charging adds heat).
+   The robot stops at 46.5 C and that limit was not touched. The bench now waits for 41 C before each sitting, and the phone needs
+   15-20 min idle to get there. So one sitting is about 30 min of wall time, and 30 in a row is about 15 h of phone time. Sitting #4
+   of the 10:23 run was stopped by the heat guard at 46.5 C: a safety stop, not a posting failure, but it ended the streak.
 
 1. **Target 2 (30 clean in a row) could not be met in the time left.** A 30-streak is about 6 hours of continuous phone time.
    The phone sat at 27-30 % battery for hours (no charger until about 21:50), and the robot guard stops a sitting under 30 %.
