@@ -1,0 +1,263 @@
+"""Benchmark evidence and probe guard tests. All phone operations use fakes."""
+
+import json
+import subprocess
+import sys
+from contextlib import nullcontext
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from robotapp.ui import Element
+from robotapp.warmup import nichebench as bench
+from robotapp.warmup.base import SessionCutoff
+from robotapp.warmup.replay_screen import ReplayPhone, SimClock, build_vtubers_spec
+from robotapp.warmup.seed_steer import pick_seed_targets
+
+
+@pytest.mark.parametrize("strict, status", [(False, 0), (True, 1)])
+def test_cli_exit_reports_failed_replays(tmp_path, strict, status):
+    args = [sys.executable, str(bench.ROOT / "tools/nichebench.py"), "--app", "yt",
+            "--s11-dir", str(tmp_path), "--sample-feed", "0", "--json"]
+    if strict:
+        args.append("--strict")
+    run = subprocess.run(args, cwd=bench.ROOT, capture_output=True, encoding="utf-8", timeout=45)
+    assert run.returncode == status, run.stderr
+    report = json.loads(run.stdout)
+    assert report["mode"] == "offline"
+    assert report["s11_selected"] == 8
+    assert all(case["reason"] == "capture directory missing" for case in report["cases"][:8])
+
+
+@pytest.mark.parametrize("id_key", ["resource_id", "id"])
+def test_load_json_dump_supports_both_capture_schemas(tmp_path, id_key):
+    path = tmp_path / "screen.json"
+    path.write_text(json.dumps([
+        {id_key: "app:id/nice", "text": "Name", "bounds": [2, 3, 42, 30], "selected": True},
+    ]))
+    assert bench.load_dump(path) == [Element(text="Name", resource_id="app:id/nice", bounds=(2, 3, 42, 30), selected=True)]
+
+
+def test_load_xml_and_distinguish_other_json_from_ui(tmp_path):
+    path = tmp_path / "screen.xml"
+    path.write_text('<hierarchy><node text="Title" resource-id="app:id/title" bounds="[0,0][20,30]" /></hierarchy>')
+    assert bench.load_dump(path)[0].resource_id == "app:id/title"
+    assert bench.load_dump(path)[0].bounds == (0, 0, 20, 30)
+    path = tmp_path / "result.json"
+    path.write_text('[{"id": "item1", "text": "A metadata report"}]')
+    assert bench.load_dump(path) is None
+    path.write_text('[{"bounds": [1, 2]}]')
+    with pytest.raises(ValueError, match="invalid bounds"):
+        bench.load_dump(path)
+
+
+def test_frame_audit_lists_consumed_and_unused_sources(tmp_path):
+    folder = tmp_path / "ig-seed-s11b"
+    folder.mkdir()
+    frame = [{"id": "app:id/unknown", "bounds": [0, 0, 20, 30]}]
+    for name in ("pre-guard-mismatch", "unused"):
+        (folder / f"{name}.json").write_text(json.dumps(frame))
+    result = bench.run_capture(folder, "instagram", sample_feed=20)
+    frames = result.checkpoints["frames"]
+    assert set(frames) == {"pre-guard-mismatch", "unused"}
+    assert frames["pre-guard-mismatch"]["reads"] > 0
+    assert frames["unused"] == {"source": "ig-seed-s11b/unused.json", "nodes": 1, "reads": 0}
+    assert not result.passed
+
+
+def test_feed_excludes_ads_duplicates_and_placeholders():
+    result = bench.CaseResult("sample", "instagram", "feed")
+    bench.score_feed(result, [
+        {"id": "reel-1", "text": "hololive clips"},
+        {"id": "reel-1", "text": "hololive clips"},
+        {"id": "reel-2", "text": "Paid partnership with hololive"},
+        {"id": "reel-3", "text": "hololive clips", "ad": True},
+        {"id": "reel-4", "text": "Home Reels Message"},
+        {"id": "reel-5", "text": "Loading…"},
+        {"id": "reel-6", "text": ""},
+        {"id": "reel-7", "text": "A real caption outside the niche"},
+    ], 20)
+    assert (result.feed_hits, result.feed_total) == (1, 2)
+
+
+def test_playback_requires_player_control_and_real_metadata():
+    worker = SimpleNamespace(spec=SimpleNamespace(platform="tiktok"), _extract_meta=lambda _els: ("creator", "hololive clip"))
+    assert bench.playback_identity(worker, [Element(desc="Play video")], long_form=False) is None
+    playing = [Element(desc="Pause video")]
+    assert bench.playback_identity(worker, playing, long_form=False) == ("creator", "hololive clip")
+    assert bench.playback_identity(worker, playing + [Element(desc="Sponsored")], long_form=False) is None
+    worker._extract_meta = lambda _els: ("creator", "Loading…")
+    assert bench.playback_identity(worker, playing, long_form=False) is None
+    worker.spec.platform = "instagram"
+    assert bench.playback_identity(worker, [Element(desc="Reel by creator. Double tap to play or pause.")], long_form=False) is None
+
+
+def test_seed_scoring_requires_exact_profile_and_three_distinct_full_watches():
+    app = "tiktok"
+    handle = pick_seed_targets("vtubers", app)[0].handle
+    screen = SimpleNamespace(elements=lambda: [Element(desc="Pause video")])
+    driver = SimpleNamespace(emit=lambda _ev: None, watch_slice_loop=lambda seconds: seconds,
+                             item=None, end_item=lambda: None, items_log=[{"kind": "niche", "watched_s": 60}])
+    caption = ""
+    worker = SimpleNamespace(spec=SimpleNamespace(platform=app), screen=screen, driver=driver,
+                             _extract_meta=lambda _els: (handle, caption))
+    watch = bench.WatchEvidence(worker)
+    driver.emit({"t": "search", "ok": True})
+    driver.emit({"t": "seed_profile", "ok": True, "expected": handle, "actual": handle})
+
+    def record(title, *, full=True, playing=True):
+        nonlocal caption
+        caption = title
+        screen.elements = lambda: [Element(desc="Pause video" if playing else "Play video")]
+        driver.watch_slice_loop(4)
+        driver.emit({"t": "seed_watch", "handle": handle, "full_watch": full})
+
+    for _ in range(3):
+        record("hololive first")
+    record("hololive second", full=False)
+    record("hololive third", playing=False)
+    record("Loading…")
+    result = bench.CaseResult("probe", app, "seed")
+    watch.score(result)
+    assert result.verified_seeds == 1
+    assert not result.passed
+    record("hololive second")
+    record("hololive third")
+    watch.score(result)
+    assert result.verified_seeds == 3
+    assert result.passed
+    driver.emit({"t": "seed_profile", "ok": False, "expected": handle, "actual": f"{handle}fan"})
+    watch.score(result)
+    assert result.wrong_profiles == [f"{handle}fan"]
+    assert not result.passed
+
+
+def test_vpn_drop_count_collapses_duplicate_tracebacks():
+    assert bench.count_vpn_drops("sfa_alive=false\nvpn_dropped\nVPN user 11 recovered\nvpn down\nvpn not ready") == 2
+
+
+def test_guard_rejects_protected_and_unidentified_coordinates():
+    nodes = [Element(text="Download", bounds=(0, 0, 50, 50)),
+             Element(text="Follow", bounds=(50, 0, 100, 50)),
+             Element(text="Profile", bounds=(0, 50, 50, 100))]
+    taps = []
+    raw = SimpleNamespace(elements=lambda **_kw: nodes, tap_xy=lambda x, y, **_kw: taps.append((x, y)),
+                          human=SimpleNamespace(tap_point=lambda bounds: (bounds[0] + 1, bounds[1] + 1)))
+    screen = bench.GuardedScreen(raw, lambda: None, lambda *_args, **_kw: None, allow_writes=True)
+    for point in ((20, 20), (60, 20), (80, 80)):
+        with pytest.raises(SessionCutoff, match="refused"):
+            screen.tap_xy(*point)
+    screen.tap(nodes[2])
+    assert taps == [(1, 51)]
+    screen.permit_write = lambda action: action == "follow"
+    screen.tap_xy(60, 20)
+    with pytest.raises(SessionCutoff, match="refused"):
+        screen.tap_xy(20, 20)
+    assert taps[-1] == (60, 20)
+
+
+@pytest.mark.parametrize("app, threshold", [("instagram", 0.70), ("tiktok", 0.80), ("youtube", 0.75)])
+def test_probe_write_cap_and_production_watch_threshold(app, threshold):
+    clock = SimClock()
+    spec = build_vtubers_spec(app)
+    phone = ReplayPhone(app, clock)
+    driver = bench.ProbeDriver(spec, phone, SimpleNamespace(), lambda _ev: None, verify=lambda: None, allow_writes=True)
+    driver.begin_item("niche", est_len_s=100)
+    driver.item["watched_s"] = 100
+    assert not driver.can_write("like")  # Day 1 has a zero plan cap.
+    driver._base_targets["likes"] = 1
+    driver.item["watched_s"] = threshold * 100 - 1
+    assert not driver.can_write("like")
+    driver.item["watched_s"] += 1
+    assert driver.can_write("like")
+    driver.likes = 1
+    assert not driver.can_write("like")
+
+
+def test_cleanup_attempts_all_steps_after_errors(monkeypatch):
+    calls = []
+    active = [11]
+
+    def fail():
+        calls.append("detach")
+        raise OSError("fake detach failed")
+
+    phone = SimpleNamespace(guard=SimpleNamespace(cleanup=nullcontext), shell=lambda _: str(active[0]),
+                            switch_user=lambda user: (calls.append(("switch", user)), active.__setitem__(0, user)),
+                            stop_user=lambda user: calls.append(("stop", user)))
+    monkeypatch.setattr(bench, "restore_screen_timeout", lambda _p, user, value: calls.append(("timeout", user, value)))
+    monkeypatch.setattr(bench.timezone, "set_zone", lambda _p, zone: calls.append(("zone", zone)))
+    events = []
+    bench.cleanup_probe(phone, SimpleNamespace(detach=fail), True, "30000", True, events, lambda _s: None)
+    assert calls == ["detach", ("timeout", 11, "30000"), ("switch", 0), ("stop", 11), ("zone", bench.timezone.JAKARTA)]
+    assert events == [{"t": "cleanup_error", "action": "detach screen", "error": "OSError"}]
+
+
+def test_probe_account_stops_on_wrong_exact_account():
+    worker = SimpleNamespace(spec=SimpleNamespace(platform="youtube", account_handle="vtubersclips90"),
+                             _read_you_channel_and_handle=lambda: ("VTubers Clips", "@vtubersclips90_extra"))
+    with pytest.raises(SessionCutoff, match="exact vtubers"):
+        bench.probe_account(worker)
+    worker._read_you_channel_and_handle = lambda: ("VTubers Clips", "@VTubersClips90")
+    assert bench.probe_account(worker) == "@VTubersClips90"
+
+
+def test_feed_sampling_limits_positions_even_with_ads_and_repeats(monkeypatch):
+    calls = []
+    frames = iter([[Element(text="first")], [Element(desc="Sponsored")], [Element(text="first")]])
+    driver = SimpleNamespace(check_environment=lambda: None, swipe_next_feed_item=lambda: calls.append("swipe"))
+    gate = SimpleNamespace(driver=driver, platform="instagram", read=lambda: next(frames),
+                           screen=SimpleNamespace(size=lambda: (100, 200)), tap=lambda *_args, **_kw: True)
+    worker = SimpleNamespace(poster=SimpleNamespace(_back_to_feed=lambda: calls.append("open")))
+    monkeypatch.setattr(bench, "PhoneGateReader", lambda _worker: gate)
+    monkeypatch.setattr(bench, "reel_metadata", lambda els: ("hololive", els[0].text))
+    result = bench.CaseResult("probe", "instagram", "seed")
+    bench.sample_probe_feed(worker, result, 0)
+    assert calls == []
+    bench.sample_probe_feed(worker, result, 3)
+    assert calls == ["open", "swipe", "swipe"]
+    assert result.checkpoints["feed_positions_read"] == 3
+    assert (result.feed_hits, result.feed_total) == (1, 1)
+    with pytest.raises(ValueError, match="live feed limit"):
+        bench.sample_probe_feed(worker, result, 21)
+
+
+def test_probe_refuses_busy_hours_and_samsung():
+    with pytest.raises(bench.OutsideWindow):
+        bench.check_probe_window(datetime(2026, 12, 15, 5, 30, tzinfo=bench.WIB))
+    with pytest.raises(RuntimeError, match="no connected"):
+        bench.select_serial("usb device model:SM_A127F")
+    assert bench.select_serial("usb device model:SM_A127F\nlan device model:Infinix_X6815D") == "lan"
+
+
+def test_live_probe_vpn_stop_releases_lock_and_restores_phone(tmp_path, monkeypatch):
+    trace = []
+    active = [0]
+    lock = SimpleNamespace(acquire=lambda **_kw: trace.append("lock"), release=lambda: trace.append("release"))
+
+    def make_phone(_adb, _serial, guard):
+        return SimpleNamespace(
+            guard=guard,
+            shell=lambda command: str(active[0]) if command == "am get-current-user" else "30000",
+            switch_user=lambda user: (trace.append(("switch", user)), active.__setitem__(0, user)),
+            stop_user=lambda user: trace.append(("stop", user)),
+            battery=lambda: SimpleNamespace(temperature_c=40.0, level=90),
+        )
+
+    monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: lock)
+    monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
+    monkeypatch.setattr(bench, "discover_serial", lambda _adb: "fake")
+    monkeypatch.setattr(bench, "AdbPhone", make_phone)
+    monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_args, **_kw: trace.append("wake"))
+    monkeypatch.setattr(bench, "restore_screen_timeout", lambda _p, user, value: trace.append(("timeout", user, value)))
+    monkeypatch.setattr(bench, "vpn_state", lambda _p, _user: {"up": True, "sfa_alive": False})
+    monkeypatch.setattr(bench.timezone, "set_zone", lambda _p, zone: trace.append(("zone", zone)))
+    monkeypatch.setattr(bench.U2Screen, "connect", lambda *_args, **_kw: pytest.fail("screen opened after VPN drop"))
+    report = bench.run_live("instagram", minutes=3, sample_feed=2, label="fake", out_dir=tmp_path,
+                            allow_writes=False, now=lambda: datetime(2026, 12, 15, 4, tzinfo=bench.WIB))
+    assert trace == ["lock", ("switch", 11), ("zone", bench.timezone.NEW_YORK), "wake",
+                     ("timeout", 11, "30000"), ("switch", 0), ("stop", 11), ("zone", bench.timezone.JAKARTA), "release"]
+    assert report["vpn_drops"] == 1
+    assert not report["seed_ok"]
+    assert report["cases"][0]["reason"] == "vpn_dropped"

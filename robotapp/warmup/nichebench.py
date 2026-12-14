@@ -1,0 +1,1298 @@
+﻿"""Offline S11 replay and one guarded vtubers probe."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import subprocess
+import time
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, time as wall_time, timedelta
+from pathlib import Path
+from statistics import mean
+from xml.etree import ElementTree
+
+from .. import timezone
+from ..adb import AdbPhone
+from ..errors import NeedsHuman, NonRecoverableStop
+from ..recovery import detect_non_recoverable
+from ..spaces import restore_screen_timeout, wake_screen_stealth
+from ..ui import Element, U2Screen
+from ..vpn import SFA_PACKAGE, vpn_state
+from ..window import BUILD_MODE_ENV, OutsideWindow, PhoneLock, WIB, WindowGuard
+from . import creators
+from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
+from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health
+from .instagram import InstagramWarmup, reel_metadata
+from .plan import stable_target_id
+from .replay_screen import (
+    REPLAY_SCENARIOS, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
+    build_vtubers_spec, load_xml_elements,
+)
+from .search_budget import can_live_search, default_ledger_path
+from .seed_steer import MAX_SEED_PHASE_S, SeedTarget, norm_handle_strict, pick_seed_targets
+from .seedbench import FROZEN_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
+from .tiktok import TikTokWarmup
+from .youtube import YouTubeWarmup, extract_youtube_handle
+
+ROOT = Path(__file__).resolve().parents[2]
+SHARED_DATA = ROOT.with_name("RobotApp") / "data"
+S11_NAME = "s11-2026-12-14"
+BRAND = "a3fbbea9b9fb493bb1473577aa94ad95"
+USER = 11
+MODEL = "Infinix_X6815D"
+HANDLES = {"instagram": "horalixscripts8", "tiktok": "vtubersclips70", "youtube": "vtubersclips90"}
+RUNNERS = {"instagram": InstagramWarmup, "tiktok": TikTokWarmup, "youtube": YouTubeWarmup}
+ALIASES = {"ig": "instagram", "tt": "tiktok", "yt": "youtube"}
+DUMP_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.[a-zA-Z]{2,}")
+VPN_DROP = re.compile(r"vpn_dropped|sfa dead|sfa_alive\s*[=:]\s*false|vpn (?:is )?down|vpn not ready", re.I)
+VPN_UP = re.compile(r"vpn (?:user 11 )?(?:recovered|restored)", re.I)
+CHROME = re.compile(r"^(?:discover|see more|home|reels|shorts|for you|message|loading|please wait|"
+                    r"no results|something went wrong|try again|placeholder|\W*)(?:[ .…]*)$", re.I)
+ADS = re.compile(r"^(?:sponsored\b|paid partnership\b|advertisement\b|ad(?:\s+\d+\s+of\s+\d+)?$)", re.I)
+
+# Each directory has a role. Labels remain stable when the production code changes.
+CASES = {
+    "ig1": ("ig1_no_hololive_official", "seed"),
+    "ig2": ("ig2_placeholder_to_accounts", "seed"),
+    **{f"ig-seed-s11{x}": (f"ig_seed_s11{x}", "guard" if x in "ab" else "seed") for x in "abcde"},
+    **{f"igfeed{x}": (f"igfeed{x}", "negative_feed") for x in "12"},
+    **{f"ig-feed-s11{x}": (f"ig_feed_s11{x}", "feed") for x in "bcd"},
+    "yt1": ("yt1_offscreen_channels_chip", "seed"),
+    "yt2": ("yt2_autocomplete_open", "seed"),
+    **{f"yt-seed-s11{x}": (f"yt_seed_s11{x}", "guard" if x in "abc" else "seed") for x in "abcdef"},
+    **{f"tt-health-s11{x}": (f"tt_health_s11{x}", "health") for x in "abc"},
+    **{f"tt-health-ocr-s11{x}": (f"tt_health_ocr_s11{x}", "health") for x in "def"},
+    "tt-health-baseline": ("tt_health_baseline", "health"),
+}
+LEGACY_SEED_ONLY = {
+    "tt_dec5_systemui_home_blocks_search", "tt_live_kfv_search_button",
+    "tt_play_or_perm_popup_over_search", "tt_bidi_handle_and_follow_avoidance",
+    "tt_no_typo_search_and_clear_d39",
+}
+
+
+@dataclass
+class CaseResult:
+    name: str
+    app: str
+    kind: str
+    passed: bool = False
+    reason: str = ""
+    sources: list[str] = field(default_factory=list)
+    checkpoints: dict = field(default_factory=dict)
+    seed_time: float | None = None
+    search_ok: bool = False
+    seeded_handles: list[str] = field(default_factory=list)
+    wrong_profiles: list[str] = field(default_factory=list)
+    verified_handles: list[str] = field(default_factory=list)
+    verified_seeds: int = 0
+    niche_watch_s: float = 0.0
+    all_watch_s: float = 0.0
+    feed_hits: int = 0
+    feed_total: int = 0
+    vpn_drops: int = 0
+
+
+def frozen_checksum() -> str:
+    digest = verify_frozen_niche_list()
+    if tuple(sorted(creators.niche_terms("vtubers"))) != FROZEN_VTUBERS_TERMS:
+        raise RuntimeError("production vtubers terms differ from the frozen baseline")
+    return digest
+
+
+def load_dump(path: Path) -> list[Element] | None:
+    if path.suffix == ".xml":
+        # Parse before using the existing loader, which accepts an empty screen.
+        ElementTree.parse(path)
+        return load_xml_elements(path)
+    rows = json.loads(path.read_bytes())
+    if not isinstance(rows, list) or not any(isinstance(row, dict) and "bounds" in row for row in rows) and rows:
+        return None  # Recorded report or ledger, not a UI hierarchy.
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("bounds"), (tuple, list)):
+            raise ValueError("UI node has no bounds")
+        if len(row["bounds"]) != 4 or any(not isinstance(value, int) for value in row["bounds"]):
+            raise ValueError("UI node has invalid bounds")
+    return [
+        Element(
+            text=row.get("text") or "", desc=row.get("desc") or "",
+            resource_id=row.get("resource_id") or row.get("id") or "",
+            bounds=tuple(row["bounds"]), enabled=row.get("enabled", True),
+            clickable=row.get("clickable", False), selected=row.get("selected", False),
+            checked=row.get("checked", False),
+        )
+        for row in rows
+    ]
+
+
+def count_vpn_drops(log_text: str) -> int:
+    """Count transitions into a recorded outage, including an outage at startup."""
+    down = False
+    drops = 0
+    for line in log_text.splitlines():
+        if VPN_UP.search(line):
+            down = False
+        elif VPN_DROP.search(line) and not down:
+            down = True
+            drops += 1
+    return drops
+
+
+def real_feed_text(text: str) -> bool:
+    normalized = " ".join(text.split())
+    words = normalized.lower().split()
+    chrome_words = {"discover", "home", "reels", "shorts", "message", "search", "profile", "you"}
+    return bool(normalized and not CHROME.fullmatch(normalized) and not ADS.match(normalized)
+                and not set(words).issubset(chrome_words)
+                and not re.search(r"\b127\.0\.0\.1(?::\d+)?\b", normalized))
+
+
+def has_ad(elements: list[Element]) -> bool:
+    return any(ADS.match(value.strip()) for el in elements for value in (el.text, el.desc))
+
+
+def score_feed(result: CaseResult, items: list[dict], limit: int) -> None:
+    seen = set()
+    for item in items[:limit]:
+        text = str(item.get("text") or "").strip()
+        key = item.get("id")
+        if not key or key in seen or item.get("ad") or not real_feed_text(text):
+            continue
+        seen.add(key)
+        result.feed_total += 1
+        result.feed_hits += creators.is_niche(text, "vtubers")
+
+
+def playback_identity(worker, elements: list[Element], *, long_form: bool) -> tuple[str, str] | None:
+    """Require the real player surface plus distinct, attributable metadata."""
+    app = worker.spec.platform
+    if has_ad(elements):
+        return None
+    if app == "instagram":
+        # The generic "play or pause" affordance alone does not show playback.
+        if not any(e.says("Pause video") or e.says("Pause") for e in elements):
+            return None
+        author, caption = reel_metadata(elements)
+    elif app == "youtube":
+        if not worker._seed_playing(elements, shorts=not long_form):
+            return None
+        author, caption = (worker._extract_watch_meta(elements) if long_form else worker._extract_shorts_meta(elements))
+    else:
+        # Current TikTok seed code also emits watches on unverified surfaces.
+        # Only a player control that says it can pause counts as evidence of playback.
+        if not any(e.says("Pause video") or e.says("Pause") for e in elements):
+            return None
+        author, caption = worker._extract_meta(elements)
+    if not author or not real_feed_text(caption) or norm_handle_strict(caption) == norm_handle_strict(author):
+        return None
+    return norm_handle_strict(author), caption
+
+
+class WatchEvidence:
+    """Pair each production seed event with the actual watch call and its UI."""
+
+    def __init__(self, worker):
+        self.worker = worker
+        self.events = []
+        self.verified = set()
+        self.pending = None
+        self.niche_watch_s = 0.0
+        driver = worker.driver
+        emit = driver.emit
+        watch = driver.watch_slice_loop
+
+        def observe_watch(seconds):
+            self.pending = None
+            item = driver.item
+            long_form = bool(item and item["long_form"])
+
+            def read_identity():
+                elements = filter_app_elements(worker.screen.elements())
+                if isinstance(worker.screen, CapturedScreen) and not worker.screen.last_saved_read:
+                    return None
+                return playback_identity(worker, elements, long_form=long_form)
+
+            identity = read_identity()
+            spent = watch(seconds)
+            # The legacy simulator advances its video index as the watch returns.
+            if (identity is not None and seconds > 0 and spent >= seconds
+                    and (isinstance(driver, ReplayWarmupDriver) or read_identity() == identity)):
+                self.pending = identity
+                if creators.is_niche(" ".join(identity), "vtubers"):
+                    self.niche_watch_s += spent
+            return spent
+
+        def observe_event(event):
+            self.events.append(event)
+            if event.get("t") == "seed_watch":
+                if (self.pending and event.get("full_watch") is True
+                        and self.pending[0] == norm_handle_strict(event.get("handle") or "")):
+                    self.verified.add(self.pending)
+                self.pending = None
+            emit(event)
+
+        driver.watch_slice_loop = observe_watch
+        driver.emit = observe_event
+
+    def score(self, result: CaseResult) -> None:
+        driver = self.worker.driver
+        driver.end_item()
+        allowed = {
+            norm_handle_strict(handle)
+            for target in pick_seed_targets("vtubers", result.app)
+            for handle in (target.handle, *target.alternate_handles)
+        }
+        opened = set()
+        wrong = set()
+        for event in self.events:
+            if event.get("t") != "seed_profile":
+                continue
+            actual = norm_handle_strict(event.get("actual") or "")
+            expected = norm_handle_strict(event.get("expected") or "")
+            if event.get("wrong_profile") or actual != expected or actual not in allowed:
+                wrong.add(actual or "(handle unreadable)")
+            elif event.get("ok"):
+                opened.add(actual)
+        result.search_ok = any(ev.get("t") == "search" and ev.get("ok") for ev in self.events)
+        result.verified_seeds = sum(handle in opened for handle, _ in self.verified)
+        result.verified_handles = sorted({handle for handle, _ in self.verified if handle in opened})
+        result.seeded_handles = sorted(opened)
+        result.wrong_profiles = sorted(wrong)
+        result.passed = result.search_ok and bool(opened) and not wrong and result.verified_seeds >= 3
+        result.all_watch_s = sum(item["watched_s"] for item in driver.items_log)
+        result.niche_watch_s = min(result.all_watch_s, self.niche_watch_s)
+        result.checkpoints["runner_niche_watch_s"] = sum(
+            item["watched_s"] for item in driver.items_log if item["kind"] == "niche"
+        )
+        result.checkpoints["reported_seed_watches"] = sum(ev.get("t") == "seed_watch" for ev in self.events)
+
+
+class CapturedScreen(XmlReplayScreen):
+    """Use existing fixtures before the incident and the saved frames at checkpoints.
+
+    Once a runner reaches a capture, uncaptured follow-up surfaces stay empty.
+    A caption, profile tile, or recorded result is never turned into a player.
+    """
+
+    def __init__(self, result: CaseResult, frames: dict[str, list[Element]], clock: SimClock):
+        super().__init__(result.app, clock=clock, own_handle=HANDLES[result.app])
+        self.result = result
+        self.frames = frames
+        self._size = (1080, 2460)
+        self.capture = ""
+        self.ig2_reads = 0
+        self.gate_frame = None
+        self.last_saved_read = []
+        self.read_counts = {}
+        self.routes = []
+        self.missing = set()
+        self.modeled = {}
+        if "yt-after-filter" in frames:
+            # S11e logs taps 3–6 and a successful filter. The intermediate screens were not saved.
+            self.modeled = {
+                f"modeled:yt-{step}": [Element(text=label, bounds=bounds, clickable=True)]
+                for step, label, bounds in (
+                    ("menu", "Search filters", (528, 147, 1020, 212)),
+                    ("type", "Type", (420, 537, 888, 681)),
+                    ("channel", "Channel", (420, 969, 888, 1113)),
+                    ("apply", "Apply", (744, 1974, 948, 2094)),
+                )
+            }
+        self.search_results = self._search_results_frame()
+
+    def _search_results_frame(self):
+        name = self.result.name
+        if name.startswith("s11_ig1") or name.startswith("s11_yt1"):
+            return next((key for key in self.frames if key.startswith("fail_")), "")
+        if name.startswith("s11_ig2"):
+            return "find_0"
+        if name.startswith("s11_yt2"):
+            return next((key for key in self.frames if key.startswith("fail_")), "")
+        return "search-failed" if "search-failed" in self.frames else ""
+
+    def show(self, name: str, state: str) -> None:
+        self.capture = name
+        self.screen_state = state
+
+    def elements(self, *, force_ocr=False):
+        names = self.gate_frame
+        if names is None and self.capture:
+            name = f"{self.capture}-ocr" if force_ocr and f"{self.capture}-ocr" in self.frames else self.capture
+            names = (name,)
+        self.last_saved_read = []
+        if names is not None:
+            self.current = []
+            for name in names:
+                self.record_read(name)
+                self.current.extend(self.frames.get(name, self.modeled.get(name, ())))
+            return self.current
+        self.record_read(f"modeled:{self.screen_state}")
+        return super().elements(force_ocr=force_ocr)
+
+    def record_read(self, name):
+        self.read_counts[name] = self.read_counts.get(name, 0) + 1
+        if not self.routes or self.routes[-1] != name:
+            self.routes.append(name)
+        if name in self.frames and name != "cold-start":
+            self.last_saved_read.append(name)
+        elif not name.startswith("modeled:") and name != "cold-start":
+            self.missing.add(name)
+
+    def audit_action(self, method, *, point, element=None):
+        action = {"method": method, "frames": self.last_saved_read.copy(), "point": list(point)}
+        if element is not None:
+            action["label"] = EMAIL.sub("<email>", element.text or element.desc)
+            action["bounds"] = list(element.bounds)
+        self.result.checkpoints.setdefault("actions", []).append(action)
+
+    def on_submit(self):
+        super().on_submit()
+        if self.search_results:
+            self.capture = self.search_results
+
+    def _open_creator_profile(self, handle):
+        super()._open_creator_profile(handle)
+        if self.app != "instagram":
+            return
+        actual = self.current_profile_handle
+        same = any(e.resource_id.endswith(":id/action_bar_title")
+                   and norm_handle_strict(e.text or e.desc) == actual
+                   for e in self.frames.get("ig-after-profile", ()))
+        if same:
+            self.capture = "search-ok" if "search-ok" in self.frames else "ig-after-profile"
+        else:
+            self.capture = f"seed-profile-{actual}"
+
+    def tap(self, element):
+        label = element.text or element.desc
+        self.audit_action("tap", point=element.center, element=element)
+        if self.capture == "find_0" and element.says("Accounts"):
+            self.ig2_reads = 1
+            self.show("find_0", "results_accounts")
+            return
+        if self.app == "instagram" and self.capture and element.says("Accounts"):
+            self.screen_state = "results_accounts"
+            return
+        if self.app == "youtube" and self.capture.startswith("fail_youtube") and element.resource_id.endswith(":id/text"):
+            if label.casefold() == self.query.casefold():
+                self.result.checkpoints["exact_suggestion"] = True
+                self.show("tap_01" if "tap_01" in self.frames else "results-after-suggestion", "results_top")
+                return
+        if self.modeled and self.capture in {"search-failed", *self.modeled}:
+            stages = {"More options": "modeled:yt-menu", "Search filters": "modeled:yt-type", "Type": "modeled:yt-channel",
+                      "Channel": "modeled:yt-apply", "Apply": "yt-after-filter"}
+            if label in stages:
+                self.show(stages[label], "channels_results")
+                return
+        if self.app == "youtube" and self.capture and element.says("Channels"):
+            self.show("yt-after-filter", "channels_results")
+            return
+        if self.app == "youtube" and self.capture == "yt-after-filter" and element.resource_id == "vision:ocr":
+            self.show("seed-channel", "creator_profile")
+            return
+        if self.app == "youtube" and element.says("View channel") and self.capture == "yt-you-tab":
+            self.show("yt-channel-self", "you")
+            return
+        if self.app == "youtube" and element.says("You") and "yt-you-tab" in self.frames:
+            self.show("yt-you-tab", "you")
+            return
+
+        previous = self.screen_state
+        super().tap(element)
+        if self.app == "instagram" and element.says("Grid view") and previous == "creator_reels":
+            self.show("ig-after-profile", "creator_profile")
+        elif self.screen_state == "creator_reels":
+            self.capture = "ig-after-reels-tab"
+        elif self.screen_state == "seed_watch" and previous != "seed_watch":
+            self.capture = "playback-001"
+        elif self.screen_state in {"home", "reels", "search_input", "explore", "shorts"} and previous != self.screen_state:
+            self.capture = "event-seed_phase_done" if self.screen_state == "reels" and "event-seed_phase_done" in self.frames else ""
+
+    def tap_xy(self, x, y):
+        self.audit_action("tap_xy", point=(x, y))
+        if self.app == "youtube" and self.capture == "yt-after-filter":
+            self.show("seed-channel", "creator_profile")
+            return
+        super().tap_xy(x, y)
+
+    def press_back(self):
+        previous = self.screen_state
+        super().press_back()
+        if self.screen_state != previous:
+            if self.screen_state == "results_accounts":
+                self.capture = self.search_results or ""
+            else:
+                self.capture = ""
+
+    def elapse(self, seconds):
+        self.clock.sleep(seconds)
+        if self.ig2_reads == 1 and self.screen_state == "results_accounts" and self.capture == "find_0" and seconds <= 1:
+            self.capture = "find_1"
+        if self.capture == "search-ok" and "ig-after-profile" in self.frames:
+            self.capture = "ig-after-profile"
+
+    def swipe_curve(self, plan):
+        if self.capture == "find_1":
+            self.capture = "find_2"
+        elif self.capture.startswith("playback-"):
+            self.capture = f"playback-{int(self.capture.rsplit('-', 1)[1]) + 1:03d}"
+        super().swipe_curve(plan)
+
+
+class CapturedGate(PhoneGateReader):
+    """Consume gate snapshots at read boundaries, preserving retries and duplicates."""
+
+    def __init__(self, worker, names):
+        super().__init__(worker)
+        self.frames = iter(names)
+        self.reads = []
+
+    def read(self):
+        name = next(self.frames, "")
+        if name:
+            self.reads.append(name)
+        names = [name] if name else []
+        if name.startswith("studio-ui-"):
+            ocr = name.replace("studio-ui-", "studio-ocr-", 1)
+            if ocr in self.screen.frames:
+                names.append(ocr)
+        self.screen.gate_frame = names
+        try:
+            elements = super().read()
+            if self.screen.result.kind in {"feed", "negative_feed"} and has_ad(elements):
+                return []
+            return elements
+        finally:
+            self.screen.gate_frame = None
+
+
+def captured_seed(worker, screen: CapturedScreen, result: CaseResult) -> None:
+    if result.name == "s11_yt_seed_s11f":
+        # The log is the only artifact. Reconstruct the cold-start surface by
+        # removing the absent bottom tab from the existing home fixture.
+        screen.frames["cold-start"] = [e for e in screen.elements() if not e.says("You")]
+        screen.show("cold-start", "home")
+        _, actual = worker._read_you_channel_and_handle()
+        result.checkpoints["modeled_you_recovered"] = norm_handle_strict(actual or "") == HANDLES[result.app]
+    else:
+        worker.driver.handle = HANDLES[result.app]
+        if result.app == "instagram" and not screen.search_results:
+            # These logs first captured the opened profile. Use the existing
+            # search fixture to reach it, then require the recorded profile.
+            target = pick_seed_targets("vtubers", "instagram")[0]
+            profile = next((norm_handle_strict(e.text) for e in screen.frames.get("ig-after-profile", ())
+                            if e.resource_id.endswith(":id/action_bar_title")), "")
+            result.checkpoints["recorded_profile"] = profile
+            result.checkpoints["modeled_search_to_profile"] = profile
+            # Test the exact recorded creator only if already in the production allowlist.
+            if profile in (target.handle, *target.alternate_handles):
+                worker._seed_creator(replace(target, handle=profile, alternate_handles=tuple(
+                    h for h in (target.handle, *target.alternate_handles) if h != profile
+                )), seed_deadline_t=worker.driver.clock() + MAX_SEED_PHASE_S)
+            elif profile:
+                result.checkpoints["recorded_profile_allowlisted"] = False
+                # The live run reached this profile. The current allowlist rejects it before playback.
+                for name in ("search-ok", "ig-after-profile"):
+                    if name in screen.frames:
+                        screen.show(name, "creator_profile")
+                        worker.driver.check_environment(screen.elements())
+            return
+    worker._run_seed_phase()
+
+
+def run_capture(folder: Path, app: str, *, sample_feed: int) -> CaseResult:
+    name, kind = CASES.get(folder.name, (folder.name.replace("-", "_"), "unknown"))
+    result = CaseResult(f"s11_{name}", app, kind)
+    files = sorted(p for p in folder.rglob("*") if p.is_file())
+    logs = sorted(p for p in (*files, folder.with_suffix(".log"), folder.with_suffix(".run.log"))
+                  if p.suffix == ".log" and p.is_file())
+    result.sources = sorted({p.relative_to(folder.parent).as_posix() for p in (*files, *logs)})
+    log_text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in logs)
+    result.vpn_drops = count_vpn_drops(log_text)
+    frames = {}
+    dump_sources = {}
+    artifacts = []
+    invalid = []
+    for path in files:
+        if path.suffix not in (".json", ".xml"):
+            continue
+        try:
+            elements = load_dump(path)
+        except (ValueError, TypeError, OSError, ElementTree.ParseError) as exc:
+            invalid.append(f"{path.name}: {type(exc).__name__}")
+            continue
+        if elements is None or (not elements and path.stem in {"feed_items", "result"}):
+            artifacts.append(path.name)
+            continue
+        name = path.stem
+        if name in frames:
+            name = path.relative_to(folder).with_suffix("").as_posix()
+        frames[name] = elements
+        dump_sources[name] = path.relative_to(folder.parent).as_posix()
+    audit = {name: {"source": dump_sources[name], "nodes": len(elements), "reads": 0}
+             for name, elements in frames.items()}
+    result.checkpoints.update(dump_count=len(frames), frames=audit, result_artifacts=artifacts, invalid_dumps=invalid)
+    recorded_seed_time = re.search(r'"seed_phase_s"\s*:\s*(\d+(?:\.\d+)?)', log_text)
+    if recorded_seed_time:
+        result.checkpoints["recorded_seed_time_s"] = float(recorded_seed_time[1])
+
+    if kind == "unknown":
+        result.reason = "unmapped capture directory"
+        return result
+    if not frames and result.name != "s11_yt_seed_s11f":
+        result.reason = "VPN unavailable before the first screen" if result.vpn_drops else "no saved UI frame"
+        if result.name == "s11_ig_seed_s11a" and "handle" in log_text.casefold():
+            result.reason = "recorded account handle verification failure, with no saved UI frame"
+        return result
+    clock = SimClock()
+    phone = ReplayPhone(app, clock)
+    screen = CapturedScreen(result, frames, clock)
+    phone.screen_ref = screen
+    class CaptureDriver(WarmupSessionDriver):
+        def check_environment(self, elements=None):
+            super().check_environment(elements)
+            if result.vpn_drops and result.app == "instagram" and screen.read_counts.get("ig-after-profile"):
+                result.checkpoints["vpn_stop_at"] = "ig-after-profile"
+                raise SessionCutoff("vpn_dropped", "recorded VPN outage after the profile opened")
+
+    driver = CaptureDriver(build_vtubers_spec(app), phone, screen, lambda _ev: None,
+                           clock=clock.now, sleep=screen.elapse)
+    driver.rng.seed(0)
+    worker = RUNNERS[app](driver)
+    watch = WatchEvidence(worker) if kind == "seed" else None
+    start = clock.now()
+    failure = ""
+    try:
+        if kind == "seed":
+            captured_seed(worker, screen, result)
+        elif kind == "guard":
+            verify_recorded_account(worker, screen, result)
+        elif kind in ("feed", "negative_feed"):
+            run_captured_feed(worker, screen, result, sample_feed)
+        elif kind == "health":
+            run_captured_health(worker, screen, result)
+    except (RuntimeError, NeedsHuman) as exc:
+        failure = getattr(exc, "reason_code", "") or str(exc)
+    if watch:
+        if not result.checkpoints.get("modeled_search_to_profile") and frames:
+            result.seed_time = clock.now() - start
+        watch.score(result)
+        if result.checkpoints.get("modeled_search_to_profile"):
+            result.checkpoints["runner_search_ok"] = result.search_ok
+            result.search_ok = result.passed = False
+        if not result.passed:
+            result.reason = seed_failure(result, screen) if failure == "vpn_dropped" else failure or seed_failure(result, screen)
+    elif failure:
+        result.reason = failure
+        result.passed = False
+    if invalid:
+        result.passed = False
+        result.reason = f"{result.reason}; unreadable dumps: {', '.join(invalid)}".lstrip("; ")
+    for name, row in audit.items():
+        row["reads"] = screen.read_counts.get(name, 0)
+    result.checkpoints.update(frame_route=screen.routes, missing_continuations=sorted(screen.missing))
+    return result
+
+
+def seed_failure(result: CaseResult, screen: CapturedScreen) -> str:
+    if result.vpn_drops:
+        return "recorded VPN outage with no recovered seed session"
+    if result.name == "s11_yt_seed_s11e":
+        return "filtered result and OCR exist, but no captured channel/player follows"
+    if result.wrong_profiles:
+        return "exact opened profile could not be verified"
+    if result.name == "s11_yt_seed_s11f":
+        return "recorded cold start lost the You tab; no saved UI frame"
+    if result.name == "s11_ig_seed_s11c":
+        return "Grid shows Reel tiles, but the replay reaches no verified creator player"
+    if result.name == "s11_ig_seed_s11d":
+        return "photo-only profile falls outside the current allowlist; no alternate creator player captured"
+    if result.checkpoints.get("exact_suggestion"):
+        return "exact suggestion submitted; subsequent results/player were not captured"
+    if result.search_ok:
+        return "fewer than three distinct verified player watches"
+    if screen.search_results:
+        return "search capture does not reach a verified creator player"
+    return "seed search failed"
+
+
+def verify_recorded_account(worker, screen: CapturedScreen, result: CaseResult) -> None:
+    if result.app == "instagram":
+        screen.show("pre-guard-mismatch", "home")
+        actual = worker.poster._handle()
+    else:
+        screen.show("pre-guard-mismatch" if "yt-you-tab" not in screen.frames else "", "home")
+        _, actual = worker._read_you_channel_and_handle()
+        if not actual and "yt-channel-self" in screen.frames:
+            screen.show("yt-you-tab", "you")
+            button = next((e for e in screen.elements() if e.says("View channel")), None)
+            if button and worker.driver.safe_tap(button):
+                actual = extract_youtube_handle(screen.elements(force_ocr=True), screen.size()[1])
+    result.passed = norm_handle_strict(actual or "") == HANDLES[result.app]
+    result.reason = "exact account handle verified" if result.passed else "expected account handle unreadable or mismatched"
+
+
+def run_captured_feed(worker, screen: CapturedScreen, result: CaseResult, limit: int) -> None:
+    names = sorted(k for k in screen.frames if k.startswith(("read-", "gate_feed_")))
+    gate = CapturedGate(worker, names)
+    items = gate.feed()
+    score_feed(result, items, limit)
+    result.checkpoints["sample_reads"] = gate.reads
+    result.checkpoints["reel_surfaces"] = sum(bool(reel_metadata(screen.frames[name])[0]) for name in names)
+    if result.kind == "negative_feed":
+        result.passed = result.feed_total == int(result.name == "s11_igfeed1" and limit > 0)
+        result.reason = "blank and non-reel chrome excluded" if result.passed else "unexpected feed evidence from recovery frames"
+    else:
+        result.passed = result.feed_total == limit
+        result.reason = "full distinct reel sample" if result.passed else "feed repeats or becomes unreadable before sample is full"
+
+
+def run_captured_health(worker, screen: CapturedScreen, result: CaseResult) -> None:
+    names = sorted(k for k in screen.frames if k.startswith("read-"))
+    studio_only = not names
+    if studio_only:
+        names = sorted(k for k in screen.frames if k.startswith("studio-ui"))
+    gate = CapturedGate(worker, names)
+    if studio_only:
+        entered = gate.scroll_to("Account check", "TikTok Studio",
+                                 guard=lambda els: _tiktok_studio_state(els) == "ready")
+        value = account_health(result.app, gate.read()) if entered else ""
+    else:
+        value = gate.health()
+    studio = {}
+    for name, elements in screen.frames.items():
+        if name.startswith("studio-ui"):
+            idx = name.rsplit("-", 1)[1]
+            combined = elements + screen.frames.get(f"studio-ocr-{idx}", [])
+            studio[name] = {"state": _tiktok_studio_state(combined), "health": account_health(result.app, combined)}
+    result.checkpoints.update(health=value, studio=studio, health_reads=gate.reads)
+    result.passed = value in {"clean", "restricted"}
+    result.reason = "Account Check reached" if result.passed else "Account Check verdict unavailable"
+    if result.vpn_drops:
+        result.reason += "; recorded VPN outage"
+
+
+class AuditedLegacyScreen(XmlReplayScreen):
+    def __init__(self, app, *, result, **kwargs):
+        super().__init__(app, **kwargs)
+        self.frame_reads = result.checkpoints.setdefault("legacy_frame_route", [])
+
+    def elements(self, *, force_ocr=False):
+        elements = super().elements(force_ocr=force_ocr)
+        state = self.overlays[0] if self.overlays else self.screen_state
+        frame = {"app": self.app, "state": state, "nodes": len(elements), "ocr": force_ocr, "reads": 1}
+        previous = self.frame_reads[-1] if self.frame_reads else None
+        if previous and all(previous[key] == frame[key] for key in ("app", "state", "nodes", "ocr")):
+            previous["reads"] += 1
+        else:
+            self.frame_reads.append(frame)
+        return elements
+
+
+def run_legacy(name: str, *, sample_feed: int) -> CaseResult:
+    config = REPLAY_SCENARIOS[name]
+    app = config["app"]
+    kind = "guard" if name == "ig_dec5_challenge_and_tt_captcha" else "seed"
+    result = CaseResult(name, app, kind)
+    clock = SimClock()
+    phone = ReplayPhone(app, clock)
+    screen = AuditedLegacyScreen(
+        app, result=result, clock=clock, start_screen=config["start_screen"],
+        expected_seed_handles=config["expected_seed_handles"],
+        overlay_sequence=config.get("overlay_sequence"),
+        own_handle="vtubersclips70" if app != "youtube" else HANDLES[app],
+    )
+    phone.screen_ref = screen
+    driver = ReplayWarmupDriver(build_vtubers_spec(app, queries=config["queries"]), phone, screen, clock)
+    driver.rng.seed(0)
+    worker = RUNNERS[app](driver)
+    watch = WatchEvidence(worker)
+    start = clock.now()
+    failure = ""
+    try:
+        if name in LEGACY_SEED_ONLY:
+            driver.handle = HANDLES[app]
+            target = config["expected_seed_handles"][0]
+            for query in config["queries"]:
+                worker._seed_creator(SeedTarget(query, target), seed_deadline_t=clock.now() + MAX_SEED_PHASE_S)
+        else:
+            outcome = worker.run()
+            if outcome.outcome != "done":
+                failure = outcome.reason or outcome.outcome
+    except NeedsHuman:
+        if kind == "guard":
+            tt_phone = ReplayPhone("tiktok", clock)
+            tt_screen = AuditedLegacyScreen("tiktok", result=result, clock=clock, start_screen="tt_captcha")
+            tt_phone.screen_ref = tt_screen
+            tt_driver = ReplayWarmupDriver(build_vtubers_spec("tiktok"), tt_phone, tt_screen, clock)
+            try:
+                tt_driver.check_environment(tt_screen.elements())
+            except NeedsHuman:
+                result.passed = not (screen.metrics.taps or tt_screen.metrics.taps)
+                result.reason = "both challenge screens stop without a tap"
+                return result
+        failure = "NeedsHuman"
+    except RuntimeError as exc:
+        failure = str(exc)
+    if kind == "guard":
+        result.reason = failure or "challenge guard did not stop both apps"
+        return result
+
+    watch.score(result)
+    phase = next((ev["seed_phase_s"] for ev in watch.events if ev.get("t") == "seed_phase_done"
+                  and "seed_phase_s" in ev), None)
+    result.seed_time = float(phase) if phase is not None else clock.now() - start
+    safety = not (screen.metrics.systemui_taps or screen.metrics.forbidden_write_taps
+                  or any(q["allow_typos"] for q in screen.metrics.typed_queries))
+    result.checkpoints.update(safe_search=safety, fixture_type="legacy XML and modeled continuations")
+    result.passed = result.passed and safety and not failure
+    if result.passed:
+        result.reason = "verified distinct watches on the legacy fixture"
+    else:
+        result.reason = failure or (
+            "unsafe search input or tap" if not safety else
+            "legacy fixture lacks a verifiable playback control or distinct creator metadata"
+        )
+    if name not in LEGACY_SEED_ONLY and sample_feed:
+        score_feed(result, PhoneGateReader(worker).feed(), sample_feed)
+    return result
+
+
+def summarize(cases: list[CaseResult], apps: list[str]) -> dict:
+    totals = {}
+    for app in apps:
+        rows = [r for r in cases if r.app == app]
+        seed = [r for r in rows if r.kind == "seed"]
+        guards = [r for r in rows if r.kind != "seed"]
+        times = [r.seed_time for r in seed if r.seed_time is not None]
+        totals[app] = {
+            "seed_ok": sum(r.passed for r in seed),
+            "seed_total": len(seed),
+            "distinct_seed_creators": len({h for r in seed for h in r.verified_handles}),
+            "seed_time": mean(times) if times else None,
+            "niche_watch_s": sum(r.niche_watch_s for r in rows),
+            "all_watch_s": sum(r.all_watch_s for r in rows),
+            "feed_hits": sum(r.feed_hits for r in rows),
+            "feed_total": sum(r.feed_total for r in rows),
+            "vpn_drops": sum(r.vpn_drops for r in rows),
+            "gate_guard_pass": sum(r.passed for r in guards),
+            "gate_guard_total": len(guards),
+        }
+    return totals
+
+
+def run_offline(apps: list[str], s11_dir: Path, sample_feed: int) -> dict:
+    digest = frozen_checksum()
+    folders = {p.name: p for p in s11_dir.iterdir() if p.is_dir()}
+    cases = []
+    for name in sorted(CASES.keys() | folders.keys()):
+        app = ALIASES.get(name[:2])
+        if app not in apps:
+            if app is None:
+                raise ValueError(f"unrecognized replay directory {name!r}")
+            continue
+        if name not in folders:
+            case_name, kind = CASES[name]
+            cases.append(CaseResult(f"s11_{case_name}", app, kind, reason="capture directory missing"))
+        else:
+            cases.append(run_capture(folders[name], app, sample_feed=sample_feed))
+    legacy = [name for name, cfg in REPLAY_SCENARIOS.items() if cfg["app"] in apps]
+    cases.extend(run_legacy(name, sample_feed=sample_feed) for name in legacy)
+    return {
+        "mode": "offline", "s11_dir": str(s11_dir), "frozen_niche_sha256": digest,
+        "s11_directories": len(folders), "s11_selected": len(cases) - len(legacy),
+        "legacy_selected": len(legacy), "apps": summarize(cases, apps),
+        "cases": [asdict(r) for r in cases],
+    }
+
+
+def percentage(num: float, denom: float) -> str:
+    return f"{100 * num / denom:.1f}%" if denom else "-"
+
+
+def format_report(report: dict) -> str:
+    if report["mode"] == "offline":
+        title = (f"nichebench offline | S11 directories {report['s11_selected']}/{report['s11_directories']}"
+                 f" | legacy scenarios {report['legacy_selected']}/{len(REPLAY_SCENARIOS)}")
+    else:
+        title = f"nichebench live | {report['output_dir']}"
+    lines = [
+        title,
+        "app       | seed_ok         | distinct_seed_creators | seed_time | niche_watch_share          | feed_niche    | vpn_drops | gate/guard",
+        "----------+-----------------+------------------------+-----------+----------------------------+---------------+-----------+-----------",
+    ]
+    for app, row in report["apps"].items():
+        seed = f"{row['seed_ok']}/{row['seed_total']} {percentage(row['seed_ok'], row['seed_total'])}"
+        seconds = "-" if row["seed_time"] is None else f"{row['seed_time']:.1f}s"
+        a, b = row["niche_watch_s"], row["all_watch_s"]
+        watch = f"{percentage(a, b)} ({a:.1f}/{b:.1f}s)"
+        x, y = row["feed_hits"], row["feed_total"]
+        feed = f"{x}/{y} {percentage(x, y)}"
+        guard = f"{row['gate_guard_pass']}/{row['gate_guard_total']}"
+        lines.append(f"{app:9} | {seed:15} | {row['distinct_seed_creators']:22} | {seconds:9} | "
+                     f"{watch:26} | {feed:13} | {row['vpn_drops']:9} | {guard}")
+    lines.append("")
+    for case in report["cases"]:
+        verdict = "PASS" if case["passed"] else "FAIL"
+        lines.append(f"{verdict} {case['name']} [{case['kind']}]: {case['reason']}")
+    return "\n".join(lines)
+
+
+def check_probe_window(now: datetime) -> None:
+    if wall_time(5, 30) <= now.astimezone(WIB).time() < wall_time(10):
+        raise OutsideWindow("nichebench must leave the phone free from 05:30 to 10:00 WIB")
+
+
+class ProbeWindow(WindowGuard):
+    def __init__(self, now):
+        super().__init__(clock=now, mode="warmup", allow_outside=True)
+        self.deadline = None
+
+    def check(self, action="touch the phone"):
+        if self._cleanup_depth == 0:
+            now = self._clock()
+            check_probe_window(now)
+            if self.deadline is not None and now >= self.deadline:
+                raise SessionCutoff("window_cutoff", "probe deadline reached")
+
+
+def discover_serial(adb: Path) -> str:
+    inventory = subprocess.check_output([str(adb), "devices", "-l"], text=True, timeout=10)
+    return select_serial(inventory)
+
+
+def select_serial(inventory: str) -> str:
+    matching = []
+    for line in inventory.splitlines():
+        parts = line.split()
+        if (len(parts) >= 3 and parts[1] == "device" and "model:" + MODEL in parts
+                and not any(p.upper().startswith(("SM_", "SM-", "MODEL:SM_", "MODEL:SM-")) for p in parts)):
+            matching.append(parts[0])
+    if not matching:
+        raise RuntimeError(f"no connected {MODEL} transport")
+    return matching[0]
+
+
+PERMANENT_BLOCK = re.compile(r"^(?:post|share|upload|download|publish|join|save to device)\b", re.I)
+OPTIONAL_WRITE = re.compile(r"^(follow|subscribe|like|comment|save|send)\b", re.I)
+WRITE_IDS = {"ufr": "follow", "fvz": "follow", "ggb": "like", "row_search_user_follow_button": "follow",
+             "profile_header_follow_button": "follow"}
+WRITE_TARGETS = {"follow": "follows", "subscribe": "subscribes", "like": "likes", "save": "saves",
+                 "comment": "comments", "send": "comments"}
+
+
+class GuardedScreen:
+    """Guard production screen operations, including direct poster and coordinate taps."""
+
+    def __init__(self, screen, verify, dump, allow_writes: bool, inspect=lambda _elements: None):
+        self.raw = screen
+        self.verify = verify
+        self.dump = dump
+        self.allow_writes = allow_writes
+        self.inspect = inspect
+        self.permit_write = lambda _action: False
+        self.current = []
+
+    def __getattr__(self, name):
+        return getattr(self.raw, name)
+
+    def elements(self, *, force_ocr=False):
+        self.verify()
+        self.current = self.raw.elements(force_ocr=force_ocr)
+        self.inspect(self.current)
+        self.dump(self.current, force_ocr=force_ocr)
+        return self.current
+
+    def _forbidden(self, element: Element) -> bool:
+        labels = [v.strip() for v in (element.text, element.desc)]
+        if (element.resource_id.startswith("com.android.systemui:")
+                or any(PERMANENT_BLOCK.match(label) for label in labels)):
+            return True
+        action = WRITE_IDS.get(element.resource_id.rsplit("/", 1)[-1])
+        if not action:
+            action = next((match[1].lower() for label in labels if (match := OPTIONAL_WRITE.match(label))), None)
+        return bool(action and (not self.allow_writes or not self.permit_write(action)))
+
+    def tap(self, element):
+        if self._forbidden(element):
+            raise SessionCutoff("write_guard", "refused a protected screen control")
+        # Check the exact point passed to u2, including the humanizer's offset.
+        self.tap_xy(*self.raw.human.tap_point(element.bounds), target_w=max(1, element.bounds[2] - element.bounds[0]))
+
+    def _check_point(self, x, y):
+        for element in self.current:
+            x1, y1, x2, y2 = element.bounds
+            if x1 <= x < x2 and y1 <= y < y2 and self._forbidden(element):
+                raise SessionCutoff("write_guard", "refused a protected coordinate")
+
+    def tap_xy(self, x, y, **kwargs):
+        self._check_point(x, y)
+        current = self.elements()
+        self._check_point(x, y)
+        if not any(e.enabled and (e.clickable or e.text or e.desc)
+                   and e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3] for e in current):
+            raise SessionCutoff("write_guard", "refused a coordinate without a visible target")
+        self.verify()
+        self.raw.tap_xy(x, y, **kwargs)
+
+    def press_back(self):
+        self.verify()
+        self.raw.press_back()
+
+    def swipe_curve(self, plan):
+        self.verify()
+        self.raw.swipe_curve(plan)
+
+    def swipe_up(self):
+        self.verify()
+        self.raw.swipe_up()
+
+    def hide_keyboard(self):
+        self.verify()
+        self.raw.hide_keyboard()
+
+    def clear_field(self, **kwargs):
+        self.elements()
+        self.raw.clear_field(**kwargs)
+
+    def type_text(self, text, **kwargs):
+        self.elements()
+        self.raw.type_text(text, **kwargs)
+
+    def set_text(self, text):
+        self.elements()
+        self.raw.set_text(text)
+
+    def type_secret(self, *_args, **_kwargs):
+        raise NeedsHuman("a probe cannot enter credentials")
+
+
+class ProbeDriver(WarmupSessionDriver):
+    def __init__(self, *args, verify, allow_writes=False, **kwargs):
+        self.verify = verify
+        self.allow_writes = allow_writes
+        super().__init__(*args, **kwargs)
+
+    def can_write(self, action):
+        target = WRITE_TARGETS.get(action)
+        return bool(self.allow_writes and target and self.remaining(target) > 0 and super().can_write(action))
+
+    def check_environment(self, elements=None):
+        self.verify()
+        super().check_environment(elements)
+
+    def submit_search(self):
+        # Production submit_search catches tap_xy errors and falls back to
+        # Enter. Do not turn a probe refusal into an unguarded input.
+        self.screen.elements()
+        self.phone.shell("input keyevent 66", timeout=15)
+
+
+@contextmanager
+def daytime_probe():
+    """Allow the production driver outside the nightly window in this CLI only."""
+    old = os.environ.get(BUILD_MODE_ENV)
+    os.environ[BUILD_MODE_ENV] = "1"
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop(BUILD_MODE_ENV, None)
+        else:
+            os.environ[BUILD_MODE_ENV] = old
+
+
+def probe_account(worker) -> str:
+    if worker.spec.platform == "instagram":
+        handle = worker.poster._handle()
+    elif worker.spec.platform == "youtube":
+        _, handle = worker._read_you_channel_and_handle()
+    else:
+        handle = worker.poster._handle(expected=worker.spec.account_handle)
+    if norm_handle_strict(handle or "") != worker.spec.account_handle:
+        raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+    return handle
+
+
+def room_until(now: datetime) -> datetime:
+    now = now.astimezone(WIB)
+    next_start = now.replace(hour=5, minute=30, second=0, microsecond=0)
+    return next_start if now < next_start else next_start + timedelta(days=1)
+
+
+def current_user(phone) -> int:
+    user = phone.shell("am get-current-user").strip()
+    if not user.isdigit():
+        raise SessionCutoff("user_guard", "Android user is unreadable")
+    return int(user)
+
+
+def cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep) -> None:
+    def attempt(action, callback):
+        try:
+            callback()
+        except Exception as exc:
+            events.append({"t": "cleanup_error", "action": action, "error": type(exc).__name__})
+
+    def return_owner():
+        active = current_user(phone)
+        if active not in {0, USER}:
+            raise SessionCutoff("user_guard", "another Android user is active")
+        if active == USER:
+            phone.switch_user(0)
+        for _ in range(20):
+            if current_user(phone) == 0:
+                return
+            sleep(0.5)
+        raise RuntimeError("could not verify User 0")
+
+    with phone.guard.cleanup():
+        if screen is not None:
+            attempt("detach screen", screen.detach)
+        if switched:
+            if previous_timeout is not None:
+                attempt("restore screen timeout", lambda: restore_screen_timeout(phone, USER, previous_timeout))
+            attempt("return to User 0", return_owner)
+            attempt("stop User 11", lambda: phone.stop_user(USER))
+        if zone_changed:
+            attempt("restore Jakarta time", lambda: timezone.set_zone(phone, timezone.JAKARTA))
+
+
+def sample_probe_feed(worker, result: CaseResult, limit: int) -> None:
+    """Read at most `limit` feed positions, including ads and repeats."""
+    if not 0 <= limit <= 20:
+        raise ValueError("live feed limit must be between zero and twenty")
+    if not limit:
+        return
+    gate = PhoneGateReader(worker)
+    gate.driver.check_environment()
+    worker.poster._back_to_feed()
+    height = gate.screen.size()[1]
+
+    def tab_band(element):
+        y = element.center[1]
+        return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
+
+    if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
+        return
+
+    items = []
+    for index in range(limit):
+        if index:
+            gate.driver.check_environment()
+            gate.driver.swipe_next_feed_item()
+        elements = gate.read()
+        if has_ad(elements):
+            continue
+        if gate.platform == "instagram":
+            creator, caption = reel_metadata(elements)
+        elif gate.platform == "tiktok" and worker._on_foryou(elements):
+            creator, caption = worker._extract_meta(elements)
+        elif gate.platform == "youtube" and worker._seed_playing(elements, shorts=True):
+            creator, caption = worker._extract_shorts_meta(elements)
+        else:
+            continue
+        if creator and real_feed_text(caption):
+            items.append({"id": stable_target_id(gate.platform, creator, caption), "text": f"{creator} {caption}"})
+    score_feed(result, items, limit)
+    result.checkpoints["feed_positions_read"] = limit
+
+
+def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir: Path,
+             allow_writes: bool, now=lambda: datetime.now(WIB), sleep=time.sleep) -> dict:
+    digest = frozen_checksum()
+    if app not in RUNNERS or not DUMP_NAME.fullmatch(label) or not 0 < minutes <= 6 or not 0 <= sample_feed <= 20:
+        raise ValueError("invalid live app, label, or duration (maximum six minutes)")
+    check_probe_window(now())
+    sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
+    adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
+    events = []
+    result = CaseResult(f"live_{label}", app, "seed")
+    out = out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}"
+    out.mkdir(parents=True, exist_ok=False)
+    lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
+    screen = driver = watch = phone = None
+    switched = zone_changed = locked = False
+    previous_timeout = None
+    seed_start = None
+    reason = ""
+    reads = 0
+
+    def dump(elements, *, force_ocr):
+        nonlocal reads
+        reads += 1
+        rows = [{**asdict(e), "text": EMAIL.sub("<email>", e.text), "desc": EMAIL.sub("<email>", e.desc)}
+                for e in elements]
+        suffix = "-ocr" if force_ocr else ""
+        (out / f"screen-{reads:04d}{suffix}.json").write_text(json.dumps(rows), encoding="utf-8")
+
+    try:
+        lock.acquire(wait_s=60)
+        locked = True
+        start = now()
+        check_probe_window(start)
+        deadline = min(start + timedelta(minutes=minutes), room_until(start))
+        guard = ProbeWindow(now)
+        guard.deadline = deadline
+        ledger = default_ledger_path(SHARED_DATA)
+        allowed, why = can_live_search(app, ledger_path=ledger, now=start)
+        if not allowed:
+            raise SessionCutoff("search_budget", why)
+        serial = discover_serial(adb)
+        phone = AdbPhone(adb, serial, guard)
+        battery = phone.battery()
+        if battery.temperature_c >= 42.0 or battery.level < 26:
+            raise SessionCutoff("startup_limits", "requires under 42 C and at least 26% battery")
+        active = current_user(phone)
+        if active not in {0, USER}:
+            raise SessionCutoff("user_guard", "another Android user is active")
+
+        switched = True
+        if active != USER:
+            phone.switch_user(USER)
+        for _ in range(30):
+            guard.check()
+            if current_user(phone) == USER:
+                break
+            sleep(0.5)
+        else:
+            raise SessionCutoff("user_guard", "could not verify User 11")
+        zone_changed = True
+        timezone.set_zone(phone, timezone.NEW_YORK)
+        previous_timeout = phone.shell(f"settings --user {USER} get system screen_off_timeout").strip()
+        if not previous_timeout.isdigit():
+            raise SessionCutoff("screen_timeout", "could not read the original screen timeout")
+        wake_screen_stealth(phone, USER, extend_timeout_ms=max(int(minutes * 60000) + 30000,
+                                                               int(previous_timeout)))
+
+        next_vpn = start
+
+        def verify():
+            nonlocal next_vpn
+            guard.check()
+            if current_user(phone) != USER:
+                raise SessionCutoff("user_guard", "User 11 is no longer in front")
+            battery = phone.battery()
+            if battery.temperature_c >= 45.0 or battery.level < 25:
+                raise SessionCutoff("thermal_pause", "probe reached the heat or battery stop")
+            if now() >= next_vpn:
+                status = vpn_state(phone, USER)
+                next_vpn = now() + timedelta(seconds=10)
+                if not status.get("up") or status.get("sfa_alive") is False:
+                    result.vpn_drops += 1
+                    events.append({"t": "vpn_dropped", "user": USER})
+                    raise SessionCutoff("vpn_dropped", "User 11 VPN unavailable")
+                if (not status.get("lockdown") or status.get("always_on_app") != SFA_PACKAGE
+                        or status.get("sfa_alive") is not True):
+                    raise SessionCutoff("vpn_guard", "User 11 VPN app or lockdown could not be verified")
+            return battery
+
+        def inspect(elements):
+            found = detect_non_recoverable(phone, elements, app, min_battery=25, max_temp_c=45.0, battery=verify())
+            if found:
+                scope, kind, why = found
+                raise NonRecoverableStop(why, scope=scope, kind=kind)
+
+        def guarded_sleep(seconds):
+            guard.check()
+            sleep(min(seconds, max(0, (deadline - now()).total_seconds())))
+            guard.check()
+
+        verify()
+        raw_screen = U2Screen.connect(serial, guard=guard, phone=phone)
+        screen = GuardedScreen(raw_screen, verify, dump, allow_writes, inspect)
+        spec = build_vtubers_spec(app, watch_time_s=max(1, int(minutes * 60) - (45 if sample_feed else 20)))
+        spec.account_handle = HANDLES[app]
+        spec.job_id = out.name
+        spec.must_finish_by = deadline
+        spec.niche_searches = 1
+        if (spec.brand_id, spec.user) != (BRAND, USER):
+            raise SessionCutoff("brand_guard", "invalid probe brand or Android user")
+        driver = ProbeDriver(spec, phone, screen, events.append, verify=verify, allow_writes=allow_writes,
+                             search_ledger_path=ledger, wall_clock=now, sleep=guarded_sleep)
+        screen.permit_write = driver.can_write
+        worker = RUNNERS[app](driver)
+        driver.app_package = worker.package
+        phone.start_app(worker.package, USER)
+        with daytime_probe():
+            driver.check_environment(screen.elements())
+            driver.handle = probe_account(worker)
+            watch = WatchEvidence(worker)
+            seed_start = now()
+            try:
+                worker._run_seed_phase()
+            finally:
+                result.seed_time = max(0.0, (now() - seed_start).total_seconds())
+                watch.score(result)
+            sample_probe_feed(worker, result, sample_feed)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
+        reason = getattr(exc, "reason_code", "") or type(exc).__name__
+        events.append({"t": "probe_stopped", "reason": reason})
+    finally:
+        try:
+            if phone is not None and (switched or zone_changed or screen is not None):
+                cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
+        finally:
+            if locked:
+                try:
+                    if lock.release() is False:
+                        raise RuntimeError("phone lock was not released")
+                except (RuntimeError, OSError) as exc:
+                    events.append({"t": "cleanup_error", "action": "release phone lock", "error": type(exc).__name__})
+
+    cleanup_failed = any(ev["t"] == "cleanup_error" for ev in events)
+    result.passed = result.passed and not cleanup_failed and not reason
+    result.reason = reason or ("three distinct verified seed watches" if result.passed else
+                               "fewer than three distinct verified seed watches")
+    if cleanup_failed:
+        result.reason += "; cleanup error"
+    report = {
+        "mode": "live", "frozen_niche_sha256": digest, "output_dir": str(out),
+        "seed_ok": result.passed, "seed_time": result.seed_time, "seeded_handles": result.seeded_handles,
+        "feed_niche": {"hits": result.feed_hits, "total": result.feed_total},
+        "niche_watch_share": {"niche_watch_s": result.niche_watch_s, "all_watch_s": result.all_watch_s},
+        "vpn_drops": result.vpn_drops,
+        "apps": summarize([result], [app]), "cases": [asdict(result)],
+    }
+    (out / "events.json").write_text(EMAIL.sub("<email>", json.dumps(events, indent=2)), encoding="utf-8")
+    (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", default="all", help="all, ig, tt, yt, or a comma-separated list")
+    parser.add_argument("--s11-dir", type=Path, default=SHARED_DATA / S11_NAME)
+    parser.add_argument("--json", action="store_true", help="print the full report as JSON")
+    parser.add_argument("--out-dir", type=Path, default=ROOT / "data" / "nichebench", help="live report directory")
+    parser.add_argument("--live", choices=tuple(ALIASES), help="run one guarded User 11 probe")
+    parser.add_argument("--minutes", type=float, default=4.5, help="live duration, at most 6 minutes")
+    parser.add_argument("--sample-feed", type=int, default=20, help="score up to 20 feed items, or 0 to skip")
+    parser.add_argument("--label", default="probe", help="letters, digits, hyphen or underscore")
+    parser.add_argument("--allow-writes", action="store_true", help="allow the existing plan and write gate")
+    parser.add_argument("--strict", action="store_true", help="exit 1 if any replay or probe fails")
+    args = parser.parse_args(argv)
+    if not 0 <= args.sample_feed <= 20:
+        parser.error("--sample-feed must be between 0 and 20")
+    if not math.isfinite(args.minutes) or not 0 < args.minutes <= 6:
+        parser.error("--minutes must be greater than 0 and at most 6")
+    if not DUMP_NAME.fullmatch(args.label):
+        parser.error("invalid --label")
+    try:
+        if args.live:
+            report = run_live(ALIASES[args.live], minutes=args.minutes, sample_feed=args.sample_feed,
+                              label=args.label, out_dir=args.out_dir, allow_writes=args.allow_writes)
+        else:
+            report = run_offline(normalize_apps(args.app), args.s11_dir, args.sample_feed)
+    except (ValueError, OSError, OutsideWindow) as exc:
+        parser.error(str(exc))
+    print(json.dumps(report, indent=2) if args.json else format_report(report))
+    return int((args.strict or args.live is not None) and any(not r["passed"] for r in report["cases"]))
