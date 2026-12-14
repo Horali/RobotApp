@@ -18,14 +18,19 @@ The owner needs the laptop for an exam. Stop this session before 06:45 WIB. No p
 - Sol high, VPN 3515217 and nichebench f3e89ed, about 10 min together. Initial guard blocked 8 fake device tests and 2 wrapper tests.
 - VPN final 138 passed, 2 excluded. Benchmark corrected baseline 104 passed, final 107. Sol tightened lockdown, user checks and search focus.
 - DeepSeek max, integration read-only, complete. It found the HANDOFF.md conflict and flagged S11 defaults. No undefined variables reported.
-- Pending at checkpoint: DeepSeek max YouTube/transport and TikTok/shared search stream. Sol medium checks offline test isolation.
+- DeepSeek max, YouTube e131f44 and transport 0c9ef3f, complete. Earlier related set 107 passed. Final 63 passed together. First counts per unit unknown.
+- DeepSeek reported about 35 min combined (unverified). It fixed lost handles on scroll, filter taps, Samsung cache and USB model checks.
+- Block landing until missing model metadata fails closed for unverified USB devices. Do not keep permissive behavior only for test doubles.
+- Sol medium, offline isolation complete. Eight guard checks passed. Both excluded tests and the wrong-device test passed in 1.15 s.
+- Local ignored data/offline_pytest.py collected 1,233 tests at that checkpoint. No full run. Sol confirmed late VPN success fails but calls can overrun.
+- Pending at checkpoint: DeepSeek max TikTok and shared search stream.
 - No review rework requested yet. The original Sol jobs started at high before the effort change. No final model verdict yet.
 
 ## Next steps
 1. Resume after the exam. Read the branch copy of this file first. Check git status and git log on both checkouts.
 2. Review each remaining diff. Verify saved evidence for S11 seed paths. Gate or omit any unclear behavior. Never loosen is_niche or account gates.
 3. Merge current main into the reviewed branch in RobotApp-niche. Keep main's active tasks and this branch's latest task notes.
-4. Run the entire offline suite through one worker with phone access blocked. Fix failures and repeat. Record counts and exclusions.
+4. In RobotApp-niche have one worker run python -I -S data/offline_pytest.py -ra --durations=10 with phone access blocked. Fix failures and repeat. Record counts and exclusions.
 5. Write docs/nsf-land-ab-report.md with effort per unit, first/final tests, time, rework, bugs, quality and delegation verdict.
 6. Move lessons to docs/decisions.md. Remove both NSF task files and pointers when complete. Preserve unrelated tasks and untracked research.
 7. Check Get-CimInstance Win32_Process before updating main and before pushing. Wait if robot, phone_warmup or nichebench uses RobotApp.
