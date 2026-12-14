@@ -145,3 +145,21 @@ Moved from `handoffs/warmup-research-gaps.md` on 2026-12-13 (task file cap). Ses
 - Left: a day already resolved before this change (vtubers TikTok day 1) has no numbers in `resolved_json`, so it keeps the old behavior. IG and YouTube presets have no search count, so they are not capped.
 - Tests: RobotApp 16 new (`tests/test_s10_plan_numbers.py`) + warmup, seedbench, replay, flows, browse, gates, recovery files all pass; ClipMaker 4 new + phone warmup, light, S6, gates, db pass. Known failure unchanged: `test_s1_plan_foundation::test_no_profile_edit_in_the_checkpoint_calm` (fixed date, fails without this change too).
 - Restart needed: **yes** for the Chameleon bridge and ClipMaker `ui_background.py` (the spec builder changed). RobotApp starts a new process for each job. Restart before 2026-12-15 00:00 WIB.
+
+## S7 Part A (daytime 2026-12-14) - interim note
+
+Run by the S7 test sub-agent on the Infinix (user 11, vtubers) from about 14:20 WIB. Evidence: `data/s7-proof-2026-12-14/` (not in git).
+
+- **Browse proof (step 2): passed, default flipped (RobotApp `966153d`).** IG `proof=selected` (Reels), YT `proof=selected` (Shorts), TT `proof=selected` (For You) on the 2nd run. The 1st TikTok run was `unverified` (cold start: Play sheet over the app); it fell back to the old browse, no error. Quick skips shown on IG/TT. `DEFAULT_SURFACES = NEW_SURFACE`, `DEFAULT_NICHE_SKIP = True`; the dry-run hook stays off. Tests updated (`tests/test_browse_surface.py`).
+- **Gate reads (step 3), read-only, zero write targets, scored into a COPY of `warmup.db`:** IG and TT ran; YT did not finish (see below).
+  - IG: the handle was never read (`poster._handle()` returned None: IG 456 shows the handle in `action_bar_title` without "@"), so the evidence packet was empty and every gate was `unreadable`. Fixed in `51fb6f3`; the wrong-account guard in the IG warmup is now live too. After the fix: `ig_niche_feed` unreadable (only 2 of 20 reels readable: the sample stops at the first reel with no creator/caption), `ig_account_status` unreadable (page not clear), `ig_like_stick` unreadable (no earlier likes: correct).
+  - TT: `tt_fyp_niche` = **fail, 1/20 niche** (honest day-1 number), `tt_account_check` unreadable, `tt_like_stick` unreadable (no earlier likes).
+  - YT: the first run read the sing-box screen after a VPN restart (fixed, below); the second run reached the feed but both searches failed and the run hit my 500 s limit. Not scored.
+  - Unreadable queued NeedsHuman in the copy-DB proof of the earlier session and never passed. No live `warmup_first_post_gates` row was written (the checks are only due on the first-post day: IG day 6, TT day 4, YT day 5).
+- **Fixes found live (code):**
+  - `51fb6f3` IG handle read (above).
+  - `02b9b25` Play sheet "TikTok needs to download additional files": one close routine `robotapp/play_sheet.py` (Dismiss/Close if in the tree, else Back; never Download; no wait for the control), called by the poster open/post flows and by the warmup driver check (browse, search, seed, gate reads; max 2 s to notice). 5 closes in 90 s end the session (`play_sheet_loop`). The popups.json rule stays as a fallback. Tests: `tests/test_play_sheet_instant.py` (13).
+  - Same commit: after a VPN restart the warmup brings its own app back to the front (the YouTube session had read the sing-box screen for a minute).
+- **Play download (owner cancelled the task):** I tapped "Download from Play" ONCE before the cancel arrived. Nothing changed: TikTok stays 48.1.4, `lastUpdateTime` 2026-12-13 07:58, 66 splits before and after. I did not touch Play again.
+- **Phone facts:** the Infinix is on Wi-Fi "Kos gk atas" (192.168.1.8), the laptop on "Pribadi". The robot's Wi-Fi sync would switch the phone to Pribadi and drop adb, so every live run used a scratch `sitecustomize` hook that turns the sync off for that run only (no repo change). The phone sits at 41-44 C while charging; heat held the work twice. The sing-box VPN dies about 1-2 min into a session on this phone; the recovery restarts it.
+- **Test suite:** full RobotApp run passes (rc=0 before the Play fix; after it, 1 failure that only came from my own live run holding the phone lock; it passes alone).
