@@ -1,8 +1,8 @@
 # Never-fail posting (exploration, [NFP])
 
 Status: waiting
-Needs user: review PR #11 and the 05:30 window reading (real posts at 03:41-05:01); tell me if the 30-streak should run again after a charger + stable wireless adb
-Updated: 2026-12-14 05:22
+Needs user: review PR #11 and the 05:30 window reading; say if the 30-streak should run again (about 15 h: heat waits)
+Updated: 2026-12-14 11:40
 Agent: Claude Code (Sonnet 5.5, high), session started from local_bd0719c0
 Touches: ClipMaker (read only: tools/phone_robot.py builds the sitting; nothing changed there)
 
@@ -17,7 +17,7 @@ Hard guards: phone only until 05:30 WIB, space 11 only, vtubers only, max 3 real
 - Measure built: `python -m robotapp.nfp.replay` (17 classes; 16 pass last run, rerun), `tools/nfp_catalogue.py`, `python -m robotapp.nfp.bench --template docs/never-fail-posting/vtubers_template.json --until-streak 30` (waits while battery <36 % unless charging, or the phone lock is held; stop file `data/nfp/STOP`), `python -m robotapp.nfp.probe <platform>`.
 - Best clean sitting so far: 8.7-12 min (baseline 14.5 min dry, 19.5 with link probe). Streak 0 of 30 (best 1).
 - Fixed: IG profile link, TT stranger video, web-first links (yt-dlp), dark screen, VPN gate (never relaunches over Play sheet), vpn speed noise, cooling (42 C trigger, stops when flat), IG grid wait (unproven).
-- Real posts done 03:41-05:01: YT 3/3, IG 3/3, TT 2/3 (one press did not register, never re-pressed). Report: `docs/never-fail-posting/report.md` in the worktree branch. Phone is back on user 0; no phone work until 10:00.
+- Real posts done 03:41-05:01: YT 3/3, IG 3/3, TT 2/3 (one press did not register, never re-pressed). Report: `docs/never-fail-posting/report.md` in the worktree branch. Bench stopped 11:35 (best streak 2; heat floor ~30 min per sitting). Phone is on user 0. Bench waits <41 C and >=34 % battery.
 
 ## Next steps
 1. Finish the replay map (`robotapp/nfp/replay.py`) so all 16 classes pass; run the full pytest.
