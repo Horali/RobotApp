@@ -81,6 +81,12 @@ def parse_devices_long(output: str) -> dict[str, dict[str, str]]:
     return found
 
 
+def _is_forbidden_model(model: str) -> bool:
+    """True when `model` identifies the owner's personal Samsung or another disallowed device."""
+    low = (model or "").strip().lower()
+    return low.startswith("sm_") or "samsung" in low or "galaxy" in low
+
+
 def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
     """Read `(cached_transports, cached_device_model)` from `data/transports.json`."""
     if path is None or not path.is_file():
@@ -93,6 +99,8 @@ def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
         return [], ""
     transports = [str(x).strip() for x in (raw.get("transports") or []) if str(x).strip()]
     model = str(raw.get("device_model") or "").strip()
+    if _is_forbidden_model(model):
+        model = ""
     return _dedupe(transports), model
 
 
@@ -109,7 +117,9 @@ def save_transport_cache(
     try:
         existing, old_model = load_transport_cache(path)
         merged = _dedupe([*transports, *existing])[:max_entries]
-        model = (device_model or "").strip() or old_model
+        clean_new = "" if _is_forbidden_model(device_model) else (device_model or "").strip()
+        clean_old = "" if _is_forbidden_model(old_model) else old_model
+        model = clean_new or clean_old
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps({"transports": merged, "device_model": model}, indent=2) + "\n",
@@ -277,7 +287,7 @@ class Reconnector:
             return False, ""
         model = str(meta.get("model") or "").strip()
         low = model.lower()
-        if low.startswith("sm_") or "samsung" in low or "galaxy" in low:
+        if _is_forbidden_model(model):
             return False, model
         if exp:
             if model:
@@ -298,15 +308,21 @@ class Reconnector:
         """Persist verified working transport(s) and model to `cache_path`."""
         if self.cache_path is None:
             return
-        model = device_model
+        long_map = self.devices_long()
+        valid_wifi = [
+            s for s in serials
+            if is_wifi_serial(s) and not _is_forbidden_model((long_map.get(s) or {}).get("model", ""))
+        ]
+        if not valid_wifi:
+            return
+        model = "" if _is_forbidden_model(device_model) else (device_model or "").strip()
         if not model:
-            long_map = self.devices_long()
-            for s in serials:
+            for s in valid_wifi:
                 m = (long_map.get(s) or {}).get("model", "")
-                if m:
+                if m and not _is_forbidden_model(m):
                     model = m
                     break
-        save_transport_cache(self.cache_path, [s for s in serials if is_wifi_serial(s)], device_model=model)
+        save_transport_cache(self.cache_path, valid_wifi, device_model=model)
 
     def find_on_lan_5555(
         self,
@@ -525,17 +541,27 @@ class Reconnector:
                 *(s for s in known if is_wifi_serial(s)),
             ]
         )
+        def _allowed_connected(cand: str, *, newly_connected: bool = False) -> bool:
+            long_devs = self.devices_long()
+            if not long_devs:
+                return True
+            if self._matches_this_phone(cand, usb_serial=usb_serial, long_map=long_devs)[0]:
+                return True
+            if newly_connected and is_wifi_serial(cand):
+                self.disconnect(cand)
+            return False
+
         for cand in direct_candidates:
             if cand in excluded:
                 continue
-            if devs.get(cand) == "device":
+            if devs.get(cand) == "device" and _allowed_connected(cand):
                 connected.append(cand)
                 self.remember(connected)
                 return connected
         for cand in direct_candidates:
             if cand in excluded:
                 continue
-            if self.connect(cand):
+            if self.connect(cand) and _allowed_connected(cand, newly_connected=True):
                 connected.append(cand)
                 self.remember(connected)
                 return connected
@@ -544,8 +570,10 @@ class Reconnector:
         for addr in self.mdns_candidates(usb_serial=usb_serial):
             if addr in excluded or addr in connected:
                 continue
-            if devs.get(addr) == "device" or self.connect(addr):
-                connected.append(addr)
+            already = devs.get(addr) == "device"
+            if already or self.connect(addr):
+                if _allowed_connected(addr, newly_connected=not already):
+                    connected.append(addr)
         if connected:
             self.remember(connected)
             return connected
@@ -706,7 +734,10 @@ class Reconnector:
                 ]
             ):
                 if candidate and self.connect(candidate):
-                    return candidate
+                    long_devs = self.devices_long()
+                    if not long_devs or self._matches_this_phone(candidate, usb_serial=usb_serial, long_map=long_devs)[0]:
+                        return candidate
+                    self.disconnect(candidate)
         return ""
 
 

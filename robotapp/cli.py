@@ -135,6 +135,8 @@ def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str
     serial = reconnector.reconnect(settings.serial, usb_serial=settings.usb_serial, known=pool)
     if not serial:
         return settings.serial, pool  # let the command itself report the phone as unreachable
+    if not reconnector._matches_this_phone(serial, usb_serial=settings.usb_serial)[0]:
+        return settings.serial, pool
     if serial not in pool:
         pool.insert(0, serial)
     reconnector.remember([serial])
