@@ -113,6 +113,23 @@ def battery_state() -> tuple[int, bool] | None:
     return int(m.group(1)), powered
 
 
+def battery_temp_c() -> float | None:
+    """Battery temperature of the robot phone in C (`dumpsys battery`, tenths of a degree), or None. Read-only."""
+    import shutil
+
+    adb = shutil.which("adb") or str(Path.home() / "AppData/Local/Android/Sdk/platform-tools/adb.exe")
+    try:
+        listing = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, timeout=30).stdout
+        serial = next((ln.split()[0] for ln in listing.splitlines() if "X6815D" in ln and " device " in ln), None)
+        if serial is None:
+            return None
+        out = subprocess.run([adb, "-s", serial, "shell", "dumpsys battery"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"temperature:\s*(\d+)", out)
+    return int(m.group(1)) / 10.0 if m else None
+
+
 def parse_events(lines: list[str]) -> dict:
     """Per platform: reached-the-last-screen, reason, step times, link probe; plus sitting-level errors."""
     plats: dict[str, dict] = {p: {"done": None, "reason": None, "steps": {}, "probe": None} for p in PLATFORMS}
@@ -274,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--until-streak", type=int, default=0, help="stop once this many clean sittings in a row")
     ap.add_argument("--timeout-min", type=float, default=40.0)
     ap.add_argument("--platforms", default="", help="dev loop: only these platforms, e.g. instagram (a streak needs all three)")
+    ap.add_argument("--max-start-temp", type=float, default=41.0, help="wait (no sitting) while the phone is hotter than this (C)")
     ap.add_argument("--min-battery", type=int, default=34, help="wait (no sitting) below this level, charging or not")
     args = ap.parse_args(argv)
     if args.summary:
@@ -310,6 +328,13 @@ def main(argv: list[str] | None = None) -> int:
             # charger instead of starting a sitting that the guard would stop and the streak would count.
             print(f"waiting: battery {state[0]} % and not charging (needs {args.min_battery} %)", flush=True)
             time.sleep(300)
+            continue
+        temp = battery_temp_c()
+        if temp is not None and temp > args.max_start_temp:
+            # A hot phone is a physical stop (the robot's hard stop is 46.5 C and is never changed), like a flat battery:
+            # let it cool, idle on the owner space, instead of starting a sitting that the heat guard stops.
+            print(f"waiting: phone {temp:.1f} C (starts below {args.max_start_temp} C)", flush=True)
+            time.sleep(120)
             continue
         holder = lock_holder()
         if holder:
