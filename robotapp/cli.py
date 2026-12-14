@@ -105,23 +105,29 @@ def resolve_transports(settings: Settings, emit_event: bool = True) -> tuple[str
     (`data/transports.json`), mDNS, fast LAN `:5555` fallback (identity-verified via `devices -l`),
     then cable fallback. Transport only (never a phone shell command), so safe before 06:00.
     """
-    from .reconnect import Reconnector
+    from .reconnect import Reconnector, load_transport_cache
 
     cache_path = settings.data_dir / "transports.json"
-    reconnector = Reconnector(settings.adb, cache_path=cache_path, lan_scan=True)
+    _, cached_model = load_transport_cache(cache_path)
+    reconnector = Reconnector(settings.adb, cache_path=cache_path, lan_scan=True, expected_model=cached_model)
     pool = reconnector.discover_transports(settings.serial, usb_serial=settings.usb_serial)
     devs = reconnector.devices()
-    if devs.get(settings.serial) == "device":
+    long_devs = reconnector.devices_long()
+
+    def _matches(cand: str) -> bool:
+        return reconnector._matches_this_phone(cand, usb_serial=settings.usb_serial, long_map=long_devs)[0]
+
+    if devs.get(settings.serial) == "device" and _matches(settings.serial):
         reconnector.remember([settings.serial])
         return settings.serial, pool
     # The robot phone on the cable: independent of whatever network this laptop is on.
-    if settings.usb_serial and devs.get(settings.usb_serial) == "device":
+    if settings.usb_serial and devs.get(settings.usb_serial) == "device" and _matches(settings.usb_serial):
         if emit_event:
             emit({"t": "info", "name": "serial", "configured": settings.serial, "using": settings.usb_serial, "transports": pool})
         return settings.usb_serial, pool
     # Any already-online transport from our discovered pool (e.g. phone's new DHCP IP on :5555).
     for cand in pool:
-        if devs.get(cand) == "device":
+        if devs.get(cand) == "device" and _matches(cand):
             reconnector.remember([cand])
             if cand != settings.serial and emit_event:
                 emit({"t": "info", "name": "serial", "configured": settings.serial, "using": cand, "transports": pool})

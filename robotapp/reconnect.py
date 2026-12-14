@@ -254,32 +254,45 @@ class Reconnector:
         code, out = self._adb("devices", "-l", timeout=min(self.timeout, 4.0))
         return parse_devices_long(out) if code == 0 else {}
 
-    def _matches_this_phone(self, serial: str, usb_serial: str = "", expected_model: str = "") -> tuple[bool, str]:
-        """Verify a LAN-discovered `<ip>:5555` transport belongs to THIS robot phone, never another phone."""
-        meta = self.devices_long().get(serial) or {}
-        if meta.get("state") != "device":
+    def _matches_this_phone(
+        self,
+        serial: str,
+        usb_serial: str = "",
+        expected_model: str = "",
+        *,
+        long_map: dict[str, dict[str, str]] | None = None,
+    ) -> tuple[bool, str]:
+        """Verify an ADB transport belongs to THIS robot phone, never Samsung or another model."""
+        long_devs = self.devices_long() if long_map is None else long_map
+        meta = long_devs.get(serial) or {}
+        _, cached_model = load_transport_cache(self.cache_path)
+        exp = (expected_model or self.expected_model or cached_model).strip()
+        if meta:
+            if meta.get("state") != "device":
+                return False, ""
+        elif not long_devs and self.devices().get(serial) == "device":
+            # Fake/test adb stubs often omit `devices -l`: allow only when no model/usb pin is set.
+            return (not exp and not usb_serial), ""
+        else:
             return False, ""
         model = str(meta.get("model") or "").strip()
-        exp = (expected_model or self.expected_model or "").strip()
+        low = model.lower()
+        if low.startswith("sm_") or "samsung" in low or "galaxy" in low:
+            return False, model
         if exp:
-            if model and model.lower() == exp.lower():
-                return True, model
             if model:
-                return False, model
+                return (low == exp.lower()), model
         if self.allow_shell_verify and usb_serial:
             code, out = self._adb("-s", serial, "shell", "getprop", "ro.serialno", timeout=4.0)
             if code == 0 and out.strip():
                 return out.strip() == usb_serial, model
-        # Without cached model or shell verification, reject obvious Samsung/other-device models when pinned.
         if usb_serial and model:
-            low = model.lower()
-            if low.startswith("sm_") or "samsung" in low or "galaxy" in low:
-                return False, model
             if "infinix" in low or "x6815" in low:
                 return True, model
-            # Unknown model and cannot verify serialno -> fail safe (refuse to touch unknown phone).
             return False, model
-        return not bool(usb_serial), model
+        if not model and (exp or usb_serial):
+            return False, model
+        return True, model
 
     def remember(self, serials: Iterable[str], *, device_model: str = "") -> None:
         """Persist verified working transport(s) and model to `cache_path`."""
@@ -434,12 +447,14 @@ class Reconnector:
     ) -> list[str]:
         """Build the pool of known working/candidate transports for THIS phone.
 
-        Already-online transports come first (zero wait), followed by persisted transports from
-        `data/transports.json`, any mDNS entries matching `usb_serial`, and configured `:5555`
-        fallbacks. Transport-only: safe before 06:00.
+        Already-online transports matching this device come first (zero wait), followed by persisted
+        transports from `data/transports.json`, any mDNS entries matching `usb_serial`, and configured
+        `:5555` fallbacks. Transport-only: safe before 06:00.
         """
         devs = self.devices()
-        cached, _ = load_transport_cache(self.cache_path)
+        long_devs = self.devices_long()
+        cached, cached_model = load_transport_cache(self.cache_path)
+        exp = (self.expected_model or cached_model or "").strip()
         online: list[str] = []
         known_wifi = _dedupe(
             [
@@ -449,16 +464,38 @@ class Reconnector:
                 *(s for s in known if is_wifi_serial(s)),
             ]
         )
-        if usb_serial and devs.get(usb_serial) == "device":
+
+        def _is_this_online(cand: str) -> bool:
+            if devs.get(cand) != "device" and (long_devs.get(cand) or {}).get("state") != "device":
+                return False
+            return self._matches_this_phone(cand, usb_serial=usb_serial, expected_model=exp, long_map=long_devs)[0]
+
+        if usb_serial and _is_this_online(usb_serial):
             online.append(usb_serial)
         for cand in known_wifi:
-            if devs.get(cand) == "device" and cand not in online:
+            if cand not in online and _is_this_online(cand):
                 online.append(cand)
         mdns_addrs = self.mdns_candidates(usb_serial=usb_serial)
         for addr in mdns_addrs:
-            if devs.get(addr) == "device" and addr not in online:
+            if addr not in online and _is_this_online(addr):
                 online.append(addr)
-        candidates = _dedupe([*online, usb_serial, *known_wifi, *mdns_addrs])
+        for serial, meta in long_devs.items():
+            if serial in online or meta.get("state") != "device":
+                continue
+            if (exp or meta.get("model")) and self._matches_this_phone(
+                serial, usb_serial=usb_serial, expected_model=exp, long_map=long_devs
+            )[0]:
+                online.append(serial)
+        blocked_online = {
+            cand
+            for cand in _dedupe([usb_serial, *known_wifi, *mdns_addrs])
+            if (devs.get(cand) == "device" or (long_devs.get(cand) or {}).get("state") == "device")
+            and not _is_this_online(cand)
+        }
+        candidates = [
+            cand for cand in _dedupe([*online, usb_serial, *known_wifi, *mdns_addrs])
+            if cand not in blocked_online
+        ]
         return candidates
 
     # -- the whole thing ---------------------------------------------------------------------------

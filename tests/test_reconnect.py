@@ -214,3 +214,58 @@ def test_switch_transport_never_takes_another_model(tmp_path) -> None:
     r.reconnect_offline = lambda *a, **k: None
     found, _ = r.switch_transport("0953925324001286", pool=[], budget_s=2.0)
     assert found != "192.168.1.6:35405"
+
+
+def test_resolve_transports_rejects_samsung_and_picks_infinix(tmp_path, monkeypatch) -> None:
+    """When both SM_S936B and Infinix_X6815D appear in `adb devices -l`, never pick or cache Samsung."""
+    from robotapp.cli import resolve_transports
+    from robotapp.config import Settings
+
+    infinix_tls = "adb-0953925324001286-5g4Eab._adb-tls-connect._tcp"
+    samsung_wifi = "192.168.1.67:46501"
+    cache_path = tmp_path / "transports.json"
+    cache_path.write_text(
+        json.dumps({"transports": ["192.168.1.8:5555"], "device_model": "Infinix_X6815D"}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        Reconnector,
+        "devices",
+        lambda self: {samsung_wifi: "device", infinix_tls: "device"},
+    )
+    monkeypatch.setattr(
+        Reconnector,
+        "devices_long",
+        lambda self: {
+            samsung_wifi: {"state": "device", "model": "SM_S936B"},
+            infinix_tls: {"state": "device", "model": "Infinix_X6815D"},
+        },
+    )
+    monkeypatch.setattr(
+        Reconnector,
+        "mdns_services",
+        lambda self: parse_mdns(
+            "List of discovered mdns services\n"
+            f"adb-RRCY1032Y6F-Wj1Car\t_adb-tls-connect._tcp\t{samsung_wifi}\n"
+            "adb-0953925324001286-5g4Eab\t_adb-tls-connect._tcp\t192.168.1.8:43661\n"
+        ),
+    )
+
+    settings = Settings(adb=tmp_path / "adb.exe", serial="192.168.1.8:5555", usb_serial="", data_dir=tmp_path)
+    serial, pool = resolve_transports(settings, emit_event=False)
+    assert serial == infinix_tls
+    assert samsung_wifi not in pool
+    saved = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert samsung_wifi not in saved["transports"]
+    assert infinix_tls in saved["transports"]
+    assert saved["device_model"] == "Infinix_X6815D"
+
+    # Even with no cached device_model and empty usb_serial, SM_* is refused.
+    r_empty = Reconnector(tmp_path / "adb.exe")
+    r_empty.devices_long = lambda: {
+        samsung_wifi: {"state": "device", "model": "SM_S936B"},
+        infinix_tls: {"state": "device", "model": "Infinix_X6815D"},
+    }
+    assert r_empty._matches_this_phone(samsung_wifi) == (False, "SM_S936B")
+    assert r_empty._matches_this_phone(infinix_tls) == (True, "Infinix_X6815D")
