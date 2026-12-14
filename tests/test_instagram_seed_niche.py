@@ -87,7 +87,8 @@ class SeedReplay(XmlReplayScreen):
             if self.player_frame is not None:
                 return self.player_frame
             handle = self.current_profile_handle or self.feed_handle
-            return _player(handle, f"Clip {self.profile_video_idx} from {handle}")
+            caption = self.feed_caption if self.profile_from_feed else f"Clip from {handle}"
+            return _player(handle, f"{caption} {self.profile_video_idx}")
         if self.screen_state == "reels":
             return _player(self.feed_handle, f"{self.feed_caption} {self.feed_idx}") + [
                 e for e in super()._elements_for_instagram() if e.bounds[1] >= 2196
@@ -151,6 +152,10 @@ def test_home_story_guard_requires_the_matching_own_story_avatar(monkeypatch):
     monkeypatch.setattr(warmup.poster, "_tap_nav", lambda _label: True)
     monkeypatch.setattr(post_instagram, "wait_for", timed_out)
     assert warmup.poster._handle() == OWN
+
+    warmup.poster._cached_elements = home
+    monkeypatch.setattr(screen, "elements", lambda: [])
+    assert warmup.poster._handle() is None
 
 
 def test_s11_page_one_can_use_any_allowlisted_row(monkeypatch):
@@ -276,8 +281,10 @@ def test_reel_authors_require_a_player_whose_handles_match():
     assert reel_metadata(frame) == ("first", "A clip")
     assert instagram.reel_authors(frame[1:]) == ()
     assert instagram.reel_authors(frame + [Element(text="Sponsored")]) == ()
-    stale_player = _player("outside", "A clip")[0]
+    stale_player, stale_author, *_ = _player("outside", "A clip")
     assert instagram.reel_authors(frame + [stale_player]) == ()
+    assert instagram.reel_authors(frame + [stale_author]) == ()
+    assert instagram.reel_authors(frame + [frame[1]]) == ("first", "second")
 
 
 def test_profile_grid_prefers_solo_reels_in_grid_order():
@@ -397,29 +404,55 @@ def test_niche_feed_author_can_chain_two_reels_without_search():
     assert not screen.metrics.typed_queries
 
 
-def test_r5_ig_records_unfound_seed_handle_when_lookalikes_load(tmp_path):
-    """Regression for r5_ig screen-0020..0022: rotate past handles buried by lookalikes."""
-    lookalike_rows = [
-        _row("vestia.zetaa", 683),
-        _row("zeta.vestias", 856),
-        _row("vestiazeta.id", 1035),
-        _row("vestiazeta7", 1230),
-    ]
-    warmup, screen, driver = _warmup(lookalike_rows)
-    ledger = tmp_path / "search_ledger.json"
-    driver.search_ledger_path = ledger
+def test_chain_does_not_count_off_niche_reels_from_the_same_author():
+    warmup, screen, driver = _warmup()
+    screen.screen_state = "seed_watch"
+    screen.player_frame = _player("randomcreator", "Premier League football")
+    assert warmup._watch_creator_reels(
+        "randomcreator", count=1, deadline=driver.clock() + 60, seed=False,
+    ) == 0
+    assert driver.watch_s == 0
+
+
+def test_search_without_an_input_field_never_types(monkeypatch):
+    warmup, screen, driver = _warmup()
+    monkeypatch.setattr(warmup.poster, "_tap_nav", lambda _label: True)
+    monkeypatch.setattr(screen, "elements", lambda **_options: [])
+    monkeypatch.setattr(screen, "type_text", lambda *_args, **_options: pytest.fail("typed without a search field"))
+    assert warmup._seed_creator(SeedTarget("hololive", OLLIE), seed_deadline_t=driver.clock() + 60) is False
+    assert not screen.metrics.opened_profile_handles
+
+
+@pytest.mark.parametrize(("flag", "delay", "handle", "expected_miss"), [
+    (None, 60, "vestia.zetaa", False),
+    ("true", 60, "vestia.zetaa", False),
+    ("1", 60, "vestia.zetaa", True),
+    ("1", 3, "vestia.zetaa", False),
+    ("1", 60, "unrelated", False),
+])
+def test_r5_ig_only_rotates_after_an_opt_in_lookalike_miss(tmp_path, monkeypatch, flag, delay, handle, expected_miss):
+    if flag is None:
+        monkeypatch.delenv(instagram.IG_LOOKALIKE_ROTATION_ENV, raising=False)
+    else:
+        monkeypatch.setenv(instagram.IG_LOOKALIKE_ROTATION_ENV, flag)
+    warmup, screen, driver = _warmup([_row(handle, 683), _row("zeta.vestias", 856)])
+    driver.search_ledger_path = tmp_path / "search_ledger.json"
     history = tmp_path / "recent_seeds.json"
-    for handle in ("hololiveproduction_en", "kureijiollie", "kobokanaeru", "moonahoshinova"):
-        record_seeded_handle("instagram", handle, ledger_path=history)
+    prior = {"hololiveproduction_en", "kureijiollie", "kobokanaeru", "moonahoshinova"}
+    for seeded in prior:
+        record_seeded_handle("instagram", seeded, ledger_path=history)
 
     screen.screen_state = "results_top"
-    results = screen.elements()
     target = SeedTarget(query="Vestia Zeta", handle="vestiazeta")
-    assert warmup._seed_account_results(target, "Vestia Zeta", results, seed_deadline_t=driver.clock() + 60.0) is False
-    assert not any(ev.get("t") == "seed_profile" for ev in driver.events)
-    assert "vestiazeta" in recent_seeded_handles("instagram", ledger_path=history)
+    assert warmup._seed_account_results(
+        target, target.query, screen.elements(), seed_deadline_t=driver.clock() + delay,
+    ) is False
+    assert not any(event.get("t") in {"seed_profile", "seed_watch"} for event in driver.events)
+    assert recent_seeded_handles("instagram", ledger_path=history) == prior
 
-    next_targets = pick_seed_targets(
-        "vtubers", "instagram", recent_handles=recent_seeded_handles("instagram", ledger_path=history),
-    )
-    assert next_targets[0].handle != "vestiazeta"
+    recent = warmup._recent_seed_handles()
+    assert ("vestiazeta" in recent) is expected_miss
+    targets = pick_seed_targets("vtubers", "instagram", recent_handles=recent)
+    assert (targets[0].handle != "vestiazeta") is expected_miss
+    monkeypatch.delenv(instagram.IG_LOOKALIKE_ROTATION_ENV, raising=False)
+    assert warmup._recent_seed_handles() == prior
