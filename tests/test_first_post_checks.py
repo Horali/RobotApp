@@ -1,14 +1,27 @@
 from types import SimpleNamespace
 
-from robotapp.ui import Element
+import pytest
+
+from robotapp.ui import Element, U2Screen
 from robotapp.warmup.base import WarmupSpec
-from robotapp.warmup.first_post import PhoneGateReader, _tiktok_studio_state, account_health, feed_sample
+from robotapp.warmup.first_post import (
+    S11_GATE_REPAIRS_ENV,
+    PhoneGateReader,
+    _tiktok_studio_state,
+    account_health,
+    feed_sample,
+)
 from robotapp.warmup.instagram import reel_metadata
 from robotapp.warmup.plan import stable_target_id
 
 
 def health(platform, *labels):
     return account_health(platform, [Element(text=label) for label in labels])
+
+
+@pytest.fixture
+def s11_repairs(monkeypatch):
+    monkeypatch.setenv(S11_GATE_REPAIRS_ENV, "1")
 
 
 def test_status_requires_page_and_explicit_result():
@@ -89,7 +102,7 @@ class _StubGateEnv:
         self._extract_meta_fn = extract_meta or (lambda _els: ("", ""))
         self.screen = self
         self.driver = self
-        self.spec = SimpleNamespace(platform=platform)
+        self.spec = SimpleNamespace(platform=platform, account_handle="vtubersclips70")
         self.poster = SimpleNamespace(_back_to_feed=lambda: True, _tap_nav=self._tap_nav)
         self.worker = self
 
@@ -143,7 +156,7 @@ def _seq_elements(seq: list[list[Element]]):
     return _next
 
 
-def test_ig_feed_retries_blank_and_duplicate_on_same_reel_and_stops_on_unreadable():
+def test_ig_feed_retries_blank_and_duplicate_on_same_reel_and_stops_on_unreadable(s11_repairs):
     reels_nav = [Element(text="Reels", bounds=(216, 2200, 432, 2340), clickable=True)]
     r0 = _ig_reel_elements("creator0", "vtuber clip 0")
     r1 = _ig_reel_elements("creator1", "vtuber clip 1")
@@ -162,7 +175,7 @@ def test_ig_feed_retries_blank_and_duplicate_on_same_reel_and_stops_on_unreadabl
     assert [x["text"] for x in got] == ["creator0 vtuber clip 0", "creator1 vtuber clip 1"]
 
 
-def test_ig_feed_stops_on_repeated_same_author_without_caption():
+def test_ig_feed_stops_on_repeated_same_author_without_caption(s11_repairs):
     reels_nav = [Element(text="Reels", bounds=(216, 2200, 432, 2340), clickable=True)]
     same = _ig_reel_elements("samecreator", "See more")
     env = _StubGateEnv("instagram", [reels_nav])
@@ -170,7 +183,8 @@ def test_ig_feed_stops_on_repeated_same_author_without_caption():
     env.elements = _seq_elements(read_seq)
     env.swipe_next_feed_item = lambda: setattr(env, "swipes", env.swipes + 1)
     got = PhoneGateReader(env).feed()
-    assert got == [{"id": stable_target_id("instagram", "samecreator", ""), "text": "samecreator"}]
+    assert got == []
+    assert env.swipes == 0
 
 
 def test_likes_preserves_old_liked_item_ids_via_extract_meta():
@@ -195,7 +209,7 @@ def test_likes_preserves_old_liked_item_ids_via_extract_meta():
     assert PhoneGateReader(env).likes([k1, k2]) == {"observed": sorted([k1, k2])}
 
 
-def test_tiktok_health_profile_menu_waits_for_studio_and_reads_account_check():
+def test_tiktok_health_profile_menu_waits_for_studio_and_reads_account_check(s11_repairs):
     profile = [
         Element(desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True),
         Element(text="@vtubersclips70", bounds=(36, 406, 332, 451)),
@@ -232,8 +246,11 @@ def test_tiktok_health_profile_menu_waits_for_studio_and_reads_account_check():
     assert PhoneGateReader(env).health() == "restricted"
 
 
-def test_tiktok_health_aborts_zero_swipes_on_studio_promo_or_blank():
-    profile = [Element(desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True)]
+def test_tiktok_health_aborts_zero_swipes_on_studio_promo_or_blank(s11_repairs):
+    profile = [
+        Element(desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True),
+        Element(text="@vtubersclips70", bounds=(36, 406, 332, 451)),
+    ]
     sheet = [Element(text="TikTok Studio", bounds=(360, 944, 671, 1004), clickable=True)]
     studio_promo = [
         Element(text="TikTok Studio", desc="TikTok Studio", bounds=(373, 153, 708, 219)),
@@ -304,7 +321,7 @@ def test_feed_sample_retry_advance_recovers_snapback_but_stops_on_unreadable():
     assert advances["n"] == 1
 
 
-def test_tiktok_studio_state_drawer_vs_studio_and_health_retry():
+def test_tiktok_studio_state_drawer_vs_studio_and_health_retry(s11_repairs):
     drawer = [
         Element(desc="Profile menu", bounds=(36, 132, 138, 240), clickable=True),
         Element(text="Balance", bounds=(360, 254, 541, 314)),
@@ -314,7 +331,10 @@ def test_tiktok_studio_state_drawer_vs_studio_and_health_retry():
     ]
     assert _tiktok_studio_state(drawer) == "off_surface"
 
-    profile = [Element(desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True)]
+    profile = [
+        Element(desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True),
+        Element(text="@vtubersclips70", bounds=(36, 406, 332, 451)),
+    ]
     studio_tools = [
         Element(text="TikTok Studio", desc="TikTok Studio", bounds=(373, 153, 708, 219)),
         Element(text="Posts", bounds=(78, 264, 523, 384)),
@@ -393,3 +413,69 @@ def test_reel_metadata_extracts_collab_primary_author_and_rejects_mismatch():
 
 
 
+
+
+@pytest.mark.parametrize("flag", [None, "yes"])
+def test_default_ig_feed_keeps_original_reader_and_stops_on_blank(monkeypatch, flag):
+    if flag is None:
+        monkeypatch.delenv(S11_GATE_REPAIRS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(S11_GATE_REPAIRS_ENV, flag)
+    reels_nav = [Element(text="Reels", bounds=(216, 2200, 432, 2340), clickable=True)]
+    clip = [Element(text="Complete legacy metadata")]
+    env = _StubGateEnv(
+        "instagram", [reels_nav, clip, [], clip],
+        extract_meta=lambda elements: ("creator", "clip") if elements else ("", ""),
+    )
+    assert [item["text"] for item in PhoneGateReader(env).feed()] == ["creator clip"]
+    assert env.swipes == 1
+
+
+def test_default_tiktok_health_does_not_use_studio_or_ocr_retry(monkeypatch):
+    monkeypatch.delenv(S11_GATE_REPAIRS_ENV, raising=False)
+    profile = [
+        Element(text="Edit profile"),
+        Element(desc="Menu", bounds=(954, 132, 1056, 240)),
+    ]
+    sheet = [Element(text="TikTok Studio")]
+    loading = [Element(text="TikTok Studio"), Element(text="Posts")]
+    env = _StubGateEnv("tiktok", [profile, sheet, loading])
+    assert PhoneGateReader(env).health() == ""
+    assert env.taps == ["nav:Profile", "Menu", "TikTok Studio"]
+
+
+def test_s11_studio_stops_before_opening_profile_menu_on_wrong_handle(s11_repairs):
+    profile = [
+        Element(desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True),
+        Element(text="@someone_else", bounds=(36, 406, 332, 451)),
+    ]
+    env = _StubGateEnv("tiktok", [profile])
+    assert PhoneGateReader(env).health() == ""
+    assert env.taps == ["nav:Profile"]
+
+
+def test_studio_account_result_requires_a_separate_account_check_page(s11_repairs):
+    env = _StubGateEnv("tiktok", [[]])
+    reader = PhoneGateReader(env)
+    title = Element(text="Account Check", bounds=(40, 150, 500, 220))
+    clean = Element(text="No issues found")
+    assert reader._tiktok_account_check_result([title, clean, Element(text="TikTok Studio")]) == ""
+    assert reader._tiktok_account_check_result([title, clean, Element(text="Balance")]) == ""
+    assert reader._tiktok_account_check_result([clean]) == ""
+    assert reader._tiktok_account_check_result([title, clean]) == "clean"
+
+
+def test_retry_does_not_swipe_again_after_ambiguous_duplicate_reads():
+    first = {"id": "first"}
+    reads = iter([first, None, first])
+    assert feed_sample(lambda: next(reads), lambda: True, retries=1, retry_advance=2) == [first]
+
+
+def test_u2_ocr_runs_only_when_the_caller_requests_it(monkeypatch):
+    monkeypatch.delenv(S11_GATE_REPAIRS_ENV, raising=False)
+    screen = U2Screen(None)
+    monkeypatch.setattr(screen, "_read_elements_once", lambda: [])
+    ocr = [Element(text="Account check", resource_id="vision:ocr")]
+    monkeypatch.setattr(screen, "_ocr_elements", lambda: ocr)
+    assert screen.elements() == []
+    assert screen.elements(force_ocr=True) == ocr

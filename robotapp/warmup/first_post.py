@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from datetime import datetime, timezone
 
@@ -12,6 +13,8 @@ from .instagram import reel_metadata
 from .plan import norm_handle, stable_target_id
 
 log = logging.getLogger("robotapp")
+
+S11_GATE_REPAIRS_ENV = "ROBOTAPP_S11_GATE_REPAIRS"
 
 FEED_TABS = {"instagram": "Reels", "tiktok": "For You", "youtube": "Shorts"}
 IG_STATUS_ROWS = (
@@ -89,14 +92,16 @@ def feed_sample(
             if adv_try > 0 and not advance():
                 item = None
                 break
+            same_as_last = bool(out)
             for attempt in range(retries + 1):
                 item = read()
                 if item is not None and item["id"] not in seen:
                     break
+                same_as_last = same_as_last and item is not None and item["id"] == out[-1]["id"]
                 if attempt < retries and pause is not None:
                     pause()
             else:
-                if index > 0 and item is not None and item["id"] == out[-1]["id"] and adv_try < retry_advance:
+                if same_as_last and adv_try < retry_advance:
                     continue
                 item = None
             break
@@ -113,6 +118,7 @@ class PhoneGateReader:
         self.driver = worker.driver
         self.platform = worker.spec.platform
         self.screen = worker.screen
+        self._gate_repairs = os.environ.get(S11_GATE_REPAIRS_ENV) == "1"
 
     def read(self):
         elements = self.screen.elements()
@@ -152,11 +158,19 @@ class PhoneGateReader:
             return False
         self.driver.pause(1.5)
         elements = self.read()
-        if self.platform == "tiktok":
-            height = self.screen.size()[1]
-            if any(e.enabled and e.says("Profile menu") and e.center[1] < height * 0.25 for e in elements):
-                return True
-        return any(e.says("Edit profile") for e in elements)
+        if any(e.says("Edit profile") for e in elements):
+            return True
+        if self.platform != "tiktok" or not self._gate_repairs:
+            return False
+        height = self.screen.size()[1]
+        expected = norm_handle(self.worker.spec.account_handle)
+        has_handle = expected and any(
+            e.text.strip().startswith("@") and norm_handle(e.text) == expected and e.center[1] < height * 0.4
+            for e in elements
+        )
+        return bool(has_handle and any(
+            e.enabled and e.says("Profile menu") and 0 < e.center[1] < height * 0.25 for e in elements
+        ))
 
     def feed(self) -> list[dict]:
         self.driver.check_environment()
@@ -169,46 +183,29 @@ class PhoneGateReader:
         if not self.tap(FEED_TABS[self.platform], in_band=band):
             return []
 
-        state = {"last_id": None, "swiped_id": None}
+        repair_ig = self.platform == "instagram" and self._gate_repairs
 
         def read_item():
             elements = self.read()
             if self.platform == "tiktok" and not self.worker._on_foryou(elements):
                 return None
-            if self.platform == "instagram":
+            if repair_ig:
                 creator, caption = reel_metadata(elements)
-                if not creator:
+                if not creator or not caption:
                     return None
-                item_id = stable_target_id(self.platform, creator, caption)
-                state["last_id"] = item_id
-                return {"id": item_id, "text": f"{creator} {caption}".strip()}
+                key = stable_target_id(self.platform, creator, caption)
+                return {"id": key, "text": f"{creator} {caption}"}
             key, text = self.metadata(elements)
-            if key:
-                state["last_id"] = key
             return {"id": key, "text": text} if key else None
 
         def advance():
             self.driver.check_environment()
-            is_retry = self.platform == "instagram" and state["last_id"] is not None and state["last_id"] == state["swiped_id"]
-            if not is_retry:
-                state["swiped_id"] = state["last_id"]
-                self.driver.swipe_next_feed_item()
-                return True
-            if hasattr(self.driver, "phone") and hasattr(self.driver.phone, "swipe"):
-                width, height = self.screen.size()
-                self.driver.phone.swipe(int(width * 0.5), int(height * 0.78), int(width * 0.5), int(height * 0.22), 260)
-                self.driver.sleep(0.8)
-            else:
-                self.driver.swipe_next_feed_item()
+            self.driver.swipe_next_feed_item()
             return True
 
-        if self.platform == "instagram":
+        if repair_ig:
             return feed_sample(
-                read_item,
-                advance,
-                retries=3,
-                pause=lambda: self.driver.sleep(0.65),
-                retry_advance=2,
+                read_item, advance, retries=3, pause=lambda: self.driver.sleep(0.65), retry_advance=2,
             )
         return feed_sample(read_item, advance)
 
@@ -271,7 +268,7 @@ class PhoneGateReader:
         state = _tiktok_studio_state(elements)
         if state == "loading" or (find_account_check and state == "ready"
                                   and not any(e.says("Account check") for e in elements)):
-            return elements + self._read_ocr()
+            return self._read_ocr() or elements
         return elements
 
     def health(self) -> str:
@@ -285,9 +282,17 @@ class PhoneGateReader:
                 return ""
             return account_health(self.platform, self.read())
 
+        if not self._gate_repairs:
+            entered = self.tap("Menu", "Settings and privacy", "More options") and self.tap("TikTok Studio")
+            if not entered or not self.scroll_to("Account check", "TikTok Studio"):
+                return ""
+            return account_health(self.platform, self.read())
+        return self._tiktok_health_with_studio_retries()
+
+    def _tiktok_health_with_studio_retries(self) -> str:
         height = self.screen.size()[1]
         entered = self.tap("Profile menu", "Menu", "More options",
-                           in_band=lambda e: e.center[1] < height * 0.25)
+                           in_band=lambda e: 0 < e.center[1] < height * 0.25)
         if not entered or not self.tap("TikTok Studio"):
             return ""
         state = "loading"
@@ -312,15 +317,26 @@ class PhoneGateReader:
             read_page=lambda: self._studio_elements(self.read(), find_account_check=True),
         ):
             return ""
-        elements = self.read()
-        result = account_health(self.platform, elements) or account_health(self.platform, elements + self._read_ocr())
-        for _ in range(2):
-            if result or not any(e.says("Account check") for e in elements):
-                break
-            self.driver.pause(1.5)
+        for attempt in range(3):
             elements = self.read()
-            result = account_health(self.platform, elements) or account_health(self.platform, elements + self._read_ocr())
-        return result
+            result = self._tiktok_account_check_result(elements)
+            if result:
+                return result
+            result = self._tiktok_account_check_result(self._read_ocr())
+            if result:
+                return result
+            if attempt < 2:
+                self.driver.pause(1.5)
+        return ""
+
+    def _tiktok_account_check_result(self, elements) -> str:
+        labels = {_words(v) for e in elements for v in (e.text, e.desc) if v and v.strip()}
+        if labels & (TT_DRAWER_MARKERS | {"tiktok studio"}):
+            return ""
+        height = self.screen.size()[1]
+        if not any(e.says("Account check") and 0 < e.center[1] < height * 0.30 for e in elements):
+            return ""
+        return account_health("tiktok", elements)
 
 
 def collect(worker, expected_likes: list[str]) -> dict:

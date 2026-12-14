@@ -455,13 +455,9 @@ class U2Screen:
 
         try:
             from .vision_screen import capture_frame_adb, ocr_frame
-        except ImportError:
-            return []
 
-        frame = None
-        serial = self._sync_serial()
-        adb_bin = getattr(self.phone, "adb", None) if self.phone is not None else None
-        try:
+            serial = self._sync_serial()
+            adb_bin = getattr(self.phone, "adb", None)
             if adb_bin and serial:
                 frame, _, _ = capture_frame_adb(Path(str(adb_bin)), serial)
             else:
