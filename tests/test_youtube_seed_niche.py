@@ -421,3 +421,62 @@ def test_youtube_seed_watch_left_respects_must_finish_by_wall_bound():
     assert yt._seed_watch_left(clock.now() + 300.0) == 65.0
     wall[0] += timedelta(seconds=80)
     assert yt._seed_watch_left(clock.now() + 300.0) == 0.0
+
+
+def test_youtube_seed_retries_search_tap_until_input_opens_or_fails_without_timeout(tmp_path):
+    """Reproduces 2026-12-15 r2_yt screen-0016..0018: missed Search tap must retry and never call type_text on Home."""
+    search_btn = Element(desc="Search", resource_id="com.google.android.youtube:id/menu_item_view",
+                         bounds=(936, 108, 1080, 252), clickable=True)
+    home_els = [
+        Element(desc="YouTube", resource_id="com.google.android.youtube:id/youtube_logo", bounds=(0, 108, 366, 252)),
+        search_btn,
+        Element(desc="Home", bounds=(0, 2196, 270, 2340), clickable=True),
+    ]
+
+    class RetrySearchScreen(XmlReplayScreen):
+        def __init__(self, clock, *, fail_after_taps: int):
+            super().__init__("youtube", clock=clock, expected_seed_handles=["hololiveenglish"], start_screen="home")
+            self._size = (1080, 2460)
+            self.fail_after_taps = fail_after_taps
+            self.search_taps = 0
+            self.typed_without_input = False
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.screen_state == "home":
+                return list(home_els)
+            return super().elements(force_ocr=force_ocr)
+
+        def tap(self, element):
+            if self.screen_state == "home" and element.says("Search"):
+                self.search_taps += 1
+                self.metrics.taps.append(f"search:{self.search_taps}")
+                if self.search_taps >= self.fail_after_taps:
+                    self.screen_state = "search_input"
+                return
+            super().tap(element)
+
+        def type_text(self, text: str, min_ms: int = 40, max_ms: int = 110, index: int = 0) -> None:
+            if not YouTubeWarmup._has_search_input(self.elements()):
+                self.typed_without_input = True
+                raise TimeoutError("send text keys took more than 30s")
+            super().type_text(text, min_ms=min_ms, max_ms=max_ms, index=index)
+
+    # Case 1: first tap misses, second tap opens :id/search_edit_text -> succeeds cleanly.
+    c1 = SimClock()
+    s1 = RetrySearchScreen(c1, fail_after_taps=2)
+    yt1 = runner(c1, s1, watch_time=600)
+    assert yt1._open_search_edit(allow_existing_query=False) is True
+    assert s1.search_taps == 2
+    assert s1.screen_state == "search_input"
+    assert not s1.typed_without_input
+
+    # Case 2: all 3 Search taps leave YouTube on Home -> type_text is NEVER called (no TimeoutError).
+    c2 = SimClock()
+    s2 = RetrySearchScreen(c2, fail_after_taps=99)
+    yt2 = runner(c2, s2, watch_time=600)
+    yt2.driver.search_ledger_path = tmp_path / "search.json"
+    target = SeedTarget(query="hololive", handle="hololiveenglish", verified_title="hololive English")
+    assert yt2._seed_channel(target, seed_deadline_t=c2.now() + 180.0) is False
+    assert s2.search_taps == 3
+    assert not s2.typed_without_input
+    assert any(ev.get("t") == "search" and ev.get("ok") is False for ev in yt2.driver.events)

@@ -332,27 +332,57 @@ class YouTubeWarmup:
         self.driver.emit_search(query, ok=True)
         return cards
 
+    @staticmethod
+    def _has_search_input(els: list[Element]) -> bool:
+        return any(e.resource_id.endswith(":id/search_edit_text") or e.says("Search YouTube") for e in els)
+
+    def _open_search_edit(self, *, allow_existing_query: bool = False) -> bool:
+        _, height = self.screen.size()
+        for _ in range(3):
+            cur = filter_app_elements(self.screen.elements())
+            if self._has_search_input(cur):
+                return True
+            current_query = (
+                next((e for e in cur if e.enabled and e.resource_id.endswith(":id/search_query")), None)
+                if allow_existing_query
+                else None
+            )
+            btn = (
+                current_query
+                or next((e for e in cur if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")), None)
+                or self._find_search_button_with_ocr()
+            )
+            if btn is None or not self.driver.safe_tap(btn):
+                return False
+            self.driver.pause(1.2)
+            after = filter_app_elements(self.screen.elements())
+            if current_query is not None:
+                clear = next((e for e in after if e.enabled and e.resource_id.endswith(":id/search_clear")), None)
+                if clear is not None and self.driver.safe_tap(clear):
+                    self.driver.pause(0.4)
+                    after = filter_app_elements(self.screen.elements())
+            if self._has_search_input(after):
+                return True
+            still_chrome = any(
+                e.resource_id.endswith(":id/youtube_logo") or e.says("Search")
+                or (e.bounds[1] > height * 0.85 and e.says("Home"))
+                for e in after
+            )
+            if not still_chrome:
+                ocr_hit, _, _ = self._with_optional_ocr(lambda els: True if self._has_search_input(els) else None)
+                if ocr_hit:
+                    return True
+        return False
+
     def _submit_results_query(self, query: str, *, emit_step: bool = False) -> list[Element]:
         current = filter_app_elements(self.screen.elements())
         _check_youtube_signin_block(current)
         if emit_step:
             self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
-        current_query = None if emit_step else next(
-            (e for e in current if e.enabled and e.resource_id.endswith(":id/search_query")), None,
-        )
-        search_btn = current_query or self._find_search_button_with_ocr()
-        if search_btn is None or not self.driver.safe_tap(search_btn):
+        if not self._open_search_edit(allow_existing_query=not emit_step):
             if emit_step:
                 self.driver.emit_search(query, ok=False)
             return []
-        self.driver.pause(1.2)
-        if current_query is not None:
-            clear = next((
-                e for e in filter_app_elements(self.screen.elements())
-                if e.enabled and e.resource_id.endswith(":id/search_clear")
-            ), None)
-            if clear is not None:
-                self.driver.safe_tap(clear)
         self.screen.type_text(query, index=0)
         self.driver.pause(0.55)
         self.driver.submit_search()
@@ -544,12 +574,10 @@ class YouTubeWarmup:
 
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": target.query})
         _check_youtube_signin_block(self.screen.elements())
-        search_btn = self._find_search_button_with_ocr()
-        if search_btn is None or not self.driver.safe_tap(search_btn):
+        if not self._open_search_edit(allow_existing_query=False):
             self._emit_seed_search_attempt(target.handle)
             self.driver.emit_search(target.query, ok=False)
             return False
-        self.driver.pause(1.2)
         self.screen.type_text(target.query, index=0)
         self.driver.pause(0.55)
         self.driver.submit_search()
