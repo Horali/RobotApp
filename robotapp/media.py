@@ -15,7 +15,9 @@ import random
 import re
 import shutil
 import subprocess
+import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone as dt_tz
 from pathlib import Path
 
@@ -29,6 +31,17 @@ LEGACY_ROBOT_FOLDER = "DCIM/Robot"
 STAGED_MANIFEST = Path(__file__).resolve().parent.parent / "data" / "staged_media.json"
 DEFAULT_SANITIZED_CACHE = Path(__file__).resolve().parent.parent / "data" / "sanitized_cache"
 SANITIZE_CACHE_TTL_S = 6 * 3600
+# 2026-12-14: a 56 s 1080x1920 60 fps clip (yuvj420p, so no remux) re-encoded at the default x264 preset ran past
+# 300 s on a busy laptop, and two ffmpeg runs for the same clip wrote the same temp file. Fix: fast presets, one run
+# per clip (lock), a unique temp file, a slower retry, and a push that never dies on a failed sanitize.
+SANITIZE_ATTEMPTS: tuple[tuple[str, int], ...] = (("veryfast", 300), ("ultrafast", 600))
+_SANITIZE_LOCKS: dict[str, threading.Lock] = {}
+_SANITIZE_LOCKS_GUARD = threading.Lock()
+
+
+def _sanitize_lock(key: str) -> threading.Lock:
+    with _SANITIZE_LOCKS_GUARD:
+        return _SANITIZE_LOCKS.setdefault(key, threading.Lock())
 MIN_SANITIZE_BYTES = 1024  # tiny synthetic test blobs skip ffmpeg in push_video; call sanitize_video_for_upload directly to test
 VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm"})
 
@@ -194,6 +207,7 @@ def build_sanitize_ffmpeg_cmd(
     can_remux: bool,
     has_audio: bool,
     strip_sei: bool = True,
+    preset: str = "veryfast",
 ) -> list[str]:
     """Construct the bitexact anti-fingerprint FFmpeg command for Android/social upload."""
     cmd = [ffmpeg, "-y", "-v", "error", "-i", str(src)]
@@ -205,6 +219,8 @@ def build_sanitize_ffmpeg_cmd(
         cmd.extend([
             "-c:v",
             "libx264",
+            "-preset",
+            preset,
             "-pix_fmt",
             "yuv420p",
             "-vf",
@@ -281,43 +297,44 @@ def sanitize_video_for_upload(
         and (not has_audio or acodec == "aac")
     )
     creation_time = fresh_utc_creation_time(now_utc)
-    tmp_out = out_dir / f".{cached.stem}.{os.getpid()}.tmp.mp4"
-
-    try:
-        cmd = build_sanitize_ffmpeg_cmd(
-            ffmpeg,
-            local,
-            tmp_out,
-            creation_time=creation_time,
-            can_remux=can_remux,
-            has_audio=has_audio,
-            strip_sei=True,
-        )
-        done = subprocess.run(cmd, capture_output=True, timeout=300)
-        if done.returncode != 0:
-            err = done.stderr.decode("utf-8", "replace")
-            if "filter_units" in err or "Bitstream filter" in err:
-                cmd_retry = build_sanitize_ffmpeg_cmd(
-                    ffmpeg,
-                    local,
-                    tmp_out,
-                    creation_time=creation_time,
-                    can_remux=can_remux,
-                    has_audio=has_audio,
-                    strip_sei=False,
-                )
-                done = subprocess.run(cmd_retry, capture_output=True, timeout=300)
-                err = done.stderr.decode("utf-8", "replace")
-            if done.returncode != 0:
-                raise RuntimeError(f"ffmpeg sanitize failed ({done.returncode}): {err.strip()[:240]}")
-        tmp_out.replace(cached)
-        return cached
-    finally:
-        if tmp_out.exists():
+    # One ffmpeg per clip: the sitting's background prep and push_video can ask for the same clip at once.
+    with _sanitize_lock(str(cached)):
+        if not force and cached.exists() and cached.stat().st_size > 0:
+            return cached  # the other caller finished it while this one waited
+        last_err = ""
+        for preset, limit_s in SANITIZE_ATTEMPTS:
+            tmp_out = out_dir / f".{cached.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.mp4"
             try:
-                tmp_out.unlink()
-            except OSError:
-                pass
+                for strip_sei in (True, False):
+                    cmd = build_sanitize_ffmpeg_cmd(
+                        ffmpeg,
+                        local,
+                        tmp_out,
+                        creation_time=creation_time,
+                        can_remux=can_remux,
+                        has_audio=has_audio,
+                        strip_sei=strip_sei,
+                        preset=preset,
+                    )
+                    done = subprocess.run(cmd, capture_output=True, timeout=limit_s)
+                    err = done.stderr.decode("utf-8", "replace")
+                    if done.returncode == 0:
+                        tmp_out.replace(cached)
+                        return cached
+                    last_err = f"ffmpeg sanitize failed ({done.returncode}): {err.strip()[:240]}"
+                    if not (strip_sei and ("filter_units" in err or "Bitstream filter" in err)):
+                        break
+                raise RuntimeError(last_err)
+            except subprocess.TimeoutExpired:
+                last_err = f"ffmpeg sanitize timed out after {limit_s} s at preset {preset}"
+                log.warning("%s for %s; trying the next attempt", last_err, local.name)
+            finally:
+                if tmp_out.exists():
+                    try:
+                        tmp_out.unlink()
+                    except OSError:
+                        pass
+        raise RuntimeError(last_err or "ffmpeg sanitize failed")
 
 
 def android_sdk_version(phone: Phone) -> int:
@@ -471,7 +488,13 @@ def push_video(
         raise FileNotFoundError(f"clip not found: {local}")
     source = local
     if sanitize and local.suffix.lower() in VIDEO_SUFFIXES and local.stat().st_size >= MIN_SANITIZE_BYTES:
-        source = sanitize_video_for_upload(local)
+        try:
+            source = sanitize_video_for_upload(local)
+        except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+            # Self-healing: a failed or slow sanitize must never kill the sitting (2026-12-14: 2 crashes, 40 min lost).
+            # The clip is already a robot render; push it as it is and say so in the log.
+            log.warning("sanitize failed for %s (%s): pushing the clip without metadata sanitization", local.name, exc)
+            source = local
 
     stamp = datetime.now(WIB).strftime("%Y%m%d_%H%M%S")
     remote_name = name or f"VID_{stamp}.mp4"

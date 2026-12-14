@@ -178,6 +178,28 @@ class Sitting:
         )
 
 
+
+CLIP_PREP_WAIT_S = 900.0  # one re-encode may take two attempts (300 s + 600 s) on a busy laptop
+CLIP_PREP_SLICE_S = 60.0
+
+
+def _wait_clip_prep(future: "concurrent.futures.Future", name: str, *, total_s: float = CLIP_PREP_WAIT_S,
+                    slice_s: float = CLIP_PREP_SLICE_S) -> None:
+    """Wait for the background clip prep in slices, with a log line each slice (the stall watch reads the log).
+
+    2026-12-14: a fixed 120 s wait gave up while ffmpeg still ran, and push_video then started a second ffmpeg."""
+    waited = 0.0
+    while True:
+        try:
+            future.result(timeout=slice_s)
+            return
+        except concurrent.futures.TimeoutError:
+            waited += slice_s
+            if waited >= total_s:
+                raise
+            log.info("sitting: still preparing %s (%d s)", name, int(waited))
+
+
 def run(
     sitting: Sitting,
     phone: Phone,
@@ -440,9 +462,9 @@ def _run_posts(
                     pruned = True
                 if sanitize_futures and video_key in sanitize_futures:
                     try:
-                        sanitize_futures.pop(video_key).result(timeout=120)
+                        _wait_clip_prep(sanitize_futures.pop(video_key), spec.video.name)
                     except Exception as exc:  # noqa: BLE001 - push_video will retry/fallback cleanly
-                        log.warning("sitting: background clip sanitization fallback (%s)", exc)
+                        log.warning("sitting: background clip sanitization fallback (%r)", exc)
                 # Logged before and after: a push over Wi-Fi can take a minute, and the stall watch reads the log.
                 size_mb = spec.video.stat().st_size / 1e6
                 log.info("pushing %s (%.1f MB) to the phone", spec.video.name, size_mb)
