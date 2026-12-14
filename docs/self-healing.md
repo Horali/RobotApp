@@ -335,3 +335,16 @@ Open:
 - G2G YouTube 2026-12-13: the journal says posted (07:19) but the video is not in the public channel list (yt-dlp, 12:50). It may be Private or still processing; the Chameleon profile `71ec1838` is signed out of Google, so Studio could not be read (owner logs in). Speed Instagram 2026-12-13: the Chameleon profile `983e746b` shows no new Reel (newest is `Dg1KiDFSblq` of 12-12): the share most likely never happened. Do not requeue that row (journal has `post_pressed`).
 - Single `screen did not change` stops in engage, and the Chrome tab over G2G TikTok on 12-12, are still unexplained (the new `foreign app in front` log line will name the launcher).
 - TikTok and YouTube waits were not changed: no draft-discard Back was seen there.
+
+## 12. Morning-Run Fixes (2026-12-14)
+
+Result: 8 of 8 posted with links (first full run). Two `unexpected error` crashes in `push_video` (06:17, 06:32) cost about 40 minutes.
+
+Root cause: ClipMaker `.robot.mp4` clips are `yuvj420p` 60 fps, so `sanitize_video_for_upload` cannot remux and re-encodes (56 s 1080x1920 at the default x264 preset). The sitting's background prep waited only 120 s, then `push_video` started a second ffmpeg for the same clip. Both used the same temp file name (`.<stem>.<pid>.tmp.mp4`), and the 300 s timeout raised `subprocess.TimeoutExpired` out of `push_video`. The third try at 06:44 passed from the cache. Not an adb fault (the link drops in the log were a side effect).
+
+Fixes (all platforms and spaces use `push_video`, so one place):
+- `media.py`: re-encode uses `-preset veryfast`; one ffmpeg per clip (lock, then cache re-check); unique temp file per attempt; a timeout retries at `ultrafast` with 600 s; `push_video` catches a failed sanitize, logs `sanitize failed for ...`, and pushes the original clip.
+- `sitting.py`: `_wait_clip_prep` waits up to 900 s in 60 s slices and logs `still preparing <clip>` (the stall watch reads the log).
+- Tests: `tests/test_morning_run_2026_12_14.py` (7 tests, all fail on the old code).
+
+Check next run: no `unexpected error` in `push_video`; grep `sanitize failed`, `still preparing`, `ffmpeg sanitize timed out`.
