@@ -401,6 +401,41 @@ def execute_unknown(screen: "Screen", decision: UnknownDecision, *, sleep: Calla
     return done
 
 
+_APP_CONTENT_RES_PREFIXES: tuple[str, ...] = (
+    "com.zhiliaoapp.",
+    "com.ss.android.",
+    "com.instagram.",
+    "com.google.android.youtube",
+)
+_SYSTEM_DIALOG_RES_MARKERS: tuple[str, ...] = (
+    "android:id/",
+    "com.android.permissioncontroller:",
+    "com.google.android.permissioncontroller:",
+    "com.android.packageinstaller:",
+    "com.hoffnung:",
+    "com.transsion.",
+    "aerr_close",
+    "aerr_wait",
+    "alerttitle",
+    "permission_deny_button",
+    "permission_allow_button",
+)
+
+
+def _is_system_dialog_tree(seen: list["Element"]) -> bool:
+    """True unless the screen contains third-party app UI with zero Android system dialog markers."""
+    has_app_ids = False
+    for e in seen:
+        rid = (e.resource_id or "").strip().lower()
+        if not rid:
+            continue
+        if any(marker in rid for marker in _SYSTEM_DIALOG_RES_MARKERS):
+            return True
+        if rid.startswith(_APP_CONTENT_RES_PREFIXES):
+            has_app_ids = True
+    return not has_app_ids
+
+
 def auto_dismiss_system_popup(
     screen: "Screen",
     seen: list["Element"],
@@ -413,7 +448,9 @@ def auto_dismiss_system_popup(
     Only rules in ``SYSTEM_AUTO_HEAL_RULE_IDS`` are evaluated, so normal app screens, login forms,
     CAPTCHAs, and publishing buttons are never touched.
     """
-    if not seen:
+    if not seen or getattr(screen, "_disable_system_auto_dismiss", False):
+        return None
+    if not _is_system_dialog_tree(seen):
         return None
     sys_rules = tuple(r for r in load_rules() if r.id in SYSTEM_AUTO_HEAL_RULE_IDS)
     if not sys_rules:

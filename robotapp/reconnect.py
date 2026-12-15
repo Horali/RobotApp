@@ -81,6 +81,26 @@ def parse_devices_long(output: str) -> dict[str, dict[str, str]]:
     return found
 
 
+_FORBIDDEN_SERIAL_TOKENS: tuple[str, ...] = ("rrcy1032y6f", "sm_s936b", "sm-s936b", "samsung")
+_FORBIDDEN_IPS: frozenset[str] = frozenset({"192.168.1.67"})
+
+
+def _normalize_model(model: str) -> str:
+    return (model or "").strip().lower().replace(" ", "_")
+
+
+def _is_forbidden_target(target: str) -> bool:
+    """True when a serial, mDNS name, or host:port matches the owner's personal Samsung."""
+    raw = (target or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if any(tok in low for tok in _FORBIDDEN_SERIAL_TOKENS):
+        return True
+    host = raw.split(":", 1)[0].strip()
+    return host in _FORBIDDEN_IPS
+
+
 def _is_forbidden_model(model: str) -> bool:
     """True when `model` identifies the owner's personal Samsung or another disallowed device."""
     low = (model or "").strip().lower()
@@ -306,7 +326,7 @@ class Reconnector:
         _, cached_model = load_transport_cache(self.cache_path)
         exp = (expected_model or self.expected_model or cached_model).strip()
         if exp and model:
-            return (low == exp.lower()), model
+            return (_normalize_model(model) == _normalize_model(exp)), model
         if self.allow_shell_verify and usb_serial and (not model or not exp):
             code, out = self._adb("-s", serial, "shell", "getprop", "ro.serialno", timeout=4.0)
             if code == 0 and out.strip():
@@ -371,10 +391,10 @@ class Reconnector:
         exp_model = self.expected_model or cached_model
 
         # Skip IPs known from mDNS to belong to OTHER phones (e.g. user's personal Samsung S25+).
-        other_phone_ips: set[str] = set()
+        other_phone_ips: set[str] = set(_FORBIDDEN_IPS)
         if usb_serial:
             for svc in self.mdns_services():
-                if usb_serial not in svc.name:
+                if usb_serial not in svc.name or _is_forbidden_target(svc.name):
                     other_phone_ips.add(svc.address.split(":")[0])
 
         excluded_addrs = set(exclude)
@@ -419,7 +439,7 @@ class Reconnector:
 
     def connect(self, serial: str, *, timeout: float = 3.0) -> bool:
         """`adb connect`, with a short timeout: a stale Wi-Fi address must not hang the whole job."""
-        if not serial:
+        if not serial or _is_forbidden_target(serial):
             return False
         code, out = self._adb("connect", serial, timeout=min(timeout, self.timeout))
         low = out.lower()
@@ -447,6 +467,8 @@ class Reconnector:
         ]
         candidates: list[str] = []
         for service in ordered:
+            if _is_forbidden_target(service.name) or _is_forbidden_target(service.address):
+                continue
             if usb_serial and usb_serial not in service.name:
                 continue
             if service.address not in candidates:
@@ -674,13 +696,15 @@ class Reconnector:
             return low.endswith(("._adb-tls-connect._tcp", "._adb._tcp")) or "._adb-tls-connect." in low
 
         def _is_confirmed_foreign(cand: str, long_map: dict[str, dict[str, str]]) -> bool:
+            if _is_forbidden_target(cand):
+                return True
             meta = long_map.get(cand)
             if not meta:
                 return False
             model = (meta.get("model") or "").strip()
             if _is_forbidden_model(model):
                 return True
-            if exp_model and model and model != exp_model:
+            if exp_model and model and _normalize_model(model) != _normalize_model(exp_model):
                 return True
             if meta.get("state") == "device":
                 ok, _ = self._matches_this_phone(
@@ -751,11 +775,11 @@ class Reconnector:
                 return cand, _dedupe([cand, *ordered_pool])
 
         # 4. mDNS discovery for this phone (catches DHCP IP shifts + TLS port changes + `:5555`).
-        forbidden_ips: set[str] = set()
+        forbidden_ips: set[str] = set(_FORBIDDEN_IPS)
         if self._clock() < deadline:
             devs = self.devices()
             long_devs = self.devices_long()
-            forbidden_ips = {
+            forbidden_ips |= {
                 s.split(":")[0]
                 for s in long_devs
                 if is_wifi_serial(s) and ":" in s and _is_confirmed_foreign(s, long_devs)

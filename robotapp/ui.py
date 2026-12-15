@@ -272,6 +272,33 @@ def load_xml_fixture(path: str | Path) -> list[Element]:
     return parse_hierarchy_xml(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def _is_fatal_guard_error(exc: BaseException) -> bool:
+    """True for safety, window, lock, CAPTCHA, link-loss, or publish-state guards that must never be swallowed."""
+    from .adb import AdbLinkLostError
+    from .errors import AbortPost, NeedsCode, NeedsHuman, NonRecoverableStop, StepFailed
+    from .window import LockHeld, OutsideWindow
+
+    if isinstance(
+        exc,
+        (
+            KeyboardInterrupt,
+            SystemExit,
+            OutsideWindow,
+            LockHeld,
+            NeedsHuman,
+            NonRecoverableStop,
+            AdbLinkLostError,
+            AbortPost,
+            StepFailed,
+            NeedsCode,
+        ),
+    ):
+        return True
+    if type(exc).__name__ == "PossiblePublish":
+        return True
+    return bool(getattr(exc, "reason_code", ""))
+
+
 class U2Screen:
     """The real screen, through uiautomator2 for reads and an optional /dev/uhid InputDriver for touches."""
 
@@ -308,24 +335,19 @@ class U2Screen:
         import http.client
         import socket
 
-        from .adb import AdbLinkLostError
-        from .errors import NeedsHuman, NonRecoverableStop
-        from .window import LockHeld, OutsideWindow
-
-        if isinstance(
-            exc,
-            (KeyboardInterrupt, OutsideWindow, LockHeld, NeedsHuman, NonRecoverableStop, AdbLinkLostError, ScreenTimeout),
-        ):
+        if _is_fatal_guard_error(exc) or isinstance(exc, (ScreenTimeout, FocusLostError)):
             return False
-        if getattr(exc, "reason_code", ""):
+        name = type(exc).__name__.lower()
+        if name in ("uiobjectnotfounderror", "objectnotfounderror"):
             return False
         if isinstance(exc, (http.client.HTTPException, ConnectionError, TimeoutError, socket.timeout, EOFError)):
             return True
         mod = (getattr(type(exc), "__module__", "") or "").lower()
         if mod.startswith(("uiautomator2", "adbutils", "urllib3", "requests", "http.client")):
             return True
-        name = type(exc).__name__.lower()
         msg = str(exc).lower()
+        if "device" in msg and "not found" in msg:
+            return True
         return any(
             tok in name or tok in msg
             for tok in (
@@ -345,7 +367,6 @@ class U2Screen:
                 "adberror",
                 "adbtimeout",
                 "device offline",
-                "not found",
                 "error: closed",
                 "timed out",
                 "read timed out",
@@ -360,13 +381,17 @@ class U2Screen:
         if callable(relink_rounds):
             try:
                 return bool(relink_rounds())
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
                 return False
         relink = getattr(self.phone, "_relink", None)
         if callable(relink):
             try:
                 return bool(relink())
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
                 return False
         return False
 
@@ -378,6 +403,7 @@ class U2Screen:
         """
         import logging
 
+        self.guard.check("rebind uiautomator2")
         logger = logging.getLogger("robotapp")
         old_serial = self.serial
         relinked = False
@@ -387,7 +413,9 @@ class U2Screen:
             if callable(online_fn):
                 try:
                     is_online = bool(online_fn())
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                     is_online = False
             if not is_online:
                 relinked = self._relink_phone_transport()
@@ -403,13 +431,15 @@ class U2Screen:
         if callable(stopper):
             try:
                 stopper(wait=False)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
 
         if is_real_u2 and target:
             import uiautomator2 as u2
 
             for try_idx in (0, 1):
+                self.guard.check("rebind uiautomator2")
                 try:
                     new_dev = _within(ATTACH_TIMEOUT, lambda s=target: _attach(u2, s), "uiautomator2 rebind")
                     self.device = new_dev
@@ -422,6 +452,8 @@ class U2Screen:
                         logger.info("u2 screen rebound on %s after disconnect", target)
                     return True
                 except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                     logger.warning("u2 screen rebind to %s failed (try %d): %s", target, try_idx + 1, exc)
                     if try_idx == 0 and relink_phone and not relinked:
                         relinked = self._relink_phone_transport()
@@ -442,6 +474,8 @@ class U2Screen:
                     recovered = True
                     break
                 except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                     logger.warning("u2 stub %s failed: %s", hook_name, exc)
         if not recovered and relink_phone and not relinked:
             relinked = self._relink_phone_transport()
@@ -498,6 +532,8 @@ class U2Screen:
         last: Exception | None = None
         active_serial = serial
         for attempt in range(attempts):
+            if guard is not None:
+                guard.check("attach uiautomator2")
             try:
                 # 2026-11-30: with a USB chooser / launcher ANR box in front, this attach hung 10+ min
                 # with no error. A hard limit turns the hang into a retry (after closing pop-ups).
@@ -514,10 +550,13 @@ class U2Screen:
                 screen = cls(device, guard, serial=active_serial, input_driver=drv, phone=phone)
                 try:
                     screen._cached_size = screen.size()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                 return screen
             except Exception as exc:  # noqa: BLE001 - retried, then raised
+                if _is_fatal_guard_error(exc):
+                    raise
                 last = exc
                 if attempt + 1 < attempts:
                     if phone is not None:
@@ -526,8 +565,9 @@ class U2Screen:
                             try:
                                 if relinker():
                                     active_serial = phone.serial
-                            except Exception:  # noqa: BLE001
-                                pass
+                            except Exception as relink_exc:  # noqa: BLE001
+                                if _is_fatal_guard_error(relink_exc):
+                                    raise
                     _close_popups_adb(active_serial, guard=guard, phone=phone)
                     time.sleep(3.0)
         raise RuntimeError(f"uiautomator2 did not attach to {active_serial}: {last}")
@@ -607,25 +647,39 @@ class U2Screen:
         import logging
         import tempfile
 
+        self.guard.check("OCR screen")
         try:
             from .vision_screen import capture_frame_adb, ocr_frame
 
-            serial = self._sync_serial()
-            adb_bin = getattr(self.phone, "adb", None)
-            if adb_bin and serial:
-                frame, _, _ = capture_frame_adb(Path(str(adb_bin)), serial)
-            else:
+            frame = None
+            screencap_fn = getattr(self.phone, "screencap_bytes", None)
+            if callable(screencap_fn):
                 import cv2
+                import numpy as np
 
-                with tempfile.TemporaryDirectory() as td:
-                    shot = Path(td) / "ocr.png"
-                    self.screenshot(shot)
-                    frame = cv2.imread(str(shot))
+                raw = screencap_fn()
+                if raw:
+                    arr = np.frombuffer(raw, dtype=np.uint8)
+                    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if frame is None:
+                serial = self._sync_serial()
+                adb_bin = getattr(self.phone, "adb", None)
+                if adb_bin and serial:
+                    frame, _, _ = capture_frame_adb(Path(str(adb_bin)), serial)
+                else:
+                    import cv2
+
+                    with tempfile.TemporaryDirectory() as td:
+                        shot = Path(td) / "ocr.png"
+                        self.screenshot(shot)
+                        frame = cv2.imread(str(shot))
             if frame is None:
                 return []
             ocr_els, _ = ocr_frame(frame, scale=0.75, min_score=0.40)
             return ocr_els
         except Exception as exc:  # noqa: BLE001 - OCR fallback must never crash a session
+            if _is_fatal_guard_error(exc):
+                raise
             logging.getLogger("robotapp").debug("u2 OCR fallback failed (%s): %s", type(exc).__name__, exc)
             return []
 
@@ -662,7 +716,9 @@ class U2Screen:
                 self.input_driver.tap(x, y, width=w, height=h)
                 time.sleep(self.human.post_tap_pause_s())
                 return
-            except Exception as exc:  # noqa: BLE001 - fall back to u2 click so morning runs never stall
+            except Exception as exc:  # noqa: BLE001 - fall back to u2 only before stroke dispatch
+                if _is_fatal_guard_error(exc) or getattr(exc, "_stroke_dispatched", False):
+                    raise
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.tap_xy: InputDriver failed (%s); falling back to u2", exc)
@@ -682,7 +738,19 @@ class U2Screen:
             else:
                 _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
 
-        self._run_u2_op(_do_tap, retries=1)
+        # Rebind/attach BEFORE dispatching a touch, NEVER re-dispatch a tap after sending it
+        # (protects Post/Share/Upload against double-press when a reply drops mid-click).
+        self._run_u2_op(lambda: None, retries=1)
+        try:
+            _do_tap()
+        except Exception as exc:  # noqa: BLE001
+            if self._is_transient_u2_error(exc):
+                try:
+                    self._rebind_u2(force=True, relink_phone=True)
+                except Exception as rebind_exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(rebind_exc):
+                        raise
+            raise
         time.sleep(self.human.post_tap_pause_s())
 
     def tap(self, element: Element) -> None:
@@ -709,6 +777,8 @@ class U2Screen:
                 jitter(400, 900)
                 return
             except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc) or getattr(exc, "_stroke_dispatched", False):
+                    raise
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.long_press: InputDriver failed (%s); falling back to u2", exc)
@@ -822,8 +892,9 @@ class U2Screen:
 
         try:
             self.elements()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
         field = self._find_editable_without_fallback(index)
         if field is not None:
             if self._tap_u2_field(field):
@@ -880,8 +951,9 @@ class U2Screen:
         try:
             self._stream_keystrokes(field, steps)
             return
-        except Exception:  # noqa: BLE001 - retry set_text / focus recovery before ADB send_keys
-            pass
+        except Exception as exc:  # noqa: BLE001 - retry set_text / focus recovery before ADB send_keys
+            if _is_fatal_guard_error(exc):
+                raise
 
         direct_targets = []
         existing = self._find_editable_without_fallback(index)
@@ -893,33 +965,38 @@ class U2Screen:
             try:
                 _within(ACTION_TIMEOUT, lambda tf=target_field: tf.set_text(text), f"set {label}")
                 return
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
 
         recovered = self._recover_text_focus(index)
         if recovered is not None:
             try:
                 self._stream_keystrokes(recovered, steps)
                 return
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
             try:
                 _within(ACTION_TIMEOUT, lambda tf=recovered: tf.set_text(text), f"set {label}")
                 return
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
             if self._has_focused_node():
                 try:
                     _within(ACTION_TIMEOUT, lambda: self.device(focused=True).set_text(text), f"set {label}")
                     return
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
 
         if clear_before_send_keys and self._has_focused_node():
             try:
                 _within(ACTION_TIMEOUT, lambda: self.device(focused=True).clear_text(), f"clear {label} field")
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         try:
             _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), f"send {label} keys")
         except Exception as exc:  # noqa: BLE001
@@ -1209,7 +1286,9 @@ def wait_for(screen: Screen, signature: Signature, timeout_s: float = 45.0, poll
         if clear and misses >= 2:
             try:
                 done = clear_blockers(screen, seen, keep, platform=platform)
-            except Exception:  # noqa: BLE001 - clearing is best effort, never the reason a wait fails
+            except Exception as exc:  # noqa: BLE001 - clearing is best effort, never the reason a wait fails
+                if _is_fatal_guard_error(exc):
+                    raise
                 done = None
             if done:
                 import logging

@@ -357,15 +357,23 @@ def test_switch_transport_refuses_samsung_mdns_when_usb_serial_empty(tmp_path, e
     assert samsung_wifi not in pool
     assert "192.168.1.67:5555" not in pool
 
-    # Also test when Samsung was not yet connected until mDNS connect() succeeds -> must disconnect and refuse.
+    # Known Samsung mDNS (`RRCY1032Y6F` / `192.168.1.67`) must be refused BEFORE `adb connect` runs,
+    # AND an unknown foreign Samsung on a different IP (`192.168.1.99:46501`) that connects must be disconnected.
+    foreign_wifi = "192.168.1.99:46501"
     connected: set[str] = set()
+    connect_attempts: list[str] = []
     r2 = Reconnector(tmp_path / "adb.exe", expected_model=expected_model)
     r2.devices = lambda: {s: "device" for s in connected}
     r2.devices_long = lambda: {s: {"state": "device", "model": "SM_S936B"} for s in connected}
-    r2.mdns_services = r.mdns_services
+    r2.mdns_services = lambda: parse_mdns(
+        "List of discovered mdns services\n"
+        f"adb-RRCY1032Y6F-Wj1Car\t_adb-tls-connect._tcp\t{samsung_wifi}\n"
+        f"adb-FOREIGN12345-AbCdEf\t_adb-tls-connect._tcp\t{foreign_wifi}\n"
+    )
 
     def fake_connect(s, **k):
-        if s == samsung_wifi:
+        connect_attempts.append(s)
+        if s in (samsung_wifi, foreign_wifi):
             connected.add(s)
             return True
         return False
@@ -382,9 +390,12 @@ def test_switch_transport_refuses_samsung_mdns_when_usb_serial_empty(tmp_path, e
         cable_fallback=False,
     )
     assert found2 == ""
-    assert samsung_wifi in disconnected
+    assert not any(c.startswith("192.168.1.67:") for c in connect_attempts)
     assert samsung_wifi not in connected
     assert samsung_wifi not in pool2
+    assert foreign_wifi in disconnected
+    assert foreign_wifi not in connected
+    assert foreign_wifi not in pool2
 
 
 def test_forbidden_model_variants_and_poisoned_cache_drops_transports(tmp_path) -> None:

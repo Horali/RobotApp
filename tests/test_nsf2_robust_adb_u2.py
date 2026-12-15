@@ -164,21 +164,39 @@ def test_u2_tap_back_swipe_and_size_recover_from_remote_disconnected(monkeypatch
 
     dead_dev = _make_u2_class(
         "FlakyDev",
-        {"click": _boom, "press": _boom, "swipe": _boom, "window_size": _boom, "stop_uiautomator": lambda self, wait=False: None},
+        {
+            "click": _boom,
+            "press": _boom,
+            "swipe": _boom,
+            "window_size": _boom,
+            "start_uiautomator": _boom,
+            "stop_uiautomator": lambda self, wait=False: None,
+        },
     )()
     phone = SimpleNamespace(serial="0953925324001286", online=lambda: True)
 
-    for action in ("tap", "back", "swipe", "size"):
+    # Tap recovers when u2 is broken BEFORE dispatch (detached -> reattach fails -> rebind -> single click).
+    screen_pre = ui.U2Screen(dead_dev, guard=fake_guard(), serial="0953925324001286", phone=phone)
+    screen_pre._attached = False
+    screen_pre.tap_xy(100, 200)
+    assert calls == ["click:100,200"]
+
+    # Tap NEVER re-dispatches a click if RemoteDisconnected happens AFTER click was sent (Post double-tap guard),
+    # yet still rebinds `screen.device` so the next call uses the healthy handle.
+    screen_post = ui.U2Screen(dead_dev, guard=fake_guard(), serial="0953925324001286", phone=phone)
+    with pytest.raises(http.client.RemoteDisconnected):
+        screen_post.tap_xy(100, 200)
+    assert calls == ["click:100,200"]
+    assert screen_post.device is live_dev
+
+    for action in ("back", "swipe", "size"):
         screen = ui.U2Screen(dead_dev, guard=fake_guard(), serial="0953925324001286", phone=phone)
-        if action == "tap":
-            screen.tap_xy(100, 200)
-        elif action == "back":
+        if action == "back":
             screen.press_back()
         elif action == "swipe":
             screen.swipe_curve(ui.SwipePlan(points=((500, 1800), (500, 600)), duration_s=0.3, segment_steps=4))
         elif action == "size":
             assert screen.size() == (1080, 2460)
-    assert "click:100,200" in calls
     assert "press:back" in calls
     assert "swipe" in calls
 
@@ -310,3 +328,66 @@ def test_process_system_anr_uses_direct_adb_tap_when_phone_attached():
     assert done == "android_anr: wait"
     assert tapped == []
     assert "input tap 540 1456" in phone.commands
+
+
+def test_auto_dismiss_ignores_app_feed_captions_without_system_dialog_ids():
+    phone = FakePhone(guard=fake_guard())
+    feed_screen = [
+        ui.Element("my phone isn't responding lol", "", "com.zhiliaoapp.musically:id/desc", (40, 1800, 900, 1950), False, True),
+        ui.Element("Wait", "", "com.zhiliaoapp.musically:id/comment", (40, 2000, 300, 2100), True, True),
+    ]
+    tapped: list[str] = []
+    screen = SimpleNamespace(tap=lambda e: tapped.append(e.text), press_back=lambda: tapped.append("BACK"), phone=phone)
+    assert popups.auto_dismiss_system_popup(screen, feed_screen, sleep=lambda _s: None, phone=phone) is None
+    assert tapped == []
+    assert phone.commands == []
+
+
+def test_reconnector_blocks_samsung_before_connect_and_normalizes_model_spaces(monkeypatch):
+    rec = Reconnector(Path("adb"), clock=lambda: 0.0, lan_scan=False, expected_model="Infinix X6815D")
+    ran: list[tuple[str, ...]] = []
+    monkeypatch.setattr(rec, "_adb", lambda *args, timeout=5.0: (ran.append(args), (0, ""))[1])
+
+    assert rec.connect("192.168.1.67:39349") is False
+    assert rec.connect("RRCY1032Y6F") is False
+    assert ran == []
+
+    ok, _ = rec._matches_this_phone(
+        "192.168.1.8:5555",
+        long_map={"192.168.1.8:5555": {"state": "device", "model": "Infinix_X6815D"}},
+    )
+    assert ok is True
+
+
+def test_start_app_falls_through_to_launcher_intent_on_error_output_and_timeout_trips_link_lost(monkeypatch):
+    phone = AdbPhone(Path("adb"), "0953925324001286", guard=fake_guard())
+    cmds: list[str] = []
+
+    def fake_shell(cmd: str, timeout: int = 30) -> str:
+        cmds.append(cmd)
+        if cmd.startswith("cmd package resolve-activity"):
+            return "com.instagram.android/.BrokenActivity\n"
+        if "-n 'com.instagram.android/.BrokenActivity'" in cmd:
+            return "Error: Activity class {com.instagram.android/.BrokenActivity} does not exist."
+        if "-a android.intent.action.MAIN" in cmd:
+            return "Starting: Intent { pkg=com.instagram.android }"
+        return ""
+
+    monkeypatch.setattr(phone, "shell", fake_shell)
+    out = phone.start_app("com.instagram.android", user=11)
+    assert "Starting: Intent" in out
+    assert any("-a android.intent.action.MAIN" in c for c in cmds)
+
+    # TimeoutExpired advances link_dead_seconds and trips AdbLinkLostError once over limit.
+    clock = {"t": 0.0}
+    phone2 = AdbPhone(Path("adb"), "0953925324001286", guard=fake_guard(), link_dead_limit_s=60.0, clock=lambda: clock["t"])
+    monkeypatch.setattr(
+        adb_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(["adb"], 5)),
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        phone2._run(["shell", "echo hi"], timeout=5)
+    clock["t"] = 65.0
+    with pytest.raises(AdbLinkLostError):
+        phone2._run(["shell", "echo hi"], timeout=5)
