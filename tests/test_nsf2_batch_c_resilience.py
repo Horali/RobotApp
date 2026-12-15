@@ -261,3 +261,169 @@ def test_tiktok_search_stream_retries_videos_tab_until_selected(tmp_path: Path) 
     worker._enter_search_and_submit = lambda q: screen.elements()  # type: ignore[method-assign]
     worker._run_search_stream()
     assert screen.videos_taps == 2
+
+
+def test_instagram_watch_creator_reels_only_follows_after_verified_stop_and_emits_skip() -> None:
+    from robotapp.warmup.seed_steer import Nsf2VerifiedLoopState
+
+    clock = _SimClock()
+    events: list[dict[str, Any]] = []
+    followed: list[str] = []
+
+    class _IgReelsScreen(FakeScreen):
+        def __init__(self) -> None:
+            super().__init__()
+            self.idx = 0
+            self.frames = [
+                # Reel 0: missing caption -> triggers seed_skip
+                [
+                    Element(resource_id="com.instagram.android:id/clips_video_container", desc="Reel by hololiveproduction_en. Double tap to play or pause", bounds=(0, 0, 1080, 2200)),
+                    Element(resource_id="com.instagram.android:id/clips_author_username", text="hololiveproduction_en", bounds=(40, 1800, 600, 1860)),
+                    Element(resource_id="com.instagram.android:id/like_button", desc="Like", bounds=(920, 1400, 1040, 1520), clickable=True),
+                ],
+                # Reel 1: valid hololive reel (watch 1)
+                [
+                    Element(resource_id="com.instagram.android:id/clips_video_container", desc="Reel by hololiveproduction_en. Double tap to play or pause", bounds=(0, 0, 1080, 2200)),
+                    Element(resource_id="com.instagram.android:id/clips_author_username", text="hololiveproduction_en", bounds=(40, 1800, 600, 1860)),
+                    Element(resource_id="com.instagram.android:id/clips_caption_text", text="Hololive concert clip #hololive", bounds=(40, 1900, 820, 2040)),
+                    Element(resource_id="com.instagram.android:id/like_button", desc="Like", bounds=(920, 1400, 1040, 1520), clickable=True),
+                ],
+                # Reel 2: valid hololive reel (watch 2)
+                [
+                    Element(resource_id="com.instagram.android:id/clips_video_container", desc="Reel by hololiveproduction_en. Double tap to play or pause", bounds=(0, 0, 1080, 2200)),
+                    Element(resource_id="com.instagram.android:id/clips_author_username", text="hololiveproduction_en", bounds=(40, 1800, 600, 1860)),
+                    Element(resource_id="com.instagram.android:id/clips_caption_text", text="VTuber festival clip #vtuber", bounds=(40, 1900, 820, 2040)),
+                    Element(resource_id="com.instagram.android:id/like_button", desc="Like", bounds=(920, 1400, 1040, 1520), clickable=True),
+                ],
+            ]
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr: bool = False) -> list[Element]:
+            return list(self.frames[min(self.idx, len(self.frames) - 1)])
+
+        def swipe_curve(self, plan: Any) -> None:
+            super().swipe_curve(plan)
+            self.idx = min(self.idx + 1, len(self.frames) - 1)
+
+    screen = _IgReelsScreen()
+    phone = FakePhone(guard=_guard())
+    spec = WarmupSpec(
+        job_id="j_ig_reels",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_ig_reels",
+        platform="instagram",
+        day_index=1,
+        targets={"watch_time_s": 300, "follows": 2, "likes": 0},
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, clock=clock.now, sleep=clock.sleep)
+    driver.nsf2_long_session = True
+    # Pretend 1 raw watch succeeded but verified count only reaches target=2 on watch 2.
+    verified_count = 0
+    driver.nsf2_verified_count = lambda: verified_count
+    driver.is_vtubers_test_brand = lambda: True  # type: ignore[method-assign]
+
+    worker = InstagramWarmup(driver)
+    worker._maybe_follow_seed_creator = lambda h: followed.append(h)  # type: ignore[method-assign]
+
+    orig_watch = driver.watch_niche_item
+
+    def _counting_watch(*args: Any, **kwargs: Any) -> tuple[float, bool]:
+        nonlocal verified_count
+        res = orig_watch(*args, **kwargs)
+        # First real watch does not verify (e.g. blank start frame), second reaches verified target=1
+        if screen.idx >= 2:
+            verified_count = 1
+        return res
+
+    driver.watch_niche_item = _counting_watch  # type: ignore[method-assign]
+    vstate = Nsf2VerifiedLoopState(driver, target=1, max_raw_attempts=3)
+
+    watched = worker._watch_creator_reels(
+        "hololiveproduction_en", count=1, deadline=clock.now() + 200.0, seed=True, verified_state=vstate,
+    )
+    assert watched == 2
+    assert followed == ["hololiveproduction_en"]  # followed ONLY once, after verified target was reached
+    assert any(e.get("t") == "seed_skip" and e.get("reason") == "missing_caption" for e in events)
+
+
+def test_tiktok_scrolled_profile_verified_accepts_play_count_grid_and_rejects_search() -> None:
+    clock = _SimClock()
+    screen = FakeScreen()
+    phone = FakePhone(guard=_guard())
+    spec = WarmupSpec(
+        job_id="j_tt_scroll",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_tt_scroll",
+        platform="tiktok",
+        day_index=1,
+        targets={"watch_time_s": 120},
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(spec, phone, screen, lambda e: None, clock=clock.now, sleep=clock.sleep)
+    worker = TikTokWarmup(driver)
+
+    page2_profile = [
+        Element(resource_id="com.zhiliaoapp.musically:id/tv_play_count", text="11.8K", bounds=(12, 959, 358, 1007)),
+        Element(resource_id="com.zhiliaoapp.musically:id/f_g", bounds=(0, 520, 358, 1010), clickable=True),
+    ]
+    search_screen = [
+        Element(text="Top", bounds=(40, 220, 200, 300), clickable=True, selected=True),
+        Element(resource_id="com.zhiliaoapp.musically:id/tv_play_count", text="11.8K", bounds=(12, 959, 358, 1007)),
+        Element(resource_id="com.zhiliaoapp.musically:id/f_g", bounds=(0, 520, 358, 1010), clickable=True),
+    ]
+    assert worker._profile_still_verified("suisei_hosimati_hololive", page2_profile, scrolled=True) is True
+    assert worker._profile_still_verified("suisei_hosimati_hololive", search_screen, scrolled=True) is False
+
+
+def test_check_vpn_retries_once_on_transient_adb_probe_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from robotapp.adb import AdbPhone
+
+    clock = _SimClock(start=100.0)
+    calls = {"state": 0, "recover": 0}
+
+    class _StubAdbPhone(AdbPhone):
+        def __init__(self) -> None:
+            self.serial = "adb-test"
+
+    def _fake_vpn_state(phone: Any, user: int, *, deadline: float | None = None) -> dict[str, Any]:
+        calls["state"] += 1
+        if calls["state"] == 1:
+            return {"up": False, "sfa_alive": None, "always_on_app": "", "lockdown": False, "detail": "timeout"}
+        return {"up": True, "sfa_alive": True, "always_on_app": "io.nekohasekai.sfa", "lockdown": True, "detail": "ok"}
+
+    monkeypatch.setattr("robotapp.vpn.vpn_state", _fake_vpn_state)
+    phone = _StubAdbPhone()
+    spec = WarmupSpec(
+        job_id="j_vpn",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_vpn",
+        platform="tiktok",
+        day_index=1,
+        targets={"watch_time_s": 120},
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(
+        spec,
+        phone,
+        FakeScreen(),
+        lambda e: None,
+        clock=clock.now,
+        sleep=clock.sleep,
+        ensure_vpn=lambda: (calls.__setitem__("recover", calls["recover"] + 1) or True),
+    )
+    driver._check_vpn()
+    assert calls["state"] == 2
+    assert calls["recover"] == 0
+

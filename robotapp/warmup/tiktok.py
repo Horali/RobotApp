@@ -833,9 +833,14 @@ class TikTokWarmup:
             return handles_equal(strip_bidi(at_el.text or at_el.desc), handle)
         if not scrolled:
             return handles_equal(self._verify_creator_profile_handle(), handle)
+        if any(e.resource_id.endswith(":id/tv_username") for e in els) or any(
+            e.enabled and e.bounds[1] < height * 0.30 and e.says("Top") for e in els
+        ):
+            return False
         display_name_key = self._verified_display_names.get(norm_handle_strict(handle), "").casefold()
         has_header_hint = (
             any(e.enabled and e.says("Videos") and e.bounds[1] < height * 0.65 for e in els)
+            or any(e.resource_id.endswith(":id/tv_play_count") for e in els)
             or (
                 bool(display_name_key)
                 and any(
