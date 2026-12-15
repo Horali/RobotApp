@@ -498,6 +498,14 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
     driver.check_environment(app)
 
     tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+    for _ in range(3):
+        if tab is not None:
+            break
+        screen.press_back()
+        driver.sleep(1.0)
+        app = filter_app_elements(screen.elements())
+        driver.check_environment(app)
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
     if tab is None:
         driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
         return False

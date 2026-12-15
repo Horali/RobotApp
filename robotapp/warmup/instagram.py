@@ -1151,9 +1151,19 @@ class InstagramWarmup:
                             )
                         ):
                             if non_niche_skips >= max_non_niche_skips:
+                                if seed:
+                                    self.driver.emit({
+                                        "t": "seed_skip", "app": "instagram", "handle": handle,
+                                        "reason": "non_niche_exhausted",
+                                    })
                                 return full_watches
                             non_niche_skips += 1
                             skipped_non_niche = True
+                            if seed:
+                                self.driver.emit({
+                                    "t": "seed_skip", "app": "instagram", "handle": handle,
+                                    "reason": "non_niche",
+                                })
                             self.driver.swipe_next_feed_item()
                             break
                     if caption and candidate_key not in seen_reels:
@@ -1184,6 +1194,18 @@ class InstagramWarmup:
                     return full_watches
                 fail_authors = reel_authors(elements)
                 fail_cap = _reel_caption(elements, fail_authors[0]) if fail_authors else ""
+                if seed:
+                    if not any(handles_equal(a, handle) for a in fail_authors):
+                        skip_why = "wrong_or_missing_author"
+                    elif not fail_cap:
+                        skip_why = "missing_caption"
+                    elif (norm_handle_strict(fail_authors[0]), " ".join(fail_cap.casefold().split())) in seen_reels:
+                        skip_why = "duplicate_reel"
+                    else:
+                        skip_why = "unmatched_reel"
+                    self.driver.emit({
+                        "t": "seed_skip", "app": "instagram", "handle": handle, "reason": skip_why,
+                    })
                 sig = (fail_authors, " ".join(fail_cap.casefold().split()))
                 if sig == last_failed_sig:
                     same_failed_streak += 1
@@ -1208,6 +1230,7 @@ class InstagramWarmup:
                 break
             full = False
             spent = 0.0
+            stop_for_count = False
             try:
                 spent, full = self.driver.watch_niche_item(
                     elements, limit_s=limit, min_watch_s=min_s, keep_open=True,
@@ -1233,26 +1256,25 @@ class InstagramWarmup:
                             self, elements, target_id=write_tid, author_handle=write_author, caption=caption,
                         )
                         maybe_follow_inline_niche_creator(self, elements, author_handle=write_author)
-                    if seed and (
-                        (full_watches == count and not long_session)
-                        or (
-                            long_session
-                            and full
-                            and self.driver.is_vtubers_test_brand()
-                            and verified_state is not None
-                            and verified_state.raw_full_watches + 1 >= verified_state.target
-                            and self.driver.remaining("follows") > 0
-                            and not self.driver.has_engaged("follow", f"handle:@{norm_handle(handle)}")
-                        )
-                    ):
-                        self._maybe_follow_seed_creator(handle)
+                stop_for_count = (
+                    verified_state.record_full_watch()
+                    if (verified_state is not None and full)
+                    else (verified_state.exhausted() if verified_state is not None else full_watches >= count)
+                )
+                if seed and full and stop_for_count and (
+                    (full_watches == count and not long_session)
+                    or (
+                        long_session
+                        and self.driver.is_vtubers_test_brand()
+                        and verified_state is not None
+                        and verified_state.target_reached()
+                        and self.driver.remaining("follows") > 0
+                        and not self.driver.has_engaged("follow", f"handle:@{norm_handle(handle)}")
+                    )
+                ):
+                    self._maybe_follow_seed_creator(handle)
             finally:
                 self.driver.end_item()
-            stop_for_count = (
-                verified_state.record_full_watch()
-                if (verified_state is not None and full)
-                else (verified_state.exhausted() if verified_state is not None else full_watches >= count)
-            )
             finished = not full or stop_for_count or self.driver.clock() >= deadline
             if seed:
                 finished = finished or self._seed_watch_left() <= 0

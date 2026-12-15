@@ -833,9 +833,14 @@ class TikTokWarmup:
             return handles_equal(strip_bidi(at_el.text or at_el.desc), handle)
         if not scrolled:
             return handles_equal(self._verify_creator_profile_handle(), handle)
+        if any(e.resource_id.endswith(":id/tv_username") for e in els) or any(
+            e.enabled and e.bounds[1] < height * 0.30 and e.says("Top") for e in els
+        ):
+            return False
         display_name_key = self._verified_display_names.get(norm_handle_strict(handle), "").casefold()
         has_header_hint = (
             any(e.enabled and e.says("Videos") and e.bounds[1] < height * 0.65 for e in els)
+            or any(e.resource_id.endswith(":id/tv_play_count") for e in els)
             or (
                 bool(display_name_key)
                 and any(
@@ -889,6 +894,7 @@ class TikTokWarmup:
         watched_full = 0
         if seen_videos is None:
             seen_videos = set()
+        seen_watch_ids: set[str] = set()
         display_name_key = self._verified_display_names.get(norm_handle_strict(handle), "").casefold()
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         max_pages = 12 if long_session else 1
@@ -964,12 +970,14 @@ class TikTokWarmup:
                 returned_to_profile = False
                 tile_watched_before = watched_full
                 ad_skips = 0
+                dup_skips = 0
                 for step_idx in range(max_player_steps):
                     eff_deadline = self._effective_deadline(deadline)
                     if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
                         break
                     if step_idx > 0:
-                        self._swipe_up_vertical(start_y=0.78, end_y=0.22, duration_s=0.22, pause_s=1.0)
+                        self.driver._do_swipe_plan(self.driver.human.feed_swipe(width, height))
+                        self.driver.sleep(0.6)
                         cur = filter_app_elements(self.screen.elements())
                         self.driver.check_environment(cur)
                         if seed and long_session and self._is_ad_or_live(cur) and ad_skips < 2:
@@ -979,7 +987,18 @@ class TikTokWarmup:
                             break
                     valid, video_key = self._video_identity(cur, handle, display_name_key)
                     if step_idx > 0 and valid and video_key in seen_videos:
-                        self._swipe_up_vertical(start_y=0.82, end_y=0.18, duration_s=0.20, pause_s=1.1)
+                        x_center = self.driver.human.persona.swipe_x_bias if self.driver.human.persona is not None else 0.54
+                        x0 = max(0.22 * width, min(0.78 * width, x_center * width))
+                        retry_plan = self.driver.human.curve_swipe(
+                            (x0, 0.80 * height),
+                            (x0, 0.20 * height),
+                            width=width,
+                            height=height,
+                            duration_s=0.48,
+                            clamp_edges=True,
+                        )
+                        self.driver._do_swipe_plan(retry_plan)
+                        self.driver.sleep(0.6)
                         cur = filter_app_elements(self.screen.elements())
                         self.driver.check_environment(cur)
                         valid, video_key = self._video_identity(cur, handle, display_name_key)
@@ -995,9 +1014,33 @@ class TikTokWarmup:
                         if step_idx + 1 < max_player_steps:
                             continue
                         break
+                    if step_idx > 0 and seed and long_session and valid and video_key in seen_videos and dup_skips < 2:
+                        dup_skips += 1
+                        if step_idx + 1 < max_player_steps:
+                            continue
+                        break
                     if not valid or video_key in seen_videos:
                         break
                     ad_skips = 0
+                    dup_skips = 0
+                    if seed and long_session:
+                        from .playback_proof import stable_watch_id
+
+                        wid_author, wid_caption = self._extract_meta(cur)
+                        wid = stable_watch_id(
+                            "tiktok",
+                            wid_author or handle,
+                            wid_caption,
+                            post_time=video_key[1],
+                            music_text=video_key[2],
+                        )
+                        if wid and wid in seen_watch_ids:
+                            seen_videos.add(video_key)
+                            if step_idx + 1 < max_player_steps:
+                                continue
+                            break
+                    else:
+                        wid = ""
                     if seed and long_session and self._is_tiktok_photo_post(cur):
                         seen_videos.add(video_key)
                         if step_idx + 1 < max_player_steps:
@@ -1044,6 +1087,8 @@ class TikTokWarmup:
                         item = self.driver.item
                         if spent > 0 and item is not None:
                             seen_videos.add(video_key)
+                            if wid:
+                                seen_watch_ids.add(wid)
                             self.driver.videos_seen += 1
                             if full_watch:
                                 non_niche_skips = 0
@@ -1817,7 +1862,9 @@ class TikTokWarmup:
         caption_parts = desc_parts if desc_parts else fallback_parts
         return creator, " ".join(caption_parts).strip()
 
-    _AD_OR_LIVE_RE = re.compile(r"\b(?:tap to watch live|live now|sponsored|shop now|learn more)\b")
+    _AD_OR_LIVE_RE = re.compile(
+        r"\b(?:tap to watch live|live now|sponsored|shop now|learn more|suggested promotion|sample of a suggested)\b"
+    )
 
     @classmethod
     def _is_ad_or_live(cls, els: list[Element]) -> bool:

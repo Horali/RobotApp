@@ -92,7 +92,7 @@ def find_seekbar_info(
         elif platform == "tiktok":
             if rid.endswith(":id/video_seek_bar") and wide and bar_bounds is None:
                 bar_bounds = el.bounds
-            if rid.endswith((":id/vxb", ":id/video_player_progress")):
+            if rid.endswith(":id/vxb"):
                 raw_val = (el.text or "").strip()
                 if raw_val:
                     try:
