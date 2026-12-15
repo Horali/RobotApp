@@ -1794,6 +1794,8 @@ class YouTubeWarmup:
                     break
                 cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 self.driver.check_environment(cur)
+                if getattr(self.driver, "recovered_focus", False):
+                    cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 cur, is_ad_frame = self._resolve_shorts_frame(cur)
                 if cur is None:
                     if is_ad_frame and consec_ads < 3 and self._seed_watch_left(deadline) > 0:

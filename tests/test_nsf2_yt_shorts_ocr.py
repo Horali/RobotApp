@@ -817,5 +817,73 @@ def test_guarded_screen_verifies_ocr_subscribe_target_and_blocks_stale_or_forbid
     assert not raw_share.tapped
 
 
+def test_pip_not_real_player_and_check_environment_recovers_focus_overlays(tmp_path):
+    from robotapp.warmup.seed_steer import is_real_video_player
+
+    pip_els = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(708, 1644, 1032, 2220)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(708, 1644, 1032, 2220)),
+        Element(desc="Pause video", resource_id="com.google.android.youtube:id/reel_play_pause_button", bounds=(798, 1860, 942, 2004), clickable=True),
+        Element(text="Upload", bounds=(180, 300, 336, 303)),
+        Element(text="Goroutines", bounds=(96, 1167, 310, 1216)),
+    ]
+    assert is_real_video_player("youtube", pip_els, long_form=False) is False
+
+    full_els = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(0, 108, 1080, 2052)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(0, 108, 1080, 2052)),
+        Element(desc="Pause video", resource_id="com.google.android.youtube:id/reel_play_pause_button", bounds=(468, 1008, 612, 1152), clickable=True),
+    ]
+    assert is_real_video_player("youtube", full_els, long_form=False) is True
+
+    class _OverlayScreen:
+        def __init__(self):
+            self.backs = 0
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(full_els)
+
+        def press_back(self):
+            self.backs += 1
+
+    clock = SimClock(start=0.0)
+    screen = _OverlayScreen()
+    driver, events = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=600, nsf2_long_session=True)
+    driver.app_package = "com.google.android.youtube"
+    started: list[tuple[str, int]] = []
+    driver.phone.start_app = lambda pkg, user=0: started.append((pkg, user))
+    driver.phone.fore_app = lambda: ("io.nekohasekai.sfa", 11)
+
+    usb_els = [
+        Element(text="Your Phone Is Charging. The Following Functions", bounds=(48, 1401, 1032, 1600)),
+        Element(text="Cancel(8S)", resource_id="com.android.settings:id/btn_negative", bounds=(48, 2136, 1032, 2292), clickable=True),
+    ]
+    driver.check_environment(usb_els)
+    assert driver.recovered_focus is True
+    assert screen.backs == 1
+    assert started[-1] == ("com.google.android.youtube", driver.spec.user)
+
+    driver.check_environment(pip_els)
+    assert driver.recovered_focus is True
+    assert len(started) == 2
+
+    launcher_els = [
+        Element(desc="Folder: XOS Family", bounds=(48, 192, 540, 780)),
+        Element(text="XOS Family", resource_id="com.transsion.XOSLauncher:id/folder_icon_name", bounds=(48, 690, 540, 780)),
+    ]
+    driver.check_environment(launcher_els)
+    assert driver.recovered_focus is True
+    assert len(started) == 3
+
+    driver.check_environment(full_els)
+    assert driver.recovered_focus is False
+    triggers = [ev.get("trigger") for ev in events if ev.get("name") == "focus recovered"]
+    assert triggers == ["usb_chooser", "youtube_pip", "launcher_foreground"]
+
+
+
 
 

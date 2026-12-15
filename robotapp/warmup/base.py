@@ -422,6 +422,9 @@ class WarmupSessionDriver:
         self.app_package: str = ""
         self._last_play_check = -10.0
         self._play_closed: list[float] = []
+        self._last_focus_check = -10.0
+        self._focus_recovered: list[float] = []
+        self.recovered_focus: bool = False
         self._watch_target_s: float | None = None
         self._active_len_tracker: LiveClipLengthTracker | None = None
         self._learned_handles: set[str] = (
@@ -771,6 +774,7 @@ class WarmupSessionDriver:
             self._check_vpn()
 
         self._close_play_sheet(elements)
+        self.recovered_focus = self._recover_focus_and_os_overlays(elements)
 
         if now_mono - self._last_beat >= 30.0:
             self._last_beat = now_mono
@@ -814,6 +818,99 @@ class WarmupSessionDriver:
                 f"Play's 'additional files' sheet closed {len(self._play_closed)} times in {self.PLAY_SHEET_WINDOW_S:.0f} s; "
                 "the installed TikTok is missing a dynamic module (install the bundle variant)",
             )
+
+    _FOCUS_RECOVERY_MAX = 4
+    _FOCUS_RECOVERY_WINDOW_S = 120.0
+
+    @staticmethod
+    def _detect_focus_hijack(platform: str, elements: list[Element]) -> str | None:
+        """Detect OS USB chooser, YouTube Shorts PiP, SFA foreground, or launcher hijack from UI elements."""
+        labels = [
+            f"{e.text} {e.desc}".strip().lower()
+            for e in elements
+            if (e.text or e.desc)
+        ]
+        if any(
+            phrase in label
+            for label in labels
+            for phrase in (
+                "your phone is charging",
+                "before enabling pc connection",
+                "use usb for",
+                "usb preferences",
+            )
+        ):
+            return "usb_chooser"
+        if platform == "youtube":
+            reel_boxes = [
+                e for e in elements
+                if e.area > 0 and e.resource_id.endswith((":id/reel_recycler", ":id/reel_player_page_container"))
+            ]
+            if reel_boxes and all(e.bounds[0] >= 250 and (e.bounds[2] - e.bounds[0]) <= 520 for e in reel_boxes):
+                return "youtube_pip"
+        if any("goroutines" in label for label in labels) and any(
+            key in label for label in labels for key in ("dashboard", "upload", "download")
+        ):
+            return "sfa_foreground"
+        if any(
+            e.resource_id.endswith(":id/folder_icon_name")
+            or e.resource_id.startswith(("com.transsion.XOSLauncher:", "com.android.launcher"))
+            or "folder: xos family" in (e.desc or "").lower()
+            for e in elements
+        ):
+            return "launcher_foreground"
+        return None
+
+    def _recover_focus_and_os_overlays(self, elements: list[Element] | None) -> bool:
+        """Self-heal repeatable OS USB dialogs, YouTube PiP, and SFA/launcher focus loss across all platforms."""
+        if not self.app_package:
+            return False
+        now = self.clock()
+        trigger: str | None = None
+        if elements is not None:
+            trigger = self._detect_focus_hijack(self.spec.platform, elements)
+        elif isinstance(self.phone, AdbPhone) and now - self._last_focus_check >= 8.0:
+            self._last_focus_check = now
+            try:
+                focus = self.phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=1.0)
+            except Exception:  # noqa: BLE001
+                focus = ""
+            m = re.search(r"\bu(\d+)\s+([\w.]+)/([\w.$]+)", focus or "")
+            if m and int(m[1]) == self.spec.user and m[2] != self.app_package:
+                pkg_low = m[2].lower()
+                act_low = m[3].lower()
+                if pkg_low == "com.android.settings" and "usb" in act_low:
+                    trigger = "usb_chooser"
+                elif pkg_low == "io.nekohasekai.sfa":
+                    trigger = "sfa_foreground"
+                elif "launcher" in pkg_low:
+                    trigger = "launcher_foreground"
+        if not trigger:
+            return False
+        self._focus_recovered = [t for t in self._focus_recovered if now - t < self._FOCUS_RECOVERY_WINDOW_S]
+        if len(self._focus_recovered) >= self._FOCUS_RECOVERY_MAX:
+            return False
+        self._focus_recovered.append(now)
+
+        if trigger == "usb_chooser" and hasattr(self.screen, "press_back"):
+            try:
+                self.screen.press_back()
+                self.sleep(0.8)
+            except Exception:  # noqa: BLE001
+                pass
+
+        from ..vpn import start_recovery_app
+
+        if trigger in ("youtube_pip", "usb_chooser"):
+            try:
+                start_recovery_app(self.phone, self.app_package, self.spec.user, 2.0)
+                self.sleep(1.0)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            self._resume_app_after_vpn(self.clock() + 6.0)
+        self.emit({"t": "info", "name": "focus recovered", "app": self.spec.platform, "trigger": trigger})
+        return True
 
     def _check_vpn(self) -> None:
         from ..vpn import vpn_ready, vpn_state
