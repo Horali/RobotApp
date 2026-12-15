@@ -267,20 +267,10 @@ class InstagramWarmup:
 
     def _enter_search_and_submit(self, query: str) -> list[Element] | None:
         self.driver.check_environment()
-        if not self.poster._tap_nav("Search and explore"):
-            btn, elements, _ = find_with_ocr_fallback(
-                self.screen,
-                lambda f_els: find(f_els, "Search and explore") or find(f_els, "Search"),
-                filter_fn=filter_app_elements,
-            )
-            self.driver.check_environment(elements)
-            if btn is None or not self.driver.safe_tap(btn):
-                return None
-        self.driver.pause(1.5)
         _, height = self.screen.size()
-        box, els, _ = find_with_ocr_fallback(
-            self.screen,
-            lambda f_els: next(
+
+        def _find_search_box(f_els: list[Element]) -> Element | None:
+            return next(
                 (
                     e for e in f_els
                     if e.enabled
@@ -291,10 +281,35 @@ class InstagramWarmup:
                     )
                 ),
                 None,
-            ),
-            filter_fn=filter_app_elements,
-        )
-        self.driver.check_environment(els)
+            )
+
+        box: Element | None = None
+        for attempt in range(2):
+            if not self.poster._tap_nav("Search and explore"):
+                btn, elements, _ = find_with_ocr_fallback(
+                    self.screen,
+                    lambda f_els: find(f_els, "Search and explore") or find(f_els, "Search"),
+                    filter_fn=filter_app_elements,
+                )
+                self.driver.check_environment(elements)
+                if btn is None or not self.driver.safe_tap(btn):
+                    if attempt == 0:
+                        self.screen.press_back()
+                        self.driver.pause(0.8)
+                        continue
+                    return None
+            self.driver.pause(1.5)
+            box, els, _ = find_with_ocr_fallback(
+                self.screen,
+                _find_search_box,
+                filter_fn=filter_app_elements,
+            )
+            self.driver.check_environment(els)
+            if box is not None:
+                break
+            if attempt == 0:
+                self.screen.press_back()
+                self.driver.pause(0.8)
         if box is None or not self.driver.safe_tap(box):
             return None
         self.driver.pause(0.8)

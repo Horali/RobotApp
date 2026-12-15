@@ -387,9 +387,21 @@ class TikTokWarmup:
         def open_grid(query: str) -> bool:
             results = self._enter_search_and_submit(query)
             tab = find_results_tab(results or [], "Videos", height)
-            if tab is None or not self.driver.safe_tap(tab):
+            if tab is None:
                 return False
-            self.driver.sleep(2.0)
+            for _ in range(2):
+                if not self.driver.safe_tap(tab):
+                    return False
+                self.driver.sleep(2.0)
+                cur_els = filter_app_elements(self.screen.elements())
+                if video_grid(cur_els, (width, height), "Videos"):
+                    return True
+                cur_tab = find_results_tab(cur_els, "Videos", height)
+                if cur_tab is not None and cur_tab.selected:
+                    return True
+                if cur_tab is None:
+                    return True
+                tab = cur_tab
             return True
 
         return run_search_stream(

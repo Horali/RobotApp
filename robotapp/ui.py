@@ -418,6 +418,74 @@ class U2Screen:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _is_transient_u2_error(self, exc: BaseException) -> bool:
+        """True for recoverable uiautomator2 HTTP / transport hiccups (never control-stop guards)."""
+        from .adb import AdbLinkLostError
+        from .errors import NeedsHuman, NonRecoverableStop
+        from .window import LockHeld, OutsideWindow
+
+        if isinstance(exc, (OutsideWindow, LockHeld, NeedsHuman, NonRecoverableStop, AdbLinkLostError, ScreenTimeout)):
+            return False
+        if getattr(exc, "reason_code", ""):
+            return False
+        name = type(exc).__name__.lower()
+        msg = str(exc).lower()
+        return any(
+            tok in name or tok in msg
+            for tok in (
+                "remotedisconnected",
+                "remote end closed connection",
+                "connectionerror",
+                "connectionreset",
+                "connectionaborted",
+                "brokenpipe",
+                "protocolerror",
+                "readtimeout",
+                "connecttimeout",
+                "chunkedencoding",
+                "uiautomationnotconnected",
+                "gatewayerror",
+                "httpconnectionpool",
+            )
+        )
+
+    def _rebind_u2(self) -> bool:
+        """Relink phone if available and re-attach uiautomator2 even when the serial did not change."""
+        relink = getattr(self.phone, "_relink", None)
+        if callable(relink):
+            try:
+                relink()
+            except Exception:  # noqa: BLE001
+                pass
+        prev_serial = self.serial
+        live = self._sync_serial()
+        if live and live != prev_serial:
+            return True
+        dev_mod = getattr(type(self.device), "__module__", "")
+        if dev_mod.startswith("uiautomator2") and live:
+            try:
+                import logging
+                import uiautomator2 as u2
+
+                self.device = _within(ATTACH_TIMEOUT, lambda s=live: _attach(u2, s), "uiautomator2 rebind")
+                self._attached = True
+                logging.getLogger("robotapp").info("u2 screen rebound on same serial %s", live)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                import logging
+
+                logging.getLogger("robotapp").warning("u2 screen rebind on %s failed: %s", live, exc)
+                return False
+        starter = getattr(self.device, "start_uiautomator", None)
+        if callable(starter):
+            try:
+                _within(ATTACH_TIMEOUT, starter, "uiautomator2 reattach")
+                self._attached = True
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
     def _read_elements_once(self) -> list[Element]:
         self.guard.check("read the screen")
         self._ensure_attached()
@@ -431,16 +499,10 @@ class U2Screen:
                 break
             except ET.ParseError:
                 return []
-            except Exception:  # noqa: BLE001 - the server or adb link can drop; relink & retry once
-                if attempt:
+            except Exception as exc:  # noqa: BLE001 - the server or adb link can drop; rebind & retry once
+                if attempt or getattr(exc, "reason_code", ""):
                     raise
-                relink = getattr(self.phone, "_relink", None)
-                if callable(relink):
-                    try:
-                        if relink():
-                            self._sync_serial()
-                    except Exception:  # noqa: BLE001
-                        pass
+                self._rebind_u2()
                 time.sleep(2.0)
         self.last_xml = xml or ""
         try:
@@ -514,18 +576,25 @@ class U2Screen:
                 logging.getLogger("robotapp").warning("ui.tap_xy: InputDriver failed (%s); falling back to u2", exc)
         self._ensure_attached()
         press_ms = self.human.tap_press_ms()
-        jsonrpc = getattr(self.device, "jsonrpc", None)
-        if jsonrpc is not None and hasattr(jsonrpc, "click"):
-            def _rpc_click() -> None:
-                try:
-                    rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
-                    jsonrpc.click(rx, ry, press_ms)
-                except TypeError:
-                    self.device.click(x, y)
+        for attempt in (0, 1):
+            try:
+                jsonrpc = getattr(self.device, "jsonrpc", None)
+                if jsonrpc is not None and hasattr(jsonrpc, "click"):
+                    def _rpc_click() -> None:
+                        try:
+                            rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
+                            jsonrpc.click(rx, ry, press_ms)
+                        except TypeError:
+                            self.device.click(x, y)
 
-            _within(ACTION_TIMEOUT, _rpc_click, "tap")
-        else:
-            _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
+                    _within(ACTION_TIMEOUT, _rpc_click, "tap")
+                else:
+                    _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
+                break
+            except Exception as exc:  # noqa: BLE001
+                if attempt or not self._is_transient_u2_error(exc) or not self._rebind_u2():
+                    raise
+                time.sleep(0.5)
         time.sleep(self.human.post_tap_pause_s())
 
     def tap(self, element: Element) -> None:
@@ -845,7 +914,14 @@ class U2Screen:
 
     def press_back(self) -> None:
         self._ensure_attached()
-        _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back")
+        for attempt in (0, 1):
+            try:
+                _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back")
+                break
+            except Exception as exc:  # noqa: BLE001
+                if attempt or not self._is_transient_u2_error(exc) or not self._rebind_u2():
+                    raise
+                time.sleep(0.5)
         jitter(250, 600)
 
     def hide_keyboard(self) -> None:
@@ -875,19 +951,26 @@ class U2Screen:
 
                 logging.getLogger("robotapp").warning("ui.swipe_curve: InputDriver failed (%s); falling back to u2", exc)
         self._ensure_attached()
-        jsonrpc = getattr(self.device, "jsonrpc", None)
-        if jsonrpc is not None and hasattr(jsonrpc, "swipePoints"):
-            ppoints: list[int] = []
-            rel2abs = getattr(self.device, "pos_rel2abs", None)
-            for px, py in plan.points:
-                ax, ay = rel2abs(px, py) if callable(rel2abs) else (px, py)
-                ppoints.extend((int(ax), int(ay)))
-            steps = max(2, int(plan.segment_steps))
-            _within(ACTION_TIMEOUT, lambda: jsonrpc.swipePoints(ppoints, steps), "swipe")
-            return
-        x0, y0 = plan.points[0]
-        x1, y1 = plan.points[-1]
-        _within(ACTION_TIMEOUT, lambda: self.device.swipe(x0, y0, x1, y1, plan.duration_s), "swipe")
+        for attempt in (0, 1):
+            try:
+                jsonrpc = getattr(self.device, "jsonrpc", None)
+                if jsonrpc is not None and hasattr(jsonrpc, "swipePoints"):
+                    ppoints: list[int] = []
+                    rel2abs = getattr(self.device, "pos_rel2abs", None)
+                    for px, py in plan.points:
+                        ax, ay = rel2abs(px, py) if callable(rel2abs) else (px, py)
+                        ppoints.extend((int(ax), int(ay)))
+                    steps = max(2, int(plan.segment_steps))
+                    _within(ACTION_TIMEOUT, lambda: jsonrpc.swipePoints(ppoints, steps), "swipe")
+                    return
+                x0, y0 = plan.points[0]
+                x1, y1 = plan.points[-1]
+                _within(ACTION_TIMEOUT, lambda: self.device.swipe(x0, y0, x1, y1, plan.duration_s), "swipe")
+                return
+            except Exception as exc:  # noqa: BLE001
+                if attempt or not self._is_transient_u2_error(exc) or not self._rebind_u2():
+                    raise
+                time.sleep(0.5)
 
     def swipe_up(self) -> None:
         width, height = self.size()
