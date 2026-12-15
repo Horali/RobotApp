@@ -1,6 +1,6 @@
 # Niche seed feed 2 — interim report (2026-12-15)
 
-Status: interim (updated 2026-12-15, after `069e088`). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `069e088`. Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
+Status: interim (updated 2026-12-15 15:44 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 has audit coverage through `79c99e9` (Gemini Hydrogen _2, 75 green); branch work continues after it. Old doc revision `7a249a1` is superseded by this refresh. Live organic feed samples exist for TT and IG as diagnostics only. No live seed proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
 
 ## Goal
 Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Offline `seed_ok` must be 100% on every capture. Live proof needs 3/3 seed passes per app, 2+ seed creators, `niche_watches_per_search` >= 10 at >= 90% niche watch share, and nightly feed_niche rising toward >= 70% by Day 4.
@@ -75,7 +75,7 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Paired identity check at 15:34 WIB (OpenCode DeepSeek high): confirmed exact property Infinix X6815D with space and exact serial; lock released. Host/app untouched.
 - Ledger provenance `bae625a` (Gemini Hydrogen _3): 50 green. Reproduced the orphan IG 14:00/14:20 entries from an earlier fake using only SHARED_DATA patched with the new WORKTREE_DATA routing. Exact original process remains uncertain; ledger preserved hashes unchanged.
 - Live CLI for feed-only probe: base Python 3.12 `-B` with `PYTHONPATH` set to nsf2 and main venv site-packages and `ROBOTAPP_BUILD_MODE=1`: `-m robotapp.warmup.nichebench --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 5 --label UNIQUE`.
-- pre3 feed-only attempt was delegated and has no result yet. No live claim exists for it.
+- pre3 feed-only probes returned samples; see "Live organic feed samples, pre3" below. Diagnostic only, no live claim.
 - Quota: Sonnet high Main replay, ultra auditor and _2 ledger isolation hit the 5h third-party quota. Work moved to Gemini.
 - Stable snapshot suite at `1c4d7dc` is pending.
 - Two preexisting orphan IG ledger entries at 14:00 and 14:20 in `data/sst-tmp/live_search_ledger.json` have provenance reproduced at `bae625a`; exact original process uncertain, hashes remain unchanged. Preserve them.
@@ -85,7 +85,23 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Evidence auditor `710c932` (Sonnet 5.5 high ultra): 59 passed after 15 failures. Run `python tools/nsf2_evidence.py --strict`. VPN drops need a separate check.
 - Independent selection experiment (Sonnet high _2, fresh history): confirmed no verified count calls in 18 simulations.
 - Orchestrator switched to Pro2. Use Sonnet high via Antigravity for moderate work, Neon for safety reviews, and a single final Astra review only.
-- No live baseline numbers yet. No final live proof yet. No live NSF2 claims.
+- No live seed proof yet. No final live proof yet. No live NSF2 claims.
+
+### Live organic feed samples, pre3 (diagnostic only, 2026-12-15)
+Three feed-only build probes ran on vtubers User 11 after the paired identity check. They are organic feed samples. They are not seed proof, not seed-watch proof, not nightly `feed_niche` and not Day 4 evidence. Reports and UI dumps stay in the ignored run dirs. This audit printed no raw text.
+
+| Run dir under `data/nichebench/` | App | Start WIB | Feed niche | Positions | Unique ids | Peak C | Outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `20261215-153521-863294-tiktok-nsf2_tt_pre3` | TT | 15:35:21 | 1/6 | 10 | 6 | 38.7 (start 38.3) | sampled |
+| `20261215-153746-027548-instagram-nsf2_ig_pre3` | IG | 15:37:46 | 0/8 | 10 | 8 | 41.7 (start 41.1) | sampled |
+| `20261215-153936-672535-youtube-nsf2_yt_pre3` | YT | 15:39:36 | 0/0 | 0 | 0 | none in report | `startup_limits` |
+
+- TT: organic feed confirmed, guard 1/1. 9 swipes, 1 not moved and 1 retry recovered. 3 ad frames excluded. 29 dumps with 7 byte-identical duplicates, 0 empty or unreadable. Searches 0, ledger delta 0, VPN drops 0.
+- IG: organic feed confirmed, guard 1/1. 26 dumps, 1 byte-identical duplicate, 0 ads, 0 empty or unreadable. 11 pre-feed frames carried only app-chrome labels (`instagram home feed`, `edit profile`), with no search UI residue. Searches 0, ledger delta 0, VPN drops 0.
+- YT: stopped before any app interaction with `startup_limits`; detail "requires under 42 C and at least 26% battery". 0 positions, 0 dumps, guard 0/1. No numeric temperature or battery value is in the report.
+- Ledger `data/sst-tmp/live_search_ledger.json`: 2 entries, both preexisting orphan IG 14:00/14:20. Delta 0. SHA256 `82dec425206b010769f1d987acd36d9f77878654dbd710b3915fd2f8b005e636` preserved.
+- Cleanup: no `cleanup_error` event in the three `events.json` files.
+- Limits: no seed, no watch and no motion evidence, so `niche_watch_share` is 0/0 and these samples support no target. IG 41.7 C is close to the 42 C start bound. YT produced no sample.
 
 ## Agent setup
 Agent quota is unavailable; T3 `task_status` has no quota field. Every row records `unavailable (no telemetry)`.
@@ -133,7 +149,10 @@ Routing: Pro2 orchestrator; Sonnet high via Antigravity for moderate work; Neon 
 | YouTube integration `069e088` | Gemini Neon _3 | 5 red -> 104 green; actual View Channel vs Subscribe integration; guarded blank-grid fallback; missing live player proof | unavailable (no telemetry) |
 | Ledger provenance `bae625a` | Gemini Hydrogen _3 | 50 green; reproduced orphan IG 14:00/14:20 from earlier fake using only SHARED_DATA patched with new WORKTREE_DATA routing; exact original process uncertain; preserved hashes unchanged | unavailable (no telemetry) |
 | DeepSeek 15:34 WIB paired identity check | OpenCode DeepSeek high | exact Infinix X6815D property with space and serial confirmed; lock released; no app activity | unavailable (no telemetry) |
-| pre3 feed-only probe | delegated, no result yet | command pending; no live claim | unavailable (no telemetry) |
+| pre3 feed-only probes TT/IG/YT | OpenCode DeepSeek (probe + audit) | audit: TT 1/6, IG 0/8 organic feed at 10 positions each, YT `startup_limits`; no seed, no watch; no live claim | unavailable (no telemetry) |
+| PR13 audit through `79c99e9` | Gemini Hydrogen _2 | 75 green | unavailable (no telemetry) |
+| Cleanup helper `d928fac` | Gemini Neon _3 | 16 red -> 99 green; integration pending | unavailable (no telemetry) |
+| S11 audit | OpenCode DeepSeek high | 10 seeds, 5 guards, 3 feed, 2 negative_feed, 7 health; no full seed chain | unavailable (no telemetry) |
 | Local capture inclusion `4c60d7a` | Sonnet 5.5 high _3 | 0; 68 pass; new local captures included automatically | unavailable (no telemetry) |
 | Replay unit (stopped) | Antigravity Main Sonnet high | stopped on quota; no result | unavailable (no telemetry); stopped on quota |
 | Continuing changes | Gemini Neon ultra / _2 / _3 | 9b14a7f, ea98d73, bae625a and 069e088 landed; PR13 pushed through 069e088 | unavailable (no telemetry); moved from Sonnet quota |
@@ -152,9 +171,9 @@ Routing: Pro2 orchestrator; Sonnet high via Antigravity for moderate work; Neon 
 | Target | Status | Evidence |
 | --- | --- | --- |
 | 1. Offline seed_ok 100% on all captures | pending | Strict audit at isolated `f482498`: exit 1, 14/55 pass (9/9 modeled pass; 41/46 real fail; seed_ok IG 2/12, TT 0/6, YT 0/11 incl hybrid prefixes; S11 24/27 fail). `9b14a7f` (Neon ultra): 10 original red transition cases now pass, 92 total green; historical `--no-local --strict` still exits 1 on 55 cases (23 observed, 23 hybrid, 9 modeled); observed seed_ok IG 2/7, TT 0/6, YT 0/6; hybrid IG 0/5, TT 0/0, YT 0/5; missing transitions and stops still fail. `e75affd` YT route 39 pass; integration `069e088` (Neon _3) 5 red -> 104 green with actual View Channel vs Subscribe and guarded blank-grid fallback, but live player proof missing and screen-0028 blank guard remains; `bae625a` ledger provenance 50 green; `a09785b` verified-count continuation 3 failed + 9 passed -> 94 green. `ea98d73` transport validation 144 tests pass, independent Neon _3 read-only review ALLOW at hashes nichebench `de1744b`, probe_device `efe5d56`. Interim full suite on mixed revision has 9 failures; stable snapshot suite at `1c4d7dc` pending. |
-| 2. Live 3/3 per app, 0 wasted searches | pending | TT `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder). TT `nsf2_tt_pre2` at 15:16:52 WIB: host status idle, lock cleanly released, Infinix wireless mDNS alias only, no pinned USB, `device_guard` before phone command, no positions, no measurable feed, ledger delta 0, IG/YT unstarted, no device interaction, no WiFi sync. DeepSeek 15:34 WIB paired identity check: exact Infinix X6815D property with space and serial confirmed, lock released, no app activity. pre3 feed-only delegated, no result yet. Old routes are candidates only. No live NSF2 claim. |
-| 3. niche_watches_per_search >= 10 live, >= 90% share | pending | Strict replay at `f482498`: 41/46 real fail, YT 0/11 seed_ok, zero motion verification across historical 19 runs; recorded searches 6 each. `a09785b` 94 green verified-count continuation across IG/TT/YT with 5 attempts zero-yield bound, single search (offline only). Simulated routes are not live. |
-| 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | Plan first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. Passive organic sample `4c6e5da` 129 pass but not deployed. pre3 feed-only delegated with no result yet; no live data. VPN drops need a separate check. |
+| 2. Live 3/3 per app, 0 wasted searches | pending | TT `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder). TT `nsf2_tt_pre2` at 15:16:52 WIB: host status idle, lock cleanly released, Infinix wireless mDNS alias only, no pinned USB, `device_guard` before phone command, no positions, no measurable feed, ledger delta 0, IG/YT unstarted, no device interaction, no WiFi sync. DeepSeek 15:34 WIB paired identity check: exact Infinix X6815D property with space and serial confirmed, lock released, no app activity. pre3 feed-only diagnostics: TT 15:35:21 WIB organic feed 1/6 at 10 positions, IG 15:37:46 WIB 0/8 at 10 positions, YT 15:39:36 WIB `startup_limits` before app interaction. No seed pass, no scored attempt, no live NSF2 claim. Old routes are candidates only. |
+| 3. niche_watches_per_search >= 10 live, >= 90% share | pending | Strict replay at `f482498`: 41/46 real fail, YT 0/11 seed_ok, zero motion verification across historical 19 runs; recorded searches 6 each. `a09785b` 94 green verified-count continuation across IG/TT/YT with 5 attempts zero-yield bound, single search (offline only). Simulated routes are not live. pre3 feed-only samples had 0 searches and 0 watches, so `niche_watch_share` is 0/0 and no watch metric exists yet. |
+| 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | Plan first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. Passive organic sample `4c6e5da` 129 pass but not deployed. pre3 daytime diagnostic organic samples (TT 1/6, IG 0/8, YT not sampled) are not nightly `feed_niche` and support no Day 4 claim. VPN drops were 0 in the three pre3 reports; nightly VPN drops need a separate check. |
 | Measure first (`nichebench.py` whole session + baseline) | done (baseline `7e4d9a3`, corrected `c5e4b59`) | Original baseline preserved with correction: 23 observed + 23 hybrid + 9 modeled = 55; simulator estimates, never live. |
 
 ## Unresolved evidence gaps
@@ -167,7 +186,7 @@ Routing: Pro2 orchestrator; Sonnet high via Antigravity for moderate work; Neon 
 - Paired transport validation `ea98d73` (Neon _2): 144 tests passed. Independent read-only review `Neon _3`: ALLOW at `ea98d73`, hashes nichebench `de1744b`, probe_device `efe5d56`; feed-only and creator allowed; permanent link loss may prevent User 0 cleanup, never rebind. Ultra Neon quota stopped the first review.
 - Antigravity Main Sonnet high quota stopped the replay unit. Ultra auditor and _2 ledger isolation also hit the 5h third-party quota; work moved to Gemini. Stable snapshot suite at `1c4d7dc` is pending.
 - Two preexisting orphan IG ledger entries at 14:00 and 14:20 have provenance reproduced at `bae625a`: 50 green, earlier fake used only SHARED_DATA patched with new WORKTREE_DATA routing; exact original process uncertain, ledger preserved hashes unchanged; preserve them.
-- pre3 feed-only probe was delegated and has no result yet; use base Python 3.12 `-B` with nsf2 + main venv site-packages and `ROBOTAPP_BUILD_MODE=1 -m robotapp.warmup.nichebench --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 5 --label UNIQUE`. No live claim.
+- pre3 feed-only probes produced samples, not proof: TT 1/6 and IG 0/8 organic feed at 10 positions each, YT `startup_limits` before app interaction. No seed, no watch, no motion evidence. Use base Python 3.12 `-B` with nsf2 + main venv site-packages and `ROBOTAPP_BUILD_MODE=1 -m robotapp.warmup.nichebench --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 5 --label UNIQUE`.
 - Passive organic sample `4c6e5da` is not deployed. VPN drops need a separate check from `python tools/nsf2_evidence.py --strict`.
 - Full suite on a stable revision is not rerun yet. The 9 failures in `data/nsf2-suite-first.txt` need a stable rerun.
 - Two S11 dirs are empty (`tt-health-baseline`, `tt-health-ocr-s11d`).
@@ -206,18 +225,19 @@ HARD GUARDS from `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`:
 ### Attempts per app
 | App | Search-free diagnostics | Scored attempts (consecutive) | Best result | Live acceptance |
 | --- | --- | --- | --- | --- |
-| Instagram | none | none | none | pending |
-| TikTok | `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder; no phone or searches). `nsf2_tt_pre2` at 15:16:52 WIB: host status idle, lock cleanly released, Infinix mDNS alias only, no pinned USB, `device_guard` before phone command, no positions, no measurable ledger delta (0 with 2 preexisting entries), no device interaction, no WiFi sync. DeepSeek 15:34 WIB paired identity check confirmed exact Infinix X6815D property with space and serial; lock released; no app activity. pre3 feed-only delegated, no result yet | none | none | pending |
-| YouTube | none | none | none | pending |
+| Instagram | `nsf2_ig_pre3` at 15:37:46 WIB: feed-only organic sample 0/8 niche over 10 positions and 8 unique ids; peak 41.7 C; 0 searches, ledger delta 0, VPN drops 0, guard 1/1; no seed | none | 0/8 organic feed | pending |
+| TikTok | `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder; no phone or searches). `nsf2_tt_pre2` at 15:16:52 WIB: host status idle, lock cleanly released, Infinix mDNS alias only, no pinned USB, `device_guard` before phone command, no positions, no measurable ledger delta (0 with 2 preexisting entries), no device interaction, no WiFi sync. DeepSeek 15:34 WIB paired identity check confirmed exact Infinix X6815D property with space and serial; lock released; no app activity. `nsf2_tt_pre3` at 15:35:21 WIB: feed-only organic sample 1/6 niche over 10 positions and 6 unique ids, peak 38.7 C, 0 searches, ledger delta 0, VPN drops 0, guard 1/1; no seed | none | 1/6 organic feed | pending |
+| YouTube | `nsf2_yt_pre3` at 15:39:36 WIB: feed-only probe stopped on `startup_limits` before app interaction (requires under 42 C and at least 26% battery); 0 positions, 0 dumps, guard 0/1; no numeric reading in the report | none | none | pending |
 
-No attempt has interacted with the phone app UI yet. Both TikTok preflights failed or stopped before phone commands; the 15:34 WIB identity check released the lock cleanly and touched no app. pre3 feed-only is delegated with no result yet. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
+Feed-only diagnostics did reach the app UI: TT and IG returned organic feed samples with 0 searches. YT stopped on `startup_limits` before app interaction. No scored attempt exists and no seed or watch is proven. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
 
 ## PRs and failed work
-- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `069e088`. No push or merge now. Never merge or push to main.
+- Draft PR https://github.com/Horali/RobotApp/pull/13: audit coverage through `79c99e9` (Gemini Hydrogen _2, 75 green); later branch commits follow. No push or merge now. Never merge or push to main.
 - YouTube integration `069e088` (Gemini Neon _3): 5 red -> 104 green; actual View Channel vs Subscribe integration; guarded blank-grid fallback; live player proof still missing.
 - Ledger provenance `bae625a` (Gemini Hydrogen _3): 50 green; reproduced orphan IG 14:00/14:20 from earlier fake using only SHARED_DATA patched with new WORKTREE_DATA routing; exact original process uncertain; ledger preserved hashes unchanged.
 - DeepSeek 15:34 WIB paired identity check: exact Infinix X6815D property with space and serial confirmed; lock released; no app activity.
-- pre3 feed-only probe: delegated, no result yet; CLI base Python 3.12 `-B` with `PYTHONPATH` nsf2 + main venv site-packages and `ROBOTAPP_BUILD_MODE=1 -m robotapp.warmup.nichebench --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 5 --label UNIQUE`; no live claim.
+- pre3 feed-only probes: TT `20261215-153521-863294-tiktok-nsf2_tt_pre3`, IG `20261215-153746-027548-instagram-nsf2_ig_pre3`, YT `20261215-153936-672535-youtube-nsf2_yt_pre3`; CLI base Python 3.12 `-B` with `PYTHONPATH` nsf2 + main venv site-packages and `ROBOTAPP_BUILD_MODE=1 -m robotapp.warmup.nichebench --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 5 --label UNIQUE`; samples only, no seed proof, no live claim.
+- PR13 audit coverage through `79c99e9` (Gemini Hydrogen _2): 75 green. Later `d928fac` (Neon _3) cleanup helper: 16 red -> 99 green, integration pending. S11 audit: 10 seeds, 5 guards, 3 feed, 2 negative_feed, 7 health; no full seed chain.
 - Replay transition fix `9b14a7f` (Gemini Neon ultra): 10 original red transition cases now pass, 92 total green; historical `--no-local --strict` exit 1 on 55 cases; observed seed_ok IG 2/7, TT 0/6, YT 0/6; hybrid IG 0/5, TT 0/0, YT 0/5; missing transitions and stops still fail; no live motion evidence.
 - Host paired-transport probe 15:23/15:25 WIB (OpenCode DeepSeek high): exact 1 active paired alias, USB absent; read-only serial exact, literal model property differed from adb inventory; no app activity.
 - Paired transport validation `ea98d73` (Gemini Neon _2): opt-in `--verified-mdns`, exact serial/props/model checks with exact space vs underscore only, no Wi-Fi sync or reconnect to a new alias, USB default; 144 tests passed. Ultra Neon quota stopped first review; independent read-only review `Neon _3` returned ALLOW at `ea98d73` with hashes nichebench `de1744b`, probe_device `efe5d56`; feed-only and creator allowed; permanent link loss may prevent User 0 cleanup, never rebind.
@@ -252,4 +272,4 @@ No attempt has interacted with the phone app UI yet. Both TikTok preflights fail
 - Two preexisting orphan IG ledger entries at 14:00/14:20 in `data/sst-tmp/live_search_ledger.json` have provenance reproduced at `bae625a`; exact original process uncertain; ledger preserved hashes unchanged; preserve them.
 - Orchestrator switched to Pro2. Moderate work uses Sonnet high via Antigravity; Neon does safety reviews; one final Astra review only.
 - Agent quota unavailable for every unit; no telemetry exists.
-- No live probe has run. pre3 feed-only was delegated and has no result yet; no live claim for it. No live proof yet. No live NSF2 claim. Plan Day 4 pending. Never claim success before evidence.
+- No push or merge now. pre3 feed-only diagnostics recorded: TT 1/6 and IG 0/8 organic feed samples, YT `startup_limits`; no seed or watch proof; no live NSF2 claim. Plan Day 4 pending. Never claim success before evidence.

@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 15:40 WIB
+Updated: 2026-12-15 15:44 WIB
 Agent: T3 Code Astra NSF2
 Touches: RobotApp main (read-only), ClipMaker (read-only)
 
@@ -17,7 +17,7 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Strict audit at isolated `f482498` (OpenCode DeepSeek high): exit 1, 14/55 pass (9/9 modeled pass; 41/46 real fail; seed_ok IG 2/12, TT 0/6, YT 0/11; S11 24/27 fail). Historical 19 runs have zero motion verification. Summary `data/nsf2-audit/replay-audit-summary.json` (ignored). Needs rerun on current code.
 - Recorded counters `c5e4b59`: 5 red -> 13 green. 19 runs: search attempts 6/6/6 IG/TT/YT; full watches IG 11, TT 5, YT 0; partial TT 1. Zero motion-verifiable. No invented S11 credit.
 - Guarded proof `733ae6a` (Neon _3): 12 failed + 93 passed -> 106 pass. 3-point player checks incl midpoint. Local data only. No recapture retry after USB drop. User 11 and package guards.
-- Live entry `ebbbcd5` (Neon _2): 18 red; fixture fix `c019bc8`: 4 red -> 130 green. Review `Neon _3` allowed both diagnostics at `722b166`, `0b9384d`.
+- Live entry `ebbbcd5` (Neon _2): 18 red; fixture fix `c019bc8`: 4 red -> 130 green. Review `Neon _3` allowed both diagnostics at `722b166`, `0b9384d`. PR13 audit through `79c99e9` (Hydrogen _2): 75 green. Cleanup helper `d928fac` (Neon _3): 16 red -> 99 green, integration pending. S11 audit: 10 seeds, 5 guards, 3 feed, 2 negative_feed, 7 health; no full seed chain.
 - Verified-count continuation `a09785b` (Neon _3): 3 failed + 9 passed -> 94 green. Verified-count continuation across IG, TT and YT. 5 attempts zero-yield bound. Single search.
 - Transition tests `98f45ef`: 10 red, 1 positive. `0b71fdf`: 3 failed, 9 pass, 8 credits from 10. Replay fix `9b14a7f` (Neon ultra): 10 original red transition cases pass, 92 total green. Historical `--no-local --strict` still exits 1 on 55 cases (23 observed, 23 hybrid, 9 modeled); observed `seed_ok` IG 2/7, TT 0/6, YT 0/6; hybrid IG 0/5, TT 0/0, YT 0/5; missing transitions/stops still fail; no live motion evidence.
 - YT guarded route `e75affd`: 39 pass. `r3_yt` 0030 View Channel allowed / Subscribe blocked; 0038 OCR hololiveEnglish; 0052 six safe Shorts tiles, no later player. `postland_yt_stream` 0028 blank guard remains. Integration `069e088` (Neon _3): 5 red -> 104 green, actual View Channel vs Subscribe integration, guarded blank-grid fallback; live player proof still missing.
@@ -30,14 +30,15 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Ledger provenance `bae625a` (Hydrogen _3): 50 green. Reproduced orphan IG 14:00/14:20 entries from earlier fake using only SHARED_DATA patched with new WORKTREE_DATA routing. Exact original process uncertain; ledger preserved hashes unchanged.
 - Live CLI: base Python 3.12 `-B` with `PYTHONPATH` nsf2 + main venv site-packages and `ROBOTAPP_BUILD_MODE=1`: `-m robotapp.warmup.nichebench --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 5 --label UNIQUE`.
 - Quotas: Sonnet high Main replay, ultra auditor, _2 ledger isolation and ultra first review of `ea98d73` hit 5h third-party quota; moved to Gemini; `_3` reviewed.
-- No live NSF2 proof. pre3 feed-only was delegated and has no result yet. Every live attempt is a diagnostic, not scored proof.
+- Live organic feed samples pre3 (2026-12-15, diagnostic only): TT 15:35:21 WIB feed 1/6 at 10 positions, 6 unique ids, peak 38.7 C, 0 searches, 0 VPN drops, guard 1/1; IG 15:37:46 0/8 at 10 positions, 8 unique ids, peak 41.7 C, 0 searches, 0 VPN drops, guard 1/1; YT 15:39:36 `startup_limits` before app interaction (under 42 C and >=26% battery, no numeric reading in report), 0 positions, guard 0/1. Artifacts `data/nichebench/20261215-153521-863294-tiktok-nsf2_tt_pre3`, `data/nichebench/20261215-153746-027548-instagram-nsf2_ig_pre3`, `data/nichebench/20261215-153936-672535-youtube-nsf2_yt_pre3`.
+- pre3 audit: ledger delta 0 (2 preexisting orphan IG entries, sha `82dec425...`); no `cleanup_error`; TT 3 ad frames excluded; dumps 29/26, byte-duplicate 7/1, 0 empty; IG pre-feed chrome labels only, no search residue. No seed, no watch, no motion proof; not nightly/Day4 or seed proof. No live NSF2 proof. Every live attempt is a diagnostic, not scored proof.
 
 ## Next steps
 1. Rerun strict replay audit on current code; fix real blockers (IG 2/12, TT 0/6, YT 0/11, S11 24/27 fail). Keep 9/9 modeled green.
 2. Capture a later YouTube player after 0052 to prove the live player path.
 3. Finish continuation/open review items; run full stable suite.
 4. Deploy organic sample after review; run `python tools/nsf2_evidence.py --strict`; check VPN drops separately.
-5. Run live diagnostics with safeguards; log every search; seek 3 consecutive scored attempts per app, 2+ creators, verified playback, >= 90% share, >= 10 niche watches per search. Keep ClipMaker read-only. Wait for pre3 feed-only result; no live claims before results.
+5. Run live diagnostics with safeguards; log every search; seek 3 consecutive scored attempts per app, 2+ creators, verified playback, >= 90% share, >= 10 niche watches per search. Keep ClipMaker read-only. pre3 organic samples are in; no scored or seed claim yet.
 
 ## Open problems / coverage risks
 - No live NSF2 proof; no motion-verifiable watch yet; TT `nsf2_tt_pre2` and 15:34 identity check did not interact with app UI.
