@@ -58,6 +58,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- Devloop `@devloop.store` email codes & alias integration (branch `feat/devloop-email-codes`, Status: `active`; touches Devloop, ClipMaker, CustomBrowser): `handoffs/devloop-email-codes.md`.
 - Niche seed feed round 2 ([NSF2], branch `explore/niche-seed-feed-2`, worktree `RobotApp-nsf2`, Status: `active`; Astra orchestrator + Gemini workers, replaces the agent setup pilot): `docs/niche-seed-feed-2-goal-prompt.md`, task file `handoffs/niche-seed-feed-2.md` on the branch.
 - Niche text matching, Option 1 (Status: `waiting` until [NSF] lands): `handoffs/niche-text-match.md`.
 - Niche miss rate and image checks, Option 2 (Status: `waiting` on Option 1): `handoffs/niche-image-check.md`.
