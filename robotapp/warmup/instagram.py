@@ -1953,15 +1953,15 @@ class InstagramWarmup:
                 and not t.isdigit()
                 and e.bounds[0] < width * 0.72
                 and height * 0.60 <= e.bounds[1] <= height * 0.90
-                and t.lower() not in self._META_NOISE_EXACT
+                and t.lower() not in InstagramWarmup._META_NOISE_EXACT
             ):
                 creator = t
             elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.90:
                 val = t or d
                 low = val.casefold()
                 if (
-                    low not in self._META_NOISE_EXACT
-                    and not low.startswith(self._META_NOISE_PREFIXES)
+                    low not in InstagramWarmup._META_NOISE_EXACT
+                    and not low.startswith(InstagramWarmup._META_NOISE_PREFIXES)
                     and not re.fullmatch(r"\d+(?:\.\d+)?", val)
                     and val != creator
                 ):
