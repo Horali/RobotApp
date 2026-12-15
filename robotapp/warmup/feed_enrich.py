@@ -240,6 +240,20 @@ def is_caption_truncated(platform: str, caption: str, elements: list[Element]) -
     return False
 
 
+_TT_ELLIPSIS_MORE_RE = re.compile(
+    r"[\u2026.]+\u2060?\s*more(?:\u2060?\s*[|/]\s*(?:see original|translating\.*))?$",
+    re.I,
+)
+
+
+def _tt_desc_has_expand(desc_el: Element, elements: list[Element]) -> bool:
+    """True for real TikTok truncated captions (ellipsis/…more or :id/cqd), excluding Tako ' more' buttons."""
+    raw = _clean(desc_el.text or desc_el.desc)
+    if not raw or not _TT_TRUNCATED_RE.search(raw):
+        return False
+    return bool(_TT_ELLIPSIS_MORE_RE.search(raw) or _find_tt_cqd_for(desc_el, elements) is not None)
+
+
 def find_caption_expand_target(
     platform: str,
     elements: list[Element],
@@ -256,8 +270,7 @@ def find_caption_expand_target(
                 continue
             if e.bounds[2] > width * 0.88 or not (height * 0.55 <= e.bounds[1] <= height * 0.94):
                 continue
-            raw = _clean(e.text or e.desc)
-            if raw and _TT_TRUNCATED_RE.search(raw):
+            if _tt_desc_has_expand(e, elements):
                 return e
         return None
     if plat == "instagram":
@@ -292,7 +305,8 @@ def _find_tt_cqd_for(target: Element, elements: list[Element] | None) -> Element
     for e in elements:
         if e.resource_id.endswith(":id/cqd") and e.area > 0:
             x1, y1, x2, y2 = e.bounds
-            if x1 >= tx1 - 8 and x2 <= tx2 + 8 and y1 >= ty1 - 8 and y2 <= ty2 + 8:
+            # Collapsed :id/cqd sits inside :id/desc; expanded Hide :id/cqd sits immediately below :id/desc.y2.
+            if x1 >= tx1 - 8 and x2 <= tx2 + 8 and y1 >= ty1 - 8 and y1 <= ty2 + 24 and y2 <= ty2 + 90:
                 return e
     return None
 

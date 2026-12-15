@@ -1561,8 +1561,8 @@ class GuardedScreen:
     def elements(self, *, force_ocr=False):
         self.verify()
         self.current = self.raw.elements(force_ocr=force_ocr)
-        self.inspect(self.current)
         self.dump(self.current, force_ocr=force_ocr)
+        self.inspect(self.current)
         return self.current
 
     def _is_search_control(self, element: Element) -> bool:

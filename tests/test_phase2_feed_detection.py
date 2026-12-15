@@ -1619,3 +1619,46 @@ def test_ig_multinode_caption_and_phase2_zero_hash_vtuber_additions() -> None:
         "hanging out with bae Gigi",
     ):
         assert not creators.is_niche(trap, "vtubers"), trap
+
+
+def test_tt_tako_more_skip_expanded_cqd_hide_and_caption_puzzle_guard() -> None:
+    """Live nd2_tt_1 fixes: skip Tako ' more', collapse expanded :id/cqd Hide below desc, keep real CAPTCHAs fatal."""
+    from robotapp.fake import FakePhone
+    from robotapp.recovery import detect_non_recoverable
+
+    # 1. Real nd2_tt_1/screen-0018 Tako button (" more" without ellipsis or :id/cqd) -> do not tap
+    tako_desc = _tt_el(
+        "desc",
+        text="hello kitty cafe #moodboard #nostalgia #aesthetic #2010s #hellokitty more",
+        bounds=(36, 2058, 840, 2166),
+        clickable=True,
+    )
+    assert find_caption_expand_target("tiktok", [tako_desc], (1080, 2460)) is None
+
+    # 2. Real nd2_tt_1/screen-0029 expanded :id/cqd Hide sits right below expanded :id/desc.y2 (2112..2166)
+    before_els = [
+        _tt_el("desc", text="How to make a porkbelly ice cream\n…\u2060more", bounds=(36, 2058, 840, 2166), clickable=True),
+        _tt_el("cqd", bounds=(724, 2112, 840, 2166), clickable=False),
+    ]
+    after_els = [
+        _tt_el(
+            "desc",
+            text="How to make a porkbelly ice cream\n\n#porkbellycat #catsoftiktok #devonrex #fyp #猫 ",
+            bounds=(36, 1876, 840, 2112),
+            clickable=True,
+        ),
+        _tt_el("cqd", bounds=(747, 2112, 840, 2166), clickable=True),
+    ]
+    collapse_screen = _ScriptedFeedScreen([after_els])
+    _collapse_expanded_caption(
+        "tiktok", collapse_screen, before_els, after_els, after_els, (1080, 2460), lambda _s: None, expanded=True,
+    )
+    assert collapse_screen.tap_xys == [(793, 2139)]
+
+    # 3. Video caption containing "puzzle" must not false-stop as CAPTCHA, while real CAPTCHA still stops
+    phone = FakePhone(guard=fake_guard())
+    caption_only = [_tt_el("desc", text="Hatsune Miku mystery puzzle collection", bounds=(36, 1900, 840, 2080))]
+    assert detect_non_recoverable(phone, caption_only, "tiktok") is None
+    real_captcha = [Element(text="Drag the slider to fit the puzzle", bounds=(40, 400, 900, 500))]
+    hit = detect_non_recoverable(phone, real_captcha, "tiktok")
+    assert hit is not None and hit[:2] == ("brand", "captcha")
