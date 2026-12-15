@@ -2223,6 +2223,11 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     from .warmup.base import SessionCutoff
     from .warmup.fake_screen import FakeWarmupScreen
     from .warmup.first_post import PhoneGateReader, collect as collect_first_post
+    from .warmup.organic_feed import (
+        build_passive_feed_niche,
+        get_organic_feed_collector,
+        is_vtubers_nightly_eligible,
+    )
     from .warmup.search_budget import default_ledger_path
 
     body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
@@ -2323,7 +2328,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             except SessionCutoff as stop:
                 result = driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
         feed = evidence.get("feed", {}).get("value") if evidence is not None else None
-        if (evidence is None and getattr(args, "sample_feed_niche", False) and result.outcome == "done"
+        explicit_sample = bool(getattr(args, "sample_feed_niche", False))
+        if (evidence is None and explicit_sample and result.outcome == "done"
                 and spec.user != 0 and not (is_fake or spec.test_mode or build_mode())):
             try:
                 feed = PhoneGateReader(worker).feed()
@@ -2339,6 +2345,25 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             hits = sum(creators.is_niche(item["text"], brand_ref, spec.niche_keywords) for item in feed)
             total = len(feed)
             result.feed_niche = {"hits": hits, "total": total, "pct": round(100.0 * hits / total, 1) if total else None}
+            warmup_emit({"t": "feed_niche", "app": spec.platform, "profile_id": spec.profile_id, **result.feed_niche})
+        elif (
+            evidence is None
+            and not explicit_sample
+            and spec.first_post_checks is None
+            and is_vtubers_nightly_eligible(
+                spec,
+                is_fake=is_fake,
+                is_build=build_mode(),
+                verified_handle=driver.handle,
+                outcome=result.outcome,
+            )
+        ):
+            result.feed_niche = build_passive_feed_niche(
+                get_organic_feed_collector(driver),
+                spec=spec,
+                driver=driver,
+                day_index_provided=body.get("day_index") is not None,
+            )
             warmup_emit({"t": "feed_niche", "app": spec.platform, "profile_id": spec.profile_id, **result.feed_niche})
         journal.set_state(spec.job_id, "done" if result.ok else "failed")
         event = result.as_event()

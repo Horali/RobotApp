@@ -1218,6 +1218,16 @@ class InstagramWarmup:
                         "after_seed": self._seeded,
                     }
                 )
+            from .organic_feed import observe_organic_feed_item
+
+            observe_organic_feed_item(
+                self.driver,
+                platform="instagram",
+                elements=fresh_els,
+                creator=f_creator,
+                caption=f_caption,
+                screen_size=self.screen.size(),
+            )
             matched = self.driver.is_niche_text(combined)
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)

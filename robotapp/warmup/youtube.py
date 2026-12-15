@@ -1659,6 +1659,16 @@ class YouTubeWarmup:
                         "after_seed": self._seeded,
                     }
                 )
+            from .organic_feed import observe_organic_feed_item
+
+            observe_organic_feed_item(
+                self.driver,
+                platform="youtube",
+                elements=fresh_els,
+                creator=f_creator,
+                caption=f_title,
+                screen_size=self.screen.size(),
+            )
             matched = self.driver.is_niche_text(combined)
             if (
                 not self._is_nsf2_long_session()
