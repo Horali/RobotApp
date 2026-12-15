@@ -430,10 +430,62 @@ _AD_LABEL = re.compile(
     r"^(?:sponsored\b|paid partnership\b|advertisement\b|skip ads?\b|ad(?:\s+\d+(?:\s+of\s+\d+)?)?$)",
     re.IGNORECASE,
 )
+_YT_SHORTS_BLANK_REJECT_LABELS = frozenset({
+    "i'm not interested in this ad.",
+    "i'm interested in this ad.",
+    "sponsored",
+    "paid partnership",
+    "skip ad",
+    "skip ads",
+    "install",
+    "download",
+    "shop now",
+    "visit advertiser",
+    "paused",
+    "video paused",
+    "loading",
+    "loading...",
+    "buffering",
+    "please wait",
+    "image attachment",
+})
+_YT_SHORTS_OCR_ACTION_LABELS = frozenset({"like", "dislike", "comment", "comments", "share", "remix"})
+_YT_SHORTS_OCR_COUNTER_RE = re.compile(r"^\d+(?:\.\d+)?[kmb]?$", re.IGNORECASE)
+_YT_SHORTS_OCR_HANDLE_RE = re.compile(r"@[A-Za-z0-9._-]{3,}")
+_YT_SHORTS_BLANK_FORBIDDEN_IDS = frozenset({
+    "immersive_live_preview_player",
+    "reel_playback_loading_spinner",
+    "search_query",
+    "search_edit_text",
+    "reel_play_pause_button",
+})
+_YT_SHORTS_CONTAINER_IDS = frozenset({"reel_watch_player", "reel_player_overlay_root", "reel_time_bar"})
 _IG_REEL_SURFACES = (":id/clips_viewer_container", ":id/clips_media_component", ":id/clips_video_container")
 _IG_REEL_ACTIONS = (":id/clips_author_username", ":id/like_button", ":id/comment_button")
 _TT_VIDEO_SURFACES = (":id/player_view", ":id/video_container_area", ":id/long_press_layout")
 _TT_VIDEO_ACTIONS = ("like video.", "read or add comments.", "share video.", "sound:")
+
+
+def _blank_litho_labels(elements: list[Element]) -> set[str]:
+    return {
+        value.strip().lower()
+        for el in elements
+        for value in (el.text, el.desc)
+        if value and value.strip()
+    }
+
+
+def is_youtube_blank_litho_shorts_container(elements: list[Element]) -> bool:
+    """True for the Infinix YouTube Shorts Litho player surface whose accessibility labels are all blank."""
+    ids = {el.resource_id.rsplit("/", 1)[-1] for el in elements if el.resource_id}
+    if not _YT_SHORTS_CONTAINER_IDS <= ids:
+        return False
+    if ids & _YT_SHORTS_BLANK_FORBIDDEN_IDS:
+        return False
+    labels = _blank_litho_labels(elements)
+    if any(_AD_LABEL.match(label) for label in labels):
+        return False
+    return not bool(labels & _YT_SHORTS_BLANK_REJECT_LABELS)
 
 
 def is_real_video_player(app: str, elements: list[Element], *, long_form: bool = False) -> bool:
@@ -471,20 +523,60 @@ def is_real_video_player(app: str, elements: list[Element], *, long_form: bool =
                 el.enabled and el.resource_id.endswith(":id/reel_play_pause_button") and el.says("Pause video")
                 for el in elements
             )
-        if not {"reel_watch_player", "reel_player_overlay_root", "reel_time_bar"} <= ids:
+        if not _YT_SHORTS_CONTAINER_IDS <= ids:
             return False
+        a11y_labels = {
+            value.strip().lower()
+            for el in elements
+            if el.resource_id != "vision:ocr"
+            and not el.resource_id.endswith((":id/title", ":id/desc", ":id/clips_caption_text"))
+            for value in (el.text, el.desc)
+            if value.strip()
+        }
         action = any(
             label == "like this video" or label.startswith("like this video ")
             or (label.startswith("view ") and "comment" in label)
             or label in {"save", "share this video", "remix"} or label.startswith("remix this short")
-            for label in labels
+            for label in a11y_labels
         )
         organic = any(
             label in {"remix", "subscribed"}
             or label.startswith(("remix this short", "go to channel ", "subscribe to ", "channel @"))
-            for label in labels
+            for label in a11y_labels
         )
-        return action and organic
+        has_ocr = any(el.resource_id == "vision:ocr" for el in elements)
+        if not has_ocr:
+            return action and organic
+        all_labels = _blank_litho_labels(elements)
+        if any(_AD_LABEL.match(label) for label in all_labels) or (all_labels & _YT_SHORTS_BLANK_REJECT_LABELS):
+            return False
+        ocr_els = [el for el in elements if el.resource_id == "vision:ocr"]
+        ocr_labels = {
+            value.strip().lower()
+            for el in ocr_els
+            for value in (el.text, el.desc)
+            if value and value.strip()
+        }
+        ocr_action = bool(ocr_labels & _YT_SHORTS_OCR_ACTION_LABELS) or any(
+            _YT_SHORTS_OCR_COUNTER_RE.match(value.strip())
+            and el.bounds[0] >= 780
+            for el in ocr_els
+            for value in (el.text, el.desc)
+            if value and value.strip()
+        )
+        height = max((el.bounds[3] for el in elements if el.bounds), default=0)
+        ocr_organic = any(
+            (el.bounds[1] >= 1100 or (height > 0 and el.bounds[1] >= height * 0.45))
+            and (
+                bool(_YT_SHORTS_OCR_HANDLE_RE.search(value.strip()))
+                or value.strip().lower() in {"subscribe", "subscribed", "remix"}
+                or value.strip().lower().startswith(("subscribe to ", "remix this short"))
+            )
+            for el in ocr_els
+            for value in (el.text, el.desc)
+            if value and value.strip()
+        )
+        return (action or ocr_action) and (organic or ocr_organic)
 
     pause = bool(labels & {"pause", "pause video"})
     if app == "instagram":

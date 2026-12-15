@@ -15,6 +15,7 @@ from ..journal import Journal
 from ..post.base import keyboard_visible
 from ..post.youtube import HOME, YOUTUBE, YouTubePoster
 from ..ui import Element, find, find_exact
+from . import creators
 from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked, is_safe_warmup_target
 from .creators import platform_seed_allowlist
 from .first_post import S11_GATE_REPAIRS_ENV
@@ -39,8 +40,9 @@ from .seed_steer import (
     find_profile_follow_button,
     find_with_ocr_fallback,
     handles_equal,
-    live_search_allowed,
     is_real_video_player,
+    is_youtube_blank_litho_shorts_container,
+    live_search_allowed,
     norm_handle_strict,
     nsf2_verified_watch_count,
     pick_seed_targets,
@@ -739,18 +741,33 @@ class YouTubeWarmup:
         budget_exhausted = False
         max_chain = max(25, verified_state.max_raw_attempts + 6) if verified_state is not None else 80
 
+        max_non_niche_skips = 6
+        non_niche_skips = 0
         for _ in range(max_chain):
             if (verified_state is not None and verified_state.exhausted()) or watch_left() < 1.5:
                 break
             cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
             self.driver.check_environment(cur)
-            if not self._seed_playing(cur, shorts=True):
+            cur = self._ensure_shorts_playing(cur)
+            if cur is None:
                 break
             creator, caption = self._extract_shorts_meta_with_ocr(cur)
             combined = f"{creator} {caption}".strip()
             is_ad = bool(_LITHO_AD_RE.search(combined))
             is_creator = bool(creator) and self._matches_seed_creator(handle, title, creator, cur)
             kind = "off" if is_ad else self.driver.clip_kind(combined)
+            if (
+                long_session
+                and creator and caption
+                and not creators.is_niche(combined, self.driver.brand_ref())
+            ):
+                non_niche_skips += 1
+                if non_niche_skips >= max_non_niche_skips:
+                    return False
+                if watch_left() < 1.5:
+                    break
+                self.driver.swipe_next_feed_item()
+                continue
             if is_ad or not is_creator or not caption or kind != "niche":
                 drift.record("off")
                 consec_non_creator += 1
@@ -885,7 +902,7 @@ class YouTubeWarmup:
             return ok
 
         def verify_item(elements: list[Element], creator: str, _caption: str, tile: GridTile) -> bool:
-            if not self._seed_playing(elements, shorts=True):
+            if self._ensure_shorts_playing(elements) is None:
                 return False
             if not tile.element.clickable:
                 return bool(creator.strip())
@@ -1553,6 +1570,8 @@ class YouTubeWarmup:
         tried_tiles: set[tuple[str, tuple[int, int, int, int]]] = set()
         last_page_fp: tuple[tuple[str, tuple[int, int, int, int]], ...] | None = None
         stale_scrolls = 0
+        max_non_niche_skips = 6
+        non_niche_skips = 0
 
         for _ in range(40):
             if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
@@ -1615,13 +1634,25 @@ class YouTubeWarmup:
                     break
                 cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 self.driver.check_environment(cur)
-                if not self._seed_playing(cur, shorts=True):
+                cur = self._ensure_shorts_playing(cur)
+                if cur is None:
                     break
                 creator, caption = self._extract_shorts_meta_with_ocr(cur)
                 combined = f"{creator} {caption}".strip()
                 is_ad = "sponsored" in combined.casefold()
                 is_creator = bool(creator) and self._matches_seed_creator(handle, title, creator, cur)
                 kind = "off" if is_ad else self.driver.clip_kind(combined)
+                if (
+                    creator and caption
+                    and not creators.is_niche(combined, self.driver.brand_ref())
+                ):
+                    non_niche_skips += 1
+                    if non_niche_skips >= max_non_niche_skips:
+                        return watched
+                    if self._seed_watch_left(deadline) <= 0:
+                        break
+                    self.driver.swipe_next_feed_item()
+                    continue
                 if is_ad or not is_creator or not caption or kind != "niche":
                     drift.record("off")
                     consec_non_creator += 1
@@ -1740,6 +1771,7 @@ class YouTubeWarmup:
                 self._skip_preroll_if_present()
                 cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 self.driver.check_environment(cur)
+                cur = self._ensure_shorts_playing(cur) or cur
                 creator, caption = (
                     self._extract_shorts_meta_with_ocr(cur)
                     if self._uses_guarded_screen()
@@ -2454,6 +2486,18 @@ class YouTubeWarmup:
             return False
         return is_real_video_player("youtube", elements, long_form=not shorts)
 
+    def _ensure_shorts_playing(self, elements: list[Element]) -> list[Element] | None:
+        """Return playing elements, running one fail-closed OCR read for a blank Litho Shorts frame."""
+        if self._seed_playing(elements, shorts=True):
+            return elements
+        if not is_youtube_blank_litho_shorts_container(elements):
+            return None
+        try:
+            ocr_els = filter_app_elements(self.screen.elements(force_ocr=True))
+        except Exception:  # noqa: BLE001 - OCR may be unavailable
+            return None
+        return ocr_els if self._seed_playing(ocr_els, shorts=True) else None
+
     def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()
         creator = ""
@@ -2499,7 +2543,10 @@ class YouTubeWarmup:
         creator, caption = self._extract_shorts_meta(els)
         if creator and caption:
             return creator, caption
-        if not self._seed_playing(els, shorts=True):
+        if not (
+            self._seed_playing(els, shorts=True)
+            or is_youtube_blank_litho_shorts_container(els)
+        ):
             return creator, caption
         try:
             ocr_els = filter_app_elements(self.screen.elements(force_ocr=True))
@@ -2514,6 +2561,8 @@ class YouTubeWarmup:
             )
             for e in ocr_els
         ):
+            return creator, caption
+        if not self._seed_playing(ocr_els, shorts=True):
             return creator, caption
         ocr_creator, ocr_caption = self._extract_shorts_meta(ocr_els)
         return creator or ocr_creator, caption or ocr_caption

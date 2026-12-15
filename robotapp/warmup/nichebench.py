@@ -55,7 +55,15 @@ from .replay_screen import (
     build_vtubers_spec, load_xml_elements,
 )
 from .search_budget import can_live_search, default_ledger_path
-from .seed_steer import MAX_SEED_PHASE_S, SeedTarget, is_real_video_player, norm_handle_strict, pick_seed_targets, strip_bidi
+from .seed_steer import (
+    MAX_SEED_PHASE_S,
+    SeedTarget,
+    is_real_video_player,
+    is_youtube_blank_litho_shorts_container,
+    norm_handle_strict,
+    pick_seed_targets,
+    strip_bidi,
+)
 from .seedbench import FROZEN_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
 from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup, extract_youtube_handle
@@ -215,6 +223,31 @@ def playback_identity(worker, elements: list[Element], *, long_form: bool) -> tu
     return author, caption
 
 
+def _resolve_youtube_shorts_elements(worker, screen, elements: list[Element]) -> list[Element]:
+    """Resolve a blank-label Litho YouTube Shorts frame with one OCR read when guarded checks allow it."""
+    if getattr(worker.spec, "platform", None) != "youtube":
+        return elements
+    if isinstance(screen, CapturedScreen):
+        return elements
+    if (
+        is_real_video_player("youtube", elements, long_form=False)
+        and playback_identity(worker, elements, long_form=False) is not None
+    ):
+        return elements
+    if not is_youtube_blank_litho_shorts_container(elements):
+        return elements
+    if (
+        _is_seed_or_search_residue("youtube", elements)
+        or has_ad(elements)
+        or is_paused_or_loading("youtube", elements, long_form=False)
+    ):
+        return elements
+    try:
+        return filter_app_elements(screen.elements(force_ocr=True))
+    except TypeError:
+        return elements
+
+
 def _allowed_seed_handles(app: str) -> set[str]:
     return {
         norm_handle_strict(handle)
@@ -372,6 +405,8 @@ class WatchEvidence:
                     "paused_or_loading": False,
                     "player_time_s": None,
                 }
+            if not long_form:
+                elements = _resolve_youtube_shorts_elements(worker, screen, elements)
             ad_detected = has_ad(elements)
             real_player = is_real_video_player(worker.spec.platform, elements, long_form=long_form)
             paused = is_paused_or_loading(worker.spec.platform, elements, long_form=long_form)
@@ -1850,6 +1885,8 @@ def sample_probe_feed(
         else:
             elements = gate.read()
         positions_read += 1
+        if gate.platform == "youtube":
+            elements = _resolve_youtube_shorts_elements(worker, gate.screen, elements)
         if has_ad(elements):
             continue
         if require_organic_surface and not _has_confirmed_organic_feed_surface(gate.platform, worker, elements):
