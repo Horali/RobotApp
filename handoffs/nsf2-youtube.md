@@ -1,29 +1,29 @@
 # NSF2 YouTube: seed passes live
 
-Status: waiting
-Needs user: Release the `owner-hora` phone lock (held until 2026-12-16 10:00 WIB) when ready for run 3/3 (`yt_fx_10`).
-Updated: 2026-12-16 02:18
+Status: active
+Needs user: no
+Updated: 2026-12-16 03:50
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
-## Cause found (2026-12-15 21:55 + 2026-12-16 02:00, from saved screens, events and playback_evidence)
+## Cause found (2026-12-15 21:55 + 2026-12-16 03:45, from saved screens, events and playback_evidence)
 1. `pm_yt_seed_1840`: old niche check rejected `@hololiveEnglish` Shorts (fixed in `33a39d3`).
 2. `pm_yt_seed_1803`: middle/end reads skipped OCR on partly labelled Shorts (`d11536f`), and OCR included watermarks (`OTLO`) or swapped row halves (`c2c311f`).
 3. `yt_fx_4`: Transsion USB chooser popped over startup, and `Search filters -> Type -> Channels` Spinner needed a retry (`c2c311f`).
 4. `yt_fx_5` (2/3 verified): tapped Home-tab videos, aborted chain on Hot Wheels ad, hit `window_cutoff` on slow feed OCR (fixed in `591acc2`).
 5. `yt_fx_6` (2/3 verified): `#SPONSORED` Short triggered `seed_drift` and YouTube's ticking seekbar fooled `_feed_fingerprint` on a missed swipe (fixed in `d57542e`); stopped on unplugged 24% battery.
+6. `yt_fx_11` (`search_ok=false`, `write_guard`): YouTube renamed `Ch. hololive-EN` channels to `Ch. hololive`, so `Subscribe to ...` exact match rejected Kiara/Bijou; bottom Sponsored card dropped rows above it; `GuardedScreen.tap_xy` refused OCR `Subscribe` on Litho Shorts without fresh `force_ocr=True` check (all fixed in `59254f1`).
 
 ## Live proof streak (target: 3/3 in a row)
-1. **PASS 1/3 — `yt_fx_7`** (`20261216-014805-092112-youtube-yt_fx_7`, `d57542e`): `seed_ok=true`, `passed=true`, **4 verified seed watches** on `hololiveenglish`, `123.6s` niche watch (`100%` share), `len_from_ui=4`, `feed_refreshed=true`, `7` feed items, `5/5` stuck swipes recovered, `0` VPN drops.
-2. **PASS 2/3 — `yt_fx_8`** (`20261216-020156-341179-youtube-yt_fx_8`, `1732675`): `seed_ok=true`, `passed=true`, **5 verified seed watches** on `hololiveenglish`, `181.7s` niche watch (`100%` share), `len_from_ui=6`, `avg_pct=0.963`, `feed_refreshed=true`, `3` feed items, `0` VPN drops.
-3. **Run 3/3 waiting**: `yt_fx_9` stopped cleanly before touching the phone (`LockHeld` by `owner-hora` until `2026-12-16 10:00 WIB`).
+1. Prior streak broke after `owner-hora` lock (`yt_fx_9`), mDNS drop (`yt_fx_10`), and `yt_fx_11` (above); earlier `yt_fx_7` (4 verified) and `yt_fx_8` (5 verified) passed.
+2. Fresh streak starts now on `59254f1`: running `yt_fx_12`, `yt_fx_13`, `yt_fx_14` (need 3 consecutive passes).
 
-## Current state (2026-12-16 02:21)
-- Branch `explore/nsf2-youtube` (`0450b43`) is pushed and merged cleanly with latest `origin/explore/niche-seed-feed-2` and `origin/explore/nsf2-fixes` (`4d2f3cb`); 130 targeted tests pass.
-- Waiting on `owner-hora` phone lock (zero phone/adb touches); ready to run `yt_fx_10` once PM confirms phone is free to complete 3/3 live.
+## Current state (2026-12-16 03:50)
+- Branch `explore/nsf2-youtube` (`59254f1`) is merged with latest `origin/explore/niche-seed-feed-2` (`42b701d`) and `origin/explore/nsf2-fixes` (`96aaa59`), pushed to `Horali`, 129 targeted tests pass.
+- Phone is free; launching `yt_fx_12` now (before 05:30 WIB cutoff).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
