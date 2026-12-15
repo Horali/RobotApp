@@ -459,3 +459,29 @@ def test_non_ocr_accessibility_tree_shorts_metadata_unchanged():
         Element(resource_id=f"{YT}clips_caption_text", desc="Original Sound...", bounds=(40, 2140, 700, 2180)),
     ]
     assert _meta_worker()._extract_shorts_meta(els) == ("@HololiveEN", "Line one. Line two Original Sound...")
+
+
+def _labelled_player_without_caption() -> list[Element]:
+    """Real Shorts player with some labelled controls (not a blank Litho frame) but no caption text."""
+    return [
+        Element(resource_id=f"{YT}reel_watch_fragment_root", bounds=(0, 108, 1080, 2196)),
+        Element(resource_id=f"{YT}reel_player_overlay_root", bounds=(0, 108, 1080, 2196)),
+        Element(resource_id=f"{YT}reel_watch_player", bounds=(0, 108, 1080, 2196)),
+        Element(resource_id=f"{YT}reel_time_bar", bounds=(0, 0, 1080, 2460)),
+        Element(resource_id=f"{YT}reel_play_pause_button", desc="Pause video", bounds=(0, 400, 1080, 1700),
+                clickable=True),
+        Element(desc="Like this video along with 41 other people", bounds=(930, 1450, 1040, 1540), clickable=True),
+        Element(desc="Remix this Short", bounds=(930, 1700, 1040, 1790), clickable=True),
+        Element(text="@hololive", bounds=(48, 1780, 640, 1840)),
+    ]
+
+
+def test_resolve_ocr_fills_missing_caption_on_labelled_real_player():
+    a11y = _labelled_player_without_caption()
+    worker = _meta_worker()
+    assert seed_steer.is_youtube_blank_litho_shorts_container(a11y) is False
+    assert bench.playback_identity(worker, a11y, long_form=False) is None
+    screen = _BlankOcrScreen([a11y], [_valid_ocr("Hololive clip 1")])
+    worker.spec = SimpleNamespace(platform="youtube")
+    out = bench._resolve_youtube_shorts_elements(worker, screen, a11y)
+    assert bench.playback_identity(worker, out, long_form=False) == ("hololive", "Hololive clip 1")
