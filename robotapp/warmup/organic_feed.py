@@ -441,6 +441,7 @@ class OrganicFeedCollector:
                 self.brand_ref,
                 getattr(self.spec, "niche_keywords", set()),
                 creator_handle=sig.primary_handle or resolved_creator,
+                ocr_text=sig.ocr_text,
             )
         )
         self.items.append(

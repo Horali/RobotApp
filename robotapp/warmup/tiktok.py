@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..adb import AdbPhone
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.tiktok import HOME, PLAY_PACKAGE, PROFILE, TikTokPoster, _dismiss_control, _says_play_sheet, check_handle, tiktok_package
@@ -23,7 +24,8 @@ from .base import (
     load_liked_hints,
 )
 from .creators import is_niche, platform_seed_allowlist
-from .niche_extract import extract_niche_signals
+from .feed_enrich import enrich_feed_niche
+from .niche_extract import extract_niche_signals, merge_niche_signals
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -1288,13 +1290,27 @@ class TikTokWarmup:
             app_els = filter_app_elements(els)
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
-            sig = extract_niche_signals(
+            live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
+            enriched = enrich_feed_niche(
                 "tiktok",
+                self.screen,
                 app_els,
+                brand=self.driver.brand_ref(),
                 creator=creator,
                 caption=caption,
-                screen_size=self.screen.size(),
+                extra_keywords=self.spec.niche_keywords,
+                learned_handles=self.driver._learned_handles,
+                sleep=self.driver.sleep,
+                allow_tap_expand=live_enrich,
+                allow_ocr=live_enrich,
+                deadline=self.spec.must_finish_by,
+                now=self.driver.wall_clock,
             )
+            app_els = enriched.elements
+            creator = enriched.creator or creator
+            caption = enriched.caption or caption
+            combined = f"{creator} {caption}".strip()
+            sig = enriched.signals
             niche_text = sig.text or combined
             niche_creator = sig.primary_handle or creator
             if niche_text:
@@ -1325,7 +1341,7 @@ class TikTokWarmup:
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-            kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator)
+            kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator, ocr_text=sig.ocr_text)
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
             if matched:
@@ -1365,12 +1381,15 @@ class TikTokWarmup:
             creator = f_creator or creator
             caption = f_caption or caption
             combined = f"{creator} {caption}".strip()
-            f_sig = extract_niche_signals(
-                "tiktok",
-                fresh_els,
-                creator=creator,
-                caption=caption,
-                screen_size=self.screen.size(),
+            f_sig = merge_niche_signals(
+                sig,
+                extract_niche_signals(
+                    "tiktok",
+                    fresh_els,
+                    creator=creator,
+                    caption=caption,
+                    screen_size=self.screen.size(),
+                ),
             )
             f_niche_text = f_sig.text or combined
             f_niche_creator = f_sig.primary_handle or creator
@@ -1396,13 +1415,14 @@ class TikTokWarmup:
                 caption=f_caption,
                 screen_size=self.screen.size(),
             )
-            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator)
+            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text)
             if matched and f_niche_creator:
                 self.driver.observe_niche_clip(
                     creator=f_niche_creator,
                     caption=caption,
                     niche_text=f_niche_text,
                     clip_id=stable_target_id("tiktok", creator, caption),
+                    ocr_text=f_sig.ocr_text,
                 )
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("tiktok", creator, caption)
@@ -1674,26 +1694,61 @@ class TikTokWarmup:
         finally:
             self._return_to_foryou()
 
+    _META_NON_CAPTION_IDS = (
+        ":id/title",
+        ":id/tv_upvote",
+        ":id/dvc",
+        ":id/po6",
+        ":id/tv_label",
+        ":id/p54",
+        ":id/text",
+        ":id/ptm",
+        ":id/psc",
+        ":id/vp6",
+        ":id/be2",
+        ":id/be3",
+        ":id/be4",
+        ":id/beg",
+        ":id/bcu",
+        ":id/bds",
+        ":id/bba",
+        ":id/slf",
+        ":id/sld",
+        ":id/skw",
+        ":id/jc4",
+        ":id/jc2",
+        ":id/elt",
+        ":id/els",
+    )
+    _META_IGNORE_TEXT = frozenset(
+        {"follow", "following", "photo", "text", "offline video", "repost to followers", "full screen"}
+    )
+
     def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()
         creator = next((e.text.strip() for e in els
                         if e.resource_id.endswith(":id/title") and e.text.strip()), "")
-        caption_parts: list[str] = []
+        desc_parts: list[str] = []
+        fallback_parts: list[str] = []
         for e in els:
             d = (e.desc or "").strip()
             t = (e.text or "").strip()
             if not creator and d.lower().endswith(" profile"):
                 creator = d[: -len(" profile")].strip()
             if e.resource_id.endswith(":id/desc") and (t or d):
-                caption_parts.append(t or d)
+                desc_parts.append(t or d)
             elif (
                 t
-                and not e.resource_id.endswith(":id/dvc")
+                and not e.resource_id.endswith(self._META_NON_CAPTION_IDS)
                 and e.bounds[0] < width * 0.78
                 and height * 0.68 <= e.bounds[1] <= height * 0.85
                 and not e.says("Follow")
+                and t.casefold() not in self._META_IGNORE_TEXT
+                and not t.casefold().endswith(" reposted")
+                and t != creator
             ):
-                caption_parts.append(t)
+                fallback_parts.append(t)
+        caption_parts = desc_parts if desc_parts else fallback_parts
         return creator, " ".join(caption_parts).strip()
 
     _AD_OR_LIVE_RE = re.compile(r"\b(?:tap to watch live|live now|sponsored|shop now|learn more)\b")
