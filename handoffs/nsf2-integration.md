@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 02:55
+Updated: 2026-12-16 04:20
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh
 Touches: none
 
@@ -12,28 +12,27 @@ Five threads change the warmup robot across 5 branches: `explore/niche-seed-feed
 ## Where to work
 Worktree `C:\Users\child\PROJECTS\RobotApp-integ`, branch `explore/nsf2-integration`. Never push to the other branches; never edit the other worktrees. Task file in the main checkout `C:\Users\child\PROJECTS\RobotApp`. No phone use at all.
 
-## Current state (Cycle 1 complete at 2026-12-16 02:55 WIB)
-- **Merged & pushed:** `explore/nsf2-integration` at `6400067` (merge `04ceb09` + docs `6400067`), combining `niche-seed-feed-2` (`c8c0886`), `nsf2-fixes` (`0476747`), `nsf2-youtube` (`1732675`), `nsf2-robustness` (`c8c0886`), and `niche-image-check` (`c8c0886`).
-- **Conflict resolved (1):** `robotapp/warmup/tiktok.py:1808-1812` (redundant `"try tiktok template"` check already in `_META_IGNORE_TEXT`). Dry-run `git merge-tree origin/main HEAD`: 0 code conflicts (1 doc conflict in `HANDOFF.md` only).
-- **Full pytest suite (base Python 3.12):** **`2042 passed, 14 failed, 0 skipped`** (`2056` total, `36m 08s`). Logged in `docs/nsf2-integration-log.md`:
-  - `1` API break: `tiktok.py:1808` `self._META_NON_CAPTION_IDS` (`AttributeError` on `SimpleNamespace` in `test_nichebench.py:92`).
-  - `3` test-order pollution failures: `test_nsf2_cleanup_integration.py:57` `importlib.reload(bench)` breaks `youtube.py:681` `_uses_guarded_screen` (`test_nsf2_route_integration.py` passes `5/5` alone).
-  - `1` TikTok hard-deadline bug: `tiktok.py:938` taps a new tile with `<2s` before `must_finish_by` (`test_nsf2_tiktok.py:316`).
-  - `4` outdated `>= 38.0` / `>= est_len_s` asserts after the 70-130% watch change (`test_nsf2_regressions.py`, `test_nsf2_tiktok.py`, `test_search_stream.py`).
-  - `5` `refresh_feed_tab` regressions in `test_search_stream.py` (runs even when 0 searches ran or on `"grid"`/`"home"`).
-- **Deep ranked review written:** `docs/nsf2-review.md` (`12 CRITICAL`, `28 HIGH`, `26 MEDIUM`, plus `main` holes, dead code, and test gaps). Top CRITICAL blockers for the PM to forward:
-  - `C1` (`nsf2-fixes`): `ui.py:579-597` `tap_xy()` retry on disconnect risks double-pressing `Post`/`Share`/`Upload`.
-  - `C2`/`C3` (`nsf2-fixes`/`niche-seed-feed-2`): `WatchEvidence` stays hooked during `sample_probe_feed` (corrupting `playback_evidence.json`), and `nsf2_evidence.py:150` drops `creator_handle`/`niche_extract` (`@IRyS` -> `unbacked_credit`).
-  - `C4` (`nsf2-fixes`): `base.py:935-956` wall-clock credits VPN/Play-sheet stalls as watch time & screencaps before `check_environment()`.
-  - `C5` (`niche-seed-feed-2`): `playback_proof.py:1104,1143` leaks `observed_sleep` onto `driver.sleep`.
-  - `C6` (`nsf2-fixes`): `niche_writes.py` bypasses `engage_after_s`, Day-1 follow ban, and `is_own_account` for non-`vtubers` brands (and YouTube never wires `niche_writes`).
-  - `C7`/`C8`/`C9` (`niche-seed-feed-2`): GTA 6 Clips leaks via `extra_keywords`/`learned_handles`; `feed_enrich` is blind to SystemUI on `U2Screen` and taps ads/LIVE before ad checks; live `ProbeDriver` writes `data/learned_creators.json` and `_read_store()` wipes on error.
-  - `C10`/`C11`/`C12` (`nsf2-fixes`/`nsf2-youtube`/`nsf2-robustness`): swallowed hard stops (`tiktok.py:350`, `ui.py:503`, `base.py:748,897,1118`, `youtube.py:299`); YT blank-grid recovery gets 0 `WatchEvidence` credit; `YouTubeWarmup.run()` never verifies `account_handle`.
+## Current state (Cycle 2 complete at 2026-12-16 04:20 WIB)
+- **Merged & pushed:** `explore/nsf2-integration` at `a6c5b56` (merge `5aec910` + docs `a6c5b56`), combining `niche-seed-feed-2` (`42b701d`), `nsf2-fixes` (`96aaa59`), `nsf2-youtube` (`58425de`), `nsf2-robustness` (`e1b5c6c`), and `niche-image-check` (`0fe1784`).
+- **Conflicts resolved (6 files + 1 silent auto-merge duplicate):** `nichebench.py` (twice), `tiktok.py`, `post/tiktok.py`, `ui.py` (removed shadowed old `_rebind_u2`, kept `nsf2-robustness` no-double-tap `tap_xy`), `probe_device.py`, `search_stream.py`. Dry-run `git merge-tree origin/main HEAD`: `0` code conflicts (`1` doc conflict in `HANDOFF.md`).
+- **Full pytest suite (base Python 3.12):** **`2102 passed, 22 failed, 0 skipped`** (`2124` total, `23m 58s`). `test_nichebench.py:92` fixed (`540ef2f`); `test_niche_image.py` (`14/14`) and `test_nsf2_robust_*.py` (`44/44`) pass. Failure groups in `docs/nsf2-integration-log.md`:
+  - `1` cross-branch clash (`test_nsf2_batch_c_resilience.py:132` expects `tap_xy` click retry vs `nsf2-robustness` C1 fix).
+  - `3` TikTok hard-deadline zero-buffer crashes (`test_nsf2_tiktok.py:316,547`, `test_nsf2_verified_continuation.py:222`).
+  - `7` `refresh_feed_tab()` 3x Back regressions (`test_warmup_search_replay.py:169` `21 < 20` backs + all `6` `test_search_stream.py` tests).
+  - `5` robustness-triggered breaks (`test_adb_persistent_socket.py`, `test_login_flow.py:320` `_ensure_vpn_up`, `test_nsf2_cleanup_integration.py:218` `OutsideWindow`, plus 2 real-clock `WindowGuard` tests `test_step_runner_perf.py` & `test_youtube_you_tab.py`).
+  - `6` surviving Cycle 1 failures (`3` `test_nsf2_route_integration.py` reload pollution + `3` TikTok `>= 38.0` asserts).
+- **Deep ranked review updated (`docs/nsf2-review.md`):** Cycle 1 `H3` and `H15` FIXED; `C1`/`C10`/`H4`/`H9`/`H14`/`H20`/`H28` PARTIAL; **6 NEW CRITICAL blockers** found in Cycle 2 for the PM to forward immediately:
+  - `C-N1` (`niche-seed-feed-2` `42b701d`): `recovery.py:66-76,156-165` strips `:id/title` and `:id/desc` across ALL apps and ALL Guard 0 wordlists, blinding CAPTCHA, password, 2FA, and logged-out modal dialogs.
+  - `C-N2` (`nsf2-robustness` `444fdee`): `popups.py:410-436` `_is_system_dialog_tree()` matches `android:id/content` on 45/45 real XML dumps (100% pass-through) and fires direct `adb shell input tap` (bypassing `GuardedScreen`).
+  - `C-N3`/`C-N4` (`nsf2-robustness`): `input_driver.py:218,262-264` `bufsize=1` flushes before `dispatched=True` (still double/triple-taps `Post`); `ui.py:1087-1176` `swipe_curve`/`swipe_up`/`drag` swallow hard stops and can fire 4x.
+  - `C-N5` (`nsf2-robustness`): `probe_device.py:961,1251-1266,1371-1384` `_OCR_LOOKALIKE_TRANS` + YT `You`-tab OCR overwrites a confirmed wrong handle.
+  - `C-N6` (`niche-image-check`): `niche_image.py:683-740` bypasses `WindowGuard` on `capture_frame_adb` fallback, uses 60s unbounded `screencap_bytes()`, and skips `ChallengeActivity`/CAPTCHA/foreground checks (plus `H-N3`: all 3 feed loops drop `image_reason` post-watch).
+  - Plus Cycle 1 `C2–C9`, `C11`, `C12` remain open.
 
 ## Next steps (repeat about every 60 minutes until PM says branches are final)
-1. Wait ~60 minutes (or wake early on PM message), then `git fetch` and merge all 5 branches into `explore/nsf2-integration`.
-2. Re-run the full Python 3.12 test suite, update `docs/nsf2-integration-log.md`, and deep-review the new diff vs `main` in `docs/nsf2-review.md` (marking fixed findings closed and adding new ones).
-3. Push `explore/nsf2-integration` and update this task file on `main`.
+1. Wait ~50 minutes (or wake early on PM message), then `git fetch` and merge all 5 branches into `explore/nsf2-integration`.
+2. Re-run full Python 3.12 pytest suite, update `docs/nsf2-integration-log.md` and `docs/nsf2-review.md`, push, and update this file.
+3. Once PM marks branches final and tests/high findings are clear, write the `main` landing plan.
 
 ## Rules (owner)
 - Antigravity ULTRA (no quota limit), Gemini 4 Neon xhigh; subagents allowed.
