@@ -153,12 +153,19 @@ def _reel_caption(elements: list[Element], creator: str) -> str:
                 and el.bounds[3] <= box[3] + 4
             ):
                 candidates.append(val)
+    parts: list[str] = []
+    creator_cf = creator.casefold()
     for value in candidates:
         caption = " ".join(strip_bidi(value).split())
         caption = re.sub(r"(?:\s*[.\u2026]+)?\s*\bsee more$", "", caption, flags=re.I).strip()
-        if caption and caption.casefold() not in {"more", "see more", "see less", creator}:
-            return caption
-    return ""
+        cf = caption.casefold()
+        if not caption or cf in {"more", "see more", "see less", creator_cf}:
+            continue
+        if any(cf in existing.casefold() for existing in parts):
+            continue
+        parts = [existing for existing in parts if existing.casefold() not in cf]
+        parts.append(caption)
+    return " ".join(parts).strip()
 
 
 class InstagramWarmup:
