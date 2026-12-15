@@ -7,8 +7,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+from ..adb import AdbLinkLostError, AdbPhone
+from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..ui import Element
-from .base import WarmupSessionDriver, filter_app_elements, is_already_liked
+from ..window import LockHeld, OutsideWindow
+from . import niche_image
+from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements, is_already_liked
 from .niche_extract import extract_niche_signals
 from .plan import AVG_FEED_ITEM_S, action_probability, is_own_account, norm_handle, stable_target_id
 from .seed_steer import is_real_video_player, reserve_live_search
@@ -111,6 +115,25 @@ def _watch_item(
     )
     match_creator = sig.primary_handle or creator
     kind = driver.clip_kind(sig.text or f"{creator} {caption}".strip(), creator=match_creator)
+    if (
+        kind != "niche"
+        and niche_image.is_image_check_enabled()
+        and isinstance(driver.phone, AdbPhone)
+        and not driver.spec.test_mode
+        and niche_image.supports_brand(driver.brand_ref())
+    ):
+        try:
+            img_res = niche_image.check_live_screen_niche(driver.screen, brand=driver.brand_ref())
+            if img_res.matched and img_res.reason:
+                kind = driver.clip_kind(
+                    sig.text or f"{creator} {caption}".strip(),
+                    creator=match_creator,
+                    image_reason=img_res.reason,
+                )
+        except (SessionCutoff, NeedsHuman, NonRecoverableStop, RobotError, OutsideWindow, LockHeld, AdbLinkLostError):
+            raise
+        except Exception:  # noqa: BLE001 - best-effort fail-closed image check
+            pass
     item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
     try:
         niche = kind == "niche"

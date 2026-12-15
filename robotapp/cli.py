@@ -2343,7 +2343,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             feed = feed[:20]
             brand_ref = driver.brand_ref()
             hits = sum(
-                creators.is_niche(
+                bool(item.get("image_reason"))
+                or creators.is_niche(
                     item.get("niche_text") or item["text"],
                     brand_ref,
                     spec.niche_keywords,

@@ -2043,6 +2043,7 @@ class YouTubeWarmup:
                 sleep=self.driver.sleep,
                 allow_tap_expand=False,
                 allow_ocr=live_enrich,
+                allow_image_check=None if live_enrich else False,
                 deadline=self.spec.must_finish_by,
                 now=self.driver.wall_clock,
             )
@@ -2053,7 +2054,8 @@ class YouTubeWarmup:
             sig = enriched.signals
             niche_text = sig.text or combined
             creator_ref = creator or sig.primary_handle
-            kind = self.driver.clip_kind(niche_text, creator=creator_ref, ocr_text=sig.ocr_text)
+            img_reason = enriched.reason if enriched.source == "local_image" else ""
+            kind = self.driver.clip_kind(niche_text, creator=creator_ref, ocr_text=sig.ocr_text, image_reason=img_reason)
             matched = kind == "niche"
             off_item = kind == "off"
             item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])

@@ -1281,6 +1281,7 @@ class TikTokWarmup:
                 sleep=self.driver.sleep,
                 allow_tap_expand=live_enrich,
                 allow_ocr=live_enrich,
+                allow_image_check=None if live_enrich else False,
                 deadline=self.spec.must_finish_by,
                 now=self.driver.wall_clock,
             )
@@ -1319,7 +1320,10 @@ class TikTokWarmup:
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-            kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator, ocr_text=sig.ocr_text)
+            img_reason = enriched.reason if enriched.source == "local_image" else ""
+            kind = self.driver.clip_kind(
+                niche_text, off_owed=off_owed, creator=niche_creator, ocr_text=sig.ocr_text, image_reason=img_reason,
+            )
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
             item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])

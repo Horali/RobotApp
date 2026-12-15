@@ -12,7 +12,7 @@ from ..adb import AdbLinkLostError
 from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..ui import Element
 from ..window import LockHeld, OutsideWindow
-from . import creators
+from . import creators, niche_image
 from .base import SessionCutoff, filter_app_elements
 from .niche_extract import NicheSignals, extract_niche_signals, merge_niche_signals
 from .plan import norm_handle
@@ -101,10 +101,11 @@ class EnrichedFeedResult:
     caption: str
     signals: NicheSignals
     reason: str
-    source: str  # "initial" | "settle" | "caption_expand" | "local_ocr" | "none"
+    source: str  # "initial" | "settle" | "caption_expand" | "local_ocr" | "local_image" | "none"
     caption_expanded: bool = False
     ocr_used: bool = False
     settled: bool = False
+    image_used: bool = False
 
 
 def _clean(value: str | None) -> str:
@@ -552,6 +553,9 @@ def enrich_feed_niche(
     sleep: Callable[[float], None] = time.sleep,
     allow_tap_expand: bool = True,
     allow_ocr: bool = True,
+    allow_image_check: bool | None = None,
+    image_classifier: Any = None,
+    frame_provider: Callable[[], Any] | None = None,
     deadline: datetime | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> EnrichedFeedResult:
@@ -771,6 +775,44 @@ def enrich_feed_niche(
         except Exception:  # noqa: BLE001 - OCR fallback must stay non-fatal
             pass
 
+    # Step 4: Opt-in free local CPU image check (default OFF behind ROBOTAPP_NICHE_IMAGE_CHECK=1).
+    image_enabled = niche_image.is_image_check_enabled() if allow_image_check is None else bool(allow_image_check)
+    image_used = False
+    if (
+        image_enabled
+        and niche_image.supports_brand(brand)
+        and (frame_provider is not None or not niche_image._is_replay_screen(screen))
+        and _has_time_budget(deadline, now, min_s=10.0)
+        and app_els
+        and not _has_ad_or_search(app_els)
+        and is_real_video_player(plat, app_els, long_form=False)
+    ):
+        try:
+            img_res = niche_image.check_live_screen_niche(
+                screen,
+                brand=brand,
+                classifier=image_classifier,
+                frame_provider=frame_provider,
+            )
+            image_used = img_res.frames_checked > 0
+            if img_res.matched and img_res.reason:
+                return EnrichedFeedResult(
+                    elements=app_els,
+                    creator=cur_creator or sig.primary_handle,
+                    caption=sig.caption or cur_caption,
+                    signals=sig,
+                    reason=img_res.reason,
+                    source="local_image",
+                    caption_expanded=expanded,
+                    ocr_used=ocr_used,
+                    settled=settled,
+                    image_used=True,
+                )
+        except _FATAL_STOP:
+            raise
+        except Exception:  # noqa: BLE001 - image fallback must stay fail-closed and non-fatal
+            pass
+
     return EnrichedFeedResult(
         elements=app_els,
         creator=cur_creator or sig.primary_handle,
@@ -781,4 +823,5 @@ def enrich_feed_niche(
         caption_expanded=expanded,
         ocr_used=ocr_used,
         settled=settled,
+        image_used=image_used,
     )

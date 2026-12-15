@@ -216,6 +216,7 @@ class PhoneGateReader:
                     sleep=self.driver.sleep,
                     allow_tap_expand=live_enrich,
                     allow_ocr=live_enrich,
+                    allow_image_check=None if live_enrich else False,
                     deadline=deadline,
                     now=wall_clock,
                 )
@@ -233,6 +234,7 @@ class PhoneGateReader:
                     "creator": sig.primary_handle or creator,
                     "niche_text": sig.text or f"{creator} {caption}",
                     "ocr_text": sig.ocr_text,
+                    "image_reason": enriched.reason if enriched.source == "local_image" else "",
                 }
             if self.platform == "youtube":
                 raw_creator, raw_caption = self.worker._extract_shorts_meta(elements)
@@ -252,6 +254,7 @@ class PhoneGateReader:
                 sleep=self.driver.sleep,
                 allow_tap_expand=live_enrich,
                 allow_ocr=live_enrich,
+                allow_image_check=None if live_enrich else False,
                 deadline=deadline,
                 now=wall_clock,
             )
@@ -270,6 +273,7 @@ class PhoneGateReader:
                 "creator": sig.primary_handle or final_creator,
                 "niche_text": sig.text or text,
                 "ocr_text": sig.ocr_text,
+                "image_reason": enriched.reason if enriched.source == "local_image" else "",
             }
 
         def advance():
