@@ -1,6 +1,6 @@
 # Niche seed feed 2 — interim report (2026-12-15)
 
-Status: interim (updated 2026-12-15 15:44 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 has audit coverage through `79c99e9` (Gemini Hydrogen _2, 75 green); branch work continues after it. Old doc revision `7a249a1` is superseded by this refresh. Live organic feed samples exist for TT and IG as diagnostics only. No live seed proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
+Status: interim (updated 2026-12-15 16:30 WIB). Handed over to Orchestrator Neon (T3 Code) with OpenCode DeepSeek V4.1 Flash (`high`) and OpenCode GPT-6 Luna (`none`) workers per the 16:00 WIB quota update; one final Astra review only. Draft PR https://github.com/Horali/RobotApp/pull/13 has audit coverage through `79c99e9` (Gemini Hydrogen _2, 75 green); branch work continues after it. Old doc revision `7a249a1` is superseded by this refresh. Live organic feed samples exist for TT and IG as diagnostics only; `nsf2_yt_pre5` read 10 YT Shorts positions with 0/0 items due to blank-Litho `reel_watch_player` nodes. STILL 0 scored seed proof (`nsf2_evidence.py`: 0/3 per app). No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
 
 ## Goal
 Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Offline `seed_ok` must be 100% on every capture. Live proof needs 3/3 seed passes per app, 2+ seed creators, `niche_watches_per_search` >= 10 at >= 90% niche watch share, and nightly feed_niche rising toward >= 70% by Day 4.
@@ -85,16 +85,26 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Evidence auditor `710c932` (Sonnet 5.5 high ultra): 59 passed after 15 failures. Run `python tools/nsf2_evidence.py --strict`. VPN drops need a separate check.
 - Independent selection experiment (Sonnet high _2, fresh history): confirmed no verified count calls in 18 simulations.
 - Orchestrator switched to Pro2. Use Sonnet high via Antigravity for moderate work, Neon for safety reviews, and a single final Astra review only.
-- No live seed proof yet. No final live proof yet. No live NSF2 claims.
+- Full-session playback proof tests `8ce3c2c`, S11 order/evidence roles `5427e17`, and verified owner recovery in probe cleanup `3551fbe` landed before the Orchestrator Neon handover.
+- IG/TT search-results tap-stay guard + TikTok `end_item()` after `_follow_seed_profile()` `fa9acd2` (OpenCode DeepSeek high): 90 passed.
+- YT OCR handle stat-merge fix `27e5a0e` (OpenCode DeepSeek high): `@vtubersclips905` + `5 videos` -> `@vtubersclips90`; `_safe_channel_row_target` right-side Subscribe trim; `test_nsf2_playback_proof.py` mock fix; 164 passed; legacy YouTube restored to 1/1 -> 9/9 legacy green.
+- IG long-session niche-matching seed handle prioritization, non-niche pre-watch skip, and explicit ledger-dir seed history isolation `4beebc2` (OpenCode DeepSeek high): 135 passed; default behavior unchanged.
+- Handoff update `65c1b3f` (OpenCode DeepSeek high): 59 lines.
+- YouTube diagnostic `nsf2_yt_pre4` at 15:50:38 WIB: stopped on `account_guard` on `@vtubersclips905` (OCR merged `@vtubersclips90` + `5 videos`). No scored attempt.
+- YouTube diagnostic `nsf2_yt_pre5` at 16:17:33 WIB (`--feed-only`): `verify_probe_account` PASSED live; 0 searches, 0 VPN drops, 0 cleanup errors, 36.7-38.1 C, User 0 restored; read 10 Shorts positions with 0/0 items due to blank-Litho `reel_watch_player` nodes. Diagnostic only, not seed proof.
+- Orchestrator handover (16:30 WIB): Orchestrator Neon with OpenCode DeepSeek V4.1 Flash (`high`) and OpenCode GPT-6 Luna (`none`) per the 16:00 WIB quota update.
+- STILL 0 scored seed proof (`nsf2_evidence.py`: 0/3 per app). No live seed proof yet. No final live proof yet. No live NSF2 claims.
 
-### Live organic feed samples, pre3 (diagnostic only, 2026-12-15)
-Three feed-only build probes ran on vtubers User 11 after the paired identity check. They are organic feed samples. They are not seed proof, not seed-watch proof, not nightly `feed_niche` and not Day 4 evidence. Reports and UI dumps stay in the ignored run dirs. This audit printed no raw text.
+### Live organic feed samples, pre3, and diagnostics pre4/pre5 (diagnostic only, 2026-12-15)
+Three feed-only build probes ran on vtubers User 11 after the paired identity check. They are organic feed samples. They are not seed proof, not seed-watch proof, not nightly `feed_niche` and not Day 4 evidence. Reports and UI dumps stay in the ignored run dirs. This audit printed no raw text. `nsf2_yt_pre4` (non-feed probe, stopped on `account_guard`) and `nsf2_yt_pre5` (feed-only) are live diagnostics only.
 
 | Run dir under `data/nichebench/` | App | Start WIB | Feed niche | Positions | Unique ids | Peak C | Outcome |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `20261215-153521-863294-tiktok-nsf2_tt_pre3` | TT | 15:35:21 | 1/6 | 10 | 6 | 38.7 (start 38.3) | sampled |
 | `20261215-153746-027548-instagram-nsf2_ig_pre3` | IG | 15:37:46 | 0/8 | 10 | 8 | 41.7 (start 41.1) | sampled |
 | `20261215-153936-672535-youtube-nsf2_yt_pre3` | YT | 15:39:36 | 0/0 | 0 | 0 | none in report | `startup_limits` |
+| `nsf2_yt_pre4` | YT | 15:50:38 | not measured | 0 | 0 | not reported | `account_guard` on `@vtubersclips905` (OCR handle + stat merge) |
+| `nsf2_yt_pre5` | YT | 16:17:33 | 0/0 | 10 | 0 | 36.7-38.1 | `verify_probe_account` PASSED live; 0 searches, 0 VPN drops, 0 cleanup errors, User 0 restored; 0/0 items due to blank-Litho `reel_watch_player` nodes |
 
 - TT: organic feed confirmed, guard 1/1. 9 swipes, 1 not moved and 1 retry recovered. 3 ad frames excluded. 29 dumps with 7 byte-identical duplicates, 0 empty or unreadable. Searches 0, ledger delta 0, VPN drops 0.
 - IG: organic feed confirmed, guard 1/1. 26 dumps, 1 byte-identical duplicate, 0 ads, 0 empty or unreadable. 11 pre-feed frames carried only app-chrome labels (`instagram home feed`, `edit profile`), with no search UI residue. Searches 0, ledger delta 0, VPN drops 0.
@@ -166,6 +176,14 @@ Routing: Pro2 orchestrator; Sonnet high via Antigravity for moderate work; Neon 
 | Sonnet high Main replay / ultra auditor / _2 ledger isolation | Antigravity Sonnet high | hit 5h third-party quota; moved to Gemini | quota hit |
 | Stable snapshot suite at `1c4d7dc` | pending | not run yet | unavailable (no telemetry) |
 | Old doc revision `7a249a1` | prior revision | superseded by this refresh; baseline data unchanged | unavailable (no telemetry) |
+| Handover units — Luna audits | OpenCode GPT-6 Luna (`none`) | Orchestrator Neon handover per 16:00 WIB quota update | unavailable (no telemetry) |
+| Handover units — DeepSeek replay/evidence/thermal checks | OpenCode DeepSeek V4.1 Flash (`high`) | Orchestrator Neon handover per 16:00 WIB quota update | unavailable (no telemetry) |
+| Full-session playback proof `8ce3c2c` / S11 order+evidence `5427e17` / verified owner recovery in probe cleanup `3551fbe` | OpenCode DeepSeek V4.1 Flash (`high`) | landed before handover; `3551fbe` integrates verified owner recovery from `d928fac` | unavailable (no telemetry) |
+| IG/TT tap-stay guard + TT `end_item()` `fa9acd2` | OpenCode DeepSeek V4.1 Flash (`high`) | 0; 90 passed | unavailable (no telemetry) |
+| YT OCR handle stat-merge + Subscribe trim + playback mock `27e5a0e` | OpenCode DeepSeek V4.1 Flash (`high`) | 0; 164 passed; legacy YouTube 1/1 -> 9/9 green | unavailable (no telemetry) |
+| IG long-session niche-handle seed priority `4beebc2` | OpenCode DeepSeek V4.1 Flash (`high`) | 0; 135 passed; default behavior unchanged | unavailable (no telemetry) |
+| Handoff update `65c1b3f` | OpenCode DeepSeek V4.1 Flash (`high`) | 0; 59 lines | unavailable (no telemetry) |
+| YouTube diagnostics `nsf2_yt_pre4` / `nsf2_yt_pre5` | OpenCode DeepSeek V4.1 Flash (`high`) | pre4 stopped on `account_guard` (`@vtubersclips905`); pre5 `verify_probe_account` PASSED live, 0 searches, 0 VPN drops, 0 cleanup errors, 36.7-38.1 C, User 0 restored, 10 positions with 0/0 items (blank-Litho `reel_watch_player`); diagnostic only | unavailable (no telemetry) |
 
 ## Target status
 | Target | Status | Evidence |
@@ -227,12 +245,19 @@ HARD GUARDS from `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`:
 | --- | --- | --- | --- | --- |
 | Instagram | `nsf2_ig_pre3` at 15:37:46 WIB: feed-only organic sample 0/8 niche over 10 positions and 8 unique ids; peak 41.7 C; 0 searches, ledger delta 0, VPN drops 0, guard 1/1; no seed | none | 0/8 organic feed | pending |
 | TikTok | `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder; no phone or searches). `nsf2_tt_pre2` at 15:16:52 WIB: host status idle, lock cleanly released, Infinix mDNS alias only, no pinned USB, `device_guard` before phone command, no positions, no measurable ledger delta (0 with 2 preexisting entries), no device interaction, no WiFi sync. DeepSeek 15:34 WIB paired identity check confirmed exact Infinix X6815D property with space and serial; lock released; no app activity. `nsf2_tt_pre3` at 15:35:21 WIB: feed-only organic sample 1/6 niche over 10 positions and 6 unique ids, peak 38.7 C, 0 searches, ledger delta 0, VPN drops 0, guard 1/1; no seed | none | 1/6 organic feed | pending |
-| YouTube | `nsf2_yt_pre3` at 15:39:36 WIB: feed-only probe stopped on `startup_limits` before app interaction (requires under 42 C and at least 26% battery); 0 positions, 0 dumps, guard 0/1; no numeric reading in the report | none | none | pending |
+| YouTube | `nsf2_yt_pre3` at 15:39:36 WIB: feed-only probe stopped on `startup_limits` before app interaction (requires under 42 C and at least 26% battery); 0 positions, 0 dumps, guard 0/1; no numeric reading in the report. `nsf2_yt_pre4` at 15:50:38 WIB: stopped on `account_guard` on `@vtubersclips905` (OCR merged `@vtubersclips90` + `5 videos`); no scored attempt. `nsf2_yt_pre5` at 16:17:33 WIB: feed-only, `verify_probe_account` PASSED live, 0 searches, 0 VPN drops, 0 cleanup errors, 36.7-38.1 C, User 0 restored; read 10 Shorts positions with 0/0 items due to blank-Litho `reel_watch_player` nodes; diagnostic only, no seed proof. STILL 0 scored seed proof (`nsf2_evidence.py`: 0/3 per app) | none | 0/0 items at 10 positions (pre5, diagnostic) | pending |
 
 Feed-only diagnostics did reach the app UI: TT and IG returned organic feed samples with 0 searches. YT stopped on `startup_limits` before app interaction. No scored attempt exists and no seed or watch is proven. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
 
 ## PRs and failed work
 - Draft PR https://github.com/Horali/RobotApp/pull/13: audit coverage through `79c99e9` (Gemini Hydrogen _2, 75 green); later branch commits follow. No push or merge now. Never merge or push to main.
+- Landed commits: `8ce3c2c` (full-session playback proof tests), `5427e17` (S11 order/evidence roles), `3551fbe` (verified owner recovery in probe cleanup).
+- `fa9acd2` (OpenCode DeepSeek high): IG/TT search-results tap-stay guard + TikTok `end_item()` after `_follow_seed_profile()`; 90 passed.
+- `27e5a0e` (OpenCode DeepSeek high): YT OCR handle stat-merge fix (`@vtubersclips905` + `5 videos` -> `@vtubersclips90`), `_safe_channel_row_target` right-side Subscribe trim, `test_nsf2_playback_proof.py` mock fix; 164 passed; legacy YouTube restored to 1/1 -> 9/9 legacy green.
+- `4beebc2` (OpenCode DeepSeek high): IG long-session niche-matching seed handle prioritization, non-niche pre-watch skip, explicit ledger-dir seed history isolation; 135 passed; default behavior unchanged.
+- `65c1b3f` (OpenCode DeepSeek high): handoff update, 59 lines.
+- Orchestrator handover (16:30 WIB): Orchestrator Neon with OpenCode DeepSeek V4.1 Flash (`high`) and OpenCode GPT-6 Luna (`none`) per the 16:00 WIB quota update; one final Astra review only.
+- Live diagnostics: `nsf2_yt_pre4` at 15:50:38 WIB stopped on `account_guard` on `@vtubersclips905`; `nsf2_yt_pre5` at 16:17:33 WIB (`--feed-only`): `verify_probe_account` PASSED live, 0 searches, 0 VPN drops, 0 cleanup errors, 36.7-38.1 C, User 0 restored, 10 Shorts positions read with 0/0 items due to blank-Litho `reel_watch_player` nodes. Diagnostic only; STILL 0 scored seed proof (`nsf2_evidence.py`: 0/3 per app).
 - YouTube integration `069e088` (Gemini Neon _3): 5 red -> 104 green; actual View Channel vs Subscribe integration; guarded blank-grid fallback; live player proof still missing.
 - Ledger provenance `bae625a` (Gemini Hydrogen _3): 50 green; reproduced orphan IG 14:00/14:20 from earlier fake using only SHARED_DATA patched with new WORKTREE_DATA routing; exact original process uncertain; ledger preserved hashes unchanged.
 - DeepSeek 15:34 WIB paired identity check: exact Infinix X6815D property with space and serial confirmed; lock released; no app activity.
