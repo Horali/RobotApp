@@ -271,4 +271,6 @@ def run_search_stream(
                 return watched_any
         else:
             return watched_any
+        if getattr(driver, "nsf2_long_session", False) is True:
+            break
     return watched_any

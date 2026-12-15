@@ -452,7 +452,7 @@ def _verify_shorts_player_post_state(
     """Confirm real YouTube Shorts playback with exact authorized creator and non-ad caption."""
     if worker.phone.fore_app()[0] != YOUTUBE:
         return False
-    cur = filter_app_elements(worker.screen.elements())
+    cur = worker._wait_shorts_ready(filter_app_elements(worker.screen.elements()))
     _, height = worker.screen.size()
     if _has_blocking_overlay(cur, height) or not worker._seed_playing(cur, shorts=True):
         return False
