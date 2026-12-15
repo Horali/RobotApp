@@ -9,6 +9,11 @@ Touches: none
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
+## Cause found (2026-12-15 21:55, from saved screens, events and playback_evidence)
+Two different faults, one per run:
+1. Run `pm_yt_seed_1840` (0 watches, 0 s): the robot opened the right channel Shorts, read `@hololiveEnglish` and the caption by OCR, then SKIPPED every Short. The old niche check (`creators.is_niche` on creator + caption, no `creator_handle`) said "not niche" (replayed on the saved OCR screens at commit e47af7a: False). The loop swiped 6 "non-niche" Shorts and ended (`budget_exhausted`). With the new niche code (33a39d3, `creator_handle=` match) the same saved screens give True. So this one is already fixed by the niche thread.
+2. Run `pm_yt_seed_1803` (3 watches of 36 s, 0 verified): the watch ran, but `playback_proof` said `identity_unreadable`. Start identity was read (creator `hololive`, caption OCR junk like "聞の!!!"), but middle and end identity were `None`, so `video_id` was empty and the watch did not count. Cause to confirm live: the middle/end read (`read_player_state` in `nichebench.py`, `playback_identity`) fails on a YouTube Short, and the caption OCR is not stable between reads. Also the length was the fixed "typical 36 s", not the real Short length.
+
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
 - Two other threads run now: niche detection (`RobotApp-nsf2`, edits `creators.py`, `niche_extract.py`, brand data, niche hooks) and NSF2 fixes (`RobotApp-nsf2-fix`, edits watch time, feed refresh, feed phase, writes, TikTok and Instagram). Edit only YouTube code (`robotapp/warmup/youtube.py`, YouTube parts of `nichebench.py`) where you can. Merge `explore/niche-seed-feed-2` and `explore/nsf2-fixes` into your branch before each live probe, and fix conflicts.
