@@ -459,7 +459,7 @@ class WarmupSessionDriver:
     def brand_ref(self) -> str:
         return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
 
-    def is_niche_text(self, text: str, *, creator: str = "") -> bool:
+    def is_niche_text(self, text: str, *, creator: str = "", ocr_text: str = "") -> bool:
         """Brand creator list + persona keywords + learned creators (``creators.is_niche``)."""
         return brand_is_niche(
             text,
@@ -467,6 +467,7 @@ class WarmupSessionDriver:
             self.spec.niche_keywords,
             creator_handle=creator,
             learned_handles=self._learned_handles,
+            ocr_text=ocr_text,
         )
 
     def observe_niche_clip(
@@ -476,6 +477,7 @@ class WarmupSessionDriver:
         caption: str,
         niche_text: str,
         clip_id: str = "",
+        ocr_text: str = "",
     ) -> bool:
         """Record a statically matched clip so repeat creators promote after 3+ distinct clips."""
         if self._learned_creators_path is None:
@@ -488,6 +490,7 @@ class WarmupSessionDriver:
             self.brand_ref(),
             self.spec.niche_keywords,
             creator_handle=creator,
+            ocr_text=ocr_text,
         )
         if not static_reason:
             return False
@@ -513,11 +516,11 @@ class WarmupSessionDriver:
             )
         return promoted
 
-    def clip_kind(self, text: str, *, off_owed: int = 0, creator: str = "") -> str:
+    def clip_kind(self, text: str, *, off_owed: int = 0, creator: str = "", ocr_text: str = "") -> str:
         """``niche`` | ``owed`` | ``off`` | ``unknown`` for one clip's caption + creator text."""
-        if not (text or "").strip() and not (creator or "").strip():
+        if not (text or "").strip() and not (creator or "").strip() and not (ocr_text or "").strip():
             return "unknown"
-        if self.is_niche_text(text, creator=creator):
+        if self.is_niche_text(text, creator=creator, ocr_text=ocr_text):
             return "niche"
         if not self.spec.niche_keywords and not known_brand(self.brand_ref()):
             return "unknown"

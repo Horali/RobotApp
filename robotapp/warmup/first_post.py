@@ -7,8 +7,10 @@ import os
 import re
 from datetime import datetime, timezone
 
+from ..adb import AdbPhone
 from ..errors import NeedsHuman
 from .base import SessionCutoff, filter_app_elements
+from .feed_enrich import enrich_feed_niche
 from .instagram import reel_metadata
 from .niche_extract import extract_niche_signals
 from .plan import norm_handle, stable_target_id
@@ -185,6 +187,11 @@ class PhoneGateReader:
             return []
 
         repair_ig = self.platform == "instagram" and self._gate_repairs
+        live_enrich = isinstance(getattr(self.worker, "phone", None), AdbPhone) and not getattr(
+            self.worker.spec, "test_mode", False
+        )
+        brand_ref = self.driver.brand_ref() if hasattr(self.driver, "brand_ref") else ""
+        extra_kw = getattr(self.worker.spec, "niche_keywords", None)
 
         def read_item():
             elements = self.read()
@@ -192,31 +199,58 @@ class PhoneGateReader:
                 return None
             if repair_ig:
                 creator, caption = reel_metadata(elements)
+                if not creator:
+                    return None
+                enriched = enrich_feed_niche(
+                    self.platform,
+                    self.screen,
+                    elements,
+                    brand=brand_ref,
+                    creator=creator,
+                    caption=caption,
+                    extra_keywords=extra_kw,
+                    sleep=self.driver.sleep,
+                    allow_tap_expand=live_enrich,
+                    allow_ocr=live_enrich,
+                )
+                creator = enriched.creator or creator
+                caption = enriched.caption or caption
                 if not creator or not caption:
                     return None
                 key = stable_target_id(self.platform, creator, caption)
-                sig = extract_niche_signals(
-                    self.platform,
-                    elements,
-                    creator=creator,
-                    caption=caption,
-                    screen_size=self.screen.size(),
-                )
+                sig = enriched.signals
                 return {
                     "id": key,
                     "text": f"{creator} {caption}",
                     "creator": sig.primary_handle or creator,
                     "niche_text": sig.text or f"{creator} {caption}",
+                    "ocr_text": sig.ocr_text,
                 }
             key, text = self.metadata(elements)
             if not key:
                 return None
-            sig = extract_niche_signals(self.platform, elements, screen_size=self.screen.size())
+            parts = text.split(" ", 1)
+            raw_creator = parts[0]
+            raw_caption = parts[1] if len(parts) > 1 else ""
+            enriched = enrich_feed_niche(
+                self.platform,
+                self.screen,
+                elements,
+                brand=brand_ref,
+                creator=raw_creator,
+                caption=raw_caption,
+                extra_keywords=extra_kw,
+                sleep=self.driver.sleep,
+                allow_tap_expand=live_enrich,
+                allow_ocr=live_enrich,
+            )
+            sig = enriched.signals
             return {
                 "id": key,
                 "text": text,
-                "creator": sig.primary_handle or text.split(" ", 1)[0],
+                "creator": sig.primary_handle or raw_creator,
                 "niche_text": sig.text or text,
+                "ocr_text": sig.ocr_text,
             }
 
         def advance():
