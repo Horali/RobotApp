@@ -34,6 +34,76 @@ _T = TypeVar("_T")
 MAX_SEED_PHASE_S = 330.0  # 5.5 min hard cap so seed phase stays <= 6.0 min
 # YouTube seed phase also watches 2 long-form videos at 3-5.5 min each (YT-WATCH-1, Recipe:370) plus 3 Shorts.
 MAX_YT_SEED_PHASE_S = 900.0  # 15 min hard cap for the YouTube seed phase
+NSF2_LONG_SESSION_TARGET_VERIFIED = 10
+NSF2_MAX_ZERO_YIELD_ATTEMPTS = 5
+NSF2_MAX_RAW_WATCH_ATTEMPTS = 24
+
+
+def nsf2_verified_watch_count(driver: WarmupSessionDriver) -> int | None:
+    """Return strict opt-in verified watch count when the driver exposes ``nsf2_verified_count``."""
+    callback = getattr(driver, "nsf2_verified_count", None)
+    if not callable(callback):
+        return None
+    return max(0, int(callback()))
+
+
+@dataclass
+class Nsf2VerifiedLoopState:
+    """Track verified-credit progress and bounded zero-yield exits for opt-in NSF2 long sessions."""
+
+    driver: WarmupSessionDriver
+    target: int = NSF2_LONG_SESSION_TARGET_VERIFIED
+    max_zero_yield: int = NSF2_MAX_ZERO_YIELD_ATTEMPTS
+    max_raw_attempts: int = NSF2_MAX_RAW_WATCH_ATTEMPTS
+    raw_full_watches: int = 0
+    zero_yield_streak: int = 0
+    last_verified: int | None = None
+
+    def __post_init__(self) -> None:
+        self.last_verified = nsf2_verified_watch_count(self.driver)
+
+    @property
+    def uses_verified_callback(self) -> bool:
+        return callable(getattr(self.driver, "nsf2_verified_count", None))
+
+    def verified_count(self) -> int | None:
+        return nsf2_verified_watch_count(self.driver)
+
+    def target_reached(self) -> bool:
+        count = self.verified_count()
+        if count is not None:
+            return count >= self.target
+        return self.raw_full_watches >= self.target
+
+    def exhausted(self) -> bool:
+        if self.target_reached():
+            return True
+        if not self.uses_verified_callback:
+            return False
+        return (
+            self.zero_yield_streak >= self.max_zero_yield
+            or self.raw_full_watches >= self.max_raw_attempts
+        )
+
+    def remaining_needed(self) -> int:
+        count = self.verified_count()
+        if count is not None:
+            return max(0, self.target - count)
+        return max(0, self.target - self.raw_full_watches)
+
+    def record_full_watch(self) -> bool:
+        """Record one completed full watch attempt and return True if the loop should stop."""
+        self.raw_full_watches += 1
+        count = self.verified_count()
+        if count is None:
+            return self.raw_full_watches >= self.target
+        prev = 0 if self.last_verified is None else self.last_verified
+        if count > prev:
+            self.zero_yield_streak = 0
+        else:
+            self.zero_yield_streak += 1
+        self.last_verified = count
+        return self.exhausted()
 
 _PHRASE_TAILS_RE = re.compile(
     r"(?:\s+(?:funny\s+moments|best\s+moments|moments|clips|highlights|expedia\s+stream|travel|stream|videos|karaoke|compilation|gameplay|debut))+$",

@@ -46,6 +46,8 @@ from .profile_setup import setup_tiktok_profile
 from .search_stream import GridTile, find_results_tab, run_search_stream, video_grid
 from .seed_steer import (
     MAX_SEED_PHASE_S,
+    NSF2_LONG_SESSION_TARGET_VERIFIED,
+    Nsf2VerifiedLoopState,
     SeedTarget,
     find_profile_follow_button,
     find_with_ocr_fallback,
@@ -53,6 +55,7 @@ from .seed_steer import (
     is_real_video_player,
     live_search_allowed,
     norm_handle_strict,
+    nsf2_verified_watch_count,
     recent_seeded_handles,
     record_seeded_handle,
     reserve_live_search,
@@ -431,6 +434,16 @@ class TikTokWarmup:
         self.driver.sleep(pause_s)
 
     def _run_seed_phase(self) -> bool:
+        if self._is_long_session():
+            target_total = 1 if self.spec.test_mode else NSF2_LONG_SESSION_TARGET_VERIFIED
+            prior_verified = nsf2_verified_watch_count(self.driver)
+            if prior_verified is not None and prior_verified >= target_total:
+                self._seeded = True
+                self.driver.emit({
+                    "t": "seed_phase_done", "app": "tiktok", "ok": True,
+                    "seeded_handles": [], "seed_phase_s": 0.0,
+                })
+                return True
         if self._is_long_session() and self._long_session_search_used:
             return False
         if not self.driver.take_niche_search():
@@ -563,10 +576,59 @@ class TikTokWarmup:
             return False
 
         long_session = self._is_long_session()
-        count = 1 if self.spec.test_mode else (10 if long_session else 3)
-        watches = self._watch_profile_videos(first, deadline=seed_deadline_t, count=count, seed=True)
+        count = 1 if self.spec.test_mode else (NSF2_LONG_SESSION_TARGET_VERIFIED if long_session else 3)
+        verified_state = Nsf2VerifiedLoopState(self.driver, target=count) if long_session else None
+        seen_videos: set[tuple[str, str, str]] = set()
+        watches = self._watch_profile_videos(
+            first,
+            deadline=seed_deadline_t,
+            count=count,
+            seed=True,
+            verified_state=verified_state,
+            seen_videos=seen_videos,
+        )
         if watches and rotate and not verify_allowlisted_handle(first, target):
             self._record_seed(first, seed_ledger)
+
+        if long_session:
+            assert verified_state is not None
+            total_watches = watches
+            self._seed_attempted.add(first)
+            excluded = excluded | {first}
+            target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+            for _ in range(4):
+                eff_deadline = self._effective_deadline(seed_deadline_t)
+                if (
+                    verified_state.exhausted()
+                    or self.driver.clock() >= eff_deadline
+                    or self.driver.watch_s >= target_watch_s
+                    or not self._in_tiktok_app()
+                ):
+                    break
+                if not self._back_to_seed_users():
+                    break
+                fresh = [handle for handle in allowed_handles if handle not in excluded and handle not in recent]
+                fallback = [handle for handle in allowed_handles if handle not in excluded and handle in recent]
+                nxt = self._open_seed_profile(fresh + fallback, deadline=eff_deadline)
+                if not nxt:
+                    break
+                self._seed_attempted.add(nxt)
+                excluded = excluded | {nxt}
+                more = self._watch_profile_videos(
+                    nxt,
+                    deadline=seed_deadline_t,
+                    count=count,
+                    seed=True,
+                    verified_state=verified_state,
+                    seen_videos=seen_videos,
+                )
+                if more:
+                    total_watches += more
+                    recent.add(nxt)
+                    if rotate:
+                        self._record_seed(nxt, seed_ledger)
+            self._return_to_foryou()
+            return first if total_watches else False
 
         if not long_session:
             remaining = seed_watch_budget_s(
@@ -586,6 +648,27 @@ class TikTokWarmup:
                         self._record_seed(second, seed_ledger)
         self._return_to_foryou()
         return first if watches else False
+
+    def _back_to_seed_users(self) -> bool:
+        _, height = self.screen.size()
+        for _ in range(3):
+            if not self._in_tiktok_app():
+                return False
+            els = filter_app_elements(self.screen.elements())
+            if any(e.resource_id.endswith(":id/tv_username") for e in els) or any(
+                e.enabled and e.bounds[1] < height * 0.32 and e.says("Users") and e.selected for e in els
+            ):
+                return True
+            if self._on_foryou(els):
+                return False
+            self.screen.press_back()
+            self.driver.sleep(1.2)
+        if not self._in_tiktok_app():
+            return False
+        els = filter_app_elements(self.screen.elements())
+        return any(e.resource_id.endswith(":id/tv_username") for e in els) or any(
+            e.enabled and e.bounds[1] < height * 0.32 and e.says("Users") and e.selected for e in els
+        )
 
     @staticmethod
     def _record_seed(handle: str, ledger: Path | None) -> None:
@@ -712,20 +795,33 @@ class TikTokWarmup:
             return False, ("", "", "")
         return True, (caption_key, post_time, music_text)
 
-    def _watch_profile_videos(self, handle: str, *, deadline: float, count: int, seed: bool = False) -> int:
+    def _watch_profile_videos(
+        self,
+        handle: str,
+        *,
+        deadline: float,
+        count: int,
+        seed: bool = False,
+        verified_state: Nsf2VerifiedLoopState | None = None,
+        seen_videos: set[tuple[str, str, str]] | None = None,
+    ) -> int:
         width, height = self.screen.size()
         long_session = seed and self._is_long_session()
         watched_full = 0
-        seen_videos: set[tuple[str, str, str]] = set()
+        if seen_videos is None:
+            seen_videos = set()
         display_name_key = self._verified_display_names.get(norm_handle_strict(handle), "").casefold()
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
-        max_pages = 8 if long_session else 1
+        max_pages = 12 if long_session else 1
         empty_pages = 0
         scrolled = False
 
+        def _done_for_count() -> bool:
+            return verified_state.exhausted() if verified_state is not None else watched_full >= count
+
         for page_idx in range(max_pages):
             eff_deadline = self._effective_deadline(deadline)
-            if watched_full >= count or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
+            if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
                 break
             if not self._in_tiktok_app():
                 break
@@ -748,7 +844,7 @@ class TikTokWarmup:
             profile_lost = False
             for tile in tiles:
                 eff_deadline = self._effective_deadline(deadline)
-                if watched_full >= count or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
+                if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
                     break
                 if not self._in_tiktok_app():
                     profile_lost = True
@@ -765,11 +861,19 @@ class TikTokWarmup:
                 ):
                     continue  # The tap stayed on the grid.
 
-                max_player_steps = max(1, count - watched_full + 4) if long_session else 1
+                max_player_steps = (
+                    (
+                        max(1, verified_state.max_raw_attempts - verified_state.raw_full_watches + 6)
+                        if verified_state is not None
+                        else max(1, count - watched_full + 4)
+                    )
+                    if long_session
+                    else 1
+                )
                 returned_to_profile = False
                 for step_idx in range(max_player_steps):
                     eff_deadline = self._effective_deadline(deadline)
-                    if watched_full >= count or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
+                    if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
                         break
                     if step_idx > 0:
                         self._swipe_up_vertical(start_y=0.78, end_y=0.22, duration_s=0.38, pause_s=1.2)
@@ -779,6 +883,7 @@ class TikTokWarmup:
                     if not valid or video_key in seen_videos:
                         break
                     item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
+                    full_watch = False
                     try:
                         eff_deadline = self._effective_deadline(deadline)
                         watch_s = min(item["est_len_s"], eff_deadline - self.driver.clock(), target_watch_s - self.driver.watch_s)
@@ -796,17 +901,23 @@ class TikTokWarmup:
                                     "t": "seed_watch", "app": "tiktok", "handle": handle, "kind": "video",
                                     "full_watch": full_watch, "length_source": item["len_src"], "watch_s": round(spent, 2),
                                 })
-                            if seed and watched_full >= count:
-                                self.screen.press_back()
-                                self.driver.sleep(1.2)
-                                self._follow_seed_profile(handle)
-                                returned_to_profile = True
-                                break
                     finally:
                         self.driver.end_item()
+                    stop_for_count = (
+                        verified_state.record_full_watch()
+                        if (verified_state is not None and full_watch)
+                        else _done_for_count()
+                    )
+                    if seed and full_watch and stop_for_count:
+                        self.screen.press_back()
+                        self.driver.sleep(1.2)
+                        if not long_session or (verified_state is None or verified_state.target_reached()):
+                            self._follow_seed_profile(handle)
+                        returned_to_profile = True
+                        break
                     if (
                         not long_session
-                        or watched_full >= count
+                        or stop_for_count
                         or self.driver.clock() >= self._effective_deadline(deadline)
                         or self.driver.watch_s >= target_watch_s
                     ):
@@ -821,7 +932,7 @@ class TikTokWarmup:
                     profile_lost = True
                     break
 
-            if profile_lost or watched_full >= count or not long_session:
+            if profile_lost or _done_for_count() or not long_session:
                 break
             eff_deadline = self._effective_deadline(deadline)
             if self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:

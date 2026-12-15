@@ -33,6 +33,7 @@ from .profile_setup import setup_youtube_profile
 from .search_stream import GridTile, SearchStreamDrift, run_search_stream, video_grid
 from .seed_steer import (
     MAX_YT_SEED_PHASE_S,
+    Nsf2VerifiedLoopState,
     SeedTarget,
     find_profile_follow_button,
     find_with_ocr_fallback,
@@ -40,6 +41,7 @@ from .seed_steer import (
     live_search_allowed,
     is_real_video_player,
     norm_handle_strict,
+    nsf2_verified_watch_count,
     pick_seed_targets,
     recent_seeded_handles,
     record_seeded_handle,
@@ -805,6 +807,16 @@ class YouTubeWarmup:
 
     def _run_seed_phase(self) -> bool:
         long_session = self._is_nsf2_long_session()
+        if long_session:
+            target_total = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
+            prior_verified = nsf2_verified_watch_count(self.driver)
+            if prior_verified is not None and prior_verified >= target_total:
+                self._seeded = True
+                self.driver.emit({
+                    "t": "seed_phase_done", "app": "youtube", "ok": True,
+                    "seeded_handles": [], "seed_phase_s": 0.0,
+                })
+                return True
         if long_session and self._nsf2_search_used:
             return False
         start = self.driver.clock()
@@ -883,14 +895,21 @@ class YouTubeWarmup:
         has_chip_bar = any(e.says("filters") or e.resource_id.endswith(":id/chip_bar_container") for e in results)
         if (not direct or not has_chip_bar) and self._seed_watch_left(seed_deadline_t):
             filtered = self._open_channel_filter(results, height)
+        long_target = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
+        verified_state = Nsf2VerifiedLoopState(self.driver, target=long_target) if long_session else None
+        seen_clips: set[str] = set()
         attempted_profile = False
         verified_result = False
         seeded = False
         seeded_count = 0
         attempts = 0
+        max_seeded = 4 if long_session else 2
+        max_attempts = 6 if long_session else 4
         retried_filter = False
         scroll_retries = 0
-        while seeded_count < 2 and attempts < 4:
+        while seeded_count < max_seeded and attempts < max_attempts:
+            if verified_state is not None and verified_state.exhausted():
+                break
             attempts += 1
             if not self._seed_watch_left(seed_deadline_t):
                 break
@@ -970,6 +989,8 @@ class YouTubeWarmup:
                 identities[handle],
                 channel_deadline,
                 max_long=0 if long_session else (1 if channel_deadline < seed_deadline_t else 2),
+                verified_state=verified_state,
+                seen_clips=seen_clips,
             )
             if watched:
                 seeded = True
@@ -982,8 +1003,12 @@ class YouTubeWarmup:
                     except OSError:
                         log.warning("Could not save the YouTube seed history")
             del identities[handle]
-            long_target = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
-            if (long_session and watched >= long_target) or seeded_count >= 2 or (not long_session and watched < 3) or not self._seed_watch_left(seed_deadline_t):
+            if (
+                (verified_state is not None and verified_state.exhausted())
+                or seeded_count >= max_seeded
+                or (not long_session and watched < 3)
+                or not self._seed_watch_left(seed_deadline_t)
+            ):
                 break
             if not self._back_to_search(target.query):
                 break
@@ -1217,10 +1242,22 @@ class YouTubeWarmup:
             return not screen_handles or all(handles_equal(h, handle) for h in screen_handles)
         return False
 
-    def _watch_seed_channel_long_session(self, handle: str, title: str, deadline: float) -> int:
+    def _watch_seed_channel_long_session(
+        self,
+        handle: str,
+        title: str,
+        deadline: float,
+        *,
+        verified_state: Nsf2VerifiedLoopState | None = None,
+        seen_clips: set[str] | None = None,
+    ) -> int:
         """Opt-in long-session flow: watch 10+ distinct real creator Shorts via chain + fresh grid pages + drift recovery."""
         width, height = self.screen.size()
         target_count = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
+        if verified_state is None:
+            verified_state = Nsf2VerifiedLoopState(self.driver, target=target_count)
+        if seen_clips is None:
+            seen_clips = set()
 
         def channel_tab(name: str) -> Element | None:
             return next(
@@ -1232,7 +1269,7 @@ class YouTubeWarmup:
             )
 
         shorts = channel_tab("Shorts")
-        if shorts is None or not self._seed_watch_left(deadline):
+        if shorts is None or not self._seed_watch_left(deadline) or verified_state.exhausted():
             return 0
         if not shorts.selected:
             if not self.driver.safe_tap(shorts):
@@ -1240,13 +1277,12 @@ class YouTubeWarmup:
             self.driver.sleep(1.5)
 
         watched = 0
-        seen_clips: set[str] = set()
         tried_tiles: set[tuple[str, tuple[int, int, int, int]]] = set()
         last_page_fp: tuple[tuple[str, tuple[int, int, int, int]], ...] | None = None
         stale_scrolls = 0
 
         for _ in range(40):
-            if watched >= target_count or self._seed_watch_left(deadline) <= 0:
+            if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
                 break
             els = filter_app_elements(self.screen.elements())
             self.driver.check_environment(els)
@@ -1301,8 +1337,8 @@ class YouTubeWarmup:
             )
             consec_non_creator = 0
             budget_exhausted = False
-            for _ in range(25):
-                if watched >= target_count or self._seed_watch_left(deadline) <= 0:
+            for _ in range(max(25, verified_state.max_raw_attempts + 6)):
+                if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
                     break
                 cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 self.driver.check_environment(cur)
@@ -1341,6 +1377,7 @@ class YouTubeWarmup:
                     self.driver.end_item()
                     budget_exhausted = True
                     break
+                full = False
                 try:
                     spent = self.driver.watch_slice_loop(est_len_s)
                     self.driver.videos_seen += 1
@@ -1361,13 +1398,15 @@ class YouTubeWarmup:
                         })
                 finally:
                     self.driver.end_item()
+                if full:
+                    verified_state.record_full_watch()
 
-                if watched >= target_count or self._seed_watch_left(deadline) <= 0:
+                if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
                     break
                 self.driver.swipe_next_feed_item()
 
             self._back_to_channel(handle)
-            if budget_exhausted or watched >= target_count:
+            if budget_exhausted or verified_state.exhausted():
                 break
             cur_tab = channel_tab("Shorts")
             if cur_tab is not None and not cur_tab.selected:
@@ -1375,9 +1414,20 @@ class YouTubeWarmup:
                     self.driver.sleep(1.2)
         return watched
 
-    def _watch_seed_channel(self, handle: str, title: str, deadline: float, *, max_long: int = 2) -> int:
+    def _watch_seed_channel(
+        self,
+        handle: str,
+        title: str,
+        deadline: float,
+        *,
+        max_long: int = 2,
+        verified_state: Nsf2VerifiedLoopState | None = None,
+        seen_clips: set[str] | None = None,
+    ) -> int:
         if self._is_nsf2_long_session():
-            return self._watch_seed_channel_long_session(handle, title, deadline)
+            return self._watch_seed_channel_long_session(
+                handle, title, deadline, verified_state=verified_state, seen_clips=seen_clips,
+            )
         width, height = self.screen.size()
         watched = 0
 

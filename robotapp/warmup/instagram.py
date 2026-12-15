@@ -44,6 +44,7 @@ from .profile_setup import setup_instagram_profile
 from .search_stream import GridTile, find_results_tab, run_search_stream, video_grid
 from .seed_steer import (
     MAX_SEED_PHASE_S,
+    Nsf2VerifiedLoopState,
     SeedTarget,
     creator_query_from_text,
     find_profile_follow_button,
@@ -52,6 +53,7 @@ from .seed_steer import (
     is_real_video_player,
     live_search_allowed,
     norm_handle_strict,
+    nsf2_verified_watch_count,
     pick_seed_targets,
     recent_seeded_handles,
     record_seeded_handle,
@@ -440,6 +442,16 @@ class InstagramWarmup:
 
     def _run_seed_phase(self) -> bool:
         long_session = self._is_nsf2_long_session()
+        if long_session:
+            target_total = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_REELS
+            prior_verified = nsf2_verified_watch_count(self.driver)
+            if prior_verified is not None and prior_verified >= target_total:
+                self._seeded = True
+                self.driver.emit({
+                    "t": "seed_phase_done", "app": "instagram", "ok": True,
+                    "seeded_handles": [], "seed_phase_s": 0.0,
+                })
+                return True
         if long_session and self._nsf2_search_used:
             return False
         if self._seed_watch_left() <= 0 or not self.driver.take_niche_search():
@@ -515,6 +527,7 @@ class InstagramWarmup:
             if long_session
             else (1 if self.spec.test_mode else 3)
         )
+        verified_state = Nsf2VerifiedLoopState(self.driver, target=target_total) if long_session else None
         allowed_handles = set(platform_seed_allowlist(self.driver.brand_ref(), "instagram"))
         allowed_handles.update(norm_handle_strict(h) for h in target.all_handles())
         recent = self._recent_seed_handles()
@@ -527,6 +540,8 @@ class InstagramWarmup:
         self._seen_seed_reels = set()
         try:
             for _ in range(6):
+                if verified_state is not None and verified_state.exhausted():
+                    break
                 if self.driver.clock() >= seed_deadline_t or self._seed_watch_left() <= 0:
                     break
                 candidate = self._find_seed_account(
@@ -560,11 +575,16 @@ class InstagramWarmup:
                     search_ok = True
                 tiles = self._select_profile_reel_tiles(profile, expected_handle=chosen)
                 watched = 0
-                want_count = max(1, target_total - total_watched) if long_session else target_total
+                want_count = (
+                    max(1, verified_state.remaining_needed())
+                    if verified_state is not None
+                    else target_total
+                )
                 if tiles and self.driver.safe_tap(tiles[0]):
                     self.driver.sleep(2.0)
                     watched = self._watch_creator_reels(
                         chosen, count=want_count, deadline=seed_deadline_t, seed=True,
+                        verified_state=verified_state,
                     )
                 if watched:
                     total_watched += watched
@@ -573,7 +593,8 @@ class InstagramWarmup:
                     recent.add(chosen)
                     if long_session:
                         first = first or chosen
-                        if total_watched >= target_total or single_creator_replay or self._seed_watch_left() <= 0:
+                        assert verified_state is not None
+                        if verified_state.exhausted() or single_creator_replay or self._seed_watch_left() <= 0:
                             break
                     else:
                         # Allow a second creator and keep searching if their combined watch count is still low.
@@ -582,6 +603,8 @@ class InstagramWarmup:
                         first = first or chosen
                         if single_creator_replay or self._seed_watch_left() <= 0:
                             break
+                elif verified_state is not None and verified_state.exhausted():
+                    break
 
                 if self.driver.clock() >= seed_deadline_t or not self._back_to_seed_accounts():
                     break
@@ -875,7 +898,15 @@ class InstagramWarmup:
             self.driver.check_environment(elements)
         return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
 
-    def _watch_creator_reels(self, handle: str, *, count: int, deadline: float, seed: bool) -> int:
+    def _watch_creator_reels(
+        self,
+        handle: str,
+        *,
+        count: int,
+        deadline: float,
+        seed: bool,
+        verified_state: Nsf2VerifiedLoopState | None = None,
+    ) -> int:
         long_session = self._is_nsf2_long_session()
         full_watches = 0
         skips = 0
@@ -884,7 +915,7 @@ class InstagramWarmup:
         last_failed_sig: tuple[tuple[str, ...], str] | None = None
         same_failed_streak = 0
         target = float(self.spec.targets.get("watch_time_s") or 0)
-        while full_watches < count:
+        while (not verified_state.exhausted()) if verified_state is not None else (full_watches < count):
             reel_key: tuple[str, str] | None = None
             for poll in range(3):
                 if self.driver.clock() >= deadline:
@@ -935,22 +966,29 @@ class InstagramWarmup:
             if limit <= 0:
                 break
             item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in elements])
+            full = False
             try:
                 spent = self.driver.watch_slice_loop(min(item["est_len_s"], limit))
                 self.driver.videos_seen += 1
                 full = spent >= item["est_len_s"]
                 full_watches += int(full)
-                finished = not full or full_watches == count or self.driver.clock() >= deadline
                 if seed:
                     self.driver.emit({
                         "t": "seed_watch", "app": "instagram", "handle": handle, "kind": "reel",
                         "full_watch": full, "length_source": item["len_src"], "watch_s": round(spent, 2),
                     })
-                    finished = finished or self._seed_watch_left() <= 0
                     if full_watches == count and not long_session:
                         self._maybe_follow_seed_creator(handle)
             finally:
                 self.driver.end_item()
+            stop_for_count = (
+                verified_state.record_full_watch()
+                if (verified_state is not None and full)
+                else (verified_state.exhausted() if verified_state is not None else full_watches >= count)
+            )
+            finished = not full or stop_for_count or self.driver.clock() >= deadline
+            if seed:
+                finished = finished or self._seed_watch_left() <= 0
             if finished:
                 break
             self.driver.swipe_next_feed_item()
