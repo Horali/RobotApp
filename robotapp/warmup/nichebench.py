@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, time as wall_time, timedelta
@@ -214,6 +215,60 @@ def _allowed_seed_handles(app: str) -> set[str]:
     } | set(creators.platform_seed_allowlist("vtubers", app))
 
 
+def _ledger_entry_key(entry: dict) -> tuple[str, str, str, str, str, bool]:
+    return (
+        str(entry.get("ts") or ""),
+        str(entry.get("wib_date") or ""),
+        str(entry.get("app") or "").strip().lower(),
+        str(entry.get("query") or "").strip().casefold(),
+        str(entry.get("mode") or "").strip().lower(),
+        bool(entry.get("ok")),
+    )
+
+
+def _diff_ledger_entries(prev_keys: list[tuple], entries: list[dict]) -> tuple[list[dict], list[tuple]]:
+    """Return newly added ledger entries, handling appends, rollovers, and list replacement."""
+    keys = [_ledger_entry_key(entry) for entry in entries]
+    if not prev_keys:
+        return list(entries), keys
+    if not keys:
+        return [], []
+    if len(keys) >= len(prev_keys) and keys[:len(prev_keys)] == prev_keys:
+        return list(entries[len(prev_keys):]), keys
+    max_overlap = min(len(prev_keys), len(keys))
+    for overlap in range(max_overlap, 0, -1):
+        if prev_keys[-overlap:] == keys[:overlap]:
+            return list(entries[overlap:]), keys
+    remaining = Counter(prev_keys)
+    added: list[dict] = []
+    for entry, key in zip(entries, keys):
+        if remaining[key] > 0:
+            remaining[key] -= 1
+        else:
+            added.append(entry)
+    return added, keys
+
+
+def _event_app_matches(platform: str, event_app: object) -> bool:
+    if event_app is None:
+        return True
+    raw = str(event_app).strip().lower()
+    if not raw:
+        return True
+    return ALIASES.get(raw, raw) == platform
+
+
+def _seed_watch_kind_matches(event_kind: object, long_form: bool) -> bool:
+    kind = str(event_kind or "").strip().lower()
+    if not kind:
+        return True
+    if kind == "long":
+        return bool(long_form)
+    if kind in {"short", "reel", "video"}:
+        return not bool(long_form)
+    return False
+
+
 class WatchEvidence:
     """Pair each production seed event with the actual watch call and its UI."""
 
@@ -239,12 +294,15 @@ class WatchEvidence:
         self.playback_evidence: list[dict] = []
         self.nsf2_metrics: dict | None = None
         self._search_count = 0
-        self._unmatched_reserved_searches = 0
+        self._unmatched_reserved_queries: list[str] = []
+        self._active_profile: str | None = None
+        self._verified_seed_ids: dict[str, str] = {}
+        self._verified_stream_ids: set[str] = set()
         driver = worker.driver
-        self._ledger_seen_count = (
-            len(read_app_search_reservations(driver.search_ledger_path, worker.spec.platform))
+        self._ledger_seen_keys: list[tuple] = (
+            [_ledger_entry_key(entry) for entry in read_app_search_reservations(driver.search_ledger_path, worker.spec.platform)]
             if self.require_playback_proof
-            else 0
+            else []
         )
         self.proof_observer = (
             proof_observer
@@ -271,22 +329,24 @@ class WatchEvidence:
             if not self.require_playback_proof:
                 return
             entries = read_app_search_reservations(driver.search_ledger_path, worker.spec.platform)
-            if len(entries) <= self._ledger_seen_count:
+            added, keys = _diff_ledger_entries(self._ledger_seen_keys, entries)
+            self._ledger_seen_keys = keys
+            if not added:
                 return
             use_phase = phase or default_phase()
-            for entry in entries[self._ledger_seen_count:]:
+            for entry in added:
                 self._search_count += 1
-                self._unmatched_reserved_searches += 1
+                query = str(entry.get("query") or "")
+                self._unmatched_reserved_queries.append(query.strip().casefold())
                 self.metric_events.append({"kind": "search", "phase": use_phase})
                 self.playback_evidence.append({
                     "t": "search_reserved",
                     "app": worker.spec.platform,
                     "search_index": self._search_count,
                     "phase": use_phase,
-                    "query": str(entry.get("query") or ""),
+                    "query": query,
                     "ts": entry.get("ts"),
                 })
-            self._ledger_seen_count = len(entries)
 
         self._sync_search_reservations = sync_search_reservations
 
@@ -332,26 +392,22 @@ class WatchEvidence:
                 return
             pend = self.pending
             self.pending = None
-            identity = pend["identity"]
+            if pend["is_ad_or_chrome"]:
+                return
             verified_playback = bool(pend["verdict"].verified)
+            if not verified_playback or pend["spent"] <= 0.0:
+                return
+            identity = pend["identity"]
             item_mode = pend["item_mode"]
-            full_watch = bool(
-                verified_playback
-                and pend["requested_s"] > 0
-                and pend["spent"] >= pend["requested_s"]
-                and item_mode != "quick_skip"
-                and bool(pend["video_id"])
-            )
-            eligible = bool(verified_playback and not pend["ad_detected"] and pend["real_player"] and identity is not None)
-            is_niche = bool(pend["niche_hit"]) if identity is not None else None
             phase = "quick_skip" if item_mode == "quick_skip" else "feed"
+            is_niche = False if (identity is not None and not pend["niche_hit"]) else None
             self.metric_events.append({
                 "kind": "watch",
                 "phase": phase,
                 "video_id": pend["video_id"],
-                "verified_playback": verified_playback,
-                "full_watch": full_watch,
-                "eligible": eligible,
+                "verified_playback": True,
+                "full_watch": False,
+                "eligible": True,
                 "is_niche": is_niche,
                 "seconds": float(pend["spent"]),
             })
@@ -363,8 +419,11 @@ class WatchEvidence:
                 flush_pending()
                 sync_search_reservations()
                 item = driver.item
-                long_form = bool(item and item["long_form"])
+                long_form = bool(item and item.get("long_form"))
                 item_mode = str(item.get("mode") or "") if item else ""
+                item_kind = str(item.get("kind") or "") if item else ""
+                active_profile = self._active_profile
+                search_count_at_start = self._search_count
                 start_state = read_player_state(long_form)
                 spent, verdict, end_state = self.proof_observer.observe_watch(
                     driver,
@@ -374,7 +433,15 @@ class WatchEvidence:
                     start_state=start_state,
                     read_end_state=lambda: read_player_state(long_form),
                 )
-                identity = start_state["identity"] if verdict.identity_stable else None
+                ad_detected = bool(
+                    start_state["ad_detected"]
+                    or end_state["ad_detected"]
+                    or item_kind == "ad"
+                    or item_mode == "ad"
+                )
+                real_player = bool(start_state["real_player"] and end_state["real_player"])
+                is_ad_or_chrome = ad_detected or not real_player
+                identity = start_state["identity"] if (verdict.identity_stable and not is_ad_or_chrome) else None
                 video_id = (
                     stable_watch_id(
                         worker.spec.platform,
@@ -395,8 +462,6 @@ class WatchEvidence:
                     "niche_hit": niche_hit,
                     **verdict.to_dict(),
                 })
-                if verdict.verified and seconds > 0 and spent >= seconds and niche_hit:
-                    self.niche_watch_s += spent
                 self.pending = {
                     "identity": identity,
                     "extra_authors": start_state["extra_authors"],
@@ -407,9 +472,14 @@ class WatchEvidence:
                     "niche_hit": niche_hit,
                     "verdict": verdict,
                     "video_id": video_id,
+                    "long_form": long_form,
+                    "item_kind": item_kind,
                     "item_mode": item_mode,
-                    "ad_detected": bool(start_state["ad_detected"] or end_state["ad_detected"]),
-                    "real_player": bool(start_state["real_player"] and end_state["real_player"]),
+                    "ad_detected": ad_detected,
+                    "real_player": real_player,
+                    "is_ad_or_chrome": is_ad_or_chrome,
+                    "active_profile": active_profile,
+                    "search_count_at_start": search_count_at_start,
                 }
                 return spent
 
@@ -434,14 +504,31 @@ class WatchEvidence:
                 self.pending = (*frame, spent, niche_hit)
             return spent
 
+        def _append_unverified_watch(phase: str) -> None:
+            self.metric_events.append({
+                "kind": "watch",
+                "phase": phase,
+                "video_id": "",
+                "verified_playback": False,
+                "full_watch": False,
+                "eligible": False,
+                "is_niche": None,
+                "seconds": 0.0,
+            })
+
         def observe_event(event):
             self.events.append(event)
             if self.require_playback_proof:
                 sync_search_reservations()
             ev_type = event.get("t")
             if ev_type == "search" and self.require_playback_proof:
-                if self._unmatched_reserved_searches > 0:
-                    self._unmatched_reserved_searches -= 1
+                ev_query = str(event.get("query") or "").strip().casefold()
+                matched_idx = next(
+                    (idx for idx, reserved_q in enumerate(self._unmatched_reserved_queries) if reserved_q == ev_query),
+                    None,
+                )
+                if matched_idx is not None:
+                    self._unmatched_reserved_queries.pop(matched_idx)
                 else:
                     self._search_count += 1
                     use_phase = default_phase()
@@ -455,62 +542,83 @@ class WatchEvidence:
                         "ok": bool(event.get("ok")),
                     })
             elif ev_type == "seed_profile":
+                if self.require_playback_proof:
+                    flush_pending()
                 actual = norm_handle_strict(event.get("actual") or "")
                 expected = norm_handle_strict(event.get("expected") or "")
                 if event.get("ok") and not event.get("wrong_profile") and actual == expected and actual in self.allowed:
                     self.opened_allowed.add(actual)
+                    self._active_profile = actual
                     dname = strip_bidi(event.get("display_name") or "").casefold()
                     if dname:
                         self.verified_names[actual] = dname
+                elif self.require_playback_proof:
+                    self._active_profile = None
             elif ev_type == "seed_watch":
                 if self.require_playback_proof:
-                    if isinstance(self.pending, dict):
+                    if not isinstance(self.pending, dict):
+                        _append_unverified_watch("seed")
+                    else:
                         pend = self.pending
-                        self.pending = None
-                        identity = pend["identity"]
-                        author, caption = identity if identity is not None else ("", "")
                         handle = norm_handle_strict(event.get("handle") or "")
+                        identity = pend["identity"]
+                        author = identity[0] if identity is not None else ""
                         vname = self.verified_names.get(handle, "")
-                        attributed = bool(identity) and handle in self.opened_allowed and (
+                        creator_matches = bool(handle) and identity is not None and (
                             author == handle
                             or handle in pend["extra_authors"]
                             or (bool(vname) and strip_bidi(author).casefold() == vname)
                         )
-                        verified_playback = bool(pend["verdict"].verified)
-                        full_watch = bool(
-                            verified_playback
-                            and event.get("full_watch") is True
-                            and pend["requested_s"] > 0
-                            and pend["spent"] >= pend["requested_s"]
-                        )
-                        eligible = bool(attributed)
-                        is_niche = True if attributed else (bool(pend["niche_hit"]) if identity is not None else None)
-                        if attributed and verified_playback:
-                            if full_watch:
-                                self.verified.add((handle, " ".join(caption.casefold().split()), pend["post_time"], pend["music_text"]))
-                            if not pend["niche_hit"] and (full_watch or event.get("kind") == "long"):
-                                self.niche_watch_s += pend["spent"]
-                        self.metric_events.append({
-                            "kind": "watch",
-                            "phase": "seed",
-                            "video_id": pend["video_id"],
-                            "verified_playback": verified_playback,
-                            "full_watch": full_watch,
-                            "eligible": eligible,
-                            "is_niche": is_niche,
-                            "seconds": float(pend["spent"]),
-                        })
-                    else:
-                        self.metric_events.append({
-                            "kind": "watch",
-                            "phase": "seed",
-                            "video_id": "",
-                            "verified_playback": False,
-                            "full_watch": False,
-                            "eligible": False,
-                            "is_niche": None,
-                            "seconds": 0.0,
-                        })
+                        app_ok = _event_app_matches(worker.spec.platform, event.get("app"))
+                        kind_ok = _seed_watch_kind_matches(event.get("kind"), pend["long_form"])
+                        # A mismatched event must never consume a different pending watch.
+                        if (not app_ok or not kind_ok
+                                or (not pend["is_ad_or_chrome"] and identity is not None and not creator_matches)):
+                            _append_unverified_watch("seed")
+                        else:
+                            self.pending = None
+                            if pend["is_ad_or_chrome"]:
+                                _append_unverified_watch("seed")
+                            else:
+                                video_id = pend["video_id"]
+                                verified_playback = bool(pend["verdict"].verified)
+                                attributed = bool(
+                                    identity is not None
+                                    and creator_matches
+                                    and handle == pend["active_profile"]
+                                    and handle in self.opened_allowed
+                                    and handle in self.allowed
+                                )
+                                strict_niche = bool(pend["niche_hit"]) if identity is not None else None
+                                full_watch = bool(
+                                    verified_playback
+                                    and event.get("full_watch") is True
+                                    and pend["requested_s"] > 0
+                                    and pend["spent"] >= pend["requested_s"]
+                                    and bool(video_id)
+                                    and attributed
+                                    and strict_niche is True
+                                )
+                                eligible = bool(attributed)
+                                if (
+                                    attributed
+                                    and verified_playback
+                                    and full_watch
+                                    and strict_niche is True
+                                    and bool(video_id)
+                                    and pend["search_count_at_start"] > 0
+                                ):
+                                    self._verified_seed_ids.setdefault(video_id, handle)
+                                self.metric_events.append({
+                                    "kind": "watch",
+                                    "phase": "seed",
+                                    "video_id": video_id,
+                                    "verified_playback": verified_playback,
+                                    "full_watch": full_watch,
+                                    "eligible": eligible,
+                                    "is_niche": strict_niche,
+                                    "seconds": float(pend["spent"]),
+                                })
                 else:
                     if self.pending:
                         (author, caption), extra_authors, post_time, music_text, spent, niche_hit = self.pending
@@ -529,42 +637,51 @@ class WatchEvidence:
                     self.pending = None
             elif ev_type == "search_stream_item":
                 if self.require_playback_proof:
-                    if isinstance(self.pending, dict):
+                    if not isinstance(self.pending, dict):
+                        _append_unverified_watch("search_stream")
+                    elif not _event_app_matches(worker.spec.platform, event.get("app")):
+                        _append_unverified_watch("search_stream")
+                    else:
                         pend = self.pending
                         self.pending = None
-                        identity = pend["identity"]
-                        verified_playback = bool(pend["verdict"].verified)
-                        full_watch = bool(
-                            verified_playback
-                            and event.get("full_watch") is True
-                            and pend["requested_s"] > 0
-                            and pend["spent"] >= pend["requested_s"]
-                        )
-                        eligible = bool(identity is not None and pend["video_id"])
-                        is_niche = bool(pend["niche_hit"]) if identity is not None else None
-                        if verified_playback and full_watch and pend["niche_hit"] and identity is not None:
-                            self.stream_verified.add((*identity, pend["post_time"], pend["music_text"]))
-                        self.metric_events.append({
-                            "kind": "watch",
-                            "phase": "search_stream",
-                            "video_id": pend["video_id"],
-                            "verified_playback": verified_playback,
-                            "full_watch": full_watch,
-                            "eligible": eligible,
-                            "is_niche": is_niche,
-                            "seconds": float(pend["spent"]),
-                        })
-                    else:
-                        self.metric_events.append({
-                            "kind": "watch",
-                            "phase": "search_stream",
-                            "video_id": "",
-                            "verified_playback": False,
-                            "full_watch": False,
-                            "eligible": False,
-                            "is_niche": None,
-                            "seconds": 0.0,
-                        })
+                        if pend["is_ad_or_chrome"]:
+                            _append_unverified_watch("search_stream")
+                        else:
+                            identity = pend["identity"]
+                            video_id = pend["video_id"]
+                            verified_playback = bool(pend["verdict"].verified)
+                            strict_niche = (
+                                bool(pend["niche_hit"]) and str(event.get("kind") or "").strip().lower() != "off"
+                                if identity is not None
+                                else None
+                            )
+                            full_watch = bool(
+                                verified_playback
+                                and event.get("full_watch") is True
+                                and pend["requested_s"] > 0
+                                and pend["spent"] >= pend["requested_s"]
+                                and bool(video_id)
+                                and strict_niche is True
+                            )
+                            eligible = bool(verified_playback and pend["real_player"] and not pend["ad_detected"])
+                            if (
+                                verified_playback
+                                and full_watch
+                                and strict_niche is True
+                                and bool(video_id)
+                                and pend["search_count_at_start"] > 0
+                            ):
+                                self._verified_stream_ids.add(video_id)
+                            self.metric_events.append({
+                                "kind": "watch",
+                                "phase": "search_stream",
+                                "video_id": video_id,
+                                "verified_playback": verified_playback,
+                                "full_watch": full_watch,
+                                "eligible": eligible,
+                                "is_niche": strict_niche,
+                                "seconds": float(pend["spent"]),
+                            })
                 else:
                     if self.pending and event.get("full_watch") is True:
                         identity, _, post_time, music_text, _, niche_hit = self.pending
@@ -575,6 +692,22 @@ class WatchEvidence:
 
         driver.watch_slice_loop = observe_watch
         driver.emit = observe_event
+        if self.require_playback_proof:
+            orig_begin_item = getattr(driver, "begin_item", None)
+            if callable(orig_begin_item):
+                def observe_begin_item(*args, **kwargs):
+                    flush_pending()
+                    sync_search_reservations()
+                    return orig_begin_item(*args, **kwargs)
+
+                driver.begin_item = observe_begin_item
+            driver.nsf2_verified_count = self.verified_count
+
+    def verified_count(self) -> int:
+        """Return current strict full unique credited watch count without granting pending credit."""
+        if not self.require_playback_proof:
+            return len(self.verified)
+        return int(score_session_metrics(self.metric_events)["niche_watches"])
 
     def score(self, result: CaseResult) -> None:
         driver = self.worker.driver
@@ -595,13 +728,8 @@ class WatchEvidence:
             elif event.get("ok"):
                 opened.add(actual)
         result.search_ok = any(ev.get("t") == "search" and ev.get("ok") for ev in self.events)
-        result.verified_seeds = sum(handle in opened for handle, *_ in self.verified)
-        result.verified_handles = sorted({handle for handle, *_ in self.verified if handle in opened})
         result.seeded_handles = sorted(opened)
         result.wrong_profiles = sorted(wrong)
-        result.passed = result.search_ok and bool(opened) and not wrong and result.verified_seeds >= 3
-        result.all_watch_s = sum(item["watched_s"] for item in driver.items_log)
-        result.niche_watch_s = min(result.all_watch_s, self.niche_watch_s)
         result.checkpoints["runner_niche_watch_s"] = sum(
             item["watched_s"] for item in driver.items_log if item["kind"] == "niche"
         )
@@ -609,12 +737,39 @@ class WatchEvidence:
         if self.require_playback_proof:
             metrics = score_session_metrics(self.metric_events)
             self.nsf2_metrics = metrics
+            credited_ids = {
+                video_id
+                for bucket in metrics["per_search_buckets"]
+                for video_id in bucket["video_ids"]
+            }
+            strict_seeds = {
+                video_id: handle
+                for video_id, handle in self._verified_seed_ids.items()
+                if video_id in credited_ids and handle in opened
+            }
+            self.stream_verified = self._verified_stream_ids & credited_ids
+            result.verified_seeds = len(strict_seeds)
+            result.verified_handles = sorted(set(strict_seeds.values()))
+            result.passed = (
+                result.search_ok
+                and bool(opened)
+                and not wrong
+                and result.verified_seeds >= 3
+                and metrics["searches"] > 0
+            )
+            result.all_watch_s = float(metrics["all_watch_s"])
             result.niche_watch_s = min(result.all_watch_s, float(metrics["niche_watch_s"]))
             result.checkpoints["nsf2_metrics"] = metrics
             result.checkpoints["playback_evidence_count"] = len(self.playback_evidence)
             result.checkpoints["playback_verified_watches"] = sum(
                 1 for row in self.playback_evidence if row.get("t") == "playback_proof" and row.get("verified")
             )
+            return
+        result.verified_seeds = sum(handle in opened for handle, *_ in self.verified)
+        result.verified_handles = sorted({handle for handle, *_ in self.verified if handle in opened})
+        result.passed = result.search_ok and bool(opened) and not wrong and result.verified_seeds >= 3
+        result.all_watch_s = sum(item["watched_s"] for item in driver.items_log)
+        result.niche_watch_s = min(result.all_watch_s, self.niche_watch_s)
 
 
 class CapturedScreen(XmlReplayScreen):
@@ -1378,6 +1533,7 @@ class ProbeDriver(WarmupSessionDriver):
         self.verify = verify
         self.allow_writes = allow_writes
         self.nsf2_long_session = False
+        self.nsf2_verified_count = None
         super().__init__(*args, **kwargs)
 
     def can_write(self, action):
