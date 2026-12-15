@@ -42,7 +42,12 @@ from .playback_proof import (
     score_session_metrics,
     stable_watch_id,
 )
-from .probe_device import open_pinned_usb_phone, verify_probe_account
+from .probe_device import (
+    open_pinned_probe_phone,
+    open_pinned_usb_phone,
+    verify_probe_account,
+    verify_u2_binding,
+)
 from .replay_screen import (
     REPLAY_SCENARIOS, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
     build_vtubers_spec, load_xml_elements,
@@ -1876,15 +1881,20 @@ def sample_probe_feed(
 
 def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir: Path,
              allow_writes: bool, search_stream: bool = False, vtubers_build_probe: bool = False,
-             feed_only: bool = False,
+             feed_only: bool = False, verified_mdns: bool = False,
              now=lambda: datetime.now(WIB), sleep=time.sleep) -> dict:
     digest = frozen_checksum()
     if not isinstance(vtubers_build_probe, bool):
         raise ValueError("vtubers_build_probe must be a strict boolean")
     if not isinstance(feed_only, bool):
         raise ValueError("feed_only must be a strict boolean")
+    if not isinstance(verified_mdns, bool):
+        raise ValueError("verified_mdns must be a strict boolean")
     is_build_probe = vtubers_build_probe is True
     is_feed_only = feed_only is True
+    is_verified_mdns = verified_mdns is True
+    if is_verified_mdns and not is_build_probe:
+        raise ValueError("--verified-mdns requires --vtubers-build-probe")
     if (app not in RUNNERS or not DUMP_NAME.fullmatch(label) or not math.isfinite(minutes)
             or minutes <= 0 or (not is_build_probe and minutes > 6) or not 0 <= sample_feed <= 20):
         raise ValueError("invalid live app, label, or duration (maximum six minutes unless --vtubers-build-probe)")
@@ -1964,14 +1974,27 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 except (OSError, UnicodeDecodeError, ValueError) as exc:
                     raise SessionCutoff("search_budget", "search ledger unavailable") from exc
         if is_build_probe:
-            phone = open_pinned_usb_phone(
-                adb,
-                guard,
-                pinned_serial=VTUBERS_USB_SERIAL,
-                pinned_model=MODEL,
-                sleep=sleep,
-            )
+            if is_verified_mdns:
+                phone = open_pinned_probe_phone(
+                    adb,
+                    guard,
+                    pinned_serial=VTUBERS_USB_SERIAL,
+                    pinned_model=MODEL,
+                    allow_verified_mdns=True,
+                    sleep=sleep,
+                )
+            else:
+                phone = open_pinned_usb_phone(
+                    adb,
+                    guard,
+                    pinned_serial=VTUBERS_USB_SERIAL,
+                    pinned_model=MODEL,
+                    sleep=sleep,
+                )
             serial = phone.serial
+            result.checkpoints["transport_kind"] = getattr(phone, "transport_kind", "usb")
+            if is_verified_mdns:
+                result.checkpoints["verified_mdns_opt_in"] = True
         else:
             serial = discover_serial(adb)
             cache_path = data_root / "transports.json"
@@ -2049,6 +2072,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if not vpn_ready(status):
             raise SessionCutoff("vpn_guard", "User 11 VPN app or lockdown could not be verified")
         raw_screen = U2Screen.connect(serial, guard=guard, phone=phone)
+        if is_build_probe:
+            verify_u2_binding(raw_screen, phone, expected_serial=serial)
         screen = GuardedScreen(raw_screen, verify, dump, allow_writes, inspect, forbid_search=is_feed_only)
 
         def recover_vpn():
@@ -2137,7 +2162,10 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 )
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
-        events.append({"t": "probe_stopped", "reason": reason})
+        detail = EMAIL.sub("<email>", str(exc)).strip()
+        if detail:
+            result.checkpoints["stop_detail"] = detail
+        events.append({"t": "probe_stopped", "reason": reason, **({"detail": detail} if detail else {})})
     finally:
         if phone is not None and hasattr(phone, "_vtubers_build_probe"):
             try:
@@ -2258,10 +2286,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="explicit opt-in for vtubers User 11 build probes (>6m duration and repeated logged searches)")
     parser.add_argument("--feed-only", action="store_true",
                         help="search-free live feed sample (requires --live, --vtubers-build-probe, --sample-feed 1..20, no --allow-writes)")
+    parser.add_argument("--verified-mdns", action="store_true",
+                        help="build-only opt-in allowing an existing paired active Infinix mDNS TLS row after getprop identity check (prefers exact USB)")
     parser.add_argument("--strict", action="store_true", help="exit 1 if any replay or probe fails")
     args = parser.parse_args(argv)
     if args.vtubers_build_probe and not args.live:
         parser.error("--vtubers-build-probe requires --live")
+    if args.verified_mdns and (not args.live or not args.vtubers_build_probe):
+        parser.error("--verified-mdns requires --live and --vtubers-build-probe")
     if args.feed_only:
         if not args.live or not args.vtubers_build_probe:
             parser.error("--feed-only requires --live and --vtubers-build-probe")
@@ -2282,7 +2314,7 @@ def main(argv: list[str] | None = None) -> int:
             report = run_live(ALIASES[args.live], minutes=args.minutes, sample_feed=args.sample_feed,
                               label=args.label, out_dir=args.out_dir, allow_writes=args.allow_writes,
                               search_stream=args.search_stream, vtubers_build_probe=args.vtubers_build_probe,
-                              feed_only=args.feed_only)
+                              feed_only=args.feed_only, verified_mdns=args.verified_mdns)
         else:
             report = run_offline(normalize_apps(args.app), args.s11_dir, args.sample_feed)
     except (ValueError, OSError, OutsideWindow) as exc:

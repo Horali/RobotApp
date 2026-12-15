@@ -41,6 +41,8 @@ PINNED_USB_SERIAL = "0953925324001286"
 PINNED_MODEL = "Infinix_X6815D"
 PINNED_USER = 11
 _MDNS_USB_RE = re.compile(r"^adb-([A-Za-z0-9]+)-")
+_MDNS_TLS_FULL_RE = re.compile(r"^adb-([A-Za-z0-9]+)-([A-Za-z0-9]+)\._adb-tls-connect\._tcp$")
+_FORBIDDEN_TRANSPORT_SUBCMDS = frozenset({"connect", "disconnect", "pair", "mdns", "tcpip", "uninstall"})
 _DESTRUCTIVE_SHELL_RE = re.compile(r"(?:^|[;&|\s])pm\s+(?:clear|uninstall)\b", re.I)
 PINNED_HANDLES = {
     "instagram": "horalixscripts8",
@@ -143,6 +145,32 @@ def _validate_pin_spec(pinned_serial: str, pinned_model: str) -> tuple[str, str]
     return serial, model
 
 
+def is_verified_mdns_serial(serial: str, *, pinned_serial: str = PINNED_USB_SERIAL) -> bool:
+    """True only for exact `adb-<pinned_serial>-<alnum_nonce>._adb-tls-connect._tcp`."""
+    want_serial = (pinned_serial or "").strip()
+    clean = (serial or "").strip()
+    if not want_serial or not clean or _has_forbidden_identity_token(clean):
+        return False
+    match = _MDNS_TLS_FULL_RE.fullmatch(clean)
+    return bool(match and match.group(1) == want_serial)
+
+
+def _models_match_exact(actual: str, expected: str) -> bool:
+    """Exact model comparison allowing Android's space vs `adb devices -l` underscore."""
+    raw_actual = (actual or "").strip()
+    raw_expected = (expected or "").strip()
+    if (
+        not raw_actual
+        or not raw_expected
+        or "\n" in raw_actual
+        or "\r" in raw_actual
+        or _has_forbidden_identity_token(raw_actual)
+        or _is_forbidden_model(raw_actual)
+    ):
+        return False
+    return raw_actual.replace(" ", "_") == raw_expected.replace(" ", "_")
+
+
 def select_pinned_usb_serial(
     inventory: str,
     *,
@@ -227,6 +255,132 @@ def select_pinned_usb_serial(
     return want_serial
 
 
+def select_pinned_transport_serial(
+    inventory: str,
+    *,
+    pinned_serial: str = PINNED_USB_SERIAL,
+    pinned_model: str = PINNED_MODEL,
+    allow_verified_mdns: bool = False,
+) -> tuple[str, str]:
+    """Select an unambiguous pinned transport from `adb devices -l` before any device contact.
+
+    - Default (`allow_verified_mdns=False`): strictly USB-only via `select_pinned_usb_serial`.
+    - Opt-in (`allow_verified_mdns=True`): prefers exact USB if available; otherwise accepts
+      ONLY a single existing paired active `adb-<pinned_serial>-<nonce>._adb-tls-connect._tcp`
+      row with `state == 'device'` and exact `model:<pinned_model>`. Rejects IP transports,
+      pairing/non-TLS/malformed/similar aliases, conflicting rows, and forbidden tokens.
+    """
+    if not isinstance(allow_verified_mdns, bool):
+        raise ValueError("allow_verified_mdns must be a strict boolean")
+    if not allow_verified_mdns:
+        return (
+            select_pinned_usb_serial(
+                inventory,
+                pinned_serial=pinned_serial,
+                pinned_model=pinned_model,
+            ),
+            "usb",
+        )
+
+    want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
+    rows = parse_devices_long_rows(inventory)
+    if not rows:
+        raise SessionCutoff(
+            "device_guard",
+            f"no connected ADB device; build probe requires USB {want_serial} or verified mDNS ({want_model})",
+        )
+
+    usb_rows = [row for row in rows if row.serial == want_serial]
+    alias_rows = [row for row in rows if row.serial != want_serial and want_serial in row.serial]
+
+    for row in alias_rows:
+        if (
+            row.has_forbidden_token
+            or row.has_conflicting_model
+            or (row.model and row.model != want_model)
+        ):
+            raise SessionCutoff(
+                "device_guard",
+                f"contradictory ADB identity for pinned device {want_serial}: {row.serial!r} ({row.model or 'unknown'})",
+            )
+
+    if usb_rows:
+        if len(usb_rows) != 1:
+            raise SessionCutoff(
+                "device_guard",
+                f"conflicting ADB rows ({len(usb_rows)}) for pinned USB {want_serial}",
+            )
+        row = usb_rows[0]
+        if is_wifi_serial(row.serial):
+            raise SessionCutoff(
+                "device_guard",
+                f"wireless ADB transport {row.serial!r} rejected for pinned USB {want_serial}",
+            )
+        if row.has_forbidden_token or _is_forbidden_model(row.model):
+            raise SessionCutoff(
+                "device_guard",
+                f"forbidden foreign device {row.serial!r} ({row.model or 'unknown'}) rejected",
+            )
+        if row.state != "device":
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned USB {want_serial} is in state {row.state!r}, expected 'device'",
+            )
+        if row.has_conflicting_model or row.model != want_model:
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned USB {want_serial} model {row.model!r} does not match {want_model!r}",
+            )
+        return want_serial, "usb"
+
+    if alias_rows:
+        for row in alias_rows:
+            if not is_verified_mdns_serial(row.serial, pinned_serial=want_serial):
+                raise SessionCutoff(
+                    "device_guard",
+                    f"malformed or non-TLS mDNS alias {row.serial!r} rejected for pinned device {want_serial}",
+                )
+        if len(alias_rows) != 1:
+            raise SessionCutoff(
+                "device_guard",
+                f"conflicting verified mDNS ADB rows ({len(alias_rows)}) for pinned device {want_serial}",
+            )
+        row = alias_rows[0]
+        if row.has_forbidden_token or _is_forbidden_model(row.model):
+            raise SessionCutoff(
+                "device_guard",
+                f"forbidden foreign device {row.serial!r} ({row.model or 'unknown'}) rejected",
+            )
+        if row.state != "device":
+            raise SessionCutoff(
+                "device_guard",
+                f"paired mDNS transport {row.serial!r} is in state {row.state!r}, expected 'device'",
+            )
+        if row.has_conflicting_model or row.model != want_model:
+            raise SessionCutoff(
+                "device_guard",
+                f"paired mDNS transport {row.serial!r} model {row.model!r} does not match {want_model!r}",
+            )
+        return row.serial, "verified_mdns"
+
+    for row in rows:
+        if row.has_forbidden_token or _is_forbidden_model(row.model):
+            raise SessionCutoff(
+                "device_guard",
+                f"forbidden foreign device {row.serial!r} ({row.model or 'unknown'}) rejected",
+            )
+    for row in rows:
+        if is_wifi_serial(row.serial):
+            raise SessionCutoff(
+                "device_guard",
+                f"wireless ADB transport {row.serial!r} rejected; requires USB {want_serial} or exact paired mDNS TLS alias",
+            )
+    raise SessionCutoff(
+        "device_guard",
+        f"foreign USB device {rows[0].serial!r} rejected; build probe requires {want_serial}",
+    )
+
+
 def discover_pinned_usb_serial(
     adb: Path,
     *,
@@ -235,6 +389,27 @@ def discover_pinned_usb_serial(
     timeout: float = 10.0,
 ) -> str:
     """Query `adb devices -l` only (never cache, connect, mDNS, or LAN scan) and validate pin."""
+    serial, _ = discover_pinned_transport_serial(
+        adb,
+        pinned_serial=pinned_serial,
+        pinned_model=pinned_model,
+        allow_verified_mdns=False,
+        timeout=timeout,
+    )
+    return serial
+
+
+def discover_pinned_transport_serial(
+    adb: Path,
+    *,
+    pinned_serial: str = PINNED_USB_SERIAL,
+    pinned_model: str = PINNED_MODEL,
+    allow_verified_mdns: bool = False,
+    timeout: float = 10.0,
+) -> tuple[str, str]:
+    """Query `adb devices -l` only (never cache, connect, mdns, pair, or LAN scan) and validate pin."""
+    if not isinstance(allow_verified_mdns, bool):
+        raise ValueError("allow_verified_mdns must be a strict boolean")
     want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
     try:
         done = adb_mod.subprocess.run(
@@ -247,23 +422,19 @@ def discover_pinned_usb_serial(
         raise SessionCutoff("device_guard", f"adb devices -l failed: {type(exc).__name__}") from exc
     if done.returncode != 0:
         raise SessionCutoff("device_guard", f"adb devices -l exited {done.returncode}")
-    return select_pinned_usb_serial(
+    return select_pinned_transport_serial(
         done.stdout or "",
         pinned_serial=want_serial,
         pinned_model=want_model,
+        allow_verified_mdns=allow_verified_mdns,
     )
 
 
-class PinnedUsbAdbPhone(AdbPhone):
-    """Opt-in `AdbPhone` subclass strictly pinned to one USB serial and exact model.
+class _PinnedTransportAdbPhone(AdbPhone):
+    """Base opt-in `AdbPhone` strictly pinned to one verified transport and hardware identity."""
 
-    Guarantees:
-    - Never reads or writes `transports.json` (`transport_cache` is always `None`).
-    - Never runs Wi-Fi sync (`sync_wifi_if_needed` is disabled).
-    - Never switches to wireless, mDNS, LAN `:5555`, or another USB device.
-    - Retries on link loss ONLY after `adb devices -l` confirms the exact same USB serial
-      and exact same model with zero wireless/foreign/conflicting rows; otherwise fails closed.
-    """
+    transport_kind: str = "usb"
+    _wifi_sync_action: str = "disabled_pinned_transport"
 
     def __init__(
         self,
@@ -286,50 +457,49 @@ class PinnedUsbAdbPhone(AdbPhone):
         persistent_socket: bool = False,
         relink_poll_s: float = 0.5,
         relink_max_attempts: int = 4,
+        verify_identity_on_relink: bool = False,
     ) -> None:
         want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
         clean_serial = (serial or "").strip()
-        if clean_serial != want_serial or is_wifi_serial(clean_serial):
-            raise SessionCutoff(
-                "device_guard",
-                f"pinned USB phone requires serial {want_serial!r}, got {clean_serial!r}",
-            )
+        self._validate_transport_serial(clean_serial, want_serial)
         if usb_serial and usb_serial.strip() != want_serial:
             raise SessionCutoff(
                 "device_guard",
-                f"pinned USB phone rejected mismatched usb_serial {usb_serial!r}",
+                f"pinned phone rejected mismatched usb_serial {usb_serial!r}",
             )
-        if configured_serial and configured_serial.strip() != want_serial:
+        if configured_serial and configured_serial.strip() != clean_serial:
             raise SessionCutoff(
                 "device_guard",
-                f"pinned USB phone rejected configured_serial {configured_serial!r}",
+                f"pinned phone rejected configured_serial {configured_serial!r}",
             )
         if expected_model and expected_model.strip() != want_model:
             raise SessionCutoff(
                 "device_guard",
-                f"pinned USB phone requires model {want_model!r}, got {expected_model!r}",
+                f"pinned phone requires model {want_model!r}, got {expected_model!r}",
             )
         if transport_cache is not None:
             raise SessionCutoff(
                 "device_guard",
-                "pinned USB phone forbids transport_cache / cached serial inference",
+                "pinned phone forbids transport_cache / cached serial inference",
             )
         for cand in transports:
             c = (cand or "").strip()
-            if c and c != want_serial:
+            if c and c != clean_serial:
                 raise SessionCutoff(
                     "device_guard",
-                    f"pinned USB phone rejected extra transport {c!r}",
+                    f"pinned phone rejected extra transport {c!r}",
                 )
 
         self.pinned_serial = want_serial
         self.pinned_model = want_model
+        self.pinned_transport = clean_serial
         self._relink_poll_s = max(0.05, float(relink_poll_s))
         self._relink_max_attempts = max(1, int(relink_max_attempts))
+        self._verify_identity_on_relink = bool(verify_identity_on_relink)
 
         super().__init__(
             adb,
-            want_serial,
+            clean_serial,
             guard,
             usb_serial=want_serial,
             configured_serial="",
@@ -343,28 +513,34 @@ class PinnedUsbAdbPhone(AdbPhone):
             adb_port=adb_port,
             persistent_socket=persistent_socket,
         )
-        self.transports = [want_serial]
+        self.transports = [clean_serial]
+
+    def _validate_transport_serial(self, clean_serial: str, want_serial: str) -> None:
+        raise NotImplementedError
+
+    def _is_transport_valid(self, serial: str) -> bool:
+        raise NotImplementedError
 
     def _assert_pinned(self) -> None:
         if (
-            self.serial != self.pinned_serial
-            or is_wifi_serial(self.serial)
+            self.serial != self.pinned_transport
+            or not self._is_transport_valid(self.serial)
             or self.usb_serial != self.pinned_serial
             or self.expected_model != self.pinned_model
             or self.transport_cache is not None
-            or self.transports != [self.pinned_serial]
+            or self.transports != [self.pinned_transport]
         ):
             raise SessionCutoff(
                 "device_guard",
-                f"pinned USB invariant violated (serial={self.serial!r}, model={self.expected_model!r})",
+                f"pinned transport invariant violated (serial={self.serial!r}, model={self.expected_model!r})",
             )
 
     def register_transport(self, serial: str) -> None:
-        """Keep `self.transports` strictly limited to `[self.pinned_serial]`."""
+        """Keep `self.transports` strictly limited to `[self.pinned_transport]`."""
         s = (serial or "").strip()
-        if s == self.pinned_serial:
-            if self.transports != [self.pinned_serial]:
-                self.transports = [self.pinned_serial]
+        if s == self.pinned_transport:
+            if self.transports != [self.pinned_transport]:
+                self.transports = [self.pinned_transport]
 
     def sync_wifi_if_needed(
         self,
@@ -373,29 +549,78 @@ class PinnedUsbAdbPhone(AdbPhone):
         min_interval_s: float = 60.0,
         allow_ui_switch: bool = True,
     ) -> dict[str, object]:
-        """Hard-disable Wi-Fi sync on pinned USB build probes."""
+        """Hard-disable Wi-Fi sync on pinned build probes."""
         return {
             "ok": False,
-            "action": "disabled_pinned_usb",
-            "reason": "Wi-Fi sync is disabled on pinned USB build probes",
+            "action": self._wifi_sync_action,
+            "reason": "Wi-Fi sync is disabled on pinned build probes",
         }
 
     def _assert_safe_command(self, args: list[str]) -> None:
         if not args:
             return
         head = str(args[0]).strip().lower()
-        if head == "uninstall":
+        if head in _FORBIDDEN_TRANSPORT_SUBCMDS:
             raise SessionCutoff(
                 "device_guard",
-                "pinned USB build probe forbids clearing app data or uninstalling apps",
+                f"pinned build probe forbids adb {head!r} command",
             )
         if head == "shell":
             cmd = " ".join(str(a) for a in args[1:])
             if _DESTRUCTIVE_SHELL_RE.search(cmd):
                 raise SessionCutoff(
                     "device_guard",
-                    "pinned USB build probe forbids clearing app data or uninstalling apps",
+                    "pinned build probe forbids clearing app data or uninstalling apps",
                 )
+
+    def _read_prop_direct(self, prop_name: str, *, timeout: float = 10.0) -> str:
+        """Run one uncached read-only `getprop` directly on the pinned transport without relinking."""
+        self._assert_pinned()
+        if self.guard is not None:
+            self.guard.check("verify pinned device identity")
+        try:
+            done = adb_mod.subprocess.run(
+                [str(self.adb), "-s", self.serial, "shell", f"getprop {prop_name}"],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned transport {self.serial!r} getprop {prop_name} failed: {type(exc).__name__}",
+            ) from exc
+        if done.returncode != 0:
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned transport {self.serial!r} getprop {prop_name} exited {done.returncode}",
+            )
+        raw = done.stdout
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        return str(raw or "").strip()
+
+    def verify_hardware_identity(self, *, timeout: float = 10.0) -> tuple[str, str]:
+        """Independently verify `ro.serialno` and `ro.product.model` on the pinned transport."""
+        actual_serial = self._read_prop_direct("ro.serialno", timeout=timeout)
+        if (
+            not actual_serial
+            or "\n" in actual_serial
+            or "\r" in actual_serial
+            or _has_forbidden_identity_token(actual_serial)
+            or actual_serial != self.pinned_serial
+        ):
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned transport {self.serial!r} ro.serialno {actual_serial!r} does not match {self.pinned_serial!r}",
+            )
+        actual_model = self._read_prop_direct("ro.product.model", timeout=timeout)
+        if not _models_match_exact(actual_model, self.pinned_model):
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned transport {self.serial!r} ro.product.model {actual_model!r} does not match {self.pinned_model!r}",
+            )
+        return actual_serial, actual_model
 
     def _run(self, args: list[str], timeout: int = ADB_TIMEOUT, binary_path: Path | None = None) -> str:
         self._assert_pinned()
@@ -417,19 +642,23 @@ class PinnedUsbAdbPhone(AdbPhone):
         return super()._online_via_socket(timeout=timeout)
 
     def _relink(self, wait_s: float = 9.0) -> bool:
-        """Retry ONLY the exact pinned USB serial and model via `adb devices -l`, or fail closed.
+        """Retry ONLY the exact pinned transport via `adb devices -l`, or fail closed.
 
-        Never touches `Reconnector`, `transports.json`, Wi-Fi sync, mDNS, LAN scan, or another device.
+        Never touches `Reconnector`, `transports.json`, Wi-Fi sync, `adb connect`, `adb mdns`,
+        `adb pair`, LAN scan, or another device/transport.
         """
         self.close()
         self._assert_pinned()
         started = float(self._clock())
         deadline = started + max(0.1, min(float(wait_s), 9.5))
         self._mark_link_lost()
+        allow_mdns = self.transport_kind == "verified_mdns"
 
         for attempt in range(self._relink_max_attempts):
             if self.link_dead_exceeded():
                 break
+            if self.guard is not None:
+                self.guard.check("relink pinned transport")
             try:
                 done = adb_mod.subprocess.run(
                     [str(self.adb), "devices", "-l"],
@@ -441,18 +670,28 @@ class PinnedUsbAdbPhone(AdbPhone):
                 done = None
             if done is not None and done.returncode == 0:
                 try:
-                    found = select_pinned_usb_serial(
+                    found_serial, found_kind = select_pinned_transport_serial(
                         done.stdout or "",
                         pinned_serial=self.pinned_serial,
                         pinned_model=self.pinned_model,
+                        allow_verified_mdns=allow_mdns,
                     )
                 except SessionCutoff:
-                    found = ""
-                if found == self.pinned_serial:
-                    self.serial = self.pinned_serial
-                    self.transports = [self.pinned_serial]
-                    self._mark_link_ok()
-                    return True
+                    found_serial, found_kind = "", ""
+                if found_serial == self.pinned_transport and found_kind == self.transport_kind:
+                    identity_ok = True
+                    if self._verify_identity_on_relink:
+                        try:
+                            self.verify_hardware_identity(
+                                timeout=min(4.0, max(1.0, deadline - float(self._clock()))),
+                            )
+                        except SessionCutoff:
+                            identity_ok = False
+                    if identity_ok:
+                        self.serial = self.pinned_transport
+                        self.transports = [self.pinned_transport]
+                        self._mark_link_ok()
+                        return True
             if attempt + 1 >= self._relink_max_attempts:
                 break
             remaining = deadline - float(self._clock())
@@ -462,6 +701,44 @@ class PinnedUsbAdbPhone(AdbPhone):
 
         self._mark_link_lost()
         return False
+
+
+class PinnedUsbAdbPhone(_PinnedTransportAdbPhone):
+    """Opt-in `AdbPhone` subclass strictly pinned to one USB serial and exact model."""
+
+    transport_kind: str = "usb"
+    _wifi_sync_action: str = "disabled_pinned_usb"
+
+    def _validate_transport_serial(self, clean_serial: str, want_serial: str) -> None:
+        if clean_serial != want_serial or is_wifi_serial(clean_serial):
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned USB phone requires serial {want_serial!r}, got {clean_serial!r}",
+            )
+
+    def _is_transport_valid(self, serial: str) -> bool:
+        return serial == self.pinned_serial and not is_wifi_serial(serial)
+
+
+class PinnedVerifiedMdnsAdbPhone(_PinnedTransportAdbPhone):
+    """Opt-in `AdbPhone` strictly pinned to one paired active mDNS TLS row and hardware identity."""
+
+    transport_kind: str = "verified_mdns"
+    _wifi_sync_action: str = "disabled_pinned_mdns"
+
+    def __init__(self, *args, **kwargs) -> None:
+        kwargs["verify_identity_on_relink"] = True
+        super().__init__(*args, **kwargs)
+
+    def _validate_transport_serial(self, clean_serial: str, want_serial: str) -> None:
+        if not is_verified_mdns_serial(clean_serial, pinned_serial=want_serial):
+            raise SessionCutoff(
+                "device_guard",
+                f"pinned verified mDNS phone requires exact TLS alias for {want_serial!r}, got {clean_serial!r}",
+            )
+
+    def _is_transport_valid(self, serial: str) -> bool:
+        return is_verified_mdns_serial(serial, pinned_serial=self.pinned_serial)
 
 
 def open_pinned_usb_phone(
@@ -519,6 +796,126 @@ def open_pinned_usb_phone(
             f"strict build probe phone failed pinned USB verification ({want_serial}, {want_model})",
         )
     return phone
+
+
+def open_pinned_probe_phone(
+    adb: Path,
+    guard,
+    *,
+    pinned_serial: str = PINNED_USB_SERIAL,
+    pinned_model: str = PINNED_MODEL,
+    allow_verified_mdns: bool = False,
+    clock=time.monotonic,
+    sleep=time.sleep,
+    link_dead_limit_s: float = LINK_DEAD_LIMIT_S,
+    persistent_socket: bool = False,
+    relink_poll_s: float = 0.5,
+    relink_max_attempts: int = 4,
+    handshake_timeout_s: float = 10.0,
+) -> _PinnedTransportAdbPhone:
+    """Discover, construct, and hardware-verify a pinned USB or paired mDNS TLS phone."""
+    if not isinstance(allow_verified_mdns, bool):
+        raise ValueError("allow_verified_mdns must be a strict boolean")
+    want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
+    if guard is not None:
+        guard.check("discover pinned transport")
+    transport_serial, kind = discover_pinned_transport_serial(
+        adb,
+        pinned_serial=want_serial,
+        pinned_model=want_model,
+        allow_verified_mdns=allow_verified_mdns,
+    )
+    if kind == "usb":
+        phone: _PinnedTransportAdbPhone = PinnedUsbAdbPhone(
+            adb,
+            transport_serial,
+            guard,
+            pinned_serial=want_serial,
+            pinned_model=want_model,
+            clock=clock,
+            sleep=sleep,
+            link_dead_limit_s=link_dead_limit_s,
+            persistent_socket=persistent_socket,
+            relink_poll_s=relink_poll_s,
+            relink_max_attempts=relink_max_attempts,
+            verify_identity_on_relink=True,
+        )
+    elif kind == "verified_mdns" and allow_verified_mdns:
+        phone = PinnedVerifiedMdnsAdbPhone(
+            adb,
+            transport_serial,
+            guard,
+            pinned_serial=want_serial,
+            pinned_model=want_model,
+            clock=clock,
+            sleep=sleep,
+            link_dead_limit_s=link_dead_limit_s,
+            persistent_socket=persistent_socket,
+            relink_poll_s=relink_poll_s,
+            relink_max_attempts=relink_max_attempts,
+        )
+    else:
+        raise SessionCutoff(
+            "device_guard",
+            f"unsupported pinned transport kind {kind!r} for {transport_serial!r}",
+        )
+    phone.verify_hardware_identity(timeout=handshake_timeout_s)
+    if (
+        getattr(phone, "serial", "") != transport_serial
+        or getattr(phone, "pinned_serial", "") != want_serial
+        or getattr(phone, "expected_model", "") != want_model
+        or getattr(phone, "transport_cache", None) is not None
+    ):
+        raise SessionCutoff(
+            "device_guard",
+            f"strict build probe phone failed pinned transport verification ({transport_serial!r}, {want_model})",
+        )
+    return phone
+
+
+def verify_u2_binding(raw_screen, phone, *, expected_serial: str) -> tuple[int, int]:
+    """Verify U2 attached to the exact pinned transport and answers a basic screen handshake."""
+    def _detach_safe() -> None:
+        detach = getattr(raw_screen, "detach", None)
+        if callable(detach):
+            try:
+                detach()
+            except Exception:  # noqa: BLE001
+                pass
+
+    live_serial = str(getattr(phone, "serial", "") or "").strip()
+    if live_serial != expected_serial:
+        _detach_safe()
+        raise SessionCutoff(
+            "device_guard",
+            f"pinned transport drifted during U2 connect ({live_serial!r} != {expected_serial!r})",
+        )
+    screen_serial = str(getattr(raw_screen, "serial", "") or "").strip()
+    if screen_serial and screen_serial != expected_serial:
+        _detach_safe()
+        raise SessionCutoff(
+            "device_guard",
+            f"U2 bound to unexpected serial {screen_serial!r}, expected {expected_serial!r}",
+        )
+    try:
+        dims = raw_screen.size()
+    except Exception as exc:  # noqa: BLE001
+        _detach_safe()
+        raise SessionCutoff(
+            "device_guard",
+            f"U2 screen handshake failed on {expected_serial!r}: {type(exc).__name__}",
+        ) from exc
+    if (
+        not isinstance(dims, (tuple, list))
+        or len(dims) != 2
+        or not all(isinstance(v, int) and v > 0 for v in dims)
+    ):
+        _detach_safe()
+        raise SessionCutoff(
+            "device_guard",
+            f"U2 screen returned invalid dimensions {dims!r} on {expected_serial!r}",
+        )
+    return int(dims[0]), int(dims[1])
 
 
 def _check_worker_environment(worker, elements: list[Element] | None = None) -> list[Element] | None:

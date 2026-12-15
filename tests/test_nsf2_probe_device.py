@@ -596,3 +596,29 @@ def test_verify_probe_account_propagates_human_stops_and_rejects_wrong_user():
 
     # Implicit poster._open notes exist for all three platforms.
     assert set(POSTER_OPEN_IMPLICIT_FEED_NOTES) == {"instagram", "tiktok", "youtube"}
+
+
+def test_verify_u2_binding_rejects_serial_drift_and_dead_size():
+    from robotapp.warmup.probe_device import verify_u2_binding
+
+    detached: list[str] = []
+    phone = SimpleNamespace(serial=PINNED_USB_SERIAL)
+    ok_screen = SimpleNamespace(serial=PINNED_USB_SERIAL, size=lambda: (1080, 2460), detach=lambda: detached.append("ok"))
+    assert verify_u2_binding(ok_screen, phone, expected_serial=PINNED_USB_SERIAL) == (1080, 2460)
+    assert detached == []
+
+    bad_serial_screen = SimpleNamespace(serial="R5CY123456", size=lambda: (1080, 2460), detach=lambda: detached.append("serial"))
+    with pytest.raises(SessionCutoff) as exc1:
+        verify_u2_binding(bad_serial_screen, phone, expected_serial=PINNED_USB_SERIAL)
+    assert exc1.value.reason_code == "device_guard"
+    assert detached == ["serial"]
+
+    dead_screen = SimpleNamespace(
+        serial=PINNED_USB_SERIAL,
+        size=lambda: (_ for _ in ()).throw(RuntimeError("u2 dead")),
+        detach=lambda: detached.append("dead"),
+    )
+    with pytest.raises(SessionCutoff) as exc2:
+        verify_u2_binding(dead_screen, phone, expected_serial=PINNED_USB_SERIAL)
+    assert exc2.value.reason_code == "device_guard"
+    assert detached == ["serial", "dead"]
