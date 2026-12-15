@@ -348,3 +348,10 @@ Fixes (all platforms and spaces use `push_video`, so one place):
 - Tests: `tests/test_morning_run_2026_12_14.py` (7 tests, all fail on the old code).
 
 Check next run: no `unexpected error` in `push_video`; grep `sanitize failed`, `still preparing`, `ffmpeg sanitize timed out`.
+
+## 13. Instagram link read: wrong screens (2026-12-15)
+
+- Symptom: `instagram link: no menu/share on screen` with the Edit profile Gender picker or a Chrome page on screen. Cause: a blind tap on a screen that only looked like the profile.
+- Fix: `_on_edit_or_foreign_screen` / `_leave_wrong_screen` in `robotapp/post/instagram.py` leave such screens with Cancel or Back (4 steps max, never Done). The blind taps run only on the real profile. `_on_profile_page` is false on those screens.
+- TikTok: `link_author_ok` already refused another account's video. No change.
+- Open: `/share/<code>` links are still refused by `is_post_link`. ClipMaker then reads the link from the public profile. Grep: `wrong screen (edit profile / Chrome)`, `no blind tap`.

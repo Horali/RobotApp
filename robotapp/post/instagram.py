@@ -1596,6 +1596,7 @@ class InstagramPoster(PosterFlowMixin):
     def _read_link(self) -> str | None:
         """Copy link directly if already on the post-share own-Reel viewer, else Profile -> Reels -> newest."""
         cur_els = self._take_cached_elements() or self._safe_elements()
+        cur_els = self._leave_wrong_screen(cur_els)
         if self._is_own_reel_viewer(cur_els):
             log.info("instagram: post-share own-Reel viewer detected; copying link directly")
             direct_tried: set[tuple[str, str, tuple[int, int, int, int]]] = set()
@@ -1673,7 +1674,11 @@ class InstagramPoster(PosterFlowMixin):
                 if tiles:
                     self.screen.tap(tiles[0])
                 else:
-                    self.phone.tap(int(width * 0.16), int(height * 0.78))
+                    now_els = self._leave_wrong_screen(self._safe_elements())
+                    if self._on_profile_page(now_els):
+                        self.phone.tap(int(width * 0.16), int(height * 0.78))
+                    else:
+                        log.warning("instagram link: not on the profile grid; no blind tap")
             seen = poll_elements(
                 self.screen,
                 lambda cur: cur if self._has_reel_opener(cur) else None,
@@ -1685,15 +1690,46 @@ class InstagramPoster(PosterFlowMixin):
             if url:
                 return url
             if not opened and clear_blockers(self.screen, seen) is None and attempt == 1:
-                self.phone.tap(int(width * 0.16), int(height * 0.45))
+                if self._on_profile_page(self._leave_wrong_screen(self._safe_elements())):
+                    self.phone.tap(int(width * 0.16), int(height * 0.45))
         texts = [f"{e.text}|{e.desc}" for e in seen if e.text or e.desc][:40]
         log.warning("instagram link: no menu/share on screen: %s", texts)
         raise RuntimeError("the Reel's menu (...) is not on screen")
+
+    _WRONG_SCREEN_MARKERS = (
+        # 2026-12-15: the link read ended on the Edit profile form (Gender picker) after a blind tap, and in Chrome.
+        "won't be part of your public profile", "prefer not to say", "change profile photo", "pronouns",
+        "customize and control google chrome", "web view", "about:blank",
+    )
+
+    @staticmethod
+    def _on_edit_or_foreign_screen(elements: list[Element]) -> bool:
+        """True on the Edit profile form, its Gender picker, or a Chrome page: never a place to read a Reel link."""
+        words = " ".join(f"{e.text} {e.desc}" for e in elements).lower()
+        return any(m in words for m in InstagramPoster._WRONG_SCREEN_MARKERS)
+
+    def _leave_wrong_screen(self, elements: list[Element]) -> list[Element]:
+        """Back out of the Edit profile form, the Gender picker or a Chrome page (at most 4 steps). Never taps Done."""
+        els = elements
+        for _ in range(4):
+            if not self._on_edit_or_foreign_screen(els):
+                return els
+            log.warning("instagram link: wrong screen (edit profile / Chrome); leaving it with Cancel or Back")
+            cancel = find_exact(els, "Cancel")
+            if cancel is not None:
+                self.screen.tap(cancel)
+            else:
+                self.screen.press_back()
+            time.sleep(0.4)
+            els = self._safe_elements()
+        return els
 
     @staticmethod
     def _on_profile_page(elements: list[Element]) -> bool:
         """True on Profile even when bottom nav carries Home/Search/Create (Dec 6 engage-on-profile bug)."""
         if find(elements, "Your story") is not None or find(elements, "For you") is not None:
+            return False
+        if InstagramPoster._on_edit_or_foreign_screen(elements):
             return False
         words = " ".join(((e.text or "") + " " + (e.desc or "")) for e in elements).lower()
         return any(m in words for m in ("edit profile", "share profile", "followers", "following"))
