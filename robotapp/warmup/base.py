@@ -1070,6 +1070,8 @@ class WarmupSessionDriver:
     FEED_STUCK_SWIPES = 3
     FEED_STUCK_RECOVERIES = 2
 
+    _VOLATILE_FP_IDS = (":id/scrubber", ":id/dvc", ":id/tv_upvote")
+
     def _feed_fingerprint(self) -> tuple[str, ...] | None:
         try:
             els = self.screen.elements()
@@ -1078,7 +1080,9 @@ class WarmupSessionDriver:
         words = sorted(
             f"{e.text}|{e.desc}"
             for e in els
-            if (e.text or e.desc) and not (e.resource_id or "").startswith("com.android.systemui:")
+            if (e.text or e.desc)
+            and not (e.resource_id or "").startswith("com.android.systemui:")
+            and not (e.resource_id or "").endswith(self._VOLATILE_FP_IDS)
         )
         return tuple(words) or None
 

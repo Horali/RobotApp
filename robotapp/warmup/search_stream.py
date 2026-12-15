@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+import re
 
 from ..ui import Element
 from .base import WarmupSessionDriver, filter_app_elements, is_already_liked
@@ -213,6 +214,7 @@ def run_search_stream(
 
         state = SearchStreamDrift()
         watched_query = False
+        open_misses = 0
         for _ in range(80):
             if watch_left() < 1.5:
                 return watched_any
@@ -249,6 +251,7 @@ def run_search_stream(
                 playing = is_real_video_player(app, elements)
                 if not playing:
                     break
+                open_misses = 0
                 creator, caption = metadata(elements)
                 if verify_item is not None and not verify_item(elements, creator, caption, tile):
                     break
@@ -261,12 +264,20 @@ def run_search_stream(
                 kind, full = result
                 if clip_id:
                     state.watched_clips.add(clip_id)
-                # Swipes may land on other grid cards. Use an exposed caption to identify them.
+                # Swipes may land on other grid cards. Match exposed captions or creator handles on tiles.
                 title = _normalized(caption)
-                if len(title) >= 8:
-                    state.watched_tiles.update(
-                        candidate.key for candidate in tiles if title in candidate.label
-                    )
+                creator_alnum = re.sub(r"[^a-z0-9]+", "", (creator or "").casefold())
+                creator_stems = {creator_alnum} if len(creator_alnum) >= 5 else set()
+                if creator_alnum.endswith("official") and len(creator_alnum) - 8 >= 5:
+                    creator_stems.add(creator_alnum[:-8])
+                if len(title) >= 8 or creator_stems:
+                    for candidate in tiles:
+                        if len(title) >= 8 and title in candidate.label:
+                            state.watched_tiles.add(candidate.key)
+                        elif creator_stems:
+                            cand_alnum = re.sub(r"[^a-z0-9]+", "", candidate.label)
+                            if any(stem in cand_alnum for stem in creator_stems):
+                                state.watched_tiles.add(candidate.key)
                 if not watched_query:
                     driver.emit_search(query, ok=True)
                     watched_any = watched_query = True
@@ -287,9 +298,14 @@ def run_search_stream(
             else:
                 return watched_any
 
-            # Back once to the grid. If playback failed to open, the grid may still be visible.
-            tiles = None if playing else read_tiles(elements)
-            if tiles is None:
+            # Back once to the grid. If playback failed to open, wait for scroll animations to settle first.
+            if not playing:
+                open_misses += 1
+                if open_misses >= 3 and watched_query:
+                    break
+                driver.sleep(0.8)
+                tiles = read_grid()
+            else:
                 driver.screen.press_back()
                 driver.sleep(1.0)
                 tiles = read_grid()

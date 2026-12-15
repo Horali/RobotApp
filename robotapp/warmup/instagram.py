@@ -323,18 +323,103 @@ class InstagramWarmup:
         results = None
 
         def read_tiles(elements: list[Element]) -> list[GridTile] | None:
-            return video_grid(elements, (width, height), "Reels", explicit=lambda e: (
-                bool(_VIDEO_TILE_RE.match(e.desc or e.text))
-            ))
+            if find_results_tab(elements, "Reels", height) is not None:
+                return video_grid(elements, (width, height), "Reels", explicit=lambda e: (
+                    bool(_VIDEO_TILE_RE.match(e.desc or e.text))
+                ))
+            if is_real_video_player("instagram", elements):
+                return None
+            tab_el = (
+                find_results_tab(elements, "For you", height)
+                or find_results_tab(elements, "Features", height)
+            )
+            follow_boxes = [
+                e.bounds for e in elements
+                if e.resource_id.endswith(":id/row_search_user_follow_button")
+                or (e.resource_id.endswith(":id/row_search_user_container") and e.bounds[1] < height * 0.70)
+            ]
+            follow_bottom = max((b[3] for b in follow_boxes if b[1] < height * 0.70), default=0)
+            overlay_top = min(
+                (
+                    e.bounds[1] for e in elements
+                    if e.resource_id.endswith((":id/bottom_search_card_view", ":id/bottom_bar_search_edit_text"))
+                    and e.bounds[1] > height * 0.60
+                ),
+                default=height,
+            )
+            bottom = max(tab_el.bounds[3] if tab_el is not None else height * 0.14, follow_bottom)
+            max_center_y = min(height * 0.84, overlay_top - 24)
+            tiles = sorted(
+                (
+                    tile for tile in elements
+                    if tile.enabled
+                    and tile.clickable
+                    and bottom <= tile.bounds[1] < height * 0.86
+                    and tile.center[1] < max_center_y
+                    and tile.area >= width * height * 0.025
+                    and bool(_VIDEO_TILE_RE.match(tile.desc or tile.text))
+                    and not any(
+                        not (tile.bounds[2] <= fb[0] or fb[2] <= tile.bounds[0] or tile.bounds[3] <= fb[1] or fb[3] <= tile.bounds[1])
+                        for fb in follow_boxes
+                    )
+                ),
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
+            if tab_el is None and not (
+                tiles and any(t.resource_id.endswith(":id/grid_card_layout_container") for t in tiles)
+            ):
+                return None
+            return [
+                GridTile(tile, " ".join((tile.desc or tile.text).casefold().split()))
+                for tile in tiles
+            ]
 
         def open_grid(query: str) -> bool:
             nonlocal results
             results = self._enter_search_and_submit(query)
-            tab = find_results_tab(results or [], "Reels", height)
-            if tab is None or not self.driver.safe_tap(tab):
+            if not results:
                 return False
-            self.driver.sleep(2.0)
-            return True
+            reels_tab = find_results_tab(results, "Reels", height)
+            if reels_tab is not None and self.driver.safe_tap(reels_tab):
+                self.driver.sleep(2.0)
+                return True
+            fy_tab = find_results_tab(results, "For you", height)
+            if fy_tab is not None:
+                if not fy_tab.selected and self.driver.safe_tap(fy_tab):
+                    self.driver.sleep(1.5)
+                    results = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(results)
+                has_user_rows = any(
+                    e.resource_id.endswith((":id/row_search_user_container", ":id/row_search_user_follow_button"))
+                    for e in results
+                )
+                initial_tiles = read_tiles(results)
+                if initial_tiles and not has_user_rows:
+                    return True
+                plan = self.driver.human.curve_swipe(
+                    (width * 0.5, height * 0.78),
+                    (width * 0.5, height * 0.25),
+                    width=width,
+                    height=height,
+                    duration_s=0.5,
+                )
+                self.driver._do_swipe_plan(plan)
+                self.driver.sleep(0.8)
+                after_scroll = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(after_scroll)
+                if read_tiles(after_scroll):
+                    results = after_scroll
+                    return True
+                if initial_tiles:
+                    return True
+            feat_tab = find_results_tab(results, "Features", height)
+            if feat_tab is not None and self.driver.safe_tap(feat_tab):
+                self.driver.sleep(2.0)
+                results = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(results)
+                if read_tiles(results):
+                    return True
+            return False
 
         def fallback(query: str) -> bool:
             if results is None:
