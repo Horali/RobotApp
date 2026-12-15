@@ -261,6 +261,7 @@ def select_pinned_transport_serial(
     pinned_serial: str = PINNED_USB_SERIAL,
     pinned_model: str = PINNED_MODEL,
     allow_verified_mdns: bool = False,
+    prefer_transport: str = "",
 ) -> tuple[str, str]:
     """Select an unambiguous pinned transport from `adb devices -l` before any device contact.
 
@@ -331,7 +332,10 @@ def select_pinned_transport_serial(
                 "device_guard",
                 f"pinned USB {want_serial} model {row.model!r} does not match {want_model!r}",
             )
-        return want_serial, "usb"
+        # Keep preferring exact USB on fresh discovery; only stay on an already-pinned verified mDNS
+        # transport when re-verifying it after USB plugged in mid-run (prevents yt_fx_12 cleanup loss).
+        if not (prefer_transport and prefer_transport != want_serial and any(a.serial == prefer_transport for a in alias_rows)):
+            return want_serial, "usb"
 
     if alias_rows:
         for row in alias_rows:
@@ -675,6 +679,7 @@ class _PinnedTransportAdbPhone(AdbPhone):
                         pinned_serial=self.pinned_serial,
                         pinned_model=self.pinned_model,
                         allow_verified_mdns=allow_mdns,
+                        prefer_transport=self.pinned_transport if allow_mdns else "",
                     )
                 except SessionCutoff:
                     found_serial, found_kind = "", ""
@@ -752,11 +757,13 @@ def open_pinned_usb_phone(
     link_dead_limit_s: float = LINK_DEAD_LIMIT_S,
     persistent_socket: bool = False,
     relink_poll_s: float = 0.5,
-    relink_max_attempts: int = 4,
+    relink_max_attempts: int = 10,
     discover_fn: Callable[..., str] | None = None,
     phone_cls: type[PinnedUsbAdbPhone] | None = None,
 ) -> PinnedUsbAdbPhone:
     """Discover and construct a strictly pinned USB phone for NSF2 build probes."""
+    if guard is not None:
+        guard.check("discover pinned USB phone")
     want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
     if discover_fn is None:
         serial = discover_pinned_usb_serial(
@@ -1479,7 +1486,10 @@ def verify_probe_account(
     phone = getattr(worker, "phone", None) or getattr(getattr(worker, "driver", None), "phone", None)
     if phone is not None and hasattr(phone, "shell"):
         active_raw = str(phone.shell("am get-current-user") or "").strip()
-        if active_raw.isdigit() and int(active_raw) != expected_user:
+        if not active_raw.isdigit():
+            if isinstance(phone, adb_mod.AdbPhone):
+                raise SessionCutoff("user_guard", "Android user is unreadable")
+        elif int(active_raw) != expected_user:
             raise SessionCutoff(
                 "user_guard",
                 f"expected Android User {expected_user}, active user is {active_raw}",

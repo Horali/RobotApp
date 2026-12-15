@@ -1823,7 +1823,7 @@ def _is_recoverable_infra_exc(exc: BaseException) -> bool:
     """True for infrastructure/transport/UI-binding exceptions that should stop cleanly and write a report."""
     import xml.etree.ElementTree as ET
 
-    if isinstance(exc, (KeyboardInterrupt, SystemExit, OutsideWindow)):
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
         return False
     if isinstance(exc, (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman, ET.ParseError)):
         return True
@@ -2351,7 +2351,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             out_resolved == shared_resolved or shared_resolved in out_resolved.parents
         ):
             raise ValueError("build probe cannot write under main RobotApp/data")
-    check_probe_window(now())
+    opened_at = now()
+    check_probe_window(opened_at)
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
@@ -2377,7 +2378,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         (out / f"screen-{reads:04d}{suffix}.json").write_text(json.dumps(rows), encoding="utf-8")
 
     try:
-        lock.acquire(wait_s=60)
+        lock_until = opened_at + timedelta(minutes=max(30.0, float(minutes) + 10.0))
+        try:
+            lock.acquire(until=lock_until, wait_s=60)
+        except TypeError:
+            lock.acquire(wait_s=60)
         locked = True
         start = now()
         check_probe_window(start)
@@ -2446,7 +2451,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             )
         guard.check("after discovery")
         battery = phone.battery()
-        max_start_c = min(float(os.environ.get("NSF2_MAX_START_C", "42.0")), 44.0)
+        try:
+            raw_start_c = float(os.environ.get("NSF2_MAX_START_C", "42.0"))
+        except ValueError:
+            raw_start_c = 42.0
+        max_start_c = min(raw_start_c, 44.0) if math.isfinite(raw_start_c) and raw_start_c > 0 else 42.0
         if battery.temperature_c >= max_start_c or battery.level < 26:
             raise SessionCutoff("startup_limits", f"requires under {max_start_c:g} C and at least 26% battery")
         guard.check("after battery")
@@ -2640,6 +2649,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     watch_niche=True,
                 )
     except Exception as exc:  # noqa: BLE001 - also catch u2/adbutils/http exceptions so reports still write
+        if isinstance(exc, OutsideWindow) and not switched:
+            raise
         if not _is_recoverable_infra_exc(exc):
             raise
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
@@ -2663,18 +2674,23 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     pass
             if phone is not None and (switched or zone_changed or screen is not None):
                 if isinstance(phone, _PinnedTransportAdbPhone):
-                    recover_probe_cleanup(
-                        phone,
-                        screen=screen,
-                        switched=switched,
-                        previous_timeout=previous_timeout,
-                        zone_changed=zone_changed,
-                        events=events,
-                        lock_held=locked,
-                        now=now,
-                        clock=getattr(phone, "_clock", time.monotonic),
-                        sleep=sleep,
-                    )
+                    try:
+                        recover_probe_cleanup(
+                            phone,
+                            screen=screen,
+                            switched=switched,
+                            previous_timeout=previous_timeout,
+                            zone_changed=zone_changed,
+                            events=events,
+                            lock_held=locked,
+                            now=now,
+                            clock=getattr(phone, "_clock", time.monotonic),
+                            sleep=sleep,
+                        )
+                    except (OutsideWindow, KeyboardInterrupt):
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - still write events.json/report.json
+                        events.append({"t": "cleanup_error", "action": "cleanup recovery", "error": type(exc).__name__})
                 else:
                     cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
         finally:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from robotapp.fake import FakePhone
+from robotapp.fake import FakePhone, fake_guard
 from robotapp.post.base import poll_adaptive, poll_elements, poll_screen_change
 from robotapp.recovery import RecoveryContext, Step, StepRunner
 from robotapp.ui import Element, Signature
@@ -15,7 +15,7 @@ def _el(text: str = "", desc: str = "") -> Element:
 
 
 def test_step_runner_guard05_recovers_u2_drop_and_reuses_snapshot(tmp_path: Path) -> None:
-    phone, reads, reconnects = FakePhone(), [0], [0]
+    phone, reads, reconnects = FakePhone(guard=fake_guard()), [0], [0]
 
     class FlakyScreen:
         last_xml = ""

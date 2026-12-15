@@ -119,6 +119,7 @@ def _verify_exact_transport_and_hardware(
             pinned_serial=expected_serial,
             pinned_model=expected_model,
             allow_verified_mdns=(expected_kind == "verified_mdns"),
+            prefer_transport=expected_transport if expected_kind == "verified_mdns" else "",
         )
     except SessionCutoff:
         return False

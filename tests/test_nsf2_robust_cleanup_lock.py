@@ -311,3 +311,64 @@ def test_run_live_propagates_outside_window_after_lock_acquire(tmp_path, monkeyp
             sleep=lambda _s: None,
         )
     assert released == [True]
+
+
+def test_probe_recovery_succeeds_on_verified_mdns_when_same_phone_usb_plugs_in_mid_run(monkeypatch):
+    """Regression for yt_fx_12: USB cable appearing mid-run must not break verified_mdns cleanup."""
+    mdns = f"adb-{PINNED_USB_SERIAL}-5g4Eab._adb-tls-connect._tcp"
+    wall = datetime(2026, 12, 16, 4, 17, tzinfo=WIB)
+    guard = bench.ProbeWindow(lambda: wall)
+    phone = PinnedVerifiedMdnsAdbPhone(Path("adb"), mdns, guard, sleep=lambda _s: None)
+    state = {"user": 11, "timeout": "510000", "zone": "America/New_York", "stopped": False}
+
+    def fake_run(cmd, **_kw):
+        args = [str(c) for c in cmd]
+        if args[1:] == ["devices", "-l"]:
+            out = (
+                "List of devices attached\n"
+                f"{PINNED_USB_SERIAL} device product:X6815D-GL model:{PINNED_MODEL}\n"
+                f"{mdns} device product:X6815D-GL model:{PINNED_MODEL}\n"
+            )
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        shell_cmd = args[-1]
+        if shell_cmd == "getprop ro.serialno":
+            return SimpleNamespace(returncode=0, stdout=f"{PINNED_USB_SERIAL}\n", stderr="")
+        if shell_cmd == "getprop ro.product.model":
+            return SimpleNamespace(returncode=0, stdout="Infinix X6815D\n", stderr="")
+        if shell_cmd == "am get-current-user":
+            return SimpleNamespace(returncode=0, stdout=f"{state['user']}\n".encode(), stderr=b"")
+        if "put system screen_off_timeout" in shell_cmd:
+            state["timeout"] = "30000"
+            return SimpleNamespace(returncode=0, stdout=b"__RB_BSEP_0__\n__RB_BSEP_1__\n", stderr=b"")
+        if "get system screen_off_timeout" in shell_cmd:
+            return SimpleNamespace(returncode=0, stdout=f"{state['timeout']}\n".encode(), stderr=b"")
+        if shell_cmd == "am switch-user 0":
+            state["user"] = 0
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        if shell_cmd.startswith("am stop-user "):
+            state["stopped"] = True
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        if shell_cmd == "cmd user list":
+            return SimpleNamespace(returncode=0, stdout=b"Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{11:vtubers:410}\n", stderr=b"")
+        if "set-timezone Asia/Jakarta" in shell_cmd:
+            state["zone"] = "Asia/Jakarta"
+            return SimpleNamespace(returncode=0, stdout=b"__RB_BSEP_0__\nAsia/Jakarta\n__RB_BSEP_1__\n__RB_BSEP_2__\n__RB_BSEP_3__\n", stderr=b"")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(adb_mod.subprocess, "run", fake_run)
+    events: list[dict] = []
+    res = probe_recovery.recover_probe_cleanup(
+        phone,
+        screen=None,
+        switched=True,
+        previous_timeout="30000",
+        zone_changed=True,
+        events=events,
+        lock_held=True,
+        now=lambda: wall,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+    assert res.ok is True
+    assert state == {"user": 0, "timeout": "30000", "zone": "Asia/Jakarta", "stopped": True}
+    assert not any(ev["t"] == "cleanup_error" for ev in events)
