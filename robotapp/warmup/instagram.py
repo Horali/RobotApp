@@ -561,6 +561,20 @@ class InstagramWarmup:
                     continue
                 self.driver.sleep(2.2)
                 title, profile = self._read_seed_profile(seed_deadline_t)
+                if title is None and self._still_on_seed_accounts(profile):
+                    retry_row = next(
+                        (
+                            row for row in self._account_rows(profile)
+                            if norm_handle_strict(row.text or row.desc) == chosen
+                        ),
+                        None,
+                    )
+                    if retry_row is not None and self.driver.safe_tap(retry_row):
+                        self.driver.sleep(2.2)
+                        title, profile = self._read_seed_profile(seed_deadline_t)
+                if title is None and self._still_on_seed_accounts(profile):
+                    log.warning("instagram seed: tap stayed on Accounts results for %r; skipping", chosen)
+                    continue
                 matched = handles_equal(title or "", chosen)
                 self.driver.emit({
                     "t": "seed_profile", "app": "instagram", "expected": chosen, "actual": title or "",
@@ -808,6 +822,17 @@ class InstagramWarmup:
         title, elements, _ = find_with_ocr_fallback(self.screen, self._profile_title, filter_fn=filter_app_elements)
         self.driver.check_environment(elements)
         return title, elements
+
+    def _still_on_seed_accounts(self, elements: list[Element]) -> bool:
+        if self._profile_title(elements) is not None:
+            return False
+        if any(
+            e.resource_id.endswith((":id/profile_tab_icon_view", ":id/profile_header_follow_button"))
+            for e in elements
+        ):
+            return False
+        width, height = self.screen.size()
+        return bool(self._account_rows(elements)) or self._accounts_tab_selected(elements, width, height)
 
     def _profile_title(self, elements: list[Element]) -> str | None:
         if self._account_rows(elements):

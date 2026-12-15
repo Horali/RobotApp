@@ -326,7 +326,7 @@ def test_partial_seed_watches_continue_with_the_same_accounts_search(watch_count
     warmup, screen, driver = _warmup([_row(handle, 400 + 200 * i) for i, handle in enumerate(handles)])
     watched_by_handle = dict(zip(handles, watch_counts))
 
-    def watch_creator(handle, *, count, deadline, seed):
+    def watch_creator(handle, *, count, deadline, seed, verified_state=None):
         assert screen.screen_state == "seed_watch"
         assert seed and count == 3
         return watched_by_handle[handle]

@@ -687,7 +687,22 @@ class TikTokWarmup:
                 and strip_bidi(e.text).isascii() and height * 0.16 < e.bounds[1] < height * 0.88
             }
 
+        def _still_on_users_results(els: list[Element]) -> bool:
+            has_profile = any(
+                (e.resource_id.endswith(":id/ta5") and strip_bidi(e.text).startswith("@"))
+                or (e.enabled and e.bounds[1] > height * 0.35 and e.says("Videos"))
+                or e.resource_id.endswith((":id/cover", ":id/f_g"))
+                for e in els
+            )
+            if has_profile:
+                return False
+            return bool(_username_rows(els)) or any(
+                e.enabled and e.bounds[1] < height * 0.32 and e.says("Users")
+                for e in els
+            )
+
         retry_taps = 0
+        failed_handles: set[str] = set()
         for scroll_try in range(3):
             if not handles or self.driver.clock() >= deadline:
                 break
@@ -707,11 +722,26 @@ class TikTokWarmup:
             if not rows and not any(e.says("Users") for e in u_els):
                 break
             for handle in handles:
+                if handle in failed_handles:
+                    continue
                 row = rows.get(handle)
                 if row is None:
                     continue
                 self._tap_user_row(row, width)
                 self.driver.sleep(2.2)
+                cur = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(cur)
+                if _still_on_users_results(cur):
+                    retry_row = _username_rows(cur).get(handle)
+                    if retry_row is not None:
+                        self._tap_user_row(retry_row, width)
+                        self.driver.sleep(2.2)
+                        cur = filter_app_elements(self.screen.elements())
+                        self.driver.check_environment(cur)
+                if _still_on_users_results(cur):
+                    failed_handles.add(handle)
+                    log.warning("tiktok seed: tap stayed on Users results for %r; skipping", handle)
+                    continue
                 actual, profile_elements = self._read_creator_profile()
                 verified = verify_allowlisted_handle(actual, SeedTarget("", handle))
                 display_name = self._profile_display_name(profile_elements, height) if verified else ""
@@ -884,6 +914,7 @@ class TikTokWarmup:
                         break
                     item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
                     full_watch = False
+                    stop_for_count = False
                     try:
                         eff_deadline = self._effective_deadline(deadline)
                         watch_s = min(item["est_len_s"], eff_deadline - self.driver.clock(), target_watch_s - self.driver.watch_s)
@@ -901,19 +932,20 @@ class TikTokWarmup:
                                     "t": "seed_watch", "app": "tiktok", "handle": handle, "kind": "video",
                                     "full_watch": full_watch, "length_source": item["len_src"], "watch_s": round(spent, 2),
                                 })
+                        stop_for_count = (
+                            verified_state.record_full_watch()
+                            if (verified_state is not None and full_watch)
+                            else _done_for_count()
+                        )
+                        if seed and full_watch and stop_for_count:
+                            self.screen.press_back()
+                            self.driver.sleep(1.2)
+                            if not long_session or (verified_state is None or verified_state.target_reached()):
+                                self._follow_seed_profile(handle)
+                            returned_to_profile = True
                     finally:
                         self.driver.end_item()
-                    stop_for_count = (
-                        verified_state.record_full_watch()
-                        if (verified_state is not None and full_watch)
-                        else _done_for_count()
-                    )
-                    if seed and full_watch and stop_for_count:
-                        self.screen.press_back()
-                        self.driver.sleep(1.2)
-                        if not long_session or (verified_state is None or verified_state.target_reached()):
-                            self._follow_seed_profile(handle)
-                        returned_to_profile = True
+                    if returned_to_profile:
                         break
                     if (
                         not long_session

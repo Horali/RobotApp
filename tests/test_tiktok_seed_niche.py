@@ -349,6 +349,12 @@ def test_r3b_tt_users_error_taps_retry_before_swiping() -> None:
                 return
             super().tap(element)
 
+        def tap_xy(self, x: int, y: int) -> None:
+            if self.stage == "users_loaded" and row_el.bounds[1] - 50 <= y <= row_el.bounds[3] + 50:
+                self.stage = "creator_profile"
+                return
+            super().tap_xy(x, y)
+
         def swipe_curve(self, plan):
             self.scrolls += 1
 
