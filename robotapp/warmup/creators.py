@@ -19,9 +19,10 @@ verified search targets. A creator handle that contains the main handle (for exa
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
-from .plan import GAMING_WORDS, OFF_LIMITS_BRANDS, niche_match, norm_handle
+from .plan import GAMING_WORDS, OFF_LIMITS_BRANDS, _INVISIBLE_RE, niche_match, norm_handle, normalize_niche_text
 
 # brand_key (first 8 hex of the brand id) -> creator list.
 BRANDS: dict[str, dict[str, Any]] = {
@@ -58,12 +59,121 @@ BRANDS: dict[str, dict[str, Any]] = {
     "a3fbbea9": {
         "names": ("vtubers clips", "vtubers"),
         "main": {"name": "vtubers", "handle": ""},
-        "fan_pages": [],
+        "fan_pages": [
+            {"name": "Momenzu", "handle": "momenzuvt"},
+            {"name": "PebbleSonaa", "handle": "pebblesonaa"},
+            {"name": "SimpostingCh", "handle": "simpostingch"},
+            {"name": "Takopon Clips", "handle": "takoponclips"},
+            {"name": "Kowkarot", "handle": "Kowkarot"},
+            {"name": "Sushi Clips", "handle": "SushiHololiveClips"},
+            {"name": "Vtube Tengoku", "handle": "VTengoku"},
+            {"name": "Ahoy VTuber", "handle": "AhoyVTuber"},
+            {"name": "Sashimi Clips", "handle": "SashimiClips"},
+        ],
         "related": [
             {"name": "hololive", "handle": ""},
             {"name": "NIJISANJI", "handle": ""},
         ],
-        "keywords": ("vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips"),
+        "keywords": (
+            # Original baseline terms
+            "vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips",
+            # EN/ID/JP unambiguous VTuber terms (never bare '切り抜き')
+            "vtubing", "envtuber", "jpvtuber", "idvtuber",
+            "holostars", "holomem", "holomems", "holomyth", "holoadvent", "holojustice",
+            "holopromise", "holocouncil", "holocure", "hologra", "holofes", "holoexpo",
+            "holox", "holoro", "holoen", "holojp", "holoid", "holotori",
+            "hololive production", "hololive english", "hololive indonesia",
+            "hololive gamers", "hololive dev_is", "hololive regloss", "hololive flow glow",
+            "nijien", "nijijp", "vshojo", "phase connect", "phaseconnect", "vspo", "neoporte",
+            "kronies",
+            "ホロライブ", "ホロスタ", "ホロスターズ", "ホロメン", "ホロぐら", "ホロライブ切り抜き",
+            "にじさんじ", "にじさんじ切り抜き", "ぶいすぽ", "ぶいすぽっ", "ぶいすぽ切り抜き",
+            "ネオポルテ", "ブイチューバー", "バーチャルyoutuber", "vチューバー",
+            "vtuber切り抜き", "vチューバー切り抜き", "ホロ切り抜き",
+            # Hololive JP Gen 0-6 & Gamers (full names EN/JP + unambiguous nicknames)
+            "tokino sora", "ときのそら", "robocosan", "ロボ子さん",
+            "sakura miko", "さくらみこ", "hoshimachi suisei", "星街すいせい", "azki",
+            "aki rosenthal", "アキ・ローゼンタール", "akai haato", "赤井はあと", "haachama", "はあちゃま",
+            "shirakami fubuki", "白上フブキ", "natsuiro matsuri", "夏色まつり",
+            "nakiri ayame", "百鬼あやめ", "yuzuki choco", "癒月ちょこ", "oozora subaru", "大空スバル",
+            "ookami mio", "大神ミオ", "nekomata okayu", "okayu nekomata", "猫又おかゆ",
+            "inugami korone", "korone inugami", "戌神ころね",
+            "usada pekora", "兎田ぺこら", "pekora",
+            "shiranui flare", "不知火フレア", "shirogane noel", "白銀ノエル",
+            "houshou marine", "宝鐘マリン",
+            "tsunomaki watame", "角巻わため", "tokoyami towa", "常闇トワ", "himemori luna", "姫森ルーナ",
+            "kiryu coco", "桐生ココ", "amane kanata", "天音かなた",
+            "yukihana lamy", "雪花ラミィ", "momosuzu nene", "桃鈴ねね",
+            "shishiro botan", "獅白ぼたん", "omaru polka", "尾丸ポルカ",
+            "laplus darknesss", "la+ darknesss", "ラプラス・ダークネス",
+            "takane lui", "鷹嶺ルイ", "hakui koyori", "博衣こより",
+            "sakamata chloe", "沙花叉クロヱ", "kazama iroha", "風真いろは",
+            "murasaki shion", "紫咲シオン", "minato aqua", "湊あくあ",
+            # Hololive DEV_IS (ReGLOSS, FLOW GLOW, ASOBI☆MAWARI-TAI!)
+            "otonose kanade", "音乃瀬奏", "音乃濑奏",
+            "ichijou ririka", "一条莉々華", "juufuutei raden", "儒烏風亭らでん", "todoroki hajime", "轟はじめ",
+            "isaki riona", "響咲リオナ", "koganei niko", "虎金妃笑虎",
+            "mizumiya su", "水宮枢", "rindo chihaya", "輪堂千速", "kikirara vivi", "綺々羅々ヴィヴィ",
+            "suzuna tsuzuri", "鈴鳴つづり", "hyakuto kyoko", "百灯キョーコ",
+            "achichi mela", "熱千めら", "sorashina sopia", "宙科そぴあ",
+            # Hololive ID
+            "ayunda risu", "アユンダ・リス", "moona hoshinova", "ムーナ・ホシノヴァ",
+            "airani iofifteen", "アイラニ・イオフィフティーン",
+            "kureiji ollie", "クレイジー・オリー", "anya melfissa", "アーニャ・メルフィッサ",
+            "pavolia reine", "パヴォリア・レイネ",
+            "vestia zeta", "ベスティア・ゼータ", "kaela kovalskia", "カエラ・コヴァルスキア",
+            "kobo kanaeru", "こぼ・かなえる",
+            # Hololive EN (Myth, Council/Promise, Advent, Justice)
+            "mori calliope", "森カリオペ", "takanashi kiara", "小鳥遊キアラ",
+            "ninomae ina'nis", "ninomae inanis", "一伊那尓栖",
+            "gawr gura", "がうる・ぐら", "watson amelia", "ワトソン・アメリア",
+            "ouro kronii", "オーロ・クロニー", "kronii",
+            "hakos baelz", "ハコス・ベールズ", "baelz",
+            "nanashi mumei", "七詩ムメイ", "ceres fauna", "セレス・ファウナ",
+            "shiori novella", "シオリ・ノヴェラ",
+            "koseki bijou", "古石ビジュー", "biboo",
+            "nerissa ravencroft", "ネリッサ・レイヴンクロフト",
+            "fuwawa abyssgard", "フワワ・アビスガード",
+            "mococo abyssgard", "モココ・アビスガード",
+            "fuwamoco", "fuwawa", "mococo",
+            "elizabeth rose bloodflame", "エリザベス・ローズ・ブラッドフレイム",
+            "gigi murin", "ジジ・ムリン", "cecilia immergreen", "セシリア・イマーグリーン",
+            "raora panthera", "ラオーラ・パンテーラ", "raora",
+            # Nijisanji, major indie VTubers, duos, and unique official handles
+            "chibidoki", "ironmouse", "dokibird", "zentreya", "filian", "shylily",
+            "neuro-sama", "neurosama", "henya the genius", "kson", "mikeneko",
+            "vox akuma", "luca kaneshiro", "ike eveland", "shu yamino", "mysta rias",
+            "elira pendora", "pomu rainpuff", "finana ryugu", "selen tatsuki", "scarle yonaguni",
+            "pekomiko", "okakoro", "takamori", "baerys", "kronmei", "autofister",
+            "oll13k", "fbkfoxhololive", "lizrose_holoen",
+        ),
+        "compound_roots": (
+            "vtuber", "vtubing", "hololive", "nijisanji", "holostars", "vshojo",
+            "phaseconnect", "holocure", "fuwamoco",
+            "kosekibijou", "moricalliope", "gawrgura", "ourokronii", "hakosbaelz",
+            "takanashikiara", "ninomaeinanis", "shiorinovella", "nerissaravencroft",
+            "elizabethrosebloodflame", "gigimurin", "ceciliaimmergreen", "raorapanthera",
+            "kobokanaeru", "kureijiollie", "vestiazeta", "kaelakovalskia", "moonahoshinova",
+            "ayundarisu", "airaniiofifteen", "pavoliareine", "anyamelfissa",
+            "hoshimachisuisei", "usadapekora", "houshoumarine", "sakuramiko",
+            "shirakamifubuki", "nekomataokayu", "inugamikorone", "sakamatachloe",
+            "robocosan", "momosuzunene", "oozorasubaru", "hakuikoyori", "takanelui",
+            "kazamairoha", "yukihanalamy", "shishirobotan", "omarupolka",
+            "tsunomakiwatame", "tokoyamitowa", "himemoriluna", "nakiriayame",
+            "ookamimio", "tokinosora", "suzunatsuzuri", "rindochihaya", "otonosekanade",
+            "juufuuteiraden", "momenzuvt", "pebblesonaa", "simpostingch",
+        ),
+        "fan_handle_patterns": (
+            r"(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"holo(?:en|jp|id|pro|prod|x|ch|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
+            r"(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"niji(?:en|jp|id|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
+        ),
+        "cooccur_groups": (
+            ("ina", "kiara", "calli", "calliope", "gura", "irys", "kronii", "baelz", "mumei", "shiori", "biboo", "bijou", "nerissa", "fuwawa", "mococo", "raora"),
+            ("risu", "moona", "iofi", "ollie", "zeta", "kaela", "kobo"),
+            ("pekora", "miko", "suisei", "fubuki", "mio", "okayu", "korone", "watame", "towa", "lamy", "botan", "polka", "laplus", "koyori", "iroha", "ayame", "haachama", "raden", "chihaya", "tsuzuri", "roboco"),
+        ),
         "gaming": False,
         "platform_seeds": {
             "tiktok": [
@@ -319,24 +429,114 @@ def niche_terms(brand: str, extra_keywords: set[str] | list[str] | None = None) 
     return {t for t in terms if t}
 
 
-def _fan_page_hit(text: str, entry: dict[str, Any]) -> bool:
+def _seed_handle_set(entry: dict[str, Any]) -> set[str]:
+    plat_map = entry.get("platform_seeds") or {}
+    handles: set[str] = set()
+    for seeds in plat_map.values():
+        for seed in seeds:
+            for raw in (
+                seed.get("handle"),
+                *(seed.get("alternate_handles") or ()),
+                *(seed.get("legacy_alternate_handles") or ()),
+            ):
+                clean = norm_handle(str(raw or ""))
+                if clean:
+                    handles.add(clean)
+    return handles
+
+
+def _fan_page_hit_reason(text: str, entry: dict[str, Any]) -> str:
     handles = [norm_handle(c.get("handle") or "") for c in [entry["main"], *entry["fan_pages"]]]
     tokens = [h for h in handles if len(h) >= _FAN_TOKEN_MIN]
-    if not tokens:
-        return False
-    words = re.findall(r"[a-z0-9_.]+", (text or "").lower())
-    return any(tok in w.replace("_", "").replace(".", "") for w in words for tok in tokens)
+    roots = [str(r).lower() for r in (entry.get("compound_roots") or ()) if str(r)]
+    patterns = [re.compile(p, re.I) for p in (entry.get("fan_handle_patterns") or ())]
+    if not tokens and not roots and not patterns:
+        return ""
+    cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text or ""))
+    words = re.findall(r"[a-z0-9_.]+", cleaned.lower())
+    for w in words:
+        glued = w.replace("_", "").replace(".", "")
+        for tok in tokens:
+            if tok in glued:
+                return f"fan:{tok}"
+        for root in roots:
+            if root in glued:
+                return f"compound:{root}"
+        parts = [p for p in re.split(r"[_.]+", w) if p]
+        for pat in patterns:
+            if pat.search(glued) or any(pat.search(part) for part in parts):
+                return f"fan_handle:{w}"
+    return ""
 
 
-def is_niche(text: str, brand: str, extra_keywords: set[str] | list[str] | None = None) -> bool:
-    """True when a clip's caption + creator ``text`` belongs to ``brand``'s niche (empty text -> False)."""
-    if not (text or "").strip():
-        return False
+def _fan_page_hit(text: str, entry: dict[str, Any]) -> bool:
+    return bool(_fan_page_hit_reason(text, entry))
+
+
+def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
+    groups = entry.get("cooccur_groups") or ()
+    if not groups:
+        return ""
+    words = set(re.findall(r"[a-z0-9]+", normalize_niche_text(text)))
+    if not words:
+        return ""
+    for group in groups:
+        hits = sorted(words & set(group))
+        if len(hits) >= 2:
+            return f"cooccur:{'+'.join(hits[:3])}"
+    return ""
+
+
+def niche_reason(
+    text: str,
+    brand: str,
+    extra_keywords: set[str] | list[str] | None = None,
+    *,
+    creator_handle: str = "",
+    learned_handles: set[str] | frozenset[str] | None = None,
+) -> str:
+    """Return a concise match reason when ``text`` belongs to ``brand``'s niche, else empty string."""
+    if not (text or "").strip() and not (creator_handle or "").strip():
+        return ""
     entry = _brand_entry(brand)
-    if entry is not None and _fan_page_hit(text, entry):
-        return True
+    clean_creator = norm_handle(creator_handle)
+    if entry is not None and clean_creator and clean_creator in _seed_handle_set(entry):
+        return f"seed_handle:{clean_creator}"
+    search_text = f"{creator_handle} {text}".strip() if creator_handle else (text or "")
+    if entry is not None:
+        if (fan_reason := _fan_page_hit_reason(search_text, entry)):
+            return fan_reason
     terms = niche_terms(brand, extra_keywords)
-    return bool(terms) and bool(niche_match(text, terms))
+    if terms and (kw := niche_match(search_text, terms)):
+        return f"kw:{kw}"
+    if entry is not None:
+        if (co_reason := _cooccur_hit(search_text, entry)):
+            return co_reason
+    if learned_handles and clean_creator:
+        norm_learned = {norm_handle(h) for h in learned_handles if norm_handle(h)}
+        if clean_creator in norm_learned:
+            return f"learned:{clean_creator}"
+    return ""
+
+
+def is_niche(
+    text: str,
+    brand: str,
+    extra_keywords: set[str] | list[str] | None = None,
+    *,
+    creator_handle: str = "",
+    learned_handles: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """True when a clip's caption + creator ``text`` belongs to ``brand``'s niche (empty text -> False)."""
+    return bool(
+        niche_reason(
+            text,
+            brand,
+            extra_keywords,
+            creator_handle=creator_handle,
+            learned_handles=learned_handles,
+        )
+    )
 
 
 _PLATFORM_ALIASES = {"ig": "instagram", "instagram": "instagram", "tt": "tiktok", "tiktok": "tiktok", "yt": "youtube", "youtube": "youtube"}

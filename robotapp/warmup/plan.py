@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import random
 import re
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..human import Humanizer, _clamp
@@ -140,11 +142,25 @@ def niche_keywords(queries: list[str], persona_keywords: list[str] | None = None
     return {k for k in kw if k not in COMMON_WORDS}
 
 
+_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
+
+
+def normalize_niche_text(text: str) -> str:
+    """NFKC-normalize, strip invisible/bidi marks, lowercase, and separate hashtag/handle delimiters."""
+    cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text or ""))
+    for sep in ("#", "_", ".", "\u30fb", "\u00b7"):
+        cleaned = cleaned.replace(sep, " ")
+    return " ".join(cleaned.lower().split())
+
+
 def niche_match(text: str, keywords: set[str]) -> str:
     """Return the longest matching niche keyword/phrase in ``text``, else empty string."""
-    t = " ".join((text or "").lower().replace("#", " ").replace("_", " ").replace(".", " ").split())
+    t = normalize_niche_text(text)
+    if not t:
+        return ""
     for kw in sorted(keywords, key=len, reverse=True):
-        if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", t):
+        norm_kw = normalize_niche_text(kw)
+        if norm_kw and re.search(rf"(?<![a-z0-9]){re.escape(norm_kw)}(?![a-z0-9])", t):
             return kw
     return ""
 
@@ -416,12 +432,16 @@ def evaluate_fyp_niche_ratio(
     *,
     min_ratio: float = 0.60,
     min_samples: int = 3,
+    matcher: Callable[[str], bool] | None = None,
 ) -> dict[str, object]:
     """Evaluate TikTok FYP >= 60% niche saturation gate before allowing Post #1."""
     readable = [t.strip() for t in seen_texts if (t or "").strip()]
-    if not readable or not keywords:
+    if not readable or (not keywords and matcher is None):
         return {"samples": len(readable), "matched": 0, "ratio": 1.0, "min_ratio": min_ratio, "ok": True}
-    matched = sum(1 for txt in readable if niche_match(txt, keywords))
+    if matcher is not None:
+        matched = sum(1 for txt in readable if matcher(txt))
+    else:
+        matched = sum(1 for txt in readable if niche_match(txt, keywords))
     ratio = round(matched / len(readable), 4)
     ok = True if len(readable) < min_samples else (ratio >= min_ratio)
     return {
