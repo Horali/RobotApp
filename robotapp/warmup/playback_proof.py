@@ -1107,12 +1107,14 @@ class PlaybackProofObserver:
                 if chunk <= 0:
                     base_sleep(chunk)
                     return
+                raw_target = getattr(driver, "_watch_target_s", None)
+                eff_s = min(seconds, float(raw_target)) if (raw_target is not None and float(raw_target) > 0) else seconds
                 should_split = (
                     start_ok
                     and not middle_attempted
-                    and seconds > 0
-                    and slept_s < seconds * 0.4
-                    and (slept_s + chunk) >= seconds * 0.85
+                    and eff_s > 0
+                    and slept_s < eff_s * 0.4
+                    and (slept_s + chunk) >= eff_s * 0.85
                     and chunk >= (2.0 * self.min_gap_s)
                 )
                 if should_split:
@@ -1125,7 +1127,7 @@ class PlaybackProofObserver:
                     return
                 base_sleep(chunk)
                 slept_s += chunk
-                if start_ok and not middle_attempted and seconds > 0 and slept_s >= seconds * 0.4:
+                if start_ok and not middle_attempted and eff_s > 0 and slept_s >= eff_s * 0.4:
                     capture_middle()
 
             driver.sleep = observed_sleep
@@ -1134,6 +1136,12 @@ class PlaybackProofObserver:
             finally:
                 driver.sleep = base_sleep
 
+            if start_ok and seconds > 0 and not middle_attempted:
+                capture_middle()
+            if start_ok and len(frames) == 2:
+                gap = self.clock() - frames[-1].ts
+                if gap < self.min_gap_s + 0.1:
+                    base_sleep(self.min_gap_s + 0.15 - gap)
             if start_ok and seconds > 0:
                 capture_stage("end")
 

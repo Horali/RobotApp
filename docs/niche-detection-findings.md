@@ -177,3 +177,27 @@ We ran the live Instagram probe (`nd_ig_4`) on Infinix User 11 at `22:10` WIB wi
 | 5 | `nikimariephoto` | `Niki Marie Taylor` | `Laufey · Winter Wonderland` | `I’m about to become insufferable and I’m s …` | Off-niche | Off-niche | Correct reject |
 | 6 | `herdingthemoose` | `Bailey and Moose` | `Kelly Clarkson · Underneath the Tree` | `Seriously people! I can’t live without my mo …` | Off-niche | Off-niche | Correct reject |
 | 7 | `kenzzlauren` | `kenzie lauren` | `Martin Winch · Wicked Game` | `GIVEAWAY: WIN A VERMONT GETAWAY! …` | Off-niche | Off-niche | Correct reject (Vermont trap) |
+
+### TikTok (`20261215-221640-586676-tiktok-nd_tt_1`)
+We ran the live TikTok probe (`nd_tt_1`) on Infinix User 11 at `22:16` WIB with `--feed-only --sample-feed 10 --minutes 6`. The probe read `10` positions (`7` unique For You items) and extracted `:id/psc`, `:id/ptm`, `:id/vp6`, and `:id/be2` fields. The robot scored `2/7` niche with `0` false hits and `0` misses. Item #5 (`hololiveDreams English Account` / `hololivedreams_en_`) had a cut caption and glued brand words, so the legacy matcher would have missed it.
+
+| # | Creator (`title`) | Sound Handle (`psc`) | Music / Topic / Tag | Caption Snippet | Robot Verdict (Reason) | Human Verdict | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | `......................... ..` | — | `Ketawa Lebay by Ketawa Lebay` | `#miniso #store #unboxingvideo #haul #viralfyp` | Off-niche | Off-niche | Correct reject |
+| 2 | `Marvel Entertainment` | `marvel` | `Movie · Avengers: Doomsday` | `Letitia Wright dazzles at the World Premiere…` | Off-niche | Off-niche | Correct reject |
+| 3 | `mari ૮৹⋆ ˚｡⋆` | `eviiefaeriie` | `Lovesong - beabadoobee` / `doshua dances` | `the miniso at my mall is stupid… #chiikawa` | Off-niche | Off-niche | Correct reject |
+| 4 | `宮森求` | `fuckokokok` | Topic: `miko stay home` | `#Hololive #SakuraMiko See original` | **NICHE** (`compound:hololive`) | **NICHE** | Glued `#SakuraMiko` + `#Hololive` |
+| 5 | `hololiveDreams English Account` | `hololivedreams_en_` | `夢色ワンダー (Instrumental) - hololive IDOL PROJECT` | `A solo event focusing on individu…` | **NICHE** (`compound:hololive`) | **NICHE** | Legacy matcher missed (glued + cut caption) |
+| 6 | `Saturn ཁ ˖Ი..⋆` | `sweetlyricsm` | `December - Ariana Grande` | `Photo holiday menu looking real good …` | Off-niche | Off-niche | Correct reject |
+| 7 | `Sammy ☻` | — | `Avril Lavigne` | `time to go Jason & Lucia … #chrisandsammy` | Off-niche | Off-niche | Correct reject |
+
+### YouTube (`20261215-222627-862175-youtube-nd_yt_1`)
+We ran the live YouTube probe (`nd_yt_1`) on Infinix User 11 at `22:26` WIB with `--feed-only --sample-feed 10 --minutes 6`. VPN startup passed, but `robotapp/adb.py` stopped before UI sampling with `RuntimeError: com.google.android.youtube is not installed in user 11`. `dumpsys package` confirms YouTube is installed in User 11, and this cold-user launch error also occurred once on Instagram (`nd_ig_1`). We restored Infinix to User 0 (`Asia/Jakarta`, no active lock) after each probe. Offline replay (`tools/niche_detection_replay.py`) verified YouTube Shorts extraction and matching gains (`0/47` to `4/47` feed, `6/19` to `19/19` seed, `0` false hits).
+
+### Live Probe Summary
+
+| App | Probe Label | Outcome | Feed Score | False Hits | Notes |
+| :--- | :--- | :--- | :--- | ---: | :--- |
+| Instagram | `nd_ig_4` | `PASS` | `0/7` (`10` positions) | `0` | Extracted display names and audio live (`7` lifestyle items) |
+| TikTok | `nd_tt_1` | `PASS` | `2/7` (`10` positions) | `0` | Caught `#SakuraMiko` and glued `hololiveDreams English Account` |
+| YouTube | `nd_yt_1` | `RuntimeError` | `0/0` (blocked before feed) | `0` | `adb.py` `resolve-activity` failed on cold User 11 launch |

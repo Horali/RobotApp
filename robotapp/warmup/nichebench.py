@@ -32,7 +32,7 @@ from ..vpn import ensure_standby_active, vpn_ready, vpn_state
 from ..window import BUILD_MODE_ENV, OutsideWindow, PhoneLock, WIB, WindowGuard
 from . import creators
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
-from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health
+from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health, refresh_feed_tab
 from .instagram import InstagramWarmup, reel_authors, reel_metadata
 from .niche_extract import extract_niche_signals
 from .plan import stable_target_id
@@ -552,6 +552,11 @@ class WatchEvidence:
                     "music_text": start_state["music_text"],
                     "spent": float(spent),
                     "requested_s": float(seconds),
+                    "effective_target_s": float(
+                        getattr(driver, "_watch_target_s", None)
+                        if getattr(driver, "_watch_target_s", None) is not None
+                        else seconds
+                    ),
                     "niche_hit": niche_hit,
                     "verdict": verdict,
                     "video_id": video_id,
@@ -683,11 +688,12 @@ class WatchEvidence:
                                     and handle in self.allowed
                                 )
                                 strict_niche = bool(pend["niche_hit"]) if identity is not None else None
+                                eff_target = float(pend.get("effective_target_s") or pend["requested_s"])
                                 full_watch = bool(
                                     verified_playback
                                     and event.get("full_watch") is True
                                     and pend["requested_s"] > 0
-                                    and pend["spent"] >= pend["requested_s"]
+                                    and pend["spent"] >= eff_target - 0.25
                                     and bool(video_id)
                                     and attributed
                                     and strict_niche is True
@@ -748,11 +754,12 @@ class WatchEvidence:
                                 if identity is not None
                                 else None
                             )
+                            eff_target = float(pend.get("effective_target_s") or pend["requested_s"])
                             full_watch = bool(
                                 verified_playback
                                 and event.get("full_watch") is True
                                 and pend["requested_s"] > 0
-                                and pend["spent"] >= pend["requested_s"]
+                                and pend["spent"] >= eff_target - 0.25
                                 and bool(video_id)
                                 and strict_niche is True
                             )
@@ -1522,8 +1529,16 @@ def select_serial(inventory: str) -> str:
 PERMANENT_BLOCK = re.compile(r"^(?:post|repost|share|upload|download|publish|join|save to device)\b", re.I)
 OPTIONAL_WRITE = re.compile(r"^(follow|subscribe|like|comment|save|send)\b", re.I)
 PUBLISH_IDS = {"post_button", "repost_button", "share_button", "upload_button", "publish_button"}
-WRITE_IDS = {"ufr": "follow", "fvz": "follow", "ggb": "like", "row_search_user_follow_button": "follow",
-             "profile_header_follow_button": "follow"}
+WRITE_IDS = {
+    "ufr": "follow",
+    "fvz": "follow",
+    "j40": "follow",
+    "ggb": "like",
+    "like_button": "like",
+    "inline_follow_button": "follow",
+    "row_search_user_follow_button": "follow",
+    "profile_header_follow_button": "follow",
+}
 WRITE_TARGETS = {"follow": "follows", "subscribe": "subscribes", "like": "likes", "save": "saves",
                  "comment": "comments", "send": "comments"}
 SEARCH_INPUT_IDS = {
@@ -1930,6 +1945,8 @@ def sample_probe_feed(
     deadline: datetime | None = None,
     now=lambda: datetime.now(WIB),
     require_organic_surface: bool = False,
+    refresh_feed: bool = False,
+    watch_niche: bool = False,
 ) -> None:
     """Read at most `limit` feed positions, including ads and repeats."""
     if not 0 <= limit <= 20:
@@ -1941,20 +1958,29 @@ def sample_probe_feed(
         return
     gate = PhoneGateReader(worker)
     gate.driver.check_environment()
-    worker.poster._back_to_feed()
-    height = gate.screen.size()[1]
+    refreshed = False
+    if refresh_feed:
+        refreshed = refresh_feed_tab(worker)
+        result.checkpoints["feed_refreshed"] = refreshed
+    if not refreshed:
+        worker.poster._back_to_feed()
+        height = gate.screen.size()[1]
 
-    def tab_band(element):
-        y = element.center[1]
-        return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
+        def tab_band(element):
+            y = element.center[1]
+            return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
 
-    if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
-        if require_organic_surface:
-            result.checkpoints["organic_feed_confirmed"] = False
-        return
+        if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
+            if require_organic_surface:
+                result.checkpoints["organic_feed_confirmed"] = False
+            return
 
     items = []
     positions_read = 0
+    feed_niche_watched = 0
+    feed_niche_watch_s = 0.0
+    feed_off_skipped = 0
+    watched_feed_ids: set[str] = set()
     for index in range(limit):
         if deadline is not None and (deadline - now()).total_seconds() < 8.0:
             break
@@ -2004,27 +2030,90 @@ def sample_probe_feed(
         creator_ref = creator or sig.primary_handle
         reason = creators.niche_reason(niche_text, "vtubers", creator_handle=creator_ref)
         if item_id:
-            items.append(
-                {
-                    "id": item_id,
-                    "text": f"{creator} {caption}",
-                    "creator": creator_ref,
-                    "caption": caption,
-                    "niche_text": niche_text,
-                    "niche": bool(reason),
-                    "reason": reason,
-                    "extra": {
-                        "handles": list(sig.handles),
-                        "display_name": sig.display_name,
-                        "audio": sig.audio,
-                        "search_topic": sig.search_topic,
-                        "extra": list(sig.extra),
-                    },
-                }
-            )
+            item_dict = {
+                "id": item_id,
+                "text": f"{creator} {caption}",
+                "creator": creator_ref,
+                "caption": caption,
+                "niche_text": niche_text,
+                "niche": bool(reason),
+                "reason": reason,
+                "extra": {
+                    "handles": list(sig.handles),
+                    "display_name": sig.display_name,
+                    "audio": sig.audio,
+                    "search_topic": sig.search_topic,
+                    "extra": list(sig.extra),
+                },
+            }
+            if watch_niche and bool(reason) and item_id not in watched_feed_ids:
+                rem_s = (deadline - now()).total_seconds() - 6.0 if deadline is not None else 60.0
+                if rem_s >= 4.0:
+                    try:
+                        spent, full = gate.driver.watch_niche_item(
+                            elements,
+                            limit_s=min(rem_s, 60.0),
+                            min_watch_s=3.0,
+                            keep_open=True,
+                        )
+                        open_item = gate.driver.item or {}
+                        item_est = open_item.get("est_len_s")
+                        item_src = open_item.get("len_src", "")
+                        watched_feed_ids.add(item_id)
+                        if spent >= 3.0:
+                            feed_niche_watched += 1
+                            gate.driver.videos_seen += 1
+                        feed_niche_watch_s += spent
+                        item_dict.update({
+                            "watch_s": round(spent, 2),
+                            "est_len_s": item_est,
+                            "len_src": item_src,
+                            "full_watch": bool(full),
+                        })
+                        gate.driver.emit({
+                            "t": "feed_niche_watch",
+                            "app": gate.platform,
+                            "id": item_id,
+                            "creator": creator_ref,
+                            "watch_s": round(spent, 2),
+                            "est_len_s": item_est,
+                            "len_src": item_src,
+                            "full_watch": bool(full),
+                        })
+                        if full:
+                            from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+
+                            maybe_like_current_niche_item(
+                                worker,
+                                elements,
+                                target_id=item_id,
+                                author_handle=creator_ref,
+                                caption=caption,
+                            )
+                            maybe_follow_inline_niche_creator(
+                                worker,
+                                elements,
+                                author_handle=creator_ref,
+                            )
+                    finally:
+                        gate.driver.end_item()
+            elif watch_niche and not bool(reason):
+                skip_s = float(gate.driver.rng.uniform(0.8, 1.6))
+                gate.driver.sleep(skip_s)
+                gate.driver.begin_item("off", mode="quick_skip")
+                gate.driver.item["watched_s"] += skip_s
+                gate.driver.end_item()
+                gate.driver.videos_seen += 1
+                gate.driver.off_niche_videos += 1
+                feed_off_skipped += 1
+            items.append(item_dict)
     score_feed(result, items, limit)
     result.checkpoints["feed_items"] = [dict(item) for item in items[:limit]]
     result.checkpoints["feed_positions_read"] = positions_read
+    if watch_niche:
+        result.checkpoints["feed_niche_watched"] = feed_niche_watched
+        result.checkpoints["feed_niche_watch_s"] = round(feed_niche_watch_s, 2)
+        result.checkpoints["feed_off_skipped"] = feed_off_skipped
     if require_organic_surface:
         result.checkpoints["organic_feed_confirmed"] = bool(items)
         result.checkpoints["feed_unique_ids"] = len({item["id"] for item in items})
@@ -2244,6 +2333,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         spec.job_id = out.name
         spec.must_finish_by = initial_deadline
         spec.niche_searches = 0 if is_feed_only else 1
+        if allow_writes and is_build_probe:
+            spec.targets["likes"] = 10
+            spec.targets["follows"] = 3
+            spec.targets["subscribes"] = 3
+            spec.engage_after_s = 0.0
         if (spec.brand_id, spec.user) != (BRAND, USER):
             raise SessionCutoff("brand_guard", "invalid probe brand or Android user")
         driver = ProbeDriver(spec, phone, screen, events.append, verify=verify, allow_writes=allow_writes,
@@ -2288,8 +2382,12 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     worker, result, sample_feed, deadline=deadline, now=now, require_organic_surface=True,
                 )
             else:
-                spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (65 if sample_feed else 20))
-                feed_reserve_s = 65 if sample_feed else 0
+                feed_reserve_s = (
+                    max(90, min(180, sample_feed * 15))
+                    if (sample_feed > 5 and minutes >= 8.0)
+                    else (65 if sample_feed else 0)
+                )
+                spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (feed_reserve_s if sample_feed else 20))
                 seed_wall_deadline = max(now(), deadline - timedelta(seconds=feed_reserve_s))
                 watch = WatchEvidence(
                     worker,
@@ -2300,9 +2398,22 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 spec.must_finish_by = seed_wall_deadline
                 try:
                     if spec.search_stream:
-                        worker._run_search_stream(deadline=deadline - timedelta(seconds=65 if sample_feed else 5))
+                        worker._run_search_stream(deadline=deadline - timedelta(seconds=feed_reserve_s if sample_feed else 5))
                     else:
                         worker._run_seed_phase()
+                except SessionCutoff as cutoff:
+                    if not (
+                        sample_feed
+                        and cutoff.reason_code == "window_cutoff"
+                        and now() < deadline - timedelta(seconds=8)
+                    ):
+                        raise
+                    driver.end_item()
+                    events.append({
+                        "t": "seed_phase_cutoff",
+                        "reason": "seed_reserve",
+                        "remaining_s": round((deadline - now()).total_seconds(), 2),
+                    })
                 finally:
                     spec.must_finish_by = deadline
                     result.seed_time = max(0.0, (now() - seed_start).total_seconds())
@@ -2310,7 +2421,14 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     if spec.search_stream:
                         result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
                 sample_probe_feed(
-                    worker, result, sample_feed, deadline=deadline, now=now, require_organic_surface=is_build_probe,
+                    worker,
+                    result,
+                    sample_feed,
+                    deadline=deadline,
+                    now=now,
+                    require_organic_surface=is_build_probe,
+                    refresh_feed=True,
+                    watch_niche=True,
                 )
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
@@ -2408,6 +2526,17 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         "vpn_drops": result.vpn_drops,
         "apps": summarize([result], [app]), "cases": [asdict(result)],
     }
+    if driver is not None:
+        report["watch_stats"] = driver.watch_stats()
+        report["writes"] = {
+            "total": driver.writes,
+            "likes": driver.likes,
+            "follows": driver.follows,
+            "subscribes": driver.subscribes,
+            "saves": driver.saves,
+            "comments": driver.comments,
+            "refused": dict(driver.writes_refused),
+        }
     if is_feed_only:
         report["feed_only"] = True
     if search_stream:

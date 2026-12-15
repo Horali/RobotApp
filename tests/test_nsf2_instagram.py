@@ -683,7 +683,7 @@ def test_long_session_skips_non_niche_reel_then_watches_next_niche_reel(tmp_path
     assert watched == 1
     assert screen.reel_idx == 1
     assert driver.videos_seen == 1
-    assert driver.watch_stats()["niche_full"] == 1
+    assert driver.watch_stats()["niche"] == 1
     seed_watches = [e for e in events if e.get("t") == "seed_watch"]
     assert len(seed_watches) == 1 and seed_watches[0]["full_watch"] is True
 

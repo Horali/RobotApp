@@ -967,14 +967,21 @@ def _read_instagram_identity_only(worker) -> tuple[str | None, list[Element] | N
     from ..post.instagram import INSTAGRAM, _HANDLE_PROFILE, _PROFILE_HANDLE
 
     elements: list[Element] | None = None
-    try:
-        if not poster._tap_nav("Profile"):
+    elements: list[Element] | None = None
+    for _ in range(2):
+        try:
+            if not poster._tap_nav("Profile"):
+                fallback_els = screen.elements()
+                _check_worker_environment(worker, fallback_els)
+                own_story = getattr(poster, "_own_story_handle", None)
+                return (own_story(fallback_els) if callable(own_story) else None), None, True
+            elements = wait_for(screen, _HANDLE_PROFILE, 10)
+            break
+        except ScreenTimeout:
             fallback_els = screen.elements()
             _check_worker_environment(worker, fallback_els)
-            own_story = getattr(poster, "_own_story_handle", None)
-            return (own_story(fallback_els) if callable(own_story) else None), None, True
-        elements = wait_for(screen, _HANDLE_PROFILE, 20)
-    except ScreenTimeout:
+            elements = None
+    if elements is None:
         fallback_els = screen.elements()
         _check_worker_environment(worker, fallback_els)
         own_story = getattr(poster, "_own_story_handle", None)

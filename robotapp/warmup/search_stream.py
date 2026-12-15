@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+import re
 
 from ..ui import Element
 from .base import WarmupSessionDriver, filter_app_elements, is_already_liked
@@ -111,17 +112,27 @@ def _watch_item(
     )
     match_creator = sig.primary_handle or creator
     kind = driver.clip_kind(sig.text or f"{creator} {caption}".strip(), creator=match_creator)
-    item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
+    niche = kind == "niche"
+    min_s = 1.0 if driver.spec.test_mode else 3.0
     try:
-        niche = kind == "niche"
-        dwell = max(3.0, item["est_len_s"]) if niche else min(watch_left, driver.rng.uniform(1.5, 3.0))
-        if not 1.5 <= dwell <= watch_left:
-            return None
-        item["mode"] = "full" if niche else "quick_skip"
-        spent = driver.watch_slice_loop(dwell)
+        if niche:
+            if watch_left < min_s:
+                return None
+            spent, full = driver.watch_niche_item(
+                elements, limit_s=watch_left, min_watch_s=min_s, keep_open=True,
+            )
+            if spent <= 0:
+                return None
+        else:
+            item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
+            dwell = min(watch_left, driver.rng.uniform(1.5, 3.0))
+            if not 1.5 <= dwell <= watch_left:
+                return None
+            item["mode"] = "quick_skip"
+            spent = driver.watch_slice_loop(dwell)
+            full = False
         driver.videos_seen += 1
         driver.off_niche_videos += int(kind == "off")
-        full = niche and spent >= dwell
         tid = stable_target_id(driver.spec.platform, creator, caption)
         if niche and match_creator:
             driver.observe_niche_clip(
@@ -203,6 +214,7 @@ def run_search_stream(
 
         state = SearchStreamDrift()
         watched_query = False
+        open_misses = 0
         for _ in range(80):
             if watch_left() < 1.5:
                 return watched_any
@@ -239,6 +251,7 @@ def run_search_stream(
                 playing = is_real_video_player(app, elements)
                 if not playing:
                     break
+                open_misses = 0
                 creator, caption = metadata(elements)
                 if verify_item is not None and not verify_item(elements, creator, caption, tile):
                     break
@@ -251,12 +264,20 @@ def run_search_stream(
                 kind, full = result
                 if clip_id:
                     state.watched_clips.add(clip_id)
-                # Swipes may land on other grid cards. Use an exposed caption to identify them.
+                # Swipes may land on other grid cards. Match exposed captions or creator handles on tiles.
                 title = _normalized(caption)
-                if len(title) >= 8:
-                    state.watched_tiles.update(
-                        candidate.key for candidate in tiles if title in candidate.label
-                    )
+                creator_alnum = re.sub(r"[^a-z0-9]+", "", (creator or "").casefold())
+                creator_stems = {creator_alnum} if len(creator_alnum) >= 5 else set()
+                if creator_alnum.endswith("official") and len(creator_alnum) - 8 >= 5:
+                    creator_stems.add(creator_alnum[:-8])
+                if len(title) >= 8 or creator_stems:
+                    for candidate in tiles:
+                        if len(title) >= 8 and title in candidate.label:
+                            state.watched_tiles.add(candidate.key)
+                        elif creator_stems:
+                            cand_alnum = re.sub(r"[^a-z0-9]+", "", candidate.label)
+                            if any(stem in cand_alnum for stem in creator_stems):
+                                state.watched_tiles.add(candidate.key)
                 if not watched_query:
                     driver.emit_search(query, ok=True)
                     watched_any = watched_query = True
@@ -277,9 +298,14 @@ def run_search_stream(
             else:
                 return watched_any
 
-            # Back once to the grid. If playback failed to open, the grid may still be visible.
-            tiles = None if playing else read_tiles(elements)
-            if tiles is None:
+            # Back once to the grid. If playback failed to open, wait for scroll animations to settle first.
+            if not playing:
+                open_misses += 1
+                if open_misses >= 3 and watched_query:
+                    break
+                driver.sleep(0.8)
+                tiles = read_grid()
+            else:
                 driver.screen.press_back()
                 driver.sleep(1.0)
                 tiles = read_grid()

@@ -18,6 +18,11 @@ log = logging.getLogger("robotapp")
 S11_GATE_REPAIRS_ENV = "ROBOTAPP_S11_GATE_REPAIRS"
 
 FEED_TABS = {"instagram": "Reels", "tiktok": "For You", "youtube": "Shorts"}
+REFRESH_BOTTOM_TABS = {
+    "tiktok": (("Home",), (":id/nav_home",)),
+    "instagram": (("Reels",), (":id/clips_tab",)),
+    "youtube": (("Shorts",), ()),
+}
 IG_STATUS_ROWS = (
     "removed content", "what can't be recommended", "features you can't use", "monetization",
 )
@@ -381,3 +386,104 @@ def collect(worker, expected_likes: list[str]) -> dict:
             value = None
         evidence[name] = {"value": value, "checked_at": datetime.now(timezone.utc).isoformat()}
     return evidence
+
+
+def _find_bottom_refresh_tab(elements, labels: tuple[str, ...], id_suffixes: tuple[str, ...], height: int):
+    app = filter_app_elements(elements)
+    lo_y = height * 0.82
+    hi_y = height * 0.96
+    for el in app:
+        if not el.enabled or not (lo_y <= el.center[1] <= hi_y):
+            continue
+        if any(el.says(lbl) for lbl in labels) or (id_suffixes and el.resource_id.endswith(id_suffixes)):
+            return el
+    return None
+
+
+def _bottom_tab_selected(tab, app_elements) -> bool:
+    if tab.selected:
+        return True
+    x1, y1, x2, y2 = tab.bounds
+    return any(
+        el.selected and x1 <= el.center[0] <= x2 and y1 <= el.center[1] <= y2
+        for el in app_elements
+    )
+
+
+def _feed_surface_fp(worker, platform: str, app_elements, height: int) -> tuple[str, ...]:
+    if platform == "youtube":
+        creator, caption = worker._extract_shorts_meta(app_elements)
+    else:
+        creator, caption = worker._extract_meta(app_elements)
+    if creator or caption:
+        return (norm_handle(creator), " ".join((caption or "").casefold().split()))
+    return tuple(
+        sorted(
+            f"{e.text}|{e.desc}"
+            for e in app_elements
+            if (e.text or e.desc) and e.center[1] < height * 0.82
+        )
+    )
+
+
+def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
+    """Return to feed after searches and tap/re-tap the bottom feed tab to refresh recommendations."""
+    driver = worker.driver
+    screen = worker.screen
+    platform = worker.spec.platform
+    cfg = REFRESH_BOTTOM_TABS.get(platform)
+    if cfg is None:
+        return False
+    labels, id_suffixes = cfg
+    _, height = screen.size()
+
+    driver.check_environment()
+    if platform == "tiktok" and callable(getattr(worker, "_return_to_foryou", None)):
+        worker._return_to_foryou()
+    worker.poster._back_to_feed()
+    app = filter_app_elements(screen.elements())
+    driver.check_environment(app)
+
+    tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+    if tab is None:
+        driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+        return False
+
+    already_selected = _bottom_tab_selected(tab, app) or (
+        platform == "tiktok" and callable(getattr(worker, "_on_foryou", None)) and worker._on_foryou(app)
+    )
+    if not already_selected:
+        if not driver.safe_tap(tab):
+            driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+            return False
+        driver.sleep(1.5)
+        app = filter_app_elements(screen.elements())
+        driver.check_environment(app)
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+        if tab is None:
+            driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+            return False
+
+    before_fp = _feed_surface_fp(worker, platform, app, height)
+    if not driver.safe_tap(tab):
+        driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+        return False
+    driver.sleep(wait_s)
+    after_app = filter_app_elements(screen.elements())
+    driver.check_environment(after_app)
+
+    if platform == "tiktok":
+        for_you = next(
+            (e for e in after_app if e.enabled and e.says("For You") and 0 < e.center[1] < height * 0.24),
+            None,
+        )
+        if for_you is not None and not for_you.selected:
+            if driver.safe_tap(for_you):
+                driver.sleep(1.5)
+                after_app = filter_app_elements(screen.elements())
+                driver.check_environment(after_app)
+
+    after_fp = _feed_surface_fp(worker, platform, after_app, height)
+    changed = bool(before_fp and after_fp and before_fp != after_fp)
+    driver.emit({"t": "feed_refresh", "app": platform, "ok": True, "changed": changed})
+    return True
