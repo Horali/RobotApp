@@ -282,7 +282,7 @@ class RecoveryEngine:
         except Exception:  # noqa: BLE001
             online = False
         if not online:
-            relink = getattr(phone, "_relink", None)
+            relink = getattr(phone, "_relink_rounds", None) or getattr(phone, "_relink", None)
             recovered_link = False
             if callable(relink):
                 try:
@@ -434,16 +434,24 @@ class RecoveryEngine:
         self._wake()
         try:
             if not self.ctx.phone.online():
-                relink = getattr(self.ctx.phone, "_relink", None)
+                relink = getattr(self.ctx.phone, "_relink_rounds", None) or getattr(self.ctx.phone, "_relink", None)
                 if callable(relink):
-                    relink()
-                repaired = True
+                    repaired = bool(relink()) or repaired
         except Exception:  # noqa: BLE001
             pass
         if self.ctx.user != 0 and self.ctx.ensure_vpn is not None:
             try:
-                self.ctx.ensure_vpn()
-                repaired = True
+                vpn_res = self.ctx.ensure_vpn()
+                if vpn_res is not False:
+                    repaired = True
+                    if self.ctx.package:
+                        try:
+                            raw_fore = self.ctx.phone.fore_app()
+                            fore_pkg = raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")
+                            if fore_pkg != self.ctx.package:
+                                self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
+                        except Exception:  # noqa: BLE001
+                            pass
             except Exception:  # noqa: BLE001
                 pass
         self._note("2d", "environment", repaired)

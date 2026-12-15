@@ -21,6 +21,7 @@ import os
 import random
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
@@ -725,8 +726,15 @@ def setup_vpn(
                 pass
             try:
                 sfa_import(phone, screen, import_url, user, emit)
-            except RuntimeError as exc:
-                return False, str(exc)
+            except (OutsideWindow, LockHeld, NeedsHuman, KeyboardInterrupt):
+                raise
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                return False, f"{type(exc).__name__}: {exc}"
+            except Exception as exc:  # noqa: BLE001 - catch u2/adbutils/http transport errors, propagate programming bugs
+                mod = (getattr(type(exc), "__module__", "") or "").lower()
+                if mod.startswith(("uiautomator2", "adbutils", "http.client", "urllib3", "requests")):
+                    return False, f"{type(exc).__name__}: {exc}"
+                raise
             for _ in range(20):
                 if served["done"]:
                     break
@@ -797,6 +805,20 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
     if deadline is not None and isinstance(phone, AdbPhone):
         from .vpn import recovery_foreground
 
+        _sfa_dialog_pkgs = ("vpndialogs", "permissioncontroller", "hoffnung", "packageinstaller")
+
+        def _is_sfa_or_dialog_fore() -> tuple[bool, bool]:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False, False
+            fore = recovery_foreground(phone, min(2.5, rem))
+            if fore == (SFA_PACKAGE, user):
+                return True, False
+            pkg = (fore[0] if isinstance(fore, tuple) and fore else "").lower()
+            if pkg == "android" or any(tok in pkg for tok in _sfa_dialog_pkgs):
+                return True, True
+            return False, False
+
         def _read_recovery_elements() -> list:
             if screen is not None and callable(getattr(screen, "elements", None)):
                 try:
@@ -805,40 +827,88 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
                         return elements
                 except Exception:  # noqa: BLE001 - fall back to raw uiautomator dump
                     pass
-            rem = min(2.5, deadline - time.monotonic())
+            rem = min(3.0, deadline - time.monotonic())
             if rem <= 0:
                 return []
             path = f"/data/local/tmp/robotapp-vpn-{int(user)}.xml"
             xml = phone.shell(
                 f"rm -f {path}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
-                timeout=rem,
+                timeout=max(2.0, rem),
             )
             try:
                 return parse_hierarchy_xml(xml)
             except ParseError:
                 return []
 
-        if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+        def _direct_tap(btn, label_note: str) -> None:
+            rem = deadline - time.monotonic()
+            if rem <= 0 or not btn.area:
+                return
+            x, y = btn.center
+            phone.shell(f"input tap {x} {y}", timeout=max(1.5, min(2.5, rem)))
+            emit({"t": "info", "name": "tapped", "label": label_note})
+
+        ok_fore, _ = _is_sfa_or_dialog_fore()
+        if not ok_fore:
             return
-        for attempt in range(2):
+        for attempt in range(3):
             elements = _read_recovery_elements()
+            if not elements:
+                if attempt < 2 and deadline - time.monotonic() > 1.0:
+                    time.sleep(0.4)
+                    continue
+                return
+            low_text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
+            if "overlay on the lock screen" in low_text or "display an overlay" in low_text or "requests to display an overlay" in low_text:
+                for lbl in ("DENIED", "Deny", "Don't allow", "Cancel", "ALLOW", "Allow"):
+                    btn = find_exact(elements, lbl)
+                    if btn is not None and btn.enabled and btn.area:
+                        _direct_tap(btn, f"{lbl} (overlay dialog)")
+                        time.sleep(0.4)
+                        break
+                continue
+            if "connection request" in low_text or "wants to set up a vpn" in low_text:
+                ok_btn = find_exact(elements, "OK")
+                if ok_btn is not None and ok_btn.enabled and ok_btn.area:
+                    _direct_tap(ok_btn, "OK (VPN permission)")
+                    time.sleep(0.4)
+                    continue
+            if "are you sure to import" in low_text:
+                cancel_btn = find_exact(elements, "Cancel")
+                if cancel_btn is not None and cancel_btn.enabled and cancel_btn.area:
+                    _direct_tap(cancel_btn, "Cancel (stale import)")
+                    time.sleep(0.4)
+                    continue
             if find_exact(elements, "Started") is not None:
                 return
+            dismissed_prompt = False
+            for lbl in ("No, thanks", "Allow"):
+                prompt_btn = find_exact(elements, lbl)
+                if prompt_btn is not None and prompt_btn.enabled and prompt_btn.area:
+                    _direct_tap(prompt_btn, lbl)
+                    time.sleep(0.4)
+                    dismissed_prompt = True
+                    break
+            if dismissed_prompt:
+                continue
             for label in start_labels:
                 button = find_exact(elements, label)
                 if button is None or not button.enabled or not button.area:
                     continue
-                if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+                ok_now, is_dialog = _is_sfa_or_dialog_fore()
+                if not ok_now or is_dialog:
                     return
-                timeout = min(0.8, deadline - time.monotonic())
-                if timeout > 0:
-                    x, y = button.center
-                    phone.shell(f"input tap {x} {y}", timeout=timeout)
-                    emit({"t": "info", "name": "tapped", "label": label})
+                _direct_tap(button, label)
                 return
-            if attempt == 0 and deadline - time.monotonic() > 1.2:
+            dash = find_exact(elements, "Dashboard")
+            if dash is not None and dash.enabled and dash.area and attempt < 2 and deadline - time.monotonic() > 1.0:
+                _direct_tap(dash, "Dashboard")
+                time.sleep(0.5)
+                continue
+            if attempt < 2 and deadline - time.monotonic() > 1.2:
                 time.sleep(0.4)
-                if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+                ok_now, _ = _is_sfa_or_dialog_fore()
+                if not ok_now:
                     return
         return
 
@@ -890,7 +960,8 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
         return
     if phone is not None and user is not None:
         try:
-            fore = (phone.fore_app() or "").lower()
+            raw_fore = phone.fore_app()
+            fore = (raw_fore[0] if isinstance(raw_fore, tuple) else (raw_fore or "")).lower()
         except Exception:  # noqa: BLE001
             fore = ""
         if fore and SFA_PACKAGE not in fore and not any(
@@ -1593,7 +1664,10 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
     from .vpn import SFA_PACKAGE
 
     state = vpn_state(phone, user)
-    if state.get("up") or state.get("always_on_app") != SFA_PACKAGE:
+    if state.get("up"):
+        return
+    configured_app = str(state.get("always_on_app") or "").strip()
+    if configured_app not in ("", "null", SFA_PACKAGE):
         return
     emit({"t": "info", "name": "vpn wake", "user": user})
     phone.start_app(SFA_PACKAGE, user)
@@ -1604,7 +1678,10 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
             emit({"t": "info", "name": "vpn wake", "user": user, "up": True})
             return
         if screen is not None:
-            _tap_start_if_present(screen, emit, phone=phone, user=user)
+            try:
+                _tap_start_if_present(screen, emit, phone=phone, user=user)
+            except Exception:  # noqa: BLE001
+                pass
         time.sleep(2.0)
     raise RobotError(f"VPN for user {user} did not wake up under lockdown")
 
@@ -1823,13 +1900,16 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
             return False
         try:
             if live_phone:
-                return phone.shell("am get-current-user", timeout=min(0.5, remaining)).strip() == str(user)
+                # Windows ADB subprocess spawn over mDNS often exceeds 0.5 s (caused nd_ig_2 false fail).
+                return phone.shell("am get-current-user", timeout=max(2.0, min(3.0, remaining))).strip() == str(user)
             return phone.current_user() == user
         except Exception:  # noqa: BLE001 - absent or unreadable user cannot confirm recovery
             return False
 
     def recovered(state: dict) -> bool:
-        if not vpn_ready(state) or not foreground_user_matches() or clock() > deadline:
+        if not vpn_ready(state) or not foreground_user_matches():
+            return False
+        if not live_phone and clock() > deadline:
             return False
         emit({"t": "info", "name": "vpn ok", "user": user, "elapsed_s": round(clock() - started, 2)})
         return True
@@ -1847,24 +1927,37 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
             return True
 
     phase = "stored_profile"
-    if phone is not None and clock() < deadline:
+    second_nudge_done = False
+
+    def _nudge_sfa() -> None:
+        nonlocal phase
+        if phone is None or clock() >= deadline:
+            return
         try:
             if not foreground_user_matches():
                 phase = "user_not_in_foreground"
-            else:
-                start_recovery_app(phone, SFA_PACKAGE, user, min(2.0, deadline - clock()))
-                if screen is not None and clock() < deadline:
-                    if live_phone:
-                        _tap_start_if_present(screen, emit, phone=phone, user=user, deadline=deadline)
-                    else:
-                        _tap_start_if_present(screen, emit, phone=phone, user=user)
+                return
+            start_recovery_app(phone, SFA_PACKAGE, user, min(3.0, max(1.5, deadline - clock())))
+            if screen is not None and clock() < deadline:
+                if live_phone:
+                    _tap_start_if_present(screen, emit, phone=phone, user=user, deadline=deadline)
+                else:
+                    _tap_start_if_present(screen, emit, phone=phone, user=user)
         except Exception as exc:  # noqa: BLE001 - Android may still start the stored profile on its own
             emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
+
+    _nudge_sfa()
 
     while clock() < deadline:
         state = check()
         if phase != "user_not_in_foreground" and recovered(state):
             return True
+        if live_phone and not second_nudge_done and phase != "user_not_in_foreground" and (clock() - started) >= 5.0:
+            second_nudge_done = True
+            _nudge_sfa()
+            state = check()
+            if phase != "user_not_in_foreground" and recovered(state):
+                return True
         remaining = deadline - clock()
         if remaining > 0:
             sleep(min(0.5, remaining))
@@ -1895,7 +1988,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     # few seconds after the robot enters the space again. Wait for that (or kick dead SFA awake) before
     # paying for a full profile rebuild.
     if not vpn_ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
-        if state.get("sfa_alive") is False and phone is not None:
+        if state.get("sfa_alive") in (False, None) and phone is not None:
             emit({"t": "warning", "name": "sfa dead, restarting", "user": user})
             try:
                 phone.start_app(SFA_PACKAGE, user)
@@ -1904,6 +1997,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             whitelist_doze(phone, SFA_PACKAGE)
         waited = 0.0
         polls = 0
+        restarted_mid = False
         while waited < wait_s and not vpn_ready(state):
             sleep(2.5)
             waited += 2.5
@@ -1914,6 +2008,12 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
                 except Exception:  # noqa: BLE001
                     pass
             state = vpn_state(phone, user)
+            if not vpn_ready(state) and not restarted_mid and waited >= (wait_s / 2.0) and phone is not None:
+                restarted_mid = True
+                try:
+                    phone.start_app(SFA_PACKAGE, user)
+                except Exception:  # noqa: BLE001
+                    pass
     if vpn_ready(state):
         emit({"t": "info", "name": "vpn ok", "user": user})
         return True
