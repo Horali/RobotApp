@@ -30,6 +30,8 @@ Batch B:
 5. TikTok seed: reach 10 verified niche watches per search (today 3, cut by the time limit).
 6. Instagram search-stream: 0 verified watches twice; find out why and fix.
 Batch C (only if it happens again): account_guard (TT 17:53), cleanup error (TT 18:49), adb RemoteDisconnected (TT 19:12), VPN drops.
+Batch C also (check in your live logs, fix if seen again): IG seed 0 verified watches (2 tries before the 19:01 pass); reels skipped because playback was not confirmed (1 in pm_ig_seed_1901); TT `search_stream_drift` (pm_tt_stream_1912).
+YouTube is NOT yours: a third thread (`handoffs/nsf2-youtube.md`, worktree `RobotApp-nsf2-yt`) fixes it and will merge your branch. It waits for the phone; you keep priority.
 
 ## Live probe command
 Base Python 3.12 `-B` (the venv Python gives "Access denied"), env `PYTHONPATH=C:\Users\child\PROJECTS\RobotApp-nsf2-fix;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages`, `NSF2_MAX_START_C=43`:
