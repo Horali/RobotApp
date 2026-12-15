@@ -1627,7 +1627,11 @@ class GuardedScreen:
                 return
             element = fresh_btn
         # Check the exact point passed to u2, including the humanizer's offset.
-        self.tap_xy(*self.raw.human.tap_point(element.bounds), target_w=max(1, element.bounds[2] - element.bounds[0]))
+        self.tap_xy(
+            *self.raw.human.tap_point(element.bounds),
+            target_w=max(1, element.bounds[2] - element.bounds[0]),
+            ocr_target=element if element.resource_id == "vision:ocr" else None,
+        )
 
     def _check_point(self, x, y):
         for element in self.current:
@@ -1638,7 +1642,7 @@ class GuardedScreen:
                 if self._forbidden(element):
                     raise SessionCutoff("write_guard", "refused a protected coordinate")
 
-    def tap_xy(self, x, y, **kwargs):
+    def tap_xy(self, x, y, *, ocr_target: Element | None = None, **kwargs):
         had_non_play = bool(self.current) and not says_play_sheet(self.current)
         self._check_point(x, y)
         current = self.elements()
@@ -1660,8 +1664,32 @@ class GuardedScreen:
             if says_play_sheet(current):
                 raise SessionCutoff("write_guard", "Play sheet remained over target coordinate")
         self._check_point(x, y)
-        if not any(e.enabled and (e.clickable or e.text or e.desc)
-                   and e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3] for e in current):
+        has_visible = any(
+            e.enabled and (e.clickable or e.text or e.desc)
+            and e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3]
+            for e in current
+        )
+        if not has_visible and ocr_target is not None:
+            ocr_current = self.elements(force_ocr=True)
+            self._check_point(x, y)
+            ocr_label = (ocr_target.text or ocr_target.desc or "").strip().casefold()
+            has_visible = any(
+                e.enabled
+                and (e.clickable or e.text or e.desc)
+                and not self._forbidden(e)
+                and (
+                    (e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3])
+                    or (
+                        e.resource_id == "vision:ocr"
+                        and bool(ocr_label)
+                        and (e.text or e.desc or "").strip().casefold() == ocr_label
+                        and e.bounds[0] - 6 <= x < e.bounds[2] + 6
+                        and e.bounds[1] - 6 <= y < e.bounds[3] + 6
+                    )
+                )
+                for e in ocr_current
+            )
+        if not has_visible:
             raise SessionCutoff("write_guard", "refused a coordinate without a visible target")
         self.verify()
         dismissed_play = says_play_sheet(self.current)

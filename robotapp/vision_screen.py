@@ -75,6 +75,8 @@ def get_rapidocr_engine():
                 use_cls=False,
                 det_limit_side_len=640,
                 rec_batch_num=16,
+                intra_op_num_threads=4,
+                inter_op_num_threads=1,
             )
     return _OCR_SINGLETON
 

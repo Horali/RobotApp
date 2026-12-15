@@ -520,6 +520,15 @@ def is_real_video_player(app: str, elements: list[Element], *, long_form: bool =
             return False
         if labels & {"image attachment", "please wait"}:
             return False
+        reel_boxes = [
+            el for el in elements
+            if el.area > 0 and el.resource_id.endswith((":id/reel_recycler", ":id/reel_player_page_container"))
+        ]
+        if reel_boxes and all(
+            el.bounds[0] >= 250 and (el.bounds[2] - el.bounds[0]) <= 520
+            for el in reel_boxes
+        ):
+            return False
         if any(el.resource_id.endswith(":id/reel_play_pause_button") for el in elements):
             return any(
                 el.enabled and el.resource_id.endswith(":id/reel_play_pause_button") and el.says("Pause video")
