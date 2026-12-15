@@ -1153,7 +1153,7 @@ def _read_tiktok_identity_only(worker, *, expected_handle: str = "") -> tuple[st
     screen = getattr(worker, "screen", None) or getattr(driver, "screen", None)
     if poster is None or screen is None or not hasattr(screen, "elements") or not hasattr(screen, "size"):
         return _call_handle(worker.poster._handle, expected_handle), None, False
-    if not (hasattr(poster, "_tap_nav") or hasattr(screen, "tap")):
+    if not hasattr(poster, "_tap_nav"):
         return _call_handle(worker.poster._handle, expected_handle), None, False
 
     sleep_fn = getattr(driver, "sleep", None) if callable(getattr(driver, "sleep", None)) else time.sleep
@@ -1197,7 +1197,7 @@ def _read_tiktok_identity_only(worker, *, expected_handle: str = "") -> tuple[st
                     clear_blockers(screen, elements, ("Profile", "Home"), platform="tiktok", allow_unknown_dismiss=False)
                 except Exception:  # noqa: BLE001
                     pass
-            if attempt == 1 and callable(getattr(screen, "press_back", None)):
+            if attempt == 1 and callable(getattr(getattr(screen, "raw", screen), "press_back", None)):
                 screen.press_back()
             sleep_fn(0.5)
             elements = screen.elements()
@@ -1210,7 +1210,7 @@ def _read_tiktok_identity_only(worker, *, expected_handle: str = "") -> tuple[st
         _check_worker_environment(worker, elements)
         if _is_tiktok_profile_tree(elements):
             break
-        if attempt == 1 and callable(getattr(screen, "press_back", None)):
+        if attempt == 1 and callable(getattr(getattr(screen, "raw", screen), "press_back", None)):
             screen.press_back()
             sleep_fn(0.4)
             elements = screen.elements()

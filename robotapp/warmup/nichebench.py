@@ -1820,25 +1820,15 @@ def cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, event
             sleep(0.5)
         raise RuntimeError("could not verify User 0")
 
-    def restore_timeout_checked():
-        restore_screen_timeout(phone, USER, previous_timeout)
-        if previous_timeout is not None and str(previous_timeout).isdigit():
-            actual = phone.shell(f"settings --user {USER} get system screen_off_timeout").strip()
-            if actual and actual != str(previous_timeout):
-                raise RuntimeError(f"screen timeout not restored ({actual!r} != {previous_timeout!r})")
-
     with phone.guard.cleanup():
         if screen is not None:
             closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
             if callable(closer):
-                try:
-                    closer()
-                except Exception as exc:  # noqa: BLE001 - dead u2 on cleanup should not poison owner restore
-                    events.append({"t": "cleanup_warning", "action": "detach screen", "error": type(exc).__name__})
+                attempt("detach screen", closer)
         owner_ok = True
         if switched:
             if previous_timeout is not None:
-                attempt("restore screen timeout", restore_timeout_checked)
+                attempt("restore screen timeout", lambda: restore_screen_timeout(phone, USER, previous_timeout))
             owner_ok = attempt("return to User 0", return_owner)
             if owner_ok:
                 attempt("stop User 11", lambda: phone.stop_user(USER))
