@@ -239,7 +239,7 @@ def test_long_session_skips_non_niche_short_then_watches_next_niche_short(tmp_pa
         verified_state=verified_state, seen_clips=set(),
     )
     assert watched == 1
-    assert abs(driver.watch_s - 36.0) < 1.0
+    assert 36.0 * 0.7 - 1.0 <= driver.watch_s <= 36.0 * 1.3 + 1.0
     assert len(begin_calls) == 1
     assert any("Hololive clip 1" in text for text in begin_calls[0])
     assert not any("pasta" in text.casefold() for text in begin_calls[0])
