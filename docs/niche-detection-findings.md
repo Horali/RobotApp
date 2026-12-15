@@ -190,3 +190,14 @@ We ran the live TikTok probe (`nd_tt_1`) on Infinix User 11 at `22:16` WIB with 
 | 5 | `hololiveDreams English Account` | `hololivedreams_en_` | `夢色ワンダー (Instrumental) - hololive IDOL PROJECT` | `A solo event focusing on individu…` | **NICHE** (`compound:hololive`) | **NICHE** | Legacy matcher missed (glued + cut caption) |
 | 6 | `Saturn ཁ ˖Ი..⋆` | `sweetlyricsm` | `December - Ariana Grande` | `Photo holiday menu looking real good …` | Off-niche | Off-niche | Correct reject |
 | 7 | `Sammy ☻` | — | `Avril Lavigne` | `time to go Jason & Lucia … #chrisandsammy` | Off-niche | Off-niche | Correct reject |
+
+### YouTube (`20261215-222627-862175-youtube-nd_yt_1`)
+We ran the live YouTube probe (`nd_yt_1`) on Infinix User 11 at `22:26` WIB with `--feed-only --sample-feed 10 --minutes 6`. VPN startup passed, but `robotapp/adb.py` stopped before UI sampling with `RuntimeError: com.google.android.youtube is not installed in user 11`. `dumpsys package` confirms YouTube is installed in User 11, and this cold-user launch error also occurred once on Instagram (`nd_ig_1`). We restored Infinix to User 0 (`Asia/Jakarta`, no active lock) after each probe. Offline replay (`tools/niche_detection_replay.py`) verified YouTube Shorts extraction and matching gains (`0/47` to `4/47` feed, `6/19` to `19/19` seed, `0` false hits).
+
+### Live Probe Summary
+
+| App | Probe Label | Outcome | Feed Score | False Hits | Notes |
+| :--- | :--- | :--- | :--- | ---: | :--- |
+| Instagram | `nd_ig_4` | `PASS` | `0/7` (`10` positions) | `0` | Extracted display names and audio live (`7` lifestyle items) |
+| TikTok | `nd_tt_1` | `PASS` | `2/7` (`10` positions) | `0` | Caught `#SakuraMiko` and glued `hololiveDreams English Account` |
+| YouTube | `nd_yt_1` | `RuntimeError` | `0/0` (blocked before feed) | `0` | `adb.py` `resolve-activity` failed on cold User 11 launch |
