@@ -2,13 +2,18 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 20:10
+Updated: 2026-12-15 21:35
 Agent: T3 Code, Antigravity gemini-pro-orchestrator-neon, thread mcp:4b7d4ef3 (no subagents)
 Touches: none (code goes on the NSF2 branch, see below)
 
 ## Goal and why
 The robot marks a clip niche only by text: `creators.is_niche` (`robotapp/warmup/creators.py`, used by `base.py is_niche_text`) matches the caption and creator handle against the brand's creators, fan pages, related creators and keywords. Real vtuber clips with a Japanese caption, only hashtags, a sound name, or an unknown creator count as off-niche. So the robot skips good clips in the feed and under-reports the niche share.
 Proof (2026-12-15): in the Instagram run `pm_ig_seed_1901` the robot scored the feed 0/8 niche, but Queen Hora saw a few niche reels on the phone. Detection must catch more, on TikTok, Instagram and YouTube, with zero AI cost at run time and no new false hits.
+
+## Current state
+- Steps 1-5 done: investigated `creators.py`, `base.py`, `nichebench.py`, `instagram.py`, `tiktok.py`, `youtube.py`, and audited all 4 saved capture roots (IG 156 feed / 39 seed-stream, TT 108 feed / 88 seed-stream, YT 47 feed / 20 seed-stream).
+- Wrote and committed `docs/niche-detection-findings.md` on `RobotApp-nsf2` (`explore/niche-seed-feed-2`) documenting per-app screen fields, `pm_ig_seed_1901` (`screen-0096` `randomvtubersclip` missed due to glued handle + unread display name `Random Vtuber Clip`), YT bottom-band `@handle` bug, TT `:id/tv_upvote` repost trap, and ranked fixes.
+- Building Rank 1-3 fixes next (`plan.py`, `creators.py`, `learned_creators.py`, `niche_extract.py`, `seedbench.py`, and wiring across all 3 apps).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2` (the NSF2 run is paused; no other agent edits it now). Commit small, push often. If `git log` shows commits from another agent while you work, stop and report.
