@@ -129,3 +129,59 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 5. **Surviving Cycle 1 test-order pollution & outdated watch-length asserts (6):**
    - 3 tests in `tests/test_nsf2_route_integration.py` (`test_nsf2_cleanup_integration.py:57` `importlib.reload(bench)` breaks `youtube.py:681` `_uses_guarded_screen`; `explore/niche-seed-feed-2`).
    - 3 TikTok `>= 38.0` asserts (`test_nsf2_regressions.py:743`, `test_nsf2_tiktok.py:400, 426`; `explore/nsf2-fixes`).
+
+---
+
+## Cycle 3 — 2026-12-16 05:07–05:38 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 3 Tip SHA | Status in Cycle 3 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `be4fe5d` | `ee7abe5` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `42b701d` | `5e66dc3` | Merged cleanly -> `45f8327` (1 new commit) |
+| `origin/explore/nsf2-fixes` | `96aaa59` | `d2343f9` | 3-way merge -> `9456ca7` (1 conflict resolved; 3 new commits) |
+| `origin/explore/nsf2-youtube` | `58425de` | `5274f17` | Merged cleanly -> `2ef8afa` (4 new code commits + merges) |
+| `origin/explore/nsf2-robustness` | `e1b5c6c` | `3ee2cec` | Merged cleanly -> `d86e0de` (5 new commits) |
+| `origin/explore/niche-image-check` | `0fe1784` | `0fe1784` | Already up to date |
+
+### 2. Conflicts and resolutions (1 conflict file)
+1. **`robotapp/warmup/nichebench.py:2333-2339` (`run_live`, merge of `origin/explore/nsf2-fixes` `d2343f9` -> `9456ca7`)**
+   - **Cause:** `HEAD` initialized `ledger_snapshotted = False` (from `nsf2-robustness`) while `nsf2-fixes` initialized `worker = None` on the adjacent line.
+   - **Resolution:** Kept both (`screen = driver = worker = watch = phone = None` and `switched = zone_changed = locked = ledger_snapshotted = False`).
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree origin/main HEAD` (`ee7abe5` vs `d86e0de`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest -q --tb=short
+  ```
+- Result: **`2116 passed, 18 failed, 0 skipped, 0 errors`** (`2134` total, duration `26m 15s`).
+- **Fixed since Cycle 2 (6):**
+  - `tests/test_adb_persistent_socket.py::test_adb_persistent_shell_zero_spawns_and_self_heals_on_drop` (`709c4c0`)
+  - `tests/test_login_flow.py::test_cmd_login_resolves_account_id_with_explicit_email_and_leaves_space` (`709c4c0`)
+  - `tests/test_nsf2_cleanup_integration.py::test_run_live_finally_guards_all_actions_including_detach_during_0530_blackout` (`709c4c0`)
+  - `tests/test_nsf2_regressions.py::test_tt_seed_phase_finishes_third_full_watch_under_five_minute_probe_timing` (`nsf2-fixes`)
+  - `tests/test_step_runner_perf.py::test_step_runner_guard05_recovers_u2_drop_and_reuses_snapshot` (`709c4c0`)
+  - `tests/test_youtube_you_tab.py::test_u2_screen_elements_force_ocr_appends_ocr_elements` (`709c4c0`)
+
+### 5. Failure breakdown (18 failures: 2 new in Cycle 3 + 16 surviving)
+1. **YouTube Shorts OCR crop API breaks (2 new — `explore/nsf2-youtube` `1d909c8`, `a86ec4a`):**
+   - `tests/test_first_post_checks.py::test_u2_ocr_runs_only_when_the_caller_requests_it`: `ui.py:737` calls `self._ocr_elements(y_range=...)`, raising `TypeError` when tests monkeypatch `_ocr_elements` with a zero-arg lambda.
+   - `tests/test_nsf2_yt_shorts_ocr.py::test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds`: `a86ec4a` builds `U2Screen.__new__(U2Screen)` without `.guard`, raising `AttributeError` at `ui.py:668` (`self.guard.check("OCR screen")` from `nsf2-robustness`).
+2. **Cross-branch contract clash on `tap_xy` retry (1 surviving — `explore/nsf2-fixes` vs `explore/nsf2-robustness`):**
+   - `tests/test_nsf2_batch_c_resilience.py::test_u2screen_rebinds_and_retries_on_remote_disconnected`.
+3. **TikTok hard-deadline zero-buffer crashes (3 surviving — `explore/nsf2-fixes`):**
+   - `tests/test_nsf2_tiktok.py::test_normal_seed_phase_respects_tight_must_finish_by_hard_deadline`
+   - `tests/test_nsf2_tiktok.py::test_long_session_respects_hard_deadline`
+   - `tests/test_nsf2_verified_continuation.py::test_nsf2_verified_continuation_bounded_exit_at_must_finish_by[tiktok]`
+4. **`refresh_feed_tab()` 3x Back regressions (7 surviving — `explore/nsf2-fixes`):**
+   - `tests/test_warmup_search_replay.py::test_tiktok_hololive_fyp_not_trapped_as_live_room` (`assert 21 < 20` backs)
+   - All 6 tests in `tests/test_search_stream.py`.
+5. **Surviving Cycle 1 reload pollution & TikTok `>= 38.0` asserts (5 surviving):**
+   - `3` tests in `tests/test_nsf2_route_integration.py` (`test_nsf2_cleanup_integration.py:57` `importlib.reload(bench)` breaks `youtube.py:681` `_uses_guarded_screen`; `explore/niche-seed-feed-2`).
+   - `2` TikTok `>= 38.0` asserts (`tests/test_nsf2_tiktok.py:400, 426`; `explore/nsf2-fixes`).
