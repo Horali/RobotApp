@@ -49,7 +49,7 @@ Never press Post/Share/Upload/Download. Never type passwords or codes. Never sol
 - Fix 6 (`86e0be6`): IG `For you` / `Features` search-stream grid, swipe-creator match, settle check, `_feed_fingerprint` volatile filter. Live IG `fx_b6_ig_stream_2` (`allow-writes`): PASS (`search_stream_ok=True`, 7 verified watches, loops `17.0-28.4s`, watch `19.8-45.5s`, 5 likes).
 - Fix 5 (`8baabc1`, `9e9ce75`): TikTok `:id/vxb` seekbar length, wall-clock loop, `"Ad"` filter, human player swipe, long-session `stable_watch_id` dedup, feed `window_cutoff` guard. Live TT `fx_b5_tt_10_7` (`allow-writes`): **PASS 10/10** (`seed_ok=True`, `10.0` verified watches/search on `@fbkfoxhololive`, `0` unverified/dups, `feed_refreshed=True`, `2/6` organic VTuber feed hits watched, 4/4 off skipped, 3 likes, 1 follow, `98.6%` niche share). **Batch B complete.**
 - Batch C (`746c217`, `0476747`, `4d2f3cb`, `9ed0c4e`): TT account guard, `u2` `RemoteDisconnected` rebind, IG search/follow/skip fixes, TT scrolled profile, VPN timeout retry, `feed_enrich` budget, merged latest `origin/explore/niche-seed-feed-2`.
-- Next (Done-when live passes): Instagram seed 3/3 (`fx_done_ig_1..3`), then TikTok seed 3/3 (`fx_done_tt_1..3`).
+- Next (Done-when live passes): IG seed 1/3 done (`fx_done_ig_1`: PASS, 8 verified watches on `@moonahoshinova`, 3 likes, 1 follow; fixed `refresh_feed_tab` back-out in `96aaa59`). Remaining: IG seed 2/3 & 3/3 (`fx_done_ig_2..3`), then TT seed 3/3 (`fx_done_tt_1..3`).
 
 ## Done when
 Batch A works live (the watch times vary, the feed refreshes, niche feed items get watched, and likes or follows happen), Instagram seed passes 3/3 live, then TikTok seed 3/3. Report to Queen Hora after each batch. Same failure 5 times in a row: stop and report.
