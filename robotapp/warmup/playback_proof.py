@@ -248,6 +248,14 @@ def extract_player_time_s(elements: list[Element]) -> float | None:
     return None
 
 
+def _canonical_rgb(image: Image.Image) -> Image.Image:
+    """Resize in color first so saved thumbnails and in-memory crops share exact pixels."""
+    rgb = image.convert("RGB")
+    if rgb.size != ANALYSIS_SIZE:
+        rgb = rgb.resize(ANALYSIS_SIZE, Image.Resampling.BILINEAR)
+    return rgb
+
+
 def analyze_crop_image(
     image: Image.Image,
     *,
@@ -256,9 +264,7 @@ def analyze_crop_image(
     crop_path: str = "",
 ) -> CropFrame:
     """Normalize a central video crop to 160x160 grayscale and compute non-blank stats."""
-    gray = image.convert("L")
-    if gray.size != ANALYSIS_SIZE:
-        gray = gray.resize(ANALYSIS_SIZE, Image.Resampling.BILINEAR)
+    gray = _canonical_rgb(image).convert("L")
     stat = ImageStat.Stat(gray)
     luma_std = float(stat.stddev[0]) if stat.stddev else 0.0
     hist = gray.histogram()
@@ -307,7 +313,7 @@ def capture_central_crop(
             saved_rel = ""
             if save_path is not None:
                 save_path.parent.mkdir(parents=True, exist_ok=True)
-                thumb = cropped.resize(ANALYSIS_SIZE, Image.Resampling.BILINEAR)
+                thumb = _canonical_rgb(cropped)
                 thumb.save(save_path, format="PNG", optimize=True)
                 if rel_root is not None:
                     try:
