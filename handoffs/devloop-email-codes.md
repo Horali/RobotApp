@@ -1,33 +1,36 @@
 # Devloop Email Codes (`@devloop.store`)
 
-Status: active
-Needs user: no
-Updated: 2026-12-15 14:58 WIB
-Agent: T3 Code, Gemini Neon, branch `feat/devloop-email-codes`
+Status: waiting
+Needs user: Run `npx wrangler login` in `Devloop`, create `CODES_KV`, set `DEVLOOP_API_TOKEN`, deploy once, and run the live smoke test (steps in `docs/devloop-email-report.md`).
+Updated: 2026-12-15 19:45 WIB
+Agent: T3 Code, Gemini Neon + DeepSeek V4.1 Flash, branch `feat/devloop-email-codes`
 Touches: Devloop, ClipMaker, CustomBrowser
 
 ## Goal and why
-Sign up and log in TikTok and Instagram using `@devloop.store` email aliases on both RobotApp (phone) and ClipMaker (Chameleon browser), reading OTP codes from the Devloop Cloudflare Worker KV endpoint instead of Gmail. YouTube keeps its Google accounts unchanged.
+Sign up and log in to TikTok and Instagram with random `@devloop.store` email aliases on RobotApp and ClipMaker, reading 6-digit OTPs from the Devloop Worker KV API. YouTube keeps Google/Gmail accounts untouched.
 
 ## Current state
-- Baselines recorded in `Devloop` (5+5 pass), `CustomBrowser` (8/8 pass), `RobotApp` (1298/1298 pass), and `ClipMaker` (running last standalone flow script).
-- `CustomBrowser-devloop-codes`: done & committed (`cb8717f`), `typecheck` clean, `test:onboarding` 12/12 passed.
-- `Devloop-devloop-codes`: done & committed (`d8191a6`, `7a095c6`, `7f0e601`), `npm test` 79/79 passed (53-email replay, 0 TT/IG auto-clicks, byte-identical MLBB vs `main`, 401/404/TTL).
-- `RobotApp-devloop-codes` & `ClipMaker-devloop-codes`: implementation starting next.
+- Targets 1-4 passed offline across all 4 worktrees on `feat/devloop-email-codes`, and all 4 branches are pushed to `origin` (`Horali`).
+- `Devloop`: `npm test` 83/83 passed (`8afab60`); `replay-40` 73/0, `moonton-code` 5/0, `messages` 5/0.
+- `CustomBrowser`: `typecheck` passed, `test:onboarding` 12/12 passed (`91a7328`).
+- `RobotApp`: full pytest 1327/1327 passed (up from 1298); targeted devloop + login + E2E 83/83 passed (`15916e3`).
+- `ClipMaker`: `test_mail_reader` 17/17, `test_onboard_maker` 10/10, `test_tiktok_flow` 12/12, `test_instagram_flow` 13/13, pytest 37/37 (`c0dfd39`).
+- Target 5 stopped safely per Guard 4: `npx wrangler whoami` shows no Cloudflare login.
 
 ## Next steps
-1. Implement `DevloopCodeReader`, alias maker (`make-alias`), routing, and Gmail bypass in `RobotApp-devloop-codes`.
-2. Implement `DevloopCodeReader` and YAML flow routing in `ClipMaker-devloop-codes`.
-3. Build and run end-to-end offline test (`alias maker -> real worker.js -> RobotApp + ClipMaker`).
-4. Run DeepSeek V4.1 Flash diff reviews across all 4 repos, then deploy Devloop worker and run live smoke test.
+1. Authenticate Wrangler (`npx wrangler login` in `C:\Users\child\PROJECTS\Devloop`), create `CODES_KV`, set `DEVLOOP_API_TOKEN`, deploy once, and run the 1-mail live smoke test (`RobotApp/docs/devloop-email-report.md`).
+2. Run one throwaway live signup on a test brand (phone and/or laptop) with Queen Hora present for any CAPTCHA/SMS wall.
+3. Fast-forward merge `feat/devloop-email-codes` to `main` in all 4 repos outside `00:00-10:00 WIB` once main checkouts are clean, then clean up this handoff.
 
 ## Open problems
-- `npx wrangler whoami` in `Devloop` reported unauthenticated in non-interactive shell (`CLOUDFLARE_API_TOKEN` needed for Stage 5 deploy; checking interactive/OAuth state in Stage 5).
+- Cloudflare deploy and live smoke test wait on interactive `wrangler login`.
+- Main checkouts of `RobotApp` (`robotapp/post/instagram.py`) and `ClipMaker` (`docs/change-log.md`, `renderer/edits/`) hold unrelated pre-existing edits from other sessions.
 
 ## Decisions and lessons (keep)
-- Instagram Meta footers (`CA 94025`, `1601 Willow Road`) and Indonesian words (`kode`, `konfirmasi`) must be handled in `findCode()`.
-- Phone spaces never sign in to master Gmail or `@devloop.store` Gmail profiles.
+- `CustomBrowser` onboarding previously rejected passwordless accounts; updated schema (`provider: "devloop"`) and `onboarding-runner.ts` (`validateStart`/`prepareStart`) for TikTok/Instagram while blocking YouTube.
+- `DevloopCodeReader` validates exact 6-digit codes for TT/IG, skips `_CONSUMED_CODES` during `--dry-run`, tracks worker `Date` header for clock skew in ClipMaker, and never falls back to Gmail/`dumpsys notification`.
 
 ## Where to look
-- `Devloop-devloop-codes/src/worker.js`, `CustomBrowser-devloop-codes/app/src/main/onboarding-runner.ts`
-- `RobotApp-devloop-codes/robotapp/login/common.py`, `ClipMaker-devloop-codes/email_flow/mail_reader.py`
+- Final report: `docs/devloop-email-report.md`
+- `Devloop/src/worker.js`, `CustomBrowser/app/src/main/onboarding-runner.ts`
+- `RobotApp/robotapp/login/devloop.py`, `RobotApp/robotapp/devloop_alias.py`, `ClipMaker/email_flow/mail_reader.py`
