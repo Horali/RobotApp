@@ -1,6 +1,6 @@
 # Niche seed feed 2 — interim report (2026-12-15)
 
-Status: interim (updated 2026-12-15 15:12 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `ebbbcd5`. Local HEAD is `710c932` (ahead 5 commits, unpushed). Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
+Status: interim (updated 2026-12-15 15:20 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `4c60d7a`. Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
 
 ## Goal
 Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Offline `seed_ok` must be 100% on every capture. Live proof needs 3/3 seed passes per app, 2+ seed creators, `niche_watches_per_search` >= 10 at >= 90% niche watch share, and nightly feed_niche rising toward >= 70% by Day 4.
@@ -60,8 +60,12 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 | `r3b_yt` `ahoyvtuber` | Profile only | No watches logged |
 
 - Passive organic sample `4c6e5da` (Gemini Neon ultra): 129 pass. Nightly passive organic sample is not deployed.
-- Live entry integration `ebbbcd5` (Gemini Neon _2): USB and identity integration 18 red, then 4 failures left on old two-frame fixtures. DeepSeek fixture correction `c019bc8` corrected fixtures: 130 pass.
+- Live entry integration `ebbbcd5` (Gemini Neon _2): USB and identity integration 18 red, then 4 failures left on old two-frame fixtures. DeepSeek fixture correction `c019bc8`: 4 fixture reds -> 130 green.
 - Independent review `Neon _3` at `ebbbcd5`: allowed both diagnostics at hashes `722b166` and `0b9384d`.
+- Strict offline replay audit at isolated `f482498` snapshot (OpenCode DeepSeek high): `python tools/nichebench.py --json --strict` exits 1; 14/55 pass, including 9/9 modeled legacy cases passing. 41/46 real capture cases fail: IG seed_ok 2/12, TT 0/6, YT 0/11 including hybrid prefixes; S11 24/27 fail. Historical 19 recorded runs have zero motion verification. Sanitized summary: `data/nsf2-audit/replay-audit-summary.json` (ignored). Snapshot is docs-only over `c5e4b59`; audit notes replay, benchmark and warmup code changed after the snapshot, so rerun is required.
+- YouTube guarded route `e75affd` (Gemini Neon ultra): 39 pass. `r3_yt` capture screen-0030 allowed View Channel and blocked Subscribe; screen-0038 OCR `hololiveEnglish`; screen-0052 found six safe Shorts tiles but no later player. `postland_yt_stream` screen-0028 blank guard remains; helper is pending integration.
+- Local captures `4c60d7a` (Sonnet 5.5 high _3): 68 pass. New local worktree captures are included automatically alongside history.
+- Antigravity Main Sonnet high quota stopped the replay unit. Gemini Neon ultra is continuing changes; worktree edits are uncommitted.
 - TikTok probe `nsf2_tt_pre1` at 15:08 WIB (Gemini Hydrogen _2): WinError5 on output folder before lock. No phone use and no searches. New operator assigned. Never claim success before evidence.
 - Two preexisting orphan IG ledger entries at 14:00 and 14:20 in `data/sst-tmp/live_search_ledger.json` remain unresolved. Preserve them.
 - Transition tests `98f45ef` (OpenCode DeepSeek): 10 transition tests red, 1 positive. Fixes pending.
@@ -112,20 +116,28 @@ Routing: Pro2 orchestrator; Sonnet high via Antigravity for moderate work; Neon 
 | Evidence auditor `710c932` | Sonnet 5.5 high ultra | 15 failures -> 59 passed; `python tools/nsf2_evidence.py --strict`; VPN drops need separate check | unavailable (no telemetry) |
 | Independent selection experiment | Sonnet high _2 (fresh history) | 0; no verified count calls in 18 simulations | unavailable (no telemetry) |
 | TikTok probe `nsf2_tt_pre1` (15:08 WIB) | Gemini Hydrogen _2 | failed before lock: WinError5 on output folder; no phone or searches; new operator assigned | unavailable (no telemetry) |
+| Strict replay audit at `f482498` | OpenCode DeepSeek high | 0; exit 1; 14/55 pass (9/9 modeled, 41/46 real fail; IG 2/12, TT 0/6, YT 0/11; S11 24/27 fail); zero motion verification in 19 runs | unavailable (no telemetry) |
+| YouTube guarded route `e75affd` | Gemini Neon ultra | 0; 39 pass; 0030 View Channel allowed / Subscribe blocked; 0038 OCR hololiveEnglish; 0052 six safe Shorts tiles, no later player; 0028 blank guard remains, helper pending integration | unavailable (no telemetry) |
+| Local capture inclusion `4c60d7a` | Sonnet 5.5 high _3 | 0; 68 pass; new local captures included automatically | unavailable (no telemetry) |
+| Replay unit (stopped) | Antigravity Main Sonnet high | stopped on quota; no result | unavailable (no telemetry); stopped on quota |
+| Continuing changes | Gemini Neon ultra | ongoing; uncommitted worktree edits at report update | unavailable (no telemetry) |
 | Old doc revision `7a249a1` | prior revision | superseded by this refresh; baseline data unchanged | unavailable (no telemetry) |
 
 ## Target status
 | Target | Status | Evidence |
 | --- | --- | --- |
-| 1. Offline seed_ok 100% on all captures | pending | `ebbbcd5` integration 18 red -> 130 pass after `c019bc8`; passive organic sample `4c6e5da` 129 pass. Transition `98f45ef` 10 red + 1 positive and continuation `0b71fdf` 3 failed / 9 pass (8 credits from 10) need fixes. Interim full suite on mixed revision has 9 failures; no all-green stable rerun yet. |
+| 1. Offline seed_ok 100% on all captures | pending | Strict audit at isolated `f482498`: exit 1, 14/55 pass (9/9 modeled pass; 41/46 real fail; seed_ok IG 2/12, TT 0/6, YT 0/11 incl hybrid prefixes; S11 24/27 fail). `ebbbcd5` integration 18 red; `c019bc8` 4 fixture reds -> 130 green; `4c60d7a` 68 pass with new local captures included; `e75affd` YT route 39 pass but helper pending integration and screen-0028 blank guard remains. Transition `98f45ef` and continuation `0b71fdf` fixes still pending. Interim full suite on mixed revision has 9 failures; no all-green stable rerun yet. |
 | 2. Live 3/3 per app, 0 wasted searches | pending | TT `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder); no phone or searches; new operator assigned. No live probe ran. Old routes are candidates only. No live NSF2 claim. |
-| 3. niche_watches_per_search >= 10 live, >= 90% share | pending | Replay shows 19 runs with recorded searches 6 each and zero motion-verifiable watches. Simulated routes are not live. |
+| 3. niche_watches_per_search >= 10 live, >= 90% share | pending | Strict replay at `f482498`: 41/46 real fail, YT 0/11 seed_ok, zero motion verification across historical 19 runs; recorded searches 6 each. Simulated routes are not live. |
 | 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | Plan first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. Passive organic sample `4c6e5da` 129 pass but not deployed. VPN drops need a separate check. No live data. |
 | Measure first (`nichebench.py` whole session + baseline) | done (baseline `7e4d9a3`, corrected `c5e4b59`) | Original baseline preserved with correction: 23 observed + 23 hybrid + 9 modeled = 55; simulator estimates, never live. |
 
 ## Unresolved evidence gaps
+- Strict audit at isolated `f482498` snapshot: exit 1, 14/55 pass (9/9 modeled pass, 41/46 real fail; IG 2/12, TT 0/6, YT 0/11; S11 24/27 fail). Historical 19 runs have zero motion verification. Rerun needed on current code after Neon ultra changes.
 - No motion evidence yet. Playback proof is not proven live. TT `nsf2_tt_pre1` failed before lock (WinError5 output folder; no phone or searches); new operator assigned.
+- YouTube route helper `e75affd` is pending integration. `r3_yt` screen-0052 has six safe Shorts tiles but no later player; `postland_yt_stream` screen-0028 blank guard remains.
 - Transition/continuation fixes pending: `98f45ef` 10 transition tests red + 1 positive; `0b71fdf` 3 failed, 9 pass (8 credits from 10).
+- Antigravity Main Sonnet high quota stopped the replay unit. Gemini Neon ultra is continuing changes; worktree edits are uncommitted.
 - Two preexisting orphan IG ledger entries at 14:00 and 14:20 are unresolved; preserve them.
 - Passive organic sample `4c6e5da` is not deployed. VPN drops need a separate check from `python tools/nsf2_evidence.py --strict`.
 - Full suite on a stable revision is not rerun yet. The 9 failures in `data/nsf2-suite-first.txt` need a stable rerun.
@@ -172,7 +184,7 @@ HARD GUARDS from `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`:
 No attempt has run on the phone yet; the TikTok preflight failed before lock with no phone use. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
 
 ## PRs and failed work
-- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `ebbbcd5`. Local HEAD is `710c932` (ahead 5 commits, unpushed). Never merge or push to main.
+- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `4c60d7a`. No push or merge now. Never merge or push to main.
 - Old doc revision `7a249a1` is superseded by this refresh; actual baseline `7e4d9a3` data is preserved. Correction `c5e4b59` changes labels and totals to 23 observed + 23 hybrid + 9 modeled = 55. Original baseline tables stay unchanged.
 - Metric rework: 11 failed before fixes (pre-search duplicates, conflicting labels, exact threshold); 37 green now.
 - Guard controls: 4 integration failures in `8af1a55` were fixed by `7bd8dd4` + `510bf2c`; 38 green now. Later `f93d637` went 4 failed -> 71 passed.
@@ -188,7 +200,11 @@ No attempt has run on the phone yet; the TikTok preflight failed before lock wit
 - Interim full suite on mixed revision: 9 failed, 1389 passed, 0 skipped in 1026 s. Exact log: `C:\Users\child\PROJECTS\RobotApp-nsf2\data\nsf2-suite-first.txt`. Failures are 2 original YT, 3 old watch screen fakes, 4 old probe fixtures. Related focused suites passed later. Full stable rerun still required.
 - Plan-date audit: first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. Read-only immutable SQLite; no WAL guarantee.
 - Passive organic sample `4c6e5da`: 129 pass; not deployed.
-- Live entry integration `ebbbcd5`: 18 red -> 4 old two-frame fixture failures left; DeepSeek fixture fix `c019bc8` 130 pass. Neon _3 independent review at `ebbbcd5` allowed both diagnostics at hashes `722b166` and `0b9384d`.
+- Live entry integration `ebbbcd5`: 18 red -> 4 old two-frame fixture failures left; DeepSeek fixture fix `c019bc8` 4 fixture reds -> 130 green. Neon _3 independent review at `ebbbcd5` allowed both diagnostics at hashes `722b166` and `0b9384d`.
+- Strict offline audit at isolated `f482498` snapshot (OpenCode DeepSeek high): exit 1, 14/55 pass (9/9 modeled pass; 41/46 real fail; IG 2/12, TT 0/6, YT 0/11 incl hybrid prefixes; S11 24/27 fail). Historical 19 runs have zero motion verification. Sanitized summary `data/nsf2-audit/replay-audit-summary.json` (ignored).
+- YouTube guarded route `e75affd` (Gemini Neon ultra): 39 pass; `r3_yt` screen-0030 allowed View Channel and blocked Subscribe, 0038 OCR `hololiveEnglish`, 0052 six safe Shorts tiles but no later player. `postland_yt_stream` screen-0028 blank guard remains; helper pending integration.
+- Local captures `4c60d7a` (Sonnet 5.5 high _3): 68 pass; new local captures included automatically. Working tree has uncommitted Neon ultra edits.
+- Antigravity Main Sonnet high quota stopped replay unit. Neon ultra continuing changes.
 - Transition tests `98f45ef`: 10 transition tests red, 1 positive. Verified continuation `0b71fdf`: 3 failed, 9 pass, 8 credits from 10. Fixes pending.
 - Evidence auditor `710c932` (Sonnet 5.5 high ultra): 59 passed after 15 failures; run `python tools/nsf2_evidence.py --strict`; VPN drops need a separate check.
 - Independent selection experiment (Sonnet high _2, fresh history): no verified count calls in 18 simulations.
