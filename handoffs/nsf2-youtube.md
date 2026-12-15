@@ -2,22 +2,22 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 00:34
+Updated: 2026-12-16 01:02
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
-## Cause found (2026-12-15 21:55 + 2026-12-16 00:30, from saved screens, events and playback_evidence)
-Three faults found across saved runs:
-1. Run `pm_yt_seed_1840` (0 watches, 0 s): old niche check rejected Shorts from `@hololiveEnglish` (`creator_handle` fix in `33a39d3` resolved this).
-2. Run `pm_yt_seed_1803` (3 watches of 36 s, 0 verified): `playback_proof` failed `identity_unreadable` because middle/end reads skipped OCR on partly labelled Shorts players (`d11536f` fixed this); also OCR caption reads could pick up nearby video watermarks (`OTLO`) or swap same-row halves on 1px vertical jitter (`c2c311f` clips OCR to the clickable footer caption box and orders rows left-to-right).
-3. Run `yt_fx_4` (00:12, `search_ok=false`, 0 seed watches): Transsion USB charging chooser (`UsbMTPChooserActivity`) popped over startup, and in `Search filters` -> `Type`, tapping `Channels` once left the Android Spinner dropdown open with no retry so `_open_channel_filter` backed out and `_seed_channel` gave up on attempt 1 (`c2c311f` adds Spinner retry + filter retry + `popups.json` USB chooser dismissal).
+## Cause found (2026-12-15 21:55 + 2026-12-16 01:00, from saved screens, events and playback_evidence)
+1. Run `pm_yt_seed_1840`: old niche check rejected Shorts from `@hololiveEnglish` (fixed by `33a39d3`).
+2. Run `pm_yt_seed_1803`: middle/end reads skipped OCR on partly labelled Shorts (`d11536f`), and OCR could include watermarks (`OTLO`) or swap row halves (`c2c311f`).
+3. Run `yt_fx_4` (00:12, `search_ok=false`): Transsion USB charging chooser popped over startup, and `Search filters -> Type -> Channels` Spinner needed a retry (`c2c311f`).
+4. Run `yt_fx_5` (00:38, FIRST LIVE VERIFIED WATCHES: 2/3 seed verified on `kosekibijou` with real UI lengths `28s`/`20s`/`28s` + 1 verified feed watch on `@PebbleSonaa`, 100% niche share): failed `window_cutoff` and stopped at 2/3 because (a) `_watch_seed_channel_long_session` did not verify `Shorts` tab stayed selected and `_channel_shorts_tiles` tapped 3h/4h Home-tab video cards (`115s` wasted + minimized player), (b) one in-feed Sponsored Shorts ad (`Hot Wheels`) aborted the whole Shorts chain, (c) 1-char Korean OCR jitter at middle (`#OlO|2IAI` vs `#OlO|2II`) dropped watch 2, and (d) `sample_probe_feed` started a slow YouTube OCR watch with <30s left and hit `window_cutoff`. Fixed (a), (b), (d) in `591acc2`.
 
-## Current state (2026-12-16 00:34)
-- Pushed `c2c311f` on `explore/nsf2-youtube` (`tests/test_nsf2_yt_shorts_ocr.py`, `test_nsf2_youtube.py`, `test_popups.py`: 115 passed).
-- Waiting for fixes thread probe (`fx_b5_tt_10_3`) to finish, then merging any new peer commits and running live `yt_fx_5`.
+## Current state (2026-12-16 01:02)
+- Pushed `591acc2` on `explore/nsf2-youtube` (51 targeted tests pass).
+- Queuing live probe `yt_fx_6` (yields to higher-priority fixes thread probe `fx_b5_tt_10_4`; phone unplugged at 34% battery / 41.0 C).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
