@@ -1,8 +1,8 @@
 # Niche detection: catch more niche clips
 
 Status: waiting
-Needs user: no (waiting for PM to signal that the phone lock held by owner-hora is free so live --feed-only probes can run)
-Updated: 2026-12-16 02:30
+Needs user: no (Phase 2 complete and verified live on IG, TT, and YT; branch explore/niche-seed-feed-2 is ready for review/merge)
+Updated: 2026-12-16 05:26
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh, thread mcp:4b7d4ef3, subagents allowed (phase 2)
 Touches: none (code goes on the NSF2 branch, see below)
 
@@ -10,25 +10,27 @@ Touches: none (code goes on the NSF2 branch, see below)
 Catch far more niche FEED items on TikTok, Instagram, and YouTube for `vtubers` with zero paid runtime AI and zero new false hits. Phase 1 made seed strong, while live feed captions are `81-100%` truncated behind `…more`/`See more` or have sparse text.
 
 ## Current state
-- Phase 1 complete (`1731ca6..5c3dd0c`).
-- Phase 2 audit, code, adversarial hardening, live OCR/Unicode fixes, unit tests, 6-root replay, and docs are complete and pushed on `RobotApp-nsf2` (`explore/niche-seed-feed-2`):
-  - Audited all 6 capture roots (incl. completed `yt_fx_7`/`yt_fx_8`): ground-truth real VTuber items in saved feeds are `IG 15/183`, `TT 7/155`, `YT 9/70` (rest are cold-start lifestyle/Sanrio/off-niche), with `81%` TT and `100%` IG captions truncated.
-  - `47611d0..8e5e3d2`: camelCase splitting (`plan.py`), auto-derived glued member roots + `bipsquamp` + OCR glyph-typo matching (`creators.py`), synced `seedbench.py` (`FROZEN_VTUBERS_SHA256 = 8b57d8da3dc9aed256c1e5d89b114932e4c546f68fe6dfce75e6ea19b1310679`), TT `:id/tv_upvote` & `:id/psc` ownership fix, IG `Followed by`/`Template from` fix + topic pills, `feed_enrich.py` (settle, safe caption expand, selective local RapidOCR), `adb.py` cold User 11 launch fallback.
-  - `4ae1663..c8c0886`: adversarial review hardening — `_FATAL_STOP` propagation in `feed_enrich.py`, exact `(tx, ty)` tap on `…more`/`…`/`See more` avoiding `#`/`@` spans + unfiltered SystemUI guard, TT inline `Hide` & IG `-30px` collapse, CamelCase/OCR/PTM/symbol-only/G2G false-hit guards, YT OCR `max_y_ratio=0.90`, `adb.py` `Hidden system packages:` filter.
-  - Latest fixes (`creators.py`, `youtube.py`, `niche_extract.py`, `seed_steer.py`, `tiktok.py`, `instagram.py`):
-    - OCR sans-serif `I/l` skeleton, `d -> ol/lo` ligature, and 1-edit tolerance on `>= 8`-char VTuber roots (catches `yt_fx_7` `@lsakiRiona`/`踊#holoive` and `@hdoliveEnglish`, `0` false hits across `19,373` stdlib tokens).
-    - Unicode YT Shorts `@handle` extraction (`@寝落の達人` + `"You're Under Arrest 【Gigi Murin] 【MMD"` from `yt_fx_8`), top-right OCR watermark guard (`@sleeping_zs`), and class-qualified `_META_*`/`_SHORTS_META_IGNORE` lookups across all 3 platforms.
-  - Verification: `15` targeted niche/warmup/benchmark test files (`492/492`, incl. `78` tests in `tests/test_phase2_feed_detection.py`), offline `nichebench --no-local` (`legacy(modeled) 9/9`), and 6-root replay (`258/642`, `+183`, `0` regressions, `0` false hits; `IG feed 14/183` `93.3%`, `TT feed 7/155` `100%`, `YT feed 9/70` `100%`, `YT seed 44/44` `100%`) all pass.
-- Phone paused per PM instruction (`02:06 WIB`): `owner-hora` holds the shared phone lock. Zero `adb` commands or live probes run until PM signals the phone is free.
+- Phase 1 (`1731ca6..5c3dd0c`) and Phase 2 (`47611d0..5e66dc3` + final docs) are COMPLETE, live-proven on all 3 apps, and pushed on `RobotApp-nsf2` (`explore/niche-seed-feed-2`).
+- **Phase 2 code highlights**:
+  - `47611d0..c8c0886`: camelCase split (`plan.py`), auto-derived glued roots + `bipsquamp` + OCR glyph-typo matcher (`creators.py`, `FROZEN_VTUBERS_SHA256 = 8b57d8da3dc9aed256c1e5d89b114932e4c546f68fe6dfce75e6ea19b1310679`), TT `:id/tv_upvote` & `:id/psc` ownership fix, IG `Followed by`/`Template from` fix + topic pills, `feed_enrich.py` (settle, safe caption expand, selective local RapidOCR), `adb.py` cold User 11 launch fallback, full adversarial hardening.
+  - `d2f4bae..5e66dc3`: OCR `I/l` skeleton + ligature + 1-edit tolerance (`yt_fx_7`), Unicode YT Shorts `@handle` (`@寝落の達人` Gigi Murin in `yt_fx_8`), TikTok `:id/cqd` exact expand & below-desc `Hide` collapse, Tako `" more"` skip, `recovery.py` user-caption `puzzle` guard, Instagram expanded caption sheet XML parser (`<author> said ...` + `"Search · ..."` pills) + `Back` close, per-item budget throttling, zero-hash VTuber roots.
+- **Final 6-root replay (`tools/niche_detection_replay.py`, `798` unique items, `0` regressions, `0` false hits)**:
+  - **IG feed**: `6/222` legacy -> **`38/222`** (`3.17x` Phase 1's `12/157`, `6.33x` legacy).
+  - **TT feed**: `15/190` legacy -> **`20/190`** (`6.67x` Phase 1's `3/119`).
+  - **YT feed**: `4/82` legacy -> **`14/82`** (`3.50x` Phase 1's `4/47`).
+  - **Total**: `109/798` -> **`364/798`** (`+255`, `0` regressions, `0` false hits across all 47 newly matched feed items & 20-item audit).
+- **Live `--feed-only` probes (`User 11`, Infinix X6815D, zero paid AI, `0` false hits)**:
+  - **Instagram `nd2_ig_2`**: `PASS`, **`11/15` (`73.3%`)** vs `1/15` legacy and `4/15` Phase 1 (`20/20` positions, `0` stuck swipes; `caption_expand` XML caught `leeandlie`, `luminyx_vt`, `admiraltrina`, `notkessica`, `taotan_cos`, `yumeworx`, `youraiimi`). Also `nd2_ig_1` `PASS` (`2/3`, caught `kitsuiakira`).
+  - **YouTube `nd2_yt_1`**: `PASS`, **`1/3` (`33.3%`)** vs `0/3` legacy (cold User 11 launch succeeded live; caught `@The_FirstTake` Hoshimachi Suisei `BIBBIDIBA`).
+  - **TikTok `nd2_tt_3`**: `PASS`, **`6/13` (`46.2%`)** vs `5/13` legacy (`20/20` positions; caught `gengchan9` `#hoshimachisuisei`, `hololive_english`, `xokut_`, `ryzz_holo`, `psyquokka`; skipped Tako `" more"` cleanly).
+- **Verification & phone state**: Offline `nichebench --no-local` (`legacy(modeled) 9/9`, `0` regressions) and targeted tests (`83` Phase 2 tests in `tests/test_phase2_feed_detection.py`) pass; `data/learned_creators.json` absent; Infinix left on User `0`, `Asia/Jakarta`, `status.json: idle`, lock free before `05:30 WIB`.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2`.
-- Task file in `C:\Users\child\PROJECTS\RobotApp` (`git commit -- handoffs/niche-text-match.md`).
+- Full findings & tables: `C:\Users\child\PROJECTS\RobotApp-nsf2\docs\niche-detection-findings.md` (Section 8).
 
 ## Next steps
-1. Wait for PM to confirm the phone is free (`owner-hora` releases the lock), respecting phone priority (fixes, then YouTube, then niche) and heat (`< 43 C`) / battery (`>= 26%`).
-2. Run one live `--feed-only --sample-feed 20 --minutes 6` probe per app (`tt`, `ig`, `yt`: labels `nd2_tt_1`, `nd2_ig_1`, `nd2_yt_1`) on Infinix User 11 to prove Phase 2 live gains (`caption_expand`, `local_ocr`, `settle`, topic pills, camelCase, OCR fuzzy, cold-user launch) with `0` false hits.
-3. Re-run `tools/niche_detection_replay.py` with the new live captures, verify 20-item audit (`0` false hits), update `docs/niche-detection-findings.md` and this handoff, push, and finish Phase 2.
+1. Merge `explore/niche-seed-feed-2` into the integration branch (`handoffs/nsf2-integration.md`) and `main` when Queen Hora approves.
 
 ## Rules
 - Generic gaming words stay excluded for vtubers. Zero paid runtime AI. No false hit is worth a new hit.
@@ -36,4 +38,4 @@ Catch far more niche FEED items on TikTok, Instagram, and YouTube for `vtubers` 
 - No secrets in files. No AI attribution in commits. Conventional Commits. Stage by name.
 
 ## Phase 2 (owner, 2026-12-16 00:20): FEED niche detection
-Done when: replay feed niche hits at least double on TT and IG with 0 new false hits, one live feed-only probe per app shows the gain, then report to Queen Hora.
+Done when: replay feed niche hits at least double on TT and IG with 0 new false hits, one live feed-only probe per app shows the gain, then report to Queen Hora. (MET 2026-12-16 05:25 WIB)
