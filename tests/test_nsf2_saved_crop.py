@@ -138,6 +138,7 @@ def test_saved_crop_reanalysis_z_preserves_motion_stats_and_verdict(tmp_path):
         app="tiktok",
         long_form=False,
         start_identity=("hololive_official", "hololive clip"),
+        middle_identity=("hololive_official", "hololive clip"),
         end_identity=("hololive_official", "hololive clip"),
     )
     cap_verdict = evaluate_playback_proof(frames=captured, **common)
@@ -145,3 +146,23 @@ def test_saved_crop_reanalysis_z_preserves_motion_stats_and_verdict(tmp_path):
     assert cap_verdict.verified is True
     assert rel_verdict.verified is True
     assert rel_verdict.to_dict() == cap_verdict.to_dict()
+
+
+def test_offline_double_retains_temp_dir_but_rejects_tracked_repo_and_escapes(tmp_path):
+    source = _colorful_source(1)
+    phone = _ExactScreencapPhone([source, source])
+    tracked_bad = Path(__file__).resolve().parents[1] / "robotapp" / "never_saved_offline.png"
+    escape_bad = tmp_path / ".." / "escape.png"
+
+    for bad in (tracked_bad, escape_bad):
+        frame, err = capture_central_crop(
+            phone,
+            "instagram",
+            stage="start",
+            ts=1.0,
+            save_path=bad,
+        )
+        assert frame is None
+        assert err == "start:unsafe_save_path"
+        assert not bad.exists()
+    assert phone.local_paths == []

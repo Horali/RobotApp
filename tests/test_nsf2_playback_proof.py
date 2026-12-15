@@ -272,6 +272,7 @@ def test_positive_moving_frames_verified_across_all_apps(app, long_form):
         app=app,
         long_form=long_form,
         start_identity=("hololive", "hololive clip"),
+        middle_identity=("hololive", "hololive clip"),
         end_identity=("hololive", "hololive clip"),
         frames=frames,
         start_time_s=2.0 if long_form else None,
@@ -293,6 +294,7 @@ def test_negative_static_frames_rejected():
         app="instagram",
         long_form=False,
         start_identity=("kureijiollie", "hololive karaoke"),
+        middle_identity=("kureijiollie", "hololive karaoke"),
         end_identity=("kureijiollie", "hololive karaoke"),
         frames=frames,
     )
@@ -307,6 +309,7 @@ def test_negative_blank_frame_rejected():
         app="tiktok",
         long_form=False,
         start_identity=("hololive_official", "hololive clip"),
+        middle_identity=("hololive_official", "hololive clip"),
         end_identity=("hololive_official", "hololive clip"),
         frames=frames,
     )
@@ -326,6 +329,7 @@ def test_negative_spinner_on_static_background_rejected():
         app="instagram",
         long_form=False,
         start_identity=("kureijiollie", "hololive clip"),
+        middle_identity=("kureijiollie", "hololive clip"),
         end_identity=("kureijiollie", "hololive clip"),
         frames=frames,
     )
@@ -345,6 +349,7 @@ def test_negative_caption_overlay_band_on_static_video_rejected():
         app="tiktok",
         long_form=False,
         start_identity=("hololive_official", "hololive subtitle clip"),
+        middle_identity=("hololive_official", "hololive subtitle clip"),
         end_identity=("hololive_official", "hololive subtitle clip"),
         frames=frames,
     )
@@ -364,6 +369,7 @@ def test_negative_edge_chrome_strip_rejected():
         app="tiktok",
         long_form=False,
         start_identity=("hololive_official", "hololive disc clip"),
+        middle_identity=("hololive_official", "hololive disc clip"),
         end_identity=("hololive_official", "hololive disc clip"),
         frames=frames,
     )
@@ -381,25 +387,25 @@ def test_negative_paused_ad_identity_change_and_stalled_time_rejected():
     assert extract_player_time_s(_yt_long_elements(time_text="1:05 / 5:20")) == 65.0
 
     v_pause = evaluate_playback_proof(
-        app="instagram", long_form=False, start_identity=("a", "b"), end_identity=("a", "b"),
+        app="instagram", long_form=False, start_identity=("a", "b"), middle_identity=("a", "b"), end_identity=("a", "b"),
         frames=frames, paused_or_loading=True,
     )
     assert not v_pause.verified and v_pause.reason == "paused_or_loading"
 
     v_ad = evaluate_playback_proof(
-        app="instagram", long_form=False, start_identity=("a", "b"), end_identity=("a", "b"),
+        app="instagram", long_form=False, start_identity=("a", "b"), middle_identity=("a", "b"), end_identity=("a", "b"),
         frames=frames, ad_detected=True,
     )
     assert not v_ad.verified and v_ad.reason == "ad_detected"
 
     v_change = evaluate_playback_proof(
-        app="instagram", long_form=False, start_identity=("a", "clip 1"), end_identity=("a", "clip 2"),
+        app="instagram", long_form=False, start_identity=("a", "clip 1"), middle_identity=("a", "clip 1"), end_identity=("a", "clip 2"),
         frames=frames,
     )
     assert not v_change.verified and v_change.reason == "identity_changed"
 
     v_stall = evaluate_playback_proof(
-        app="youtube", long_form=True, start_identity=("hololive", "concert"), end_identity=("hololive", "concert"),
+        app="youtube", long_form=True, start_identity=("hololive", "concert"), middle_identity=("hololive", "concert"), end_identity=("hololive", "concert"),
         frames=frames, start_time_s=12.0, end_time_s=12.0,
     )
     assert not v_stall.verified and v_stall.reason == "player_time_stalled"
@@ -419,8 +425,11 @@ def test_watch_evidence_counts_search_reservation_before_watches_without_double_
     screen = _SequenceScreen([
         _ig_player_elements("kureijiollie", "hololive clip one"),
         _ig_player_elements("kureijiollie", "hololive clip one"),
+        _ig_player_elements("kureijiollie", "hololive clip one"),
         _ig_player_elements("kureijiollie", "hololive clip two"),
         _ig_player_elements("kureijiollie", "hololive clip two"),
+        _ig_player_elements("kureijiollie", "hololive clip two"),
+        _ig_player_elements("kureijiollie", "hololive clip three"),
         _ig_player_elements("kureijiollie", "hololive clip three"),
         _ig_player_elements("kureijiollie", "hololive clip three"),
     ])
@@ -489,16 +498,21 @@ def test_watch_evidence_rejects_partial_wrong_creator_skipped_and_duplicate_watc
         # Watch 1 (valid)
         _tt_player_elements("hololive_official", "hololive dance 1", post_time="1d"),
         _tt_player_elements("hololive_official", "hololive dance 1", post_time="1d"),
+        _tt_player_elements("hololive_official", "hololive dance 1", post_time="1d"),
         # Watch 2 (duplicate of Watch 1)
+        _tt_player_elements("hololive_official", "hololive dance 1", post_time="1d"),
         _tt_player_elements("hololive_official", "hololive dance 1", post_time="1d"),
         _tt_player_elements("hololive_official", "hololive dance 1", post_time="1d"),
         # Watch 3 (partial)
         _tt_player_elements("hololive_official", "hololive dance 2", post_time="2d"),
         _tt_player_elements("hololive_official", "hololive dance 2", post_time="2d"),
+        _tt_player_elements("hololive_official", "hololive dance 2", post_time="2d"),
         # Watch 4 (wrong creator)
         _tt_player_elements("random_non_seed", "hololive reposted clip", post_time="3d"),
         _tt_player_elements("random_non_seed", "hololive reposted clip", post_time="3d"),
+        _tt_player_elements("random_non_seed", "hololive reposted clip", post_time="3d"),
         # Watch 5 (screencap failure)
+        _tt_player_elements("hololive_official", "hololive dance 3", post_time="4d"),
         _tt_player_elements("hololive_official", "hololive dance 3", post_time="4d"),
         _tt_player_elements("hololive_official", "hololive dance 3", post_time="4d"),
     ])
@@ -583,8 +597,11 @@ def test_run_live_vtubers_build_probe_integrates_nsf2_metrics_and_evidence_file(
         [Element(text="YouTube")],  # initial check_environment
         _yt_shorts_elements("hololive", "hololive short 1"),
         _yt_shorts_elements("hololive", "hololive short 1"),
+        _yt_shorts_elements("hololive", "hololive short 1"),
         _yt_shorts_elements("hololive", "hololive short 2"),
         _yt_shorts_elements("hololive", "hololive short 2"),
+        _yt_shorts_elements("hololive", "hololive short 2"),
+        _yt_shorts_elements("hololive", "hololive short 3"),
         _yt_shorts_elements("hololive", "hololive short 3"),
         _yt_shorts_elements("hololive", "hololive short 3"),
     ]
@@ -689,6 +706,7 @@ def test_negative_frames_not_separated_rejected():
         app="youtube",
         long_form=False,
         start_identity=("hololive", "hololive short"),
+        middle_identity=("hololive", "hololive short"),
         end_identity=("hololive", "hololive short"),
         frames=frames,
     )
@@ -704,8 +722,11 @@ def test_multiple_search_buckets_keep_zero_yield_and_nonzero_buckets(tmp_path):
     screen = _SequenceScreen([
         _yt_shorts_elements("hololive", "hololive bucket clip 1"),
         _yt_shorts_elements("hololive", "hololive bucket clip 1"),
+        _yt_shorts_elements("hololive", "hololive bucket clip 1"),
         _yt_shorts_elements("hololive", "hololive bucket clip 2"),
         _yt_shorts_elements("hololive", "hololive bucket clip 2"),
+        _yt_shorts_elements("hololive", "hololive bucket clip 2"),
+        _yt_shorts_elements("hololive", "hololive bucket clip 3"),
         _yt_shorts_elements("hololive", "hololive bucket clip 3"),
         _yt_shorts_elements("hololive", "hololive bucket clip 3"),
     ])

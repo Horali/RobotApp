@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import tempfile
 from dataclasses import asdict, dataclass, field
@@ -112,6 +113,7 @@ _APP_PACKAGES: dict[str, str] = {
 }
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MAIN_REPO_ROOT = _REPO_ROOT.with_name("RobotApp")
+_LIVE_CROP_ROOT = _REPO_ROOT / "data" / "nichebench"
 _RELATIVE_POST_TIME_RE = re.compile(
     r"^(?:just\s+now|now|today|yesterday|"
     r"\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|"
@@ -180,6 +182,7 @@ class PlaybackProofVerdict:
     end_identity: tuple[str, str] | None
     identity_stable: bool
     frames_captured: int
+    middle_identity: tuple[str, str] | None = None
     pairs: list[dict[str, Any]] = field(default_factory=list)
     frame_summaries: list[dict[str, Any]] = field(default_factory=list)
     start_time_s: float | None = None
@@ -194,6 +197,7 @@ class PlaybackProofVerdict:
             "app": self.app,
             "long_form": bool(self.long_form),
             "start_identity": list(self.start_identity) if self.start_identity else None,
+            "middle_identity": list(self.middle_identity) if self.middle_identity else None,
             "end_identity": list(self.end_identity) if self.end_identity else None,
             "identity_stable": bool(self.identity_stable),
             "frames_captured": int(self.frames_captured),
@@ -337,17 +341,7 @@ def _check_main_status_idle(status_path: Path | None = None) -> None:
         raise SessionCutoff("main_busy", f"main RobotApp is busy ({job}: {state or 'unknown'})")
 
 
-def _resolve_expected_package(
-    app: str,
-    driver: Any | None,
-    expected_user: int | None,
-    expected_package: str | None,
-) -> str:
-    if expected_package and str(expected_package).strip():
-        return str(expected_package).strip()
-    driver_pkg = str(getattr(driver, "app_package", "") or "").strip()
-    if driver_pkg:
-        return driver_pkg
+def _canonical_live_package(app: str) -> str:
     try:
         norm = normalize_app(app)
     except ValueError:
@@ -355,25 +349,116 @@ def _resolve_expected_package(
     if norm in _APP_PACKAGES:
         return _APP_PACKAGES[norm]
     if norm == "tiktok":
-        spec_pkg = str(getattr(getattr(driver, "spec", None), "tiktok_package", "") or "").strip()
-        if spec_pkg:
-            return spec_pkg
-        user_id = _DEFAULT_LIVE_USER if expected_user is None else int(expected_user)
-        return tiktok_package(user_id)
+        return tiktok_package(_DEFAULT_LIVE_USER)
     return ""
 
 
-def _save_path_allowed(save_path: Path) -> bool:
-    """Allow saving canonical crops only under ignored data/ when inside repo trees."""
-    resolved = save_path.resolve()
-    for root in (_REPO_ROOT.resolve(), _MAIN_REPO_ROOT.resolve()):
+def _resolve_expected_package(
+    app: str,
+    driver: Any | None,
+    expected_user: int | None,
+    expected_package: str | None,
+    *,
+    live_strict: bool = False,
+) -> tuple[str, str]:
+    if live_strict:
+        canonical = _canonical_live_package(app)
+        if not canonical:
+            return "", "unknown_target_package"
+        if expected_package is not None and str(expected_package).strip() != canonical:
+            return "", "invalid_expected_package"
+        driver_pkg = str(getattr(driver, "app_package", "") or "").strip()
+        if driver_pkg and driver_pkg != canonical:
+            return "", "invalid_driver_package"
+        if normalize_app(app) == "tiktok":
+            spec_pkg = str(getattr(getattr(driver, "spec", None), "tiktok_package", "") or "").strip()
+            if spec_pkg and spec_pkg != canonical:
+                return "", "invalid_driver_package"
+        return canonical, ""
+
+    if expected_package and str(expected_package).strip():
+        return str(expected_package).strip(), ""
+    driver_pkg = str(getattr(driver, "app_package", "") or "").strip()
+    if driver_pkg:
+        return driver_pkg, ""
+    try:
+        norm = normalize_app(app)
+    except ValueError:
+        return "", "unknown_target_package"
+    if norm in _APP_PACKAGES:
+        return _APP_PACKAGES[norm], ""
+    if norm == "tiktok":
+        spec_pkg = str(getattr(getattr(driver, "spec", None), "tiktok_package", "") or "").strip()
+        if spec_pkg:
+            return spec_pkg, ""
+        user_id = _DEFAULT_LIVE_USER if expected_user is None else int(expected_user)
+        return tiktok_package(user_id), ""
+    return "", "unknown_target_package"
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
         try:
-            rel = resolved.relative_to(root)
-        except ValueError:
-            continue
-        if not rel.parts or rel.parts[0].lower() != "data":
+            if isjunction(path):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _path_strictly_inside_without_links(save_path: Path, base: Path) -> bool:
+    """True only when ``save_path`` is strictly inside ``base`` with no '..' or symlink/junction hops."""
+    if any(part == ".." for part in save_path.parts):
+        return False
+    base_resolved = base.resolve(strict=False)
+    abs_raw = Path(os.path.abspath(save_path))
+    resolved = save_path.resolve(strict=False)
+    base_norm = os.path.normcase(str(base_resolved))
+    res_norm = os.path.normcase(str(resolved))
+    sep = os.sep
+    if not res_norm.startswith(base_norm + sep):
+        return False
+    base_parts = base_resolved.parts
+    abs_parts = abs_raw.parts
+    if len(abs_parts) <= len(base_parts):
+        return False
+    if [os.path.normcase(p) for p in abs_parts[: len(base_parts)]] != [
+        os.path.normcase(p) for p in base_parts
+    ]:
+        return False
+    if _is_link_or_junction(save_path) or _is_link_or_junction(base_resolved):
+        return False
+    cur = base_resolved
+    for part in abs_parts[len(base_parts) :]:
+        cur = cur / part
+        if _is_link_or_junction(cur):
             return False
     return True
+
+
+def _save_path_allowed(save_path: Path, *, live_strict: bool = False) -> bool:
+    """Force resolved LIVE crops under worktree data/nichebench; retain temp dirs only for offline doubles."""
+    if _path_strictly_inside_without_links(save_path, _LIVE_CROP_ROOT):
+        return True
+    if live_strict:
+        return False
+    if _path_strictly_inside_without_links(save_path, Path(tempfile.gettempdir())):
+        return True
+    data_root = (_REPO_ROOT / "data").resolve(strict=False)
+    if _path_strictly_inside_without_links(save_path, data_root):
+        try:
+            rel = save_path.resolve(strict=False).relative_to(data_root)
+        except ValueError:
+            return False
+        if rel.parts and rel.parts[0].lower().startswith("offline-pytest-"):
+            return True
+    return False
 
 
 def _run_driver_guard_readonly(driver: Any) -> None:
@@ -457,12 +542,22 @@ def _check_capture_guards(
 
     spec_user = getattr(getattr(driver, "spec", None), "user", None)
     target_user: int | None
-    if expected_user is not None:
+    if live_strict:
+        if expected_user is not None and int(expected_user) != _DEFAULT_LIVE_USER:
+            raise SessionCutoff(
+                "user_guard",
+                f"live capture requires Android user {_DEFAULT_LIVE_USER}, got override {expected_user}",
+            )
+        if spec_user is not None and int(spec_user) != _DEFAULT_LIVE_USER:
+            raise SessionCutoff(
+                "user_guard",
+                f"live capture requires Android user {_DEFAULT_LIVE_USER}, got driver user {spec_user}",
+            )
+        target_user = _DEFAULT_LIVE_USER
+    elif expected_user is not None:
         target_user = int(expected_user)
     elif spec_user is not None:
         target_user = int(spec_user)
-    elif live_strict:
-        target_user = _DEFAULT_LIVE_USER
     else:
         target_user = None
 
@@ -495,9 +590,15 @@ def _check_capture_guards(
 
     fore_fn = getattr(phone, "fore_app", None)
     if live_strict or expected_package is not None or callable(fore_fn):
-        target_pkg = _resolve_expected_package(app, driver, target_user, expected_package)
-        if not target_pkg:
-            return f"{stage}:{phase}_unknown_target_package"
+        target_pkg, pkg_err = _resolve_expected_package(
+            app,
+            driver,
+            target_user,
+            expected_package,
+            live_strict=live_strict,
+        )
+        if pkg_err or not target_pkg:
+            return f"{stage}:{phase}_{pkg_err or 'unknown_target_package'}"
         if not callable(fore_fn):
             return f"{stage}:{phase}_foreground_unreadable"
         fore_pkg, fore_user = fore_fn()
@@ -536,7 +637,7 @@ def capture_central_crop(
     is_live_phone = isinstance(phone, AdbPhone)
     live_strict = bool(is_live_phone or require_live_guards is True)
 
-    if save_path is not None and not _save_path_allowed(save_path):
+    if save_path is not None and not _save_path_allowed(save_path, live_strict=live_strict):
         return None, f"{stage}:unsafe_save_path"
 
     try:
@@ -725,9 +826,9 @@ def evaluate_playback_proof(
     summaries = [f.summary() for f in frames]
     identity_stable = bool(
         start_identity is not None
+        and middle_identity is not None
         and end_identity is not None
-        and start_identity == end_identity
-        and (middle_identity is None or middle_identity == start_identity)
+        and start_identity == middle_identity == end_identity
     )
 
     time_advanced: bool | None = None
@@ -741,6 +842,7 @@ def evaluate_playback_proof(
             app=app,
             long_form=long_form,
             start_identity=start_identity,
+            middle_identity=middle_identity,
             end_identity=end_identity,
             identity_stable=identity_stable,
             frames_captured=len(frames),
@@ -758,7 +860,7 @@ def evaluate_playback_proof(
         return fail("not_real_player")
     if paused_or_loading:
         return fail("paused_or_loading")
-    if start_identity is None or end_identity is None:
+    if start_identity is None or middle_identity is None or end_identity is None:
         return fail("identity_unreadable")
     if not identity_stable:
         return fail("identity_changed")
@@ -784,6 +886,7 @@ def evaluate_playback_proof(
         app=app,
         long_form=long_form,
         start_identity=start_identity,
+        middle_identity=middle_identity,
         end_identity=end_identity,
         identity_stable=True,
         frames_captured=len(frames),
@@ -959,9 +1062,35 @@ class PlaybackProofObserver:
             base_sleep = driver.sleep
             slept_s = 0.0
             middle_attempted = False
+            middle_state: dict[str, Any] | None = None
+
+            def read_state_safe(stage_name: str) -> dict[str, Any]:
+                try:
+                    raw = read_end_state()
+                except _CONTROL_STOP_EXCEPTIONS:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{stage_name}:state_read_{type(exc).__name__}")
+                    return {
+                        "identity": None,
+                        "ad_detected": False,
+                        "real_player": False,
+                        "paused_or_loading": False,
+                        "player_time_s": None,
+                    }
+                if not isinstance(raw, dict):
+                    errors.append(f"{stage_name}:state_unreadable")
+                    return {
+                        "identity": None,
+                        "ad_detected": False,
+                        "real_player": False,
+                        "paused_or_loading": False,
+                        "player_time_s": None,
+                    }
+                return raw
 
             def capture_middle() -> None:
-                nonlocal middle_attempted
+                nonlocal middle_attempted, middle_state
                 if middle_attempted or not start_ok:
                     return
                 middle_attempted = True
@@ -969,6 +1098,7 @@ class PlaybackProofObserver:
                 driver.sleep = base_sleep
                 try:
                     capture_stage("middle")
+                    middle_state = read_state_safe("middle")
                 finally:
                     driver.sleep = observed_sleep
 
@@ -1007,16 +1137,32 @@ class PlaybackProofObserver:
             if start_ok and seconds > 0:
                 capture_stage("end")
 
-            end_state = read_end_state()
+            end_state = read_state_safe("end")
+            ad_detected = bool(
+                start_state.get("ad_detected")
+                or (middle_state is not None and middle_state.get("ad_detected"))
+                or end_state.get("ad_detected")
+            )
+            real_player = bool(
+                start_state.get("real_player")
+                and (True if (middle_state is None and not start_ok) else bool(middle_state and middle_state.get("real_player")))
+                and end_state.get("real_player")
+            )
+            paused_or_loading = bool(
+                start_state.get("paused_or_loading")
+                or (middle_state is not None and middle_state.get("paused_or_loading"))
+                or end_state.get("paused_or_loading")
+            )
             verdict = evaluate_playback_proof(
                 app=self.app,
                 long_form=long_form,
                 start_identity=start_state.get("identity"),
+                middle_identity=middle_state.get("identity") if middle_state is not None else None,
                 end_identity=end_state.get("identity"),
                 frames=frames,
-                ad_detected=bool(start_state.get("ad_detected") or end_state.get("ad_detected")),
-                real_player=bool(start_state.get("real_player") and end_state.get("real_player")),
-                paused_or_loading=bool(start_state.get("paused_or_loading") or end_state.get("paused_or_loading")),
+                ad_detected=ad_detected,
+                real_player=real_player,
+                paused_or_loading=paused_or_loading,
                 start_time_s=start_state.get("player_time_s"),
                 end_time_s=end_state.get("player_time_s"),
                 capture_errors=errors,

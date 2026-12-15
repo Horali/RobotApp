@@ -869,16 +869,11 @@ class AdbPhone:
         return self._run(["reverse", f"tcp:{device_port}", f"tcp:{host_port}"], timeout=30)
 
     def _run_bytes(self, args: list[str], timeout: int = ADB_TIMEOUT) -> bytes:
+        """Run one binary ADB command with no internal relink/retry (fail closed on link loss)."""
         command = [str(self.adb), "-s", self.serial, *args]
         done = subprocess.run(command, capture_output=True, timeout=timeout)
-        err_text = done.stderr.decode("utf-8", "replace")
-        if done.returncode != 0 and _link_lost(err_text):
-            self._mark_link_lost()
-            if self._relink_rounds():
-                command = [str(self.adb), "-s", self.serial, *args]
-                done = subprocess.run(command, capture_output=True, timeout=timeout)
-                err_text = done.stderr.decode("utf-8", "replace")
         if done.returncode != 0:
+            err_text = done.stderr.decode("utf-8", "replace")
             if _link_lost(err_text):
                 dead_s = self._mark_link_lost()
                 if dead_s >= self.link_dead_limit_s:
