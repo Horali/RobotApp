@@ -886,7 +886,7 @@ def test_pip_not_real_player_and_check_environment_recovers_focus_overlays(tmp_p
 
 def test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds(monkeypatch):
     import numpy as np
-    from robotapp.ui import Screen
+    from robotapp.ui import U2Screen
     import robotapp.vision_screen as vs
 
     full_shorts = [
@@ -898,9 +898,9 @@ def test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds(monkeypatch)
         Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(708, 1644, 1032, 2220)),
     ]
     channel_page = [Element(text="Shorts", resource_id="com.google.android.youtube:id/tabs_bar_text_tab_view", bounds=(48, 1111, 192, 1255))]
-    assert Screen._shorts_ocr_y_range(full_shorts) == (0.40, 0.94)
-    assert Screen._shorts_ocr_y_range(pip_shorts) is None
-    assert Screen._shorts_ocr_y_range(channel_page) is None
+    assert U2Screen._shorts_ocr_y_range(full_shorts) == (0.40, 0.94)
+    assert U2Screen._shorts_ocr_y_range(pip_shorts) is None
+    assert U2Screen._shorts_ocr_y_range(channel_page) is None
 
     seen_shapes: list[tuple[int, int]] = []
     monkeypatch.setattr(vs, "capture_frame_adb", lambda *_a, **_k: (np.zeros((2460, 1080, 3), dtype=np.uint8), 10.0, "raw"))
@@ -910,7 +910,7 @@ def test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds(monkeypatch)
         return [Element(text="@hololiveEnglish", desc="@hololiveEnglish", resource_id="vision:ocr", bounds=(170, 876, 496, 920))], 10.0
 
     monkeypatch.setattr(vs, "ocr_frame", fake_ocr)
-    scr = object.__new__(Screen)
+    scr = object.__new__(U2Screen)
     scr._sync_serial = lambda: "0953925324001286"
     scr.phone = type("P", (), {"adb": "adb.exe"})()
     out = scr._ocr_elements(y_range=(0.40, 0.94))
