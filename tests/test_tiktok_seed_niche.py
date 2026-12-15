@@ -5,6 +5,7 @@ import pytest
 
 from robotapp.ui import Element
 from robotapp.warmup.first_post import S11_GATE_REPAIRS_ENV, PhoneGateReader, _tiktok_studio_state
+from robotapp.warmup.creators import is_niche
 from robotapp.warmup.nichebench import ROOT, S11_NAME, SHARED_DATA, load_dump
 from robotapp.warmup.replay_screen import (
     WARMUP_SEARCH_FIXTURES, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
@@ -446,3 +447,66 @@ def test_r4_tt_retries_users_tab_when_top_stays_selected(tmp_path, monkeypatch) 
     assert tt._seed_creator(target, seed_deadline_t=driver.clock() + 180.0) == "hololive_official"
     assert screen.users_taps == 2
     assert any(ev.get("t") == "seed_profile" and ev.get("ok") is True for ev in driver.events)
+
+
+def test_long_session_prefers_self_niche_seed_handles_in_continuation_order(monkeypatch):
+    def candidate_calls(*, long_session):
+        worker, driver, screen = replay(PRIMARY, RECENT, SECOND)
+        driver.nsf2_long_session = long_session
+        offered = []
+
+        def fake_open(handles, *, deadline):
+            offered.append(list(handles))
+            return handles[0]
+
+        monkeypatch.setattr(worker, "_open_seed_profile", fake_open)
+        monkeypatch.setattr(worker, "_watch_profile_videos", lambda *args, **kwargs: 1)
+        assert worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=driver.clock() + 1800)
+        return offered
+
+    default = candidate_calls(long_session=False)
+    assert len(default) == 1
+    assert default[0][0] == PRIMARY
+    assert default[0].index("hololiveid_official") < default[0].index("nekomataokayu_hololive")
+
+    long_run = candidate_calls(long_session=True)
+    assert long_run[0][0] == PRIMARY
+    continuation = long_run[1]
+    for niche_handle in ("hololive_official", "hololive_en", "nekomataokayu_hololive"):
+        for other_handle in ("kobokanaeru", "hololiveid_official"):
+            assert continuation.index(niche_handle) < continuation.index(other_handle)
+    assert continuation[:3] == ["hololive_official", "hololive_en", "nekomataokayu_hololive"]
+
+
+def test_long_session_skips_non_niche_seed_video_then_watches_next_niche_video():
+    class SwipingSeedScreen(SeedProfileScreen):
+        def swipe_curve(self, plan):
+            super().swipe_curve(plan)
+            if self.screen_state == "seed_watch":
+                self.video_index = self.profile_video_idx
+
+        def swipe_up(self):
+            super().swipe_up()
+            if self.screen_state == "seed_watch":
+                self.video_index = self.profile_video_idx
+
+    handle = "kobokanaeru"
+    assert is_niche(handle, "vtubers") is False
+    worker, driver, screen = replay(handle, screen_type=SwipingSeedScreen)
+    driver.nsf2_long_session = True
+    screen.screen_state = "creator_profile"
+    screen.current_profile_handle = handle
+    screen.videos = [
+        (handle, "Premier League football highlight", "· 1d ago", "Track A"),
+        (handle, "Hololive clip #hololive", "· 2d ago", "Track B"),
+    ]
+
+    watched = worker._watch_profile_videos(handle, deadline=driver.clock() + 180, count=1, seed=True)
+
+    assert watched == 1
+    assert screen.video_index == 1
+    assert driver.videos_seen == 1
+    assert len(driver.items_log) == 1
+    assert driver.watch_s < 60
+    seed_watches = [event for event in driver.events if event["t"] == "seed_watch"]
+    assert len(seed_watches) == 1 and seed_watches[0]["full_watch"] is True

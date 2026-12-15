@@ -22,7 +22,7 @@ from .base import (
     is_already_liked,
     load_liked_hints,
 )
-from .creators import platform_seed_allowlist
+from .creators import is_niche, platform_seed_allowlist
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -560,22 +560,30 @@ class TikTokWarmup:
             recent = set()
             log.warning("Could not read the TikTok seed history")
 
+        long_session = self._is_long_session()
+        brand = self.driver.brand_ref()
         preferred = tuple(norm_handle_strict(handle) for handle in target.all_handles())
-        allowed_handles = dict.fromkeys((*preferred, *platform_seed_allowlist(self.driver.brand_ref(), "tiktok")))
+        allowed_handles = dict.fromkeys((*preferred, *platform_seed_allowlist(brand, "tiktok")))
         excluded = self._seed_attempted | {
             norm_handle_strict(handle) for handle in self.spec.own_handles | {self.spec.account_handle}
         }
+
+        def _prefer_niche_handles(handles: list[str]) -> list[str]:
+            if not long_session:
+                return handles
+            return sorted(handles, key=lambda handle: 0 if is_niche(handle, brand) else 1)
+
         first = self._open_seed_profile(
-            [handle for handle in allowed_handles if handle not in excluded
-             and (handle not in recent or handle == preferred[0])],
+            _prefer_niche_handles([
+                handle for handle in allowed_handles if handle not in excluded
+                and (handle not in recent or handle == preferred[0])
+            ]),
             deadline=seed_deadline_t,
         )
         self.driver.emit_search(target.query, ok=bool(first), off_niche=False)
         if not first:
             self._return_to_foryou()
             return False
-
-        long_session = self._is_long_session()
         count = 1 if self.spec.test_mode else (NSF2_LONG_SESSION_TARGET_VERIFIED if long_session else 3)
         verified_state = Nsf2VerifiedLoopState(self.driver, target=count) if long_session else None
         seen_videos: set[tuple[str, str, str]] = set()
@@ -607,8 +615,12 @@ class TikTokWarmup:
                     break
                 if not self._back_to_seed_users():
                     break
-                fresh = [handle for handle in allowed_handles if handle not in excluded and handle not in recent]
-                fallback = [handle for handle in allowed_handles if handle not in excluded and handle in recent]
+                fresh = _prefer_niche_handles([
+                    handle for handle in allowed_handles if handle not in excluded and handle not in recent
+                ])
+                fallback = _prefer_niche_handles([
+                    handle for handle in allowed_handles if handle not in excluded and handle in recent
+                ])
                 nxt = self._open_seed_profile(fresh + fallback, deadline=eff_deadline)
                 if not nxt:
                     break
@@ -845,6 +857,9 @@ class TikTokWarmup:
         max_pages = 12 if long_session else 1
         empty_pages = 0
         scrolled = False
+        non_niche_skips = 0
+        max_non_niche_skips = 6
+        brand = self.driver.brand_ref()
 
         def _done_for_count() -> bool:
             return verified_state.exhausted() if verified_state is not None else watched_full >= count
@@ -912,6 +927,20 @@ class TikTokWarmup:
                     valid, video_key = self._video_identity(cur, handle, display_name_key)
                     if not valid or video_key in seen_videos:
                         break
+                    if seed and long_session:
+                        author, caption = self._extract_meta(cur)
+                        if (
+                            author and caption
+                            and not is_niche(f"{author} {caption}", brand)
+                            and not is_niche(handle, brand)
+                        ):
+                            if non_niche_skips >= max_non_niche_skips:
+                                break
+                            seen_videos.add(video_key)
+                            non_niche_skips += 1
+                            if step_idx + 1 < max_player_steps:
+                                continue
+                            break
                     item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
                     full_watch = False
                     stop_for_count = False
