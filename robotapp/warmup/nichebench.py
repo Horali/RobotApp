@@ -1515,8 +1515,16 @@ def select_serial(inventory: str) -> str:
 PERMANENT_BLOCK = re.compile(r"^(?:post|repost|share|upload|download|publish|join|save to device)\b", re.I)
 OPTIONAL_WRITE = re.compile(r"^(follow|subscribe|like|comment|save|send)\b", re.I)
 PUBLISH_IDS = {"post_button", "repost_button", "share_button", "upload_button", "publish_button"}
-WRITE_IDS = {"ufr": "follow", "fvz": "follow", "ggb": "like", "row_search_user_follow_button": "follow",
-             "profile_header_follow_button": "follow"}
+WRITE_IDS = {
+    "ufr": "follow",
+    "fvz": "follow",
+    "j40": "follow",
+    "ggb": "like",
+    "like_button": "like",
+    "inline_follow_button": "follow",
+    "row_search_user_follow_button": "follow",
+    "profile_header_follow_button": "follow",
+}
 WRITE_TARGETS = {"follow": "follows", "subscribe": "subscribes", "like": "likes", "save": "saves",
                  "comment": "comments", "send": "comments"}
 SEARCH_INPUT_IDS = {
@@ -2058,6 +2066,21 @@ def sample_probe_feed(
                             "len_src": item_src,
                             "full_watch": bool(full),
                         })
+                        if full:
+                            from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+
+                            maybe_like_current_niche_item(
+                                worker,
+                                elements,
+                                target_id=item_id,
+                                author_handle=creator_ref,
+                                caption=caption,
+                            )
+                            maybe_follow_inline_niche_creator(
+                                worker,
+                                elements,
+                                author_handle=creator_ref,
+                            )
                     finally:
                         gate.driver.end_item()
             elif watch_niche and not bool(reason):
@@ -2296,6 +2319,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         spec.job_id = out.name
         spec.must_finish_by = initial_deadline
         spec.niche_searches = 0 if is_feed_only else 1
+        if allow_writes and is_build_probe:
+            spec.targets["likes"] = 10
+            spec.targets["follows"] = 3
+            spec.targets["subscribes"] = 3
+            spec.engage_after_s = 0.0
         if (spec.brand_id, spec.user) != (BRAND, USER):
             raise SessionCutoff("brand_guard", "invalid probe brand or Android user")
         driver = ProbeDriver(spec, phone, screen, events.append, verify=verify, allow_writes=allow_writes,
@@ -2486,6 +2514,15 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     }
     if driver is not None:
         report["watch_stats"] = driver.watch_stats()
+        report["writes"] = {
+            "total": driver.writes,
+            "likes": driver.likes,
+            "follows": driver.follows,
+            "subscribes": driver.subscribes,
+            "saves": driver.saves,
+            "comments": driver.comments,
+            "refused": dict(driver.writes_refused),
+        }
     if is_feed_only:
         report["feed_only"] = True
     if search_stream:

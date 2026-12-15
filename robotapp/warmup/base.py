@@ -41,6 +41,8 @@ log = logging.getLogger("robotapp")
 
 PROTO = 1
 PLATFORMS = ("youtube", "tiktok", "instagram")
+VTUBERS_BRAND_ID = "a3fbbea9b9fb493bb1473577aa94ad95"
+VTUBERS_USER = 11
 LIKE_STICK_STATE_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "warmup_like_stick.json"
 
 
@@ -467,6 +469,15 @@ class WarmupSessionDriver:
         return bool(target_id) and target_id in self.engaged.get(action_type, ())
 
     # --- Niche match (step 4) -------------------------------------------------------------------------------
+    def is_vtubers_test_brand(self) -> bool:
+        """True only for verified vtubers User 11 build probes (no session write-cap clamp)."""
+        if self.spec.brand_id != VTUBERS_BRAND_ID or self.spec.user != VTUBERS_USER:
+            return False
+        from .seed_steer import _vtubers_build_probe_exempt
+
+        exempt, _ = _vtubers_build_probe_exempt(self.phone, self.spec.platform)
+        return bool(exempt)
+
     def brand_ref(self) -> str:
         return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
 
@@ -667,7 +678,7 @@ class WarmupSessionDriver:
             return self._refuse(action, "recovery_blocked")
         factor = flag.factor(now_dt)
         max_writes = scale_cap(int(rules.rule("max_writes_per_session")), factor)
-        if self.writes >= max_writes:
+        if self.writes >= max_writes and not self.is_vtubers_test_brand():
             return self._refuse(action, "session_cap")
         max_comments = scale_cap(int(rules.rule("max_comments_per_session")), factor)
         if action == "comment" and self.comments >= max_comments:

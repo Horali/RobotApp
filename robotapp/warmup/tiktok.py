@@ -994,6 +994,19 @@ class TikTokWarmup:
                                     "full_watch": full_watch, "length_source": item["len_src"],
                                     "est_len_s": item["est_len_s"], "watch_s": round(spent, 2),
                                 })
+                            if full_watch:
+                                from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+
+                                tt_author, tt_caption = self._extract_meta(cur)
+                                tt_tid = stable_target_id(
+                                    "tiktok", tt_author or handle, tt_caption or "|".join(video_key),
+                                )
+                                maybe_like_current_niche_item(
+                                    self, cur, target_id=tt_tid, author_handle=tt_author or handle, caption=tt_caption,
+                                )
+                                maybe_follow_inline_niche_creator(
+                                    self, cur, author_handle=tt_author or handle,
+                                )
                         stop_for_count = (
                             verified_state.record_full_watch()
                             if (verified_state is not None and full_watch)
@@ -1046,7 +1059,8 @@ class TikTokWarmup:
 
     def _follow_seed_profile(self, handle: str) -> None:
         target_id = f"handle:@{handle}"
-        if (self.spec.day_index <= 1 or self.driver.remaining("follows") <= 0
+        if ((self.spec.day_index <= 1 and not self.driver.is_vtubers_test_brand())
+                or self.driver.remaining("follows") <= 0
                 or not self.driver.can_write("follow") or self.driver.has_engaged("follow", target_id)):
             return
         if not handles_equal(self._verify_creator_profile_handle(), handle):

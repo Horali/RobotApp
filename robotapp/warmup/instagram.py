@@ -1115,8 +1115,28 @@ class InstagramWarmup:
                             "full_watch": full, "length_source": item["len_src"],
                             "est_len_s": item["est_len_s"], "watch_s": round(spent, 2),
                         })
-                        if full_watches == count and not long_session:
-                            self._maybe_follow_seed_creator(handle)
+                    if full:
+                        from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+
+                        write_author = authors[0] if authors else handle
+                        write_tid = stable_target_id("instagram", write_author, caption)
+                        maybe_like_current_niche_item(
+                            self, elements, target_id=write_tid, author_handle=write_author, caption=caption,
+                        )
+                        maybe_follow_inline_niche_creator(self, elements, author_handle=write_author)
+                    if seed and (
+                        (full_watches == count and not long_session)
+                        or (
+                            long_session
+                            and full
+                            and self.driver.is_vtubers_test_brand()
+                            and verified_state is not None
+                            and verified_state.raw_full_watches + 1 >= verified_state.target
+                            and self.driver.remaining("follows") > 0
+                            and not self.driver.has_engaged("follow", f"handle:@{norm_handle(handle)}")
+                        )
+                    ):
+                        self._maybe_follow_seed_creator(handle)
             finally:
                 self.driver.end_item()
             stop_for_count = (
@@ -1134,7 +1154,8 @@ class InstagramWarmup:
 
     def _maybe_follow_seed_creator(self, handle: str) -> None:
         if (
-            self.spec.day_index <= 1 or self.driver.remaining("follows") <= 0 or not self.driver.can_write("follow")
+            (self.spec.day_index <= 1 and not self.driver.is_vtubers_test_brand())
+            or self.driver.remaining("follows") <= 0 or not self.driver.can_write("follow")
             or self.driver.has_engaged("follow", f"handle:@{handle}")
         ):
             return
