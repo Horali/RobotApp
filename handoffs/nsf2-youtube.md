@@ -1,24 +1,27 @@
 # NSF2 YouTube: seed passes live
 
-Status: waiting
-Needs user: Plug in the Infinix phone until battery >= 30% (currently 23% unplugged; startup requires >= 26%) so live YouTube probes yt_fx_7..9 can run.
-Updated: 2026-12-16 01:22
+Status: active
+Needs user: no
+Updated: 2026-12-16 02:02
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
-## Cause found (2026-12-15 21:55 + 2026-12-16 01:20, from saved screens, events and playback_evidence)
+## Cause found (2026-12-15 21:55 + 2026-12-16 02:00, from saved screens, events and playback_evidence)
 1. `pm_yt_seed_1840`: old niche check rejected `@hololiveEnglish` Shorts (fixed in `33a39d3`).
 2. `pm_yt_seed_1803`: middle/end reads skipped OCR on partly labelled Shorts (`d11536f`), and OCR included watermarks (`OTLO`) or swapped row halves (`c2c311f`).
 3. `yt_fx_4`: Transsion USB chooser popped over startup, and `Search filters -> Type -> Channels` Spinner needed a retry (`c2c311f`).
-4. `yt_fx_5` (2/3 seed verified on `kosekibijou` + 1 feed watch, 100% niche share, real UI lengths `28s`/`20s`/`28s`): tapped Home-tab videos, aborted chain on Hot Wheels ad, and hit `window_cutoff` on slow feed OCR (fixed in `591acc2`).
-5. `yt_fx_6` (2/3 seed verified on `takanashikiara`, 4/4 full Shorts watched with real UI lengths `43s`/`29s`/`25s`/`16s`, 100% niche share, swiped cleanly past Sharpie ad, 10/10 swipes): stopped early because (a) same-creator `#SPONSORED` Short (`F this Pawn!!!! #DD2DA #SPONSORED`) triggered `seed_drift` and YouTube's ticking seekbar fooled `_feed_fingerprint` on a missed swipe, (b) `watch-002` had space-only OCR diff (`IlearnedSPEARFISHINGinBALI` vs `I learned SPEARFISHING in BALI`) and `watch-004` hit a 1-frame black cut at middle, and (c) battery dropped to 24% unplugged (`thermal_pause`). Fixed (a) + `"LIVE"` avatar badge ignore in `d57542e` after merging `origin/explore/niche-seed-feed-2` (`312c46b`) and `origin/explore/nsf2-fixes` (`3a54146`).
+4. `yt_fx_5` (2/3 verified): tapped Home-tab videos, aborted chain on Hot Wheels ad, hit `window_cutoff` on slow feed OCR (fixed in `591acc2`).
+5. `yt_fx_6` (2/3 verified): `#SPONSORED` Short triggered `seed_drift` and YouTube's ticking seekbar fooled `_feed_fingerprint` on a missed swipe (fixed in `d57542e`); stopped on unplugged 24% battery.
 
-## Current state (2026-12-16 01:22)
-- Pushed `d57542e` on `explore/nsf2-youtube` (57 targeted tests pass).
-- Phone is at 23% battery (unplugged, 37.9 C), below the 26% hard start limit. `yt_fx_7` is queued locally to run automatically once battery >= 30%, temp < 42.5 C, and no higher-priority probe runs.
+## Live proof streak (target: 3/3 in a row)
+1. **PASS 1/3 — `yt_fx_7`** (`20261216-014805-092112-youtube-yt_fx_7`, commit `d57542e`): `seed_ok=true`, `passed=true`, **4 verified seed watches** on `hololiveenglish`, `123.6s` niche watch (`100%` share), `len_from_ui=4`, `feed_refreshed=true`, `7` organic feed items, `5/5` stuck swipes auto-recovered, `0` VPN drops.
+
+## Current state (2026-12-16 02:02)
+- Merged latest `origin/explore/niche-seed-feed-2` (`1732675`, 104 targeted tests pass).
+- Running live probe `yt_fx_8` (run 2/3; phone plugged in via USB at 38%, 41.2 C).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
