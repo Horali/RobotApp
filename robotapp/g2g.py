@@ -100,8 +100,9 @@ class G2GSitting:
                 if getattr(self.phone, "link_dead_exceeded", lambda: False)():
                     log.warning("g2g: ADB link lost past limit; skipping force-stop of owner apps")
                 else:
+                    tt_pkg = sitting.tiktok_package or "com.ss.android.ugc.trill"
                     unsure_pkgs = {
-                        ("com.ss.android.ugc.trill" if r.platform == "tiktok" else "com.google.android.youtube")
+                        (tt_pkg if r.platform == "tiktok" else "com.google.android.youtube")
                         for r in results
                         if r.outcome == "unsure_after_post"
                     }
@@ -111,16 +112,23 @@ class G2GSitting:
                                 # Keep pressed app alive unless its result explicitly confirmed POSTED.
                                 matched = next((r for r in results if r.upload_id == spec.upload_id), None)
                                 if matched is None or matched.outcome != "posted":
-                                    pkg = "com.ss.android.ugc.trill" if spec.platform == "tiktok" else "com.google.android.youtube"
+                                    pkg = tt_pkg if spec.platform == "tiktok" else "com.google.android.youtube"
                                     unsure_pkgs.add(pkg)
                         except Exception:  # noqa: BLE001
                             pass
-                    for package in G2G_APPS:
+                    owner_apps = (tt_pkg, "com.google.android.youtube")
+                    for package in owner_apps:
                         if package in unsure_pkgs:
                             log.warning("g2g: keeping %s open on user 0 because upload may still be in flight", package)
                             continue
                         try:
-                            self.phone.force_stop(package, user=0)
+                            sitting_module._safe_force_stop(
+                                self.phone,
+                                package,
+                                0,
+                                unsure_pkgs=unsure_pkgs,
+                                upload_confirmed_done=False,
+                            )
                         except Exception:  # noqa: BLE001
                             pass
 

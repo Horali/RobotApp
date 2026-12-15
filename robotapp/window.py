@@ -393,7 +393,8 @@ def _pid_alive(pid: int) -> bool:
         try:
             code = ctypes.c_ulong()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
+                # Fail safe: treat an unreadable exit status on a live handle as alive (never steal lock).
+                return True
             return code.value == STILL_ACTIVE
         finally:
             kernel32.CloseHandle(handle)

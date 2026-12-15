@@ -245,3 +245,66 @@ def test_recovery_stage_2d_respects_false_vpn_and_refocuses_target_app(tmp_path)
     )
     assert recovery.RecoveryEngine(ctx_ok).stage_2d() is True
     assert started == [("com.zhiliaoapp.musically", 11)]
+
+
+def test_in_run_vpn_recovery_recovers_after_transient_user_read_miss_and_propagates_outside_window(monkeypatch):
+    from robotapp.window import OutsideWindow
+
+    phone = _bare_adb_phone()
+    calls = {"user": 0, "vpn": 0}
+    clock = {"t": 0.0}
+
+    def fake_shell(command: str, timeout: float = 20) -> str:
+        if command == "am get-current-user":
+            calls["user"] += 1
+            return "" if calls["user"] <= 2 else "11\n"
+        return ""
+
+    phone.shell = fake_shell
+    monkeypatch.setattr(
+        vpn,
+        "vpn_state",
+        lambda _p, _u, deadline=None: (
+            calls.__setitem__("vpn", calls["vpn"] + 1),
+            {
+                "up": calls["vpn"] >= 3,
+                "sfa_alive": calls["vpn"] >= 3,
+                "always_on_app": SFA,
+                "lockdown": True,
+                "detail": USER11_VPN if calls["vpn"] >= 3 else "",
+            },
+        )[1],
+    )
+    monkeypatch.setattr(vpn, "start_recovery_app", lambda *_a, **_kw: None)
+
+    events: list[dict] = []
+    ok = cli.ensure_vpn(
+        phone,
+        None,
+        None,
+        None,
+        11,
+        "",
+        events.append,
+        in_run=True,
+        wait_s=10.0,
+        clock=lambda: clock["t"],
+        sleep=lambda s: clock.__setitem__("t", clock["t"] + max(0.5, float(s))),
+    )
+    assert ok is True
+
+    # Fatal OutsideWindow inside rebuild MUST propagate out of ensure_vpn (never swallowed).
+    monkeypatch.setattr(vpn, "vpn_state", lambda *_a, **_kw: {"up": False, "always_on_app": "", "lockdown": False, "detail": ""})
+    with pytest.raises(OutsideWindow):
+        cli.ensure_vpn(
+            FakePhone(guard=fake_guard()),
+            None,
+            None,
+            None,
+            11,
+            "proxy-1",
+            lambda _e: None,
+            rebuild=lambda: (_ for _ in ()).throw(OutsideWindow("closed")),
+            wait_s=0.0,
+            sleep=lambda _s: None,
+        )

@@ -319,9 +319,13 @@ def run(
             emit=emit,
         )
     except Exception as exc:  # noqa: BLE001 - hard guard (e.g. global http_proxy set) must abort before posting
+        from .adb import _is_fatal_adb_guard
+
         if sanitize_executor is not None:
             sanitize_executor.shutdown(wait=False)
         _restore_timeout_safe()
+        if _is_fatal_adb_guard(exc):
+            raise
         raise RobotError(str(exc)) from exc
 
     try:
@@ -414,7 +418,11 @@ def _run_posts(
 
         try:
             bat = phone.battery()
-        except Exception:  # noqa: BLE001 - Guard 0 / 0.5 handles a dead link
+        except Exception as exc:  # noqa: BLE001 - Guard 0 / 0.5 handles a dead link
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             bat = None
         cooled = False
         if bat is not None:
@@ -744,6 +752,10 @@ def _run_posts(
                             pass
                     log.info("sitting: pre_browse done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - pre-browse failure must not block the post
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
                     log.warning("sitting: pre_browse skipped (%s)", exc)
             else:
                 log.info(
@@ -934,6 +946,10 @@ def _run_posts(
                         engage(phone, bounded_post, **post_kw)
                     log.info("sitting: post_stay done for %s %s", sitting.brand, spec.platform)
                 except Exception as exc:  # noqa: BLE001 - post-stay failure must not erase a posted result
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
                     log.warning("sitting: post_stay ended early (%s)", exc)
         if not dry_run and package:
             if result.outcome == FAILED:

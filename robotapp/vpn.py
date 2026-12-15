@@ -246,6 +246,10 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
         try:
             elements = screen.elements()
         except Exception as exc:  # noqa: BLE001 - transient u2 disconnect during import poll
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             log.warning("sfa_import: screen read hiccup (%s); retrying", type(exc).__name__)
             time.sleep(1.0)
             continue
@@ -465,7 +469,11 @@ def _probe_shell(phone: Phone, command: str, deadline: float | None, *, timeout:
         return ""
     try:
         return phone.shell(command, timeout=timeout) or ""
-    except Exception:  # noqa: BLE001 - unverified evidence is handled by the caller
+    except Exception as exc:  # noqa: BLE001 - unverified evidence is handled by the caller
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         return ""
 
 
@@ -593,35 +601,45 @@ def vpn_state(phone: Phone, user: int, *, deadline: float | None = None) -> dict
     remaining = None if deadline is None else (deadline - time.monotonic())
     timeout = 15.0 if remaining is None else max(2.5, min(5.0, remaining))
     batched = batch_shell(phone, cmds, timeout=timeout) if (remaining is None or remaining > 0) else None
-    if batched is None and isinstance(phone, AdbPhone) and (remaining is None or remaining > 0):
+    if batched is None and isinstance(phone, AdbPhone) and (deadline is None or (deadline - time.monotonic()) > 0.2):
         # One bounded retry prevents a single slow Windows ADB round-trip from reporting a false drop.
-        batched = batch_shell(phone, cmds, timeout=3.5)
+        rem_retry = 3.5 if deadline is None else max(2.5, min(3.5, deadline - time.monotonic()))
+        batched = batch_shell(phone, cmds, timeout=rem_retry)
     if batched is not None or deadline is not None:
         if batched is not None:
             readings = batched
         else:
-            fallback_deadline = deadline
-            if isinstance(phone, AdbPhone) and fallback_deadline is not None and (fallback_deadline - time.monotonic()) <= 0.5:
-                fallback_deadline = time.monotonic() + 3.0
-            readings = [_probe_shell(phone, cmd, fallback_deadline, timeout=2.0) for cmd in cmds]
+            rem_fb = 0.0 if deadline is None else (deadline - time.monotonic())
+            if rem_fb <= 0.2:
+                readings = [""] * len(cmds)
+            else:
+                readings = [_probe_shell(phone, cmd, deadline, timeout=min(2.0, rem_fb)) for cmd in cmds]
         if (
             isinstance(phone, AdbPhone)
             and user != 0
             and not any((r or "").strip() for r in readings)
+            and (deadline is None or (deadline - time.monotonic()) > 0.2)
         ):
-            retry_batched = batch_shell(phone, cmds, timeout=3.5)
+            rem_last = 3.5 if deadline is None else max(1.0, min(3.5, deadline - time.monotonic()))
+            retry_batched = batch_shell(phone, cmds, timeout=rem_last)
             if retry_batched is not None:
                 readings = retry_batched
         connectivity, app, lockdown = readings[:3]
     else:
+        from .adb import _is_fatal_adb_guard
+
         try:
             connectivity = phone.shell(_VPN_CONNECTIVITY_CMD)
         except Exception as exc:  # noqa: BLE001 - an unreadable phone is not a working tunnel
+            if _is_fatal_adb_guard(exc):
+                raise
             return {"up": False, "always_on_app": "", "lockdown": False, "detail": f"could not read it: {exc}"}
         try:
             app = phone.settings_get("secure", "always_on_vpn_app", user)
             lockdown = phone.settings_get("secure", "always_on_vpn_lockdown", user)
         except Exception as exc:  # noqa: BLE001 - settings could not confirm lockdown
+            if _is_fatal_adb_guard(exc):
+                raise
             return {"up": bool(_vpn_lines_for_user(connectivity, user)), "always_on_app": "", "lockdown": False,
                     "detail": f"settings unreadable: {exc}"}
     app = app.strip()
@@ -725,6 +743,7 @@ def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
     try:
         if not isinstance(phone, AdbPhone):
             return phone.fore_app()
+        started = time.monotonic()
         # Windows ADB subprocess spawn over wireless debugging often exceeds 0.6 s; floor at 2.5 s.
         eff_timeout = max(float(timeout), 2.5)
         batched = batch_shell(
@@ -742,9 +761,16 @@ def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
             resumed_hit = _parse_focus_window(batched[1])
             if resumed_hit is not None:
                 return resumed_hit
-        focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=eff_timeout)
+        rem = eff_timeout - (time.monotonic() - started)
+        if rem <= 0.2:
+            return None
+        focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=max(1.0, rem))
         return _parse_focus_window(focus)
-    except Exception:  # noqa: BLE001 - the caller handles an unverified foreground
+    except Exception as exc:  # noqa: BLE001 - the caller handles an unverified foreground
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         return None
 
 

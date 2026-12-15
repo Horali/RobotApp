@@ -724,7 +724,7 @@ def cmd_provision(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "info", "name": "space ready", "user": space_user, "ok": result.ok})
         return EXIT_OK if result.ok else EXIT_ERROR
     finally:
-        leave_space(phone)
+        _cleanup_space(phone, screen=locals().get("screen"), restore_tz=bool(args.zone), allow_relink_past_limit=True)
 
 
 def setup_vpn(
@@ -760,11 +760,13 @@ def setup_vpn(
                 pass
             try:
                 sfa_import(phone, screen, import_url, user, emit)
-            except (OutsideWindow, LockHeld, NeedsHuman, KeyboardInterrupt):
-                raise
-            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                return False, f"{type(exc).__name__}: {exc}"
-            except Exception as exc:  # noqa: BLE001 - catch u2/adbutils/http transport errors, propagate programming bugs
+            except Exception as exc:  # noqa: BLE001 - catch transport/runtime import failures, propagate fatal guards & bugs
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
+                if isinstance(exc, (RuntimeError, OSError, subprocess.SubprocessError)):
+                    return False, f"{type(exc).__name__}: {exc}"
                 mod = (getattr(type(exc), "__module__", "") or "").lower()
                 if mod.startswith(("uiautomator2", "adbutils", "http.client", "urllib3", "requests")):
                     return False, f"{type(exc).__name__}: {exc}"
@@ -859,15 +861,19 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
                     elements = list(screen.elements())
                     if elements:
                         return elements
-                except Exception:  # noqa: BLE001 - fall back to raw uiautomator dump
-                    pass
+                except Exception as exc:  # noqa: BLE001 - fall back to raw uiautomator dump
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
             rem = min(3.0, deadline - time.monotonic())
             if rem <= 0:
                 return []
-            path = f"/data/local/tmp/robotapp-vpn-{int(user)}.xml"
+            uid_tag = int(user) if user is not None else 0
+            path = f"/data/local/tmp/robotapp-vpn-{uid_tag}.xml"
             xml = phone.shell(
                 f"rm -f {path}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
-                timeout=max(2.0, rem),
+                timeout=max(1.0, rem),
             )
             try:
                 return parse_hierarchy_xml(xml)
@@ -1078,6 +1084,7 @@ def cmd_leak(args: argparse.Namespace, settings: Settings) -> int:
 
     phone, _ = build(args, settings)
     enter_space(phone, args.user)
+    screen = None
     try:
         screen = screen_for(phone, settings)
         if args.user == 0:
@@ -1089,7 +1096,7 @@ def cmd_leak(args: argparse.Namespace, settings: Settings) -> int:
             _ensure_vpn_up(phone, screen, args.user, emit)
             result = check_us(phone, screen, args.user, expected_ip=args.expected_ip or None, shots_dir=settings.shots_dir)
     finally:
-        leave_space(phone)
+        _cleanup_space(phone, screen=screen, restore_tz=False, allow_relink_past_limit=True)
     emit({"t": "leakcheck", **result.as_dict()})
     return EXIT_OK if result.ok else EXIT_ERROR
 
@@ -1338,7 +1345,7 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         return EXIT_OK if result.logged_in else EXIT_ERROR
     finally:
         if leave:
-            leave_space(phone)
+            _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=True)
 
 
 _BLOCKED_PROFILE_ID = "a71775cde9e44208b00c71b2be00fdce"
@@ -1677,7 +1684,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "error", "job": current_job_id, "app": current_app, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise
     finally:
-        _cleanup_space(phone, restore_tz=True)
+        _cleanup_space(phone, screen=locals().get("screen"), restore_tz=True, allow_relink_past_limit=True)
 
 
 def _resolve_signup_dob(args: argparse.Namespace, *, rng: random.Random | None = None) -> tuple[int, int, int]:
@@ -1841,7 +1848,7 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
         emit(result.as_event())
         return EXIT_OK if result.ok or result.outcome == "dry_run" else EXIT_ERROR
     finally:
-        leave_space(phone)
+        _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=False)
 
 
 def cmd_screen(args: argparse.Namespace, settings: Settings) -> int:
@@ -1926,6 +1933,10 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
         try:
             return vpn_state(phone, user, deadline=deadline) if live_phone else vpn_state(phone, user)
         except Exception as exc:  # noqa: BLE001 - keep polling if a probe fails
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             return {"up": False, "detail": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
     def foreground_user_matches() -> bool:
@@ -1935,9 +1946,14 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
         try:
             if live_phone:
                 # Windows ADB subprocess spawn over mDNS often exceeds 0.5 s (caused nd_ig_2 false fail).
-                return phone.shell("am get-current-user", timeout=max(2.0, min(3.0, remaining))).strip() == str(user)
+                user_timeout = min(3.0, remaining) if remaining >= 2.0 else max(0.5, remaining)
+                return phone.shell("am get-current-user", timeout=user_timeout).strip() == str(user)
             return phone.current_user() == user
-        except Exception:  # noqa: BLE001 - absent or unreadable user cannot confirm recovery
+        except Exception as exc:  # noqa: BLE001 - absent or unreadable user cannot confirm recovery
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             return False
 
     def recovered(state: dict) -> bool:
@@ -1971,26 +1987,31 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
             if not foreground_user_matches():
                 phase = "user_not_in_foreground"
                 return
-            start_recovery_app(phone, SFA_PACKAGE, user, min(3.0, max(1.5, deadline - clock())))
+            phase = "stored_profile"
+            start_recovery_app(phone, SFA_PACKAGE, user, min(3.0, max(1.0, deadline - clock())))
             if screen is not None and clock() < deadline:
                 if live_phone:
                     _tap_start_if_present(screen, emit, phone=phone, user=user, deadline=deadline)
                 else:
                     _tap_start_if_present(screen, emit, phone=phone, user=user)
         except Exception as exc:  # noqa: BLE001 - Android may still start the stored profile on its own
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
 
     _nudge_sfa()
 
     while clock() < deadline:
         state = check()
-        if phase != "user_not_in_foreground" and recovered(state):
+        if recovered(state):
             return True
-        if live_phone and not second_nudge_done and phase != "user_not_in_foreground" and (clock() - started) >= 5.0:
+        if live_phone and not second_nudge_done and (clock() - started) >= 5.0:
             second_nudge_done = True
             _nudge_sfa()
             state = check()
-            if phase != "user_not_in_foreground" and recovered(state):
+            if recovered(state):
                 return True
         remaining = deadline - clock()
         if remaining > 0:
@@ -2027,6 +2048,10 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             try:
                 phone.start_app(SFA_PACKAGE, user)
             except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
             whitelist_doze(phone, SFA_PACKAGE)
         waited = 0.0
@@ -2039,15 +2064,21 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             if screen is not None and (polls == 1 or polls % 2 == 1):
                 try:
                     _tap_start_if_present(screen, emit, phone=phone, user=user)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
             state = vpn_state(phone, user)
             if not vpn_ready(state) and not restarted_mid and waited >= (wait_s / 2.0) and phone is not None:
                 restarted_mid = True
                 try:
                     phone.start_app(SFA_PACKAGE, user)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
     if vpn_ready(state):
         emit({"t": "info", "name": "vpn ok", "user": user})
         return True
@@ -2065,6 +2096,10 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         try:
             state = rebuild()
         except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             emit({"t": "error", "name": "vpn rebuild", "try": attempt, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
             log.error("vpn rebuild try %d failed (user %s): %s: %s", attempt, user, type(exc).__name__, str(exc)[:300])
             state = {"up": False}
