@@ -60,3 +60,72 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
    - `tests/test_search_stream.py::test_disabled_runner_keeps_the_seed_and_home_flow[tiktok]`
    - `tests/test_search_stream.py::test_disabled_runner_keeps_the_seed_and_home_flow[instagram]`
    - Cause: Commit `1aa050b` triggers `refresh_feed_tab(self)` in `tiktok.py:136`, `instagram.py:224`, and `youtube.py:246` based on spec flags (`search_queries` / `seed_and_steer` / `search_stream`) rather than whether a search actually ran, and without returning from `"grid"` first. That calls `screen.elements()` on mock screens whose `state` is `"grid"` or `"home"`, tripping the mock's `assert self.state == "player"` assertion and aborting `run()` before the home feed loop.
+
+---
+
+## Cycle 2 — 2026-12-16 03:45–04:18 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 2 Tip SHA | Status in Cycle 2 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `f75e898` | `be4fe5d` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `c8c0886` | `42b701d` | Merged cleanly -> `fc5d46b` (5 new commits) |
+| `origin/explore/nsf2-fixes` | `0476747` | `96aaa59` | 3-way merge -> `2cc10a5` (1 conflict resolved) |
+| `origin/explore/nsf2-youtube` | `1732675` | `58425de` | 3-way merge -> `b24062d` (1 conflict resolved) |
+| `origin/explore/nsf2-robustness` | `c8c0886` | `e1b5c6c` | 3-way merge -> `f173015` (3 conflicts + 1 silent auto-merge duplicate resolved; 10 new commits) |
+| `origin/explore/niche-image-check` | `c8c0886` | `0fe1784` | 3-way merge -> `5aec910` (2 conflicts resolved; 3 new commits) |
+
+### 2. Conflicts and resolutions (6 conflict files + 1 auto-merge duplicate)
+1. **`robotapp/warmup/nichebench.py` (`sample_probe_feed`, merge of `origin/explore/nsf2-fixes` `96aaa59` -> `2cc10a5`)**
+   - **Cause:** `explore/niche-seed-feed-2` (`54135a3`), `explore/nsf2-youtube` (`591acc2`), and `explore/nsf2-fixes` (`4d2f3cb`, `9e9ce75`) all edited `sample_probe_feed`.
+   - **Resolution:** Kept every branch's improvements together: `try/except SessionCutoff("window_cutoff")` (`nsf2-fixes`), `min_loop_s = 18.0 if youtube else 8.0` (`nsf2-youtube`), YT loading-spinner wait and `not clean_creator and not is_live_phone` (`niche-seed-feed-2`), TikTok `_is_ad_or_live` filter (`nsf2-fixes`), both `allow_heavy_enrich` (`rem_feed_s / remaining_items >= 5.5`) and `remaining_items` argument, `sig.ocr_text[:120]` caption fallback, `watch_reserve_s = 28.0` (YT) / `12.0` (IG/TT), post-expand fresh screen re-read, and `limit_s = min(rem_s, 45.0)`.
+2. **`robotapp/warmup/tiktok.py:1851-1857` (merge of `origin/explore/nsf2-youtube` `58425de` -> `b24062d`)**
+   - **Cause:** Same criss-cross merge artifact as Cycle 1 (`and t.casefold() != "try tiktok template"` already inside `TikTokWarmup._META_IGNORE_TEXT`).
+   - **Resolution:** Kept `HEAD` (dropped redundant inline line) while keeping class-qualified `TikTokWarmup._META_NON_CAPTION_IDS`.
+3. **`robotapp/post/tiktok.py:774-917` (merge of `origin/explore/nsf2-robustness` `e1b5c6c` -> `f173015`)**
+   - **Cause:** Both `nsf2-fixes` (`746c217`) and `nsf2-robustness` (`4d4e159`, `7029c2e`) hardened `_is_profile_tree`, `_extract_profile_handle`, and `_handle_from_tree`.
+   - **Resolution:** Combined both: kept `nsf2-robustness`'s `@classmethod` checks (`_is_android_res_id_handle`, `EDITOR` / `"continue editing"` rejection, `:id/ta5`/`:id/t_3`, systemui/caption exclusions, hardened `PROFILE` signature, loop `continue`), added `:id/desc` to `_is_profile_tree` rejection (`nsf2-fixes`), and kept `and find_exact(elements, "Save draft") is None` before retrying bottom-nav `Profile`.
+4. **`robotapp/ui.py:620-687, 700-715, 798-850, 1156-1275` (merge of `origin/explore/nsf2-robustness` `e1b5c6c` -> `f173015`)**
+   - **Cause:** Both `nsf2-fixes` (`746c217`) and `nsf2-robustness` (`e2c7aaa`, `444fdee`) added `_is_transient_u2_error`, `_rebind_u2`, and retry logic in `_read_elements_once`, `tap_xy`, `press_back`, and `swipe_curve`. Git also silently auto-merged `nsf2-fixes`'s older 0-arg `_rebind_u2(self)` below `nsf2-robustness`'s newer `_rebind_u2(self, *, force=False, relink_phone=False)`, which would have shadowed the new signature.
+   - **Resolution:** Removed the shadowed older `_is_transient_u2_error` / `_rebind_u2` pair, and took `nsf2-robustness` across `_read_elements_once`, `tap_xy` (pre-dispatch attach with **no post-dispatch click retry**, protecting `Post`/`Share`/`Upload` against Cycle 1 `C1`), `press_back`, and `swipe_curve`.
+5. **`robotapp/warmup/probe_device.py:1055-1130` (merge of `origin/explore/nsf2-robustness` `e1b5c6c` -> `f173015`)**
+   - **Cause:** Both `nsf2-fixes` and `nsf2-robustness` edited `_read_instagram_identity_only`.
+   - **Resolution:** Took `nsf2-robustness` (strict superset: removes duplicate `elements = None`, keeps `own_story` fallback, adds `clear_blockers(..., allow_unknown_dismiss=False)` with `_is_fatal_guard_error` propagation).
+6. **`robotapp/warmup/nichebench.py:2055-2230` & `robotapp/warmup/search_stream.py:116-165` (merge of `origin/explore/niche-image-check` `0fe1784` -> `5aec910`)**
+   - **Cause:** `niche-image-check` branched from `c8c0886` and wired `allow_image_check` / `niche_image.check_live_screen_niche` into `sample_probe_feed` and `search_stream._watch_item`.
+   - **Resolution:** Added `allow_image_check=None if allow_heavy_enrich else False` to `enrich_feed_niche(...)` in `nichebench.py` (preserving `"image_reason"` and `"image_used"` fields alongside `watch_niche` logic); placed `niche-image-check`'s default-OFF image check hook right after `driver.clip_kind(...)` in `search_stream.py` and kept `HEAD`'s `watch_niche_item` / `quick_skip` watch flow.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree origin/main HEAD` (`be4fe5d` vs `5aec910`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest -q --tb=short
+  ```
+- Result: **`2102 passed, 22 failed, 0 skipped, 0 errors`** (`2124` total, duration `23m 58s`).
+- **Fixed since Cycle 1 (1):** `tests/test_nichebench.py::test_tiktok_playback_requires_authentic_player_and_real_metadata` now passes (`540ef2f`). New suites `tests/test_niche_image.py` (`14/14`) and `tests/test_nsf2_robust_*.py` (`44/44`) all pass.
+
+### 5. Failure breakdown (22 failures: 13 surviving from Cycle 1 + 9 new in Cycle 2)
+1. **Cross-branch contract clash on `tap_xy` retry (1 new — `explore/nsf2-fixes` vs `explore/nsf2-robustness`):**
+   - `tests/test_nsf2_batch_c_resilience.py::test_u2screen_rebinds_and_retries_on_remote_disconnected`
+   - Cause: Test asserts `tap_xy` retries a click twice on `RemoteDisconnected`, while `explore/nsf2-robustness` (`444fdee`) intentionally disabled click re-dispatch to protect `Post`/`Share`/`Upload` (Cycle 1 `C1`). `explore/nsf2-fixes` should update this test to assert fail-closed no-retry on `tap_xy`.
+2. **TikTok hard-deadline zero-buffer bug (3 total: 1 Cycle 1 + 2 new — `explore/nsf2-fixes` `9e9ce75`):**
+   - `tests/test_nsf2_tiktok.py::test_normal_seed_phase_respects_tight_must_finish_by_hard_deadline` (`tiktok.py:953`)
+   - `tests/test_nsf2_tiktok.py::test_long_session_respects_hard_deadline` (`tiktok.py:982`, new)
+   - `tests/test_nsf2_verified_continuation.py::test_nsf2_verified_continuation_bounded_exit_at_must_finish_by[tiktok]` (`tiktok.py:982`, new)
+   - Cause: Switching profile player swipes to human feed swipe (`9e9ce75`) plus 70-130% watch lengths makes `tiktok.py:944`/`975` start a tap or swipe with `<2s` before `must_finish_by`, crashing `check_environment()` with `SessionCutoff("window_cutoff")` instead of exiting cleanly.
+3. **`refresh_feed_tab()` 3x Back regression (7 total: 6 Cycle 1 + 1 new — `explore/nsf2-fixes` `1aa050b`, `96aaa59`):**
+   - `tests/test_warmup_search_replay.py::test_tiktok_hololive_fyp_not_trapped_as_live_room` (new: `assert 21 < 20` backs caused by `96aaa59` adding 3 extra Backs in `refresh_feed_tab`).
+   - All 6 tests in `tests/test_search_stream.py` (`enabled` & `disabled` x `youtube`/`tiktok`/`instagram`) — `refresh_feed_tab` runs even when 0 searches ran or on `"grid"`/`"home"`, hitting `assert 'grid'/'home' == 'player'`.
+4. **Robustness hardening broke 5 existing tests (5 new — `explore/nsf2-robustness`):**
+   - `tests/test_adb_persistent_socket.py::test_adb_persistent_shell_zero_spawns_and_self_heals_on_drop` (`444fdee` `_AdbCommandDispatchedError` refuses silent replay on mid-command drop; test expected silent replay).
+   - `tests/test_login_flow.py::test_cmd_login_resolves_account_id_with_explicit_email_and_leaves_space` (`b8e93bc`: `cli.py:1710-1727` `_ensure_vpn_up` now waits 30s and raises `RobotError` even when `lockdown=False` on `FakePhone`).
+   - `tests/test_nsf2_cleanup_integration.py::test_run_live_finally_guards_all_actions_including_detach_during_0530_blackout` (`7029c2e`: `nichebench.py:2584` re-raises `OutsideWindow` out of `run_live()` instead of recording it in `report.json`).
+   - `tests/test_step_runner_perf.py::test_step_runner_guard05_recovers_u2_drop_and_reuses_snapshot` & `tests/test_youtube_you_tab.py::test_u2_screen_elements_force_ocr_appends_ocr_elements` (`444fdee`/`7029c2e`: `recovery.py:304` and `ui.py:650` now propagate `OutsideWindow` instead of swallowing it, exposing two old tests that construct real-clock `WindowGuard()` and fail outside 06:00-10:00 WIB).
+5. **Surviving Cycle 1 test-order pollution & outdated watch-length asserts (6):**
+   - 3 tests in `tests/test_nsf2_route_integration.py` (`test_nsf2_cleanup_integration.py:57` `importlib.reload(bench)` breaks `youtube.py:681` `_uses_guarded_screen`; `explore/niche-seed-feed-2`).
+   - 3 TikTok `>= 38.0` asserts (`test_nsf2_regressions.py:743`, `test_nsf2_tiktok.py:400, 426`; `explore/nsf2-fixes`).
