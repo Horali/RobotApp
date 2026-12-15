@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 
 from robotapp.warmup import creators, nichebench as bench, seedbench  # noqa: E402
 from robotapp.warmup.instagram import reel_metadata  # noqa: E402
-from robotapp.warmup.niche_extract import extract_niche_signals  # noqa: E402
+from robotapp.warmup.niche_extract import NicheSignals, extract_niche_signals, merge_niche_signals  # noqa: E402
 from robotapp.warmup.plan import niche_match, norm_handle  # noqa: E402
 from robotapp.warmup.seed_steer import is_real_video_player  # noqa: E402
 from robotapp.warmup.tiktok import TikTokWarmup  # noqa: E402
@@ -25,6 +25,8 @@ SAVED_ROOTS: tuple[Path, ...] = (
     Path(r"C:\Users\child\PROJECTS\RobotApp\data\nichebench"),
     Path(r"C:\Users\child\PROJECTS\RobotApp-niche\data\nichebench"),
     Path(r"C:\Users\child\PROJECTS\RobotApp\data\s11-2026-12-14"),
+    Path(r"C:\Users\child\PROJECTS\RobotApp-nsf2-fix\data\nichebench"),
+    Path(r"C:\Users\child\PROJECTS\RobotApp-nsf2-yt\data\nichebench"),
 )
 OWN_HANDLES = frozenset({"vtubersclips70", "horalixscripts8", "vtubersclips90"})
 
@@ -48,6 +50,7 @@ class ReplayItem:
     audio: str
     search_topic: str
     handles: tuple[str, ...]
+    ocr_text: str
     before_hit: bool
     after_hit: bool
     reason: str
@@ -103,6 +106,18 @@ def _clean_cell(val: str, limit: int = 44) -> str:
     return flat[: limit - 3] + "..."
 
 
+def _caption_prefix_match(a: str, b: str) -> bool:
+    """True when one caption is a truncated prefix of the other (or both match after stripping ellipsis/more)."""
+    ca = re.sub(r"(?:[\u2026.]+\u2060?|\s+)(?:see\s+)?more$", "", a, flags=re.I).rstrip(" .\u2026").strip()
+    cb = re.sub(r"(?:[\u2026.]+\u2060?|\s+)(?:see\s+)?more$", "", b, flags=re.I).rstrip(" .\u2026").strip()
+    if ca == cb:
+        return True
+    if not ca or not cb:
+        return True
+    short, long = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
+    return len(short) >= 10 and long.startswith(short)
+
+
 def collect_items(roots: tuple[Path, ...] = SAVED_ROOTS) -> list[ReplayItem]:
     yt_w = object.__new__(YouTubeWarmup)
     yt_w.screen = _ScreenSizeShim()
@@ -118,7 +133,8 @@ def collect_items(roots: tuple[Path, ...] = SAVED_ROOTS) -> list[ReplayItem]:
             plat = _detect_platform(d.name)
             if not plat:
                 continue
-            seen: set[tuple[str, str, str]] = set()
+            dir_records: list[dict] = []
+            seen_exact: dict[tuple[str, str, str], int] = {}
             for f in sorted(d.iterdir()):
                 if f.suffix != ".json":
                     continue
@@ -142,11 +158,9 @@ def collect_items(roots: tuple[Path, ...] = SAVED_ROOTS) -> list[ReplayItem]:
                 if not (creator or "").strip() and not (caption or "").strip():
                     continue
                 surface = _surface_kind(plat, els, tt_w)
+                norm_creator = norm_handle(creator) or (creator or "").casefold()
                 norm_cap = " ".join((caption or "").casefold().split())
-                dedup_key = (surface, norm_handle(creator) or (creator or "").casefold(), norm_cap)
-                if dedup_key in seen:
-                    continue
-                seen.add(dedup_key)
+                dedup_key = (surface, norm_creator, norm_cap)
 
                 sig = extract_niche_signals(
                     plat,
@@ -155,20 +169,67 @@ def collect_items(roots: tuple[Path, ...] = SAVED_ROOTS) -> list[ReplayItem]:
                     caption=caption,
                     screen_size=(1080, 2460),
                 )
-                niche_text = sig.text or f"{creator} {caption}".strip()
-                creator_ref = creator or sig.primary_handle
+
+                # Merge consecutive or duplicate frames of the same item (e.g. settle, caption expand, -ocr.json).
+                merge_idx = seen_exact.get(dedup_key)
+                if merge_idx is None and dir_records:
+                    prev = dir_records[-1]
+                    if (
+                        prev["surface"] == surface
+                        and prev["norm_creator"] == norm_creator
+                        and _caption_prefix_match(prev["norm_cap"], norm_cap)
+                    ):
+                        merge_idx = len(dir_records) - 1
+
+                if merge_idx is not None:
+                    rec = dir_records[merge_idx]
+                    rec["sig"] = merge_niche_signals(rec["sig"], sig)
+                    if len(caption) > len(rec["caption"]):
+                        rec["caption"] = caption
+                        rec["norm_cap"] = norm_cap
+                    if not rec["creator"] and creator:
+                        rec["creator"] = creator
+                    if f.name.endswith("-ocr.json") and not rec["screen_file"].endswith("-ocr.json"):
+                        rec["screen_file"] = f.name
+                    seen_exact[dedup_key] = merge_idx
+                    continue
+
                 legacy_text = f"{creator} {caption}".strip()
                 before_hit = bool(niche_match(legacy_text, seedbench.LEGACY_VTUBERS_TERMS))
-                reason = creators.niche_reason(niche_text, "vtubers", creator_handle=creator_ref)
-                after_hit = bool(reason)
+                idx = len(dir_records)
+                dir_records.append(
+                    {
+                        "surface": surface,
+                        "norm_creator": norm_creator,
+                        "norm_cap": norm_cap,
+                        "screen_file": f.name,
+                        "creator": creator,
+                        "caption": caption,
+                        "sig": sig,
+                        "before_hit": before_hit,
+                    }
+                )
+                seen_exact[dedup_key] = idx
 
+            for rec in dir_records:
+                sig: NicheSignals = rec["sig"]
+                creator = rec["creator"]
+                caption = rec["caption"]
+                niche_text = sig.text or f"{creator} {caption}".strip()
+                creator_ref = sig.primary_handle or creator
+                reason = creators.niche_reason(
+                    niche_text,
+                    "vtubers",
+                    creator_handle=creator_ref,
+                    ocr_text=sig.ocr_text,
+                )
                 items.append(
                     ReplayItem(
                         app=plat,
-                        surface=surface,
+                        surface=rec["surface"],
                         root_name=root_label,
                         run_dir=d.name,
-                        screen_file=f.name,
+                        screen_file=rec["screen_file"],
                         creator=creator,
                         caption=caption,
                         niche_text=niche_text,
@@ -176,8 +237,9 @@ def collect_items(roots: tuple[Path, ...] = SAVED_ROOTS) -> list[ReplayItem]:
                         audio=sig.audio,
                         search_topic=sig.search_topic,
                         handles=sig.handles,
-                        before_hit=before_hit,
-                        after_hit=after_hit,
+                        ocr_text=sig.ocr_text,
+                        before_hit=rec["before_hit"],
+                        after_hit=bool(reason),
                         reason=reason,
                     )
                 )

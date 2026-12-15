@@ -2342,7 +2342,16 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         if feed is not None:
             feed = feed[:20]
             brand_ref = driver.brand_ref()
-            hits = sum(creators.is_niche(item["text"], brand_ref, spec.niche_keywords) for item in feed)
+            hits = sum(
+                creators.is_niche(
+                    item.get("niche_text") or item["text"],
+                    brand_ref,
+                    spec.niche_keywords,
+                    creator_handle=item.get("creator") or "",
+                    ocr_text=item.get("ocr_text") or "",
+                )
+                for item in feed
+            )
             total = len(feed)
             result.feed_niche = {"hits": hits, "total": total, "pct": round(100.0 * hits / total, 1) if total else None}
             warmup_emit({"t": "feed_niche", "app": spec.platform, "profile_id": spec.profile_id, **result.feed_niche})

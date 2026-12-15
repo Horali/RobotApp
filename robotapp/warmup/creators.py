@@ -22,7 +22,15 @@ import re
 import unicodedata
 from typing import Any
 
-from .plan import GAMING_WORDS, OFF_LIMITS_BRANDS, _INVISIBLE_RE, niche_match, norm_handle, normalize_niche_text
+from .plan import (
+    GAMING_WORDS,
+    OFF_LIMITS_BRANDS,
+    _INVISIBLE_RE,
+    niche_match,
+    norm_handle,
+    normalize_niche_text,
+    split_camel_text,
+)
 
 # brand_key (first 8 hex of the brand id) -> creator list.
 BRANDS: dict[str, dict[str, Any]] = {
@@ -140,7 +148,7 @@ BRANDS: dict[str, dict[str, Any]] = {
             "gigi murin", "ジジ・ムリン", "cecilia immergreen", "セシリア・イマーグリーン",
             "raora panthera", "ラオーラ・パンテーラ", "raora",
             # Nijisanji, major indie VTubers, duos, and unique official handles
-            "chibidoki", "ironmouse", "dokibird", "zentreya", "filian", "shylily",
+            "chibidoki", "ironmouse", "dokibird", "zentreya", "filian", "shylily", "bipsquamp",
             "neuro-sama", "neurosama", "henya the genius", "kson", "mikeneko",
             "vox akuma", "luca kaneshiro", "ike eveland", "shu yamino", "mysta rias",
             "elira pendora", "pomu rainpuff", "finana ryugu", "selen tatsuki", "scarle yonaguni",
@@ -149,10 +157,12 @@ BRANDS: dict[str, dict[str, Any]] = {
         ),
         "compound_roots": (
             "vtuber", "vtubing", "hololive", "nijisanji", "holostars", "vshojo",
-            "phaseconnect", "holocure", "fuwamoco",
+            "phaseconnect", "holocure", "fuwamoco", "fuwawa", "mococo", "pekora",
+            "kronii", "biboo", "chibidoki", "ironmouse", "dokibird", "zentreya",
+            "shylily", "haachama", "mikeneko", "bipsquamp",
             "kosekibijou", "moricalliope", "gawrgura", "ourokronii", "hakosbaelz",
             "takanashikiara", "ninomaeinanis", "shiorinovella", "nerissaravencroft",
-            "elizabethrosebloodflame", "gigimurin", "ceciliaimmergreen", "raorapanthera",
+            "elizabethrosebloodflame", "erbloodflame", "gigimurin", "ceciliaimmergreen", "raorapanthera",
             "kobokanaeru", "kureijiollie", "vestiazeta", "kaelakovalskia", "moonahoshinova",
             "ayundarisu", "airaniiofifteen", "pavoliareine", "anyamelfissa",
             "hoshimachisuisei", "usadapekora", "houshoumarine", "sakuramiko",
@@ -161,7 +171,8 @@ BRANDS: dict[str, dict[str, Any]] = {
             "kazamairoha", "yukihanalamy", "shishirobotan", "omarupolka",
             "tsunomakiwatame", "tokoyamitowa", "himemoriluna", "nakiriayame",
             "ookamimio", "tokinosora", "suzunatsuzuri", "rindochihaya", "otonosekanade",
-            "juufuuteiraden", "momenzuvt", "pebblesonaa", "simpostingch",
+            "juufuuteiraden", "kikiraravivi", "isakiriona", "koganeiniko", "mizumiyasu",
+            "ichijouririka", "todorokihajime", "momenzuvt", "pebblesonaa", "simpostingch",
         ),
         "fan_handle_patterns": (
             r"(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
@@ -382,6 +393,63 @@ BRANDS: dict[str, dict[str, Any]] = {
 }
 
 _FAN_TOKEN_MIN = 6
+_OCR_FUZZY_ROOT_MIN = 5
+_OCR_AUTO_ROOT_MIN = 8
+_OCR_CONFUSABLE_ROOTS: tuple[str, ...] = (
+    "hololive", "vtuber", "vtubers", "nijisanji", "biboo", "pekora", "kronii",
+    "fuwawa", "mococo", "fuwamoco", "baelz", "raora", "chibidoki", "ironmouse",
+    "dokibird", "robocosan", "bipsquamp",
+)
+_CAMEL_SPLIT_ALLOWED_SHORT: frozenset[str] = frozenset({"biboo", "raora", "baelz", "pekora", "kronii", "fuwawa", "mococo"})
+
+
+def _auto_compound_roots(entry: dict[str, Any]) -> list[str]:
+    """Combine explicit ``compound_roots`` with glued ASCII multi-word keywords (len >= 8) for opt-in brands."""
+    explicit = [str(r).lower() for r in (entry.get("compound_roots") or ()) if str(r)]
+    if not explicit:
+        return []
+    roots = list(explicit)
+    seen = set(roots)
+    for kw in entry.get("keywords") or ():
+        s = str(kw or "").strip().lower()
+        if " " not in s:
+            continue
+        glued = re.sub(r"[^a-z0-9]", "", s)
+        if len(glued) >= _OCR_AUTO_ROOT_MIN and glued.isascii() and glued not in seen:
+            seen.add(glued)
+            roots.append(glued)
+    return roots
+
+
+def _ocr_fuzzy_hit(ocr_text: str, entry: dict[str, Any]) -> str:
+    """Match unambiguous VTuber roots inside OCR text tolerant of common glyph confusions (0/o, 1/i/l, $/s)."""
+    cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", ocr_text or ""))
+    if not cleaned:
+        return ""
+    roots = [r for r in _OCR_CONFUSABLE_ROOTS if len(r) >= _OCR_FUZZY_ROOT_MIN]
+    if entry.get("compound_roots") is None and "vtuber" not in (entry.get("keywords") or ()):
+        roots = []
+    auto_roots = [r for r in _auto_compound_roots(entry) if len(r) >= _OCR_AUTO_ROOT_MIN]
+    check_roots = list(dict.fromkeys([*roots, *auto_roots]))
+    if not check_roots:
+        return ""
+
+    raw_words = re.findall(r"[a-z0-9|$_.]+", f"{cleaned} {split_camel_text(cleaned)}".lower())
+    for raw in raw_words:
+        glued = raw.replace("_", "").replace(".", "")
+        if len(glued) < _OCR_FUZZY_ROOT_MIN:
+            continue
+        if not any(ch in glued for ch in ("0", "1", "|", "$")):
+            continue
+        variants = {
+            glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "i"),
+            glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "l"),
+        }
+        for variant in variants:
+            for root in check_roots:
+                if root == variant or (len(root) >= 6 and root in variant):
+                    return f"fuzzy:{root}"
+    return ""
 
 
 def _brand_entry(brand: str) -> dict[str, Any] | None:
@@ -448,7 +516,7 @@ def _seed_handle_set(entry: dict[str, Any]) -> set[str]:
 def _fan_page_hit_reason(text: str, entry: dict[str, Any]) -> str:
     handles = [norm_handle(c.get("handle") or "") for c in [entry["main"], *entry["fan_pages"]]]
     tokens = [h for h in handles if len(h) >= _FAN_TOKEN_MIN]
-    roots = [str(r).lower() for r in (entry.get("compound_roots") or ()) if str(r)]
+    roots = _auto_compound_roots(entry)
     patterns = [re.compile(p, re.I) for p in (entry.get("fan_handle_patterns") or ())]
     if not tokens and not roots and not patterns:
         return ""
@@ -487,6 +555,49 @@ def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
     return ""
 
 
+def _camel_safe_terms(terms: set[str]) -> set[str]:
+    """Terms safe to match after splitting CamelCase (blocks short generic words like holo/speed/timmy)."""
+    out: set[str] = set()
+    for t in terms:
+        nt = normalize_niche_text(t)
+        if not nt:
+            continue
+        if " " in nt or len(nt) >= 6 or nt in _CAMEL_SPLIT_ALLOWED_SHORT or not nt.isascii():
+            out.add(t)
+    return out
+
+
+def _match_text_static(
+    search_text: str,
+    entry: dict[str, Any] | None,
+    terms: set[str],
+) -> str:
+    """Evaluate ``search_text`` (plus guarded camelCase-split form for compound-enabled brands) against static rules."""
+    if not (search_text or "").strip():
+        return ""
+    allow_camel = bool(entry is not None and entry.get("compound_roots"))
+    camel_split = split_camel_text(search_text) if allow_camel else search_text
+    has_camel = allow_camel and camel_split != search_text
+    if entry is not None:
+        if (fan_reason := _fan_page_hit_reason(search_text, entry)):
+            return fan_reason
+        if has_camel and (fan_reason := _fan_page_hit_reason(camel_split, entry)):
+            return fan_reason
+    if terms:
+        if (kw := niche_match(search_text, terms)):
+            return f"kw:{kw}"
+        if has_camel:
+            safe_terms = _camel_safe_terms(terms)
+            if safe_terms and (kw := niche_match(camel_split, safe_terms)):
+                return f"kw:{kw}"
+    if entry is not None:
+        if (co_reason := _cooccur_hit(search_text, entry)):
+            return co_reason
+        if has_camel and (co_reason := _cooccur_hit(camel_split, entry)):
+            return co_reason
+    return ""
+
+
 def niche_reason(
     text: str,
     brand: str,
@@ -494,28 +605,29 @@ def niche_reason(
     *,
     creator_handle: str = "",
     learned_handles: set[str] | frozenset[str] | None = None,
+    ocr_text: str = "",
 ) -> str:
     """Return a concise match reason when ``text`` belongs to ``brand``'s niche, else empty string."""
-    if not (text or "").strip() and not (creator_handle or "").strip():
+    if not (text or "").strip() and not (creator_handle or "").strip() and not (ocr_text or "").strip():
         return ""
     entry = _brand_entry(brand)
     clean_creator = norm_handle(creator_handle)
     if entry is not None and clean_creator and clean_creator in _seed_handle_set(entry):
         return f"seed_handle:{clean_creator}"
     search_text = f"{creator_handle} {text}".strip() if creator_handle else (text or "")
-    if entry is not None:
-        if (fan_reason := _fan_page_hit_reason(search_text, entry)):
-            return fan_reason
     terms = niche_terms(brand, extra_keywords)
-    if terms and (kw := niche_match(search_text, terms)):
-        return f"kw:{kw}"
-    if entry is not None:
-        if (co_reason := _cooccur_hit(search_text, entry)):
-            return co_reason
+    if (static_reason := _match_text_static(search_text, entry, terms)):
+        return static_reason
     if learned_handles and clean_creator:
         norm_learned = {norm_handle(h) for h in learned_handles if norm_handle(h)}
         if clean_creator in norm_learned:
             return f"learned:{clean_creator}"
+    clean_ocr = (ocr_text or "").strip()
+    if clean_ocr:
+        if (ocr_static := _match_text_static(clean_ocr, entry, terms)):
+            return f"ocr:{ocr_static}"
+        if entry is not None and (ocr_fuzzy := _ocr_fuzzy_hit(clean_ocr, entry)):
+            return f"ocr:{ocr_fuzzy}"
     return ""
 
 
@@ -526,6 +638,7 @@ def is_niche(
     *,
     creator_handle: str = "",
     learned_handles: set[str] | frozenset[str] | None = None,
+    ocr_text: str = "",
 ) -> bool:
     """True when a clip's caption + creator ``text`` belongs to ``brand``'s niche (empty text -> False)."""
     return bool(
@@ -535,6 +648,7 @@ def is_niche(
             extra_keywords,
             creator_handle=creator_handle,
             learned_handles=learned_handles,
+            ocr_text=ocr_text,
         )
     )
 

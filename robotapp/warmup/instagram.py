@@ -10,6 +10,7 @@ from datetime import datetime
 import time
 from pathlib import Path
 
+from ..adb import AdbPhone
 from ..config import Settings
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
@@ -24,7 +25,8 @@ from .base import (
     is_safe_warmup_target,
 )
 from .creators import is_niche, platform_seed_allowlist
-from .niche_extract import extract_niche_signals
+from .feed_enrich import enrich_feed_niche
+from .niche_extract import extract_niche_signals, merge_niche_signals
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -1453,13 +1455,27 @@ class InstagramWarmup:
 
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
-            sig = extract_niche_signals(
+            live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
+            enriched = enrich_feed_niche(
                 "instagram",
+                self.screen,
                 app_els,
+                brand=self.driver.brand_ref(),
                 creator=creator,
                 caption=caption,
-                screen_size=self.screen.size(),
+                extra_keywords=self.spec.niche_keywords,
+                learned_handles=self.driver._learned_handles,
+                sleep=self.driver.sleep,
+                allow_tap_expand=live_enrich,
+                allow_ocr=live_enrich,
+                deadline=self.spec.must_finish_by,
+                now=self.driver.wall_clock,
             )
+            app_els = enriched.elements
+            creator = enriched.creator or creator
+            caption = enriched.caption or caption
+            combined = f"{creator} {caption}".strip()
+            sig = enriched.signals
             niche_text = sig.text or combined
             niche_creator = sig.primary_handle or creator
 
@@ -1477,7 +1493,7 @@ class InstagramWarmup:
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-            kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator)
+            kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator, ocr_text=sig.ocr_text)
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
             rem_session = target_watch_s - self.driver.watch_s
@@ -1526,16 +1542,18 @@ class InstagramWarmup:
             if self._action_blocked(fresh_els):
                 raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
             f_creator, f_caption = self._extract_meta(fresh_els)
+            same_creator = not norm_handle(creator) or not norm_handle(f_creator) or norm_handle(creator) == norm_handle(f_creator)
             creator = f_creator or creator
-            caption = f_caption or caption
-            combined = f"{creator} {caption}".strip()
-            f_sig = extract_niche_signals(
+            raw_f_sig = extract_niche_signals(
                 "instagram",
                 fresh_els,
                 creator=creator,
-                caption=caption,
+                caption=f_caption,
                 screen_size=self.screen.size(),
             )
+            f_sig = merge_niche_signals(sig, raw_f_sig) if same_creator else raw_f_sig
+            caption = f_sig.caption or f_caption or caption
+            combined = f"{creator} {caption}".strip()
             f_niche_text = f_sig.text or combined
             f_niche_creator = f_sig.primary_handle or creator
             feed_key = f"{norm_handle(creator)}|{' '.join(caption.lower().split())}"
@@ -1560,13 +1578,14 @@ class InstagramWarmup:
                 caption=f_caption,
                 screen_size=self.screen.size(),
             )
-            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator)
+            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text)
             if matched and f_niche_creator:
                 self.driver.observe_niche_clip(
                     creator=f_niche_creator,
                     caption=caption,
                     niche_text=f_niche_text,
                     clip_id=stable_target_id("instagram", creator, caption),
+                    ocr_text=f_sig.ocr_text,
                 )
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)
@@ -1838,7 +1857,53 @@ class InstagramWarmup:
         self.driver.sleep(1.0)
         return posted
 
+    _META_NOISE_PREFIXES = (
+        "followed by ",
+        "liked by ",
+        "reposted by ",
+        "saved by ",
+        "suggested for you",
+        "because you ",
+        "template from ",
+        "profile picture of ",
+        "reel by ",
+        "watch full feature",
+    )
+    _META_NOISE_EXACT = frozenset(
+        {
+            "follow",
+            "following",
+            "reels",
+            "home",
+            "profile",
+            "message",
+            "search and explore",
+            "create",
+            "not interested",
+            "interested",
+            "made with edits",
+            "use template",
+            "meta ai",
+            "see more",
+            "see less",
+            "more",
+        }
+    )
+
     def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
+        clean_author, clean_caption = reel_metadata(els)
+        if clean_author:
+            if clean_caption:
+                return clean_author, clean_caption
+            # On "See more"-only initial Reels, keep a clean non-chrome creator display name if present.
+            for e in els:
+                if e.resource_id.endswith(":id/inline_follow_button"):
+                    d = (e.desc or "").replace("\xa0", " ").strip()
+                    if d.lower().startswith("follow "):
+                        disp = d[7:].strip()
+                        if disp and disp.casefold() != clean_author.casefold():
+                            return clean_author, disp
+            return clean_author, ""
         width, height = self.screen.size()
         creator = ""
         caption_parts: list[str] = []
@@ -1866,12 +1931,18 @@ class InstagramWarmup:
                 and not t.isdigit()
                 and e.bounds[0] < width * 0.72
                 and height * 0.60 <= e.bounds[1] <= height * 0.90
-                and t.lower() not in ("follow", "following", "reels", "home", "profile")
+                and t.lower() not in self._META_NOISE_EXACT
             ):
                 creator = t
             elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.90:
                 val = t or d
-                if val.lower() not in ("follow", "following") and val != creator:
+                low = val.casefold()
+                if (
+                    low not in self._META_NOISE_EXACT
+                    and not low.startswith(self._META_NOISE_PREFIXES)
+                    and not re.fullmatch(r"\d+(?:\.\d+)?", val)
+                    and val != creator
+                ):
                     caption_parts.append(val)
         return creator, " ".join(caption_parts).strip()
 

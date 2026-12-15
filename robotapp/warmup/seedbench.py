@@ -43,6 +43,7 @@ FROZEN_VTUBERS_TERMS: tuple[str, ...] = (
     "baelz",
     "baerys",
     "biboo",
+    "bipsquamp",
     "cecilia immergreen",
     "ceres fauna",
     "chibidoki",
@@ -301,7 +302,7 @@ FROZEN_VTUBERS_TERMS: tuple[str, ...] = (
     "風真いろは",
     "鷹嶺ルイ",
 )
-FROZEN_VTUBERS_SHA256 = "f2fa678ea89f1e6a6355e1a1411a8f6f68686106ee3a9fff65e8639739414b61"
+FROZEN_VTUBERS_SHA256 = "8b57d8da3dc9aed256c1e5d89b114932e4c546f68fe6dfce75e6ea19b1310679"
 
 _ALLOWED_VTUBERS_REFS = {
     "vtubers",

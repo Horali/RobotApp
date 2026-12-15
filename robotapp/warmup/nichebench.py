@@ -32,6 +32,7 @@ from ..vpn import ensure_standby_active, vpn_ready, vpn_state
 from ..window import BUILD_MODE_ENV, OutsideWindow, PhoneLock, WIB, WindowGuard
 from . import creators
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
+from .feed_enrich import enrich_feed_niche
 from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health, refresh_feed_tab
 from .instagram import InstagramWarmup, reel_authors, reel_metadata
 from .niche_extract import extract_niche_signals
@@ -66,7 +67,7 @@ from .seed_steer import (
     pick_seed_targets,
     strip_bidi,
 )
-from .seedbench import FROZEN_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
+from .seedbench import FROZEN_VTUBERS_TERMS, LEGACY_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
 from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup, extract_youtube_handle
 
@@ -204,7 +205,12 @@ def score_feed(result: CaseResult, items: list[dict], limit: int) -> None:
             continue
         seen.add(key)
         result.feed_total += 1
-        result.feed_hits += creators.is_niche(niche_text, "vtubers", creator_handle=creator)
+        result.feed_hits += creators.is_niche(
+            niche_text,
+            "vtubers",
+            creator_handle=creator,
+            ocr_text=str(item.get("ocr_text") or ""),
+        )
 
 
 def playback_identity(worker, elements: list[Element], *, long_form: bool) -> tuple[str, str] | None:
@@ -1996,40 +2002,87 @@ def sample_probe_feed(
         else:
             continue
         clean_creator = norm_handle_strict(creator)
-        if not clean_creator or not real_feed_text(caption):
+        if not clean_creator:
             continue
-        if require_organic_surface and norm_handle_strict(caption) == clean_creator:
-            continue
-        if gate.platform == "tiktok":
-            post_time, music_text = _tiktok_extra_meta(elements)
-            item_id = stable_watch_id(gate.platform, clean_creator, caption, post_time=post_time, music_text=music_text)
-        else:
-            item_id = stable_watch_id(gate.platform, clean_creator, caption)
-        sig = extract_niche_signals(
+        screen_size = gate.screen.size() if hasattr(gate.screen, "size") else (1080, 2460)
+        base_sig = extract_niche_signals(
             gate.platform,
             elements,
             creator=creator,
             caption=caption,
-            screen_size=gate.screen.size() if hasattr(gate.screen, "size") else (1080, 2460),
+            screen_size=screen_size,
         )
+        legacy_niche = bool(
+            creators.niche_match(f"{creator} {caption}".strip(), set(LEGACY_VTUBERS_TERMS))
+        )
+        pre_enrich_reason = creators.niche_reason(
+            base_sig.text or f"{creator} {caption}".strip(),
+            "vtubers",
+            creator_handle=base_sig.primary_handle or creator,
+        )
+        is_live_phone = isinstance(
+            getattr(worker, "phone", None) or getattr(gate.driver, "phone", None),
+            AdbPhone,
+        )
+        enriched = enrich_feed_niche(
+            gate.platform,
+            gate.screen,
+            elements,
+            brand="vtubers",
+            creator=creator,
+            caption=caption,
+            sleep=getattr(gate.driver, "sleep", time.sleep),
+            allow_tap_expand=is_live_phone and not isinstance(gate.screen, CapturedScreen),
+            allow_ocr=is_live_phone and not isinstance(gate.screen, CapturedScreen),
+            deadline=deadline,
+            now=now,
+        )
+        elements = enriched.elements
+        creator = enriched.creator or creator
+        caption = enriched.caption or caption
+        sig = enriched.signals
+        clean_creator = norm_handle_strict(creator)
         niche_text = sig.text or f"{creator} {caption}".strip()
-        creator_ref = creator or sig.primary_handle
-        reason = creators.niche_reason(niche_text, "vtubers", creator_handle=creator_ref)
+        creator_ref = sig.primary_handle or creator
+        reason = enriched.reason or creators.niche_reason(
+            niche_text, "vtubers", creator_handle=creator_ref, ocr_text=sig.ocr_text,
+        )
+        effective_caption = caption or (
+            (sig.display_name or sig.audio or sig.search_topic) if reason else ""
+        )
+        if not clean_creator or not real_feed_text(effective_caption):
+            continue
+        if require_organic_surface and norm_handle_strict(effective_caption) == clean_creator:
+            continue
+        if gate.platform == "tiktok":
+            post_time, music_text = _tiktok_extra_meta(elements)
+            item_id = stable_watch_id(gate.platform, clean_creator, effective_caption, post_time=post_time, music_text=music_text)
+        else:
+            item_id = stable_watch_id(gate.platform, clean_creator, effective_caption)
         if item_id:
             item_dict = {
                 "id": item_id,
-                "text": f"{creator} {caption}",
+                "text": f"{creator} {effective_caption}",
                 "creator": creator_ref,
-                "caption": caption,
+                "caption": effective_caption,
                 "niche_text": niche_text,
+                "ocr_text": sig.ocr_text,
                 "niche": bool(reason),
+                "legacy_niche": legacy_niche,
+                "pre_enrich_niche": bool(pre_enrich_reason),
                 "reason": reason,
+                "enrichment_source": enriched.source,
+                "caption_expanded": enriched.caption_expanded,
+                "ocr_used": enriched.ocr_used,
                 "extra": {
                     "handles": list(sig.handles),
                     "display_name": sig.display_name,
                     "audio": sig.audio,
                     "search_topic": sig.search_topic,
                     "extra": list(sig.extra),
+                    "hints": list(sig.hints),
+                    "landscape": sig.landscape,
+                    "truncated": sig.truncated,
                 },
             }
             if watch_niche and bool(reason) and item_id not in watched_feed_ids:
@@ -2074,7 +2127,7 @@ def sample_probe_feed(
                                 elements,
                                 target_id=item_id,
                                 author_handle=creator_ref,
-                                caption=caption,
+                                caption=effective_caption,
                             )
                             maybe_follow_inline_niche_creator(
                                 worker,

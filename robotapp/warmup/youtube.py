@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
+from ..adb import AdbPhone
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.base import keyboard_visible
@@ -18,8 +19,9 @@ from ..ui import Element, find, find_exact
 from . import creators
 from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked, is_safe_warmup_target
 from .creators import platform_seed_allowlist
+from .feed_enrich import enrich_feed_niche
 from .first_post import S11_GATE_REPAIRS_ENV
-from .niche_extract import extract_niche_signals
+from .niche_extract import extract_niche_signals, merge_niche_signals
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -2056,16 +2058,30 @@ class YouTubeWarmup:
                 continue
 
             combined = f"{creator} {title}".strip()
-            sig = extract_niche_signals(
+            live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
+            enriched = enrich_feed_niche(
                 "youtube",
+                self.screen,
                 app_els,
+                brand=self.driver.brand_ref(),
                 creator=creator,
                 caption=title,
-                screen_size=self.screen.size(),
+                extra_keywords=self.spec.niche_keywords,
+                learned_handles=self.driver._learned_handles,
+                sleep=self.driver.sleep,
+                allow_tap_expand=False,
+                allow_ocr=live_enrich,
+                deadline=self.spec.must_finish_by,
+                now=self.driver.wall_clock,
             )
+            app_els = enriched.elements
+            creator = enriched.creator or creator
+            title = enriched.caption or title
+            combined = f"{creator} {title}".strip()
+            sig = enriched.signals
             niche_text = sig.text or combined
             creator_ref = creator or sig.primary_handle
-            kind = self.driver.clip_kind(niche_text, creator=creator_ref)
+            kind = self.driver.clip_kind(niche_text, creator=creator_ref, ocr_text=sig.ocr_text)
             matched = kind == "niche"
             off_item = kind == "off"
             if matched:
@@ -2106,8 +2122,17 @@ class YouTubeWarmup:
 
             fresh_els = filter_app_elements(self.screen.elements())
             f_creator, f_title = self._extract_shorts_meta_with_ocr(fresh_els)
+            same_creator = not norm_handle(creator) or not norm_handle(f_creator) or norm_handle(creator) == norm_handle(f_creator)
             creator = f_creator or creator
-            title = f_title or title
+            raw_fresh_sig = extract_niche_signals(
+                "youtube",
+                fresh_els,
+                creator=creator,
+                caption=f_title,
+                screen_size=self.screen.size(),
+            )
+            fresh_sig = merge_niche_signals(sig, raw_fresh_sig) if same_creator else raw_fresh_sig
+            title = fresh_sig.caption or f_title or title
             combined = f"{creator} {title}".strip()
             feed_key = f"{norm_handle(creator)}|{' '.join(title.lower().split())}"
             if combined and feed_key not in seen_shorts_keys:
@@ -2131,16 +2156,9 @@ class YouTubeWarmup:
                 caption=f_title,
                 screen_size=self.screen.size(),
             )
-            fresh_sig = extract_niche_signals(
-                "youtube",
-                fresh_els,
-                creator=creator,
-                caption=title,
-                screen_size=self.screen.size(),
-            )
             fresh_niche_text = fresh_sig.text or combined
             fresh_creator_ref = creator or fresh_sig.primary_handle
-            matched = self.driver.is_niche_text(fresh_niche_text, creator=fresh_creator_ref)
+            matched = self.driver.is_niche_text(fresh_niche_text, creator=fresh_creator_ref, ocr_text=fresh_sig.ocr_text)
             tid = stable_target_id("youtube", creator, title)
             if matched and tid:
                 self.driver.observe_niche_clip(
@@ -2148,6 +2166,7 @@ class YouTubeWarmup:
                     caption=title,
                     niche_text=fresh_niche_text,
                     clip_id=tid,
+                    ocr_text=fresh_sig.ocr_text,
                 )
             if (
                 not self._is_nsf2_long_session()
@@ -2649,7 +2668,10 @@ class YouTubeWarmup:
                             if not creator and e.bounds[0] < width * 0.85 and e.bounds[1] >= height * 0.60:
                                 creator = handle_tok
                                 creator_y2 = e.bounds[3]
-                            elif not fallback_creator:
+                            elif (
+                                not fallback_creator
+                                and not re.search(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[a-z0-9._-]+\b", raw_val, re.I)
+                            ):
                                 fallback_creator = handle_tok
                                 fallback_y2 = e.bounds[3]
                             break
