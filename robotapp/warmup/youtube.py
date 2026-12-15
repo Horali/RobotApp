@@ -241,6 +241,7 @@ class YouTubeWarmup:
 
             # Half Search + long-form watching, half Shorts feed (or seed-channel route first)
             long_target_s = total_watch_s * 0.50 if (spec.anchor_query or spec.search_queries) else 0.0
+            did_search = bool(spec.search_stream or spec.seed_and_steer or long_target_s > 0)
             if spec.search_stream:
                 self._run_search_stream()
                 if self.driver.watch_s < total_watch_s:
@@ -251,6 +252,10 @@ class YouTubeWarmup:
                 self._search_and_watch_long(long_target_s)
 
             if self.driver.watch_s < total_watch_s:
+                if did_search:
+                    from .first_post import refresh_feed_tab
+
+                    refresh_feed_tab(self)
                 self._shorts_loop(total_watch_s)
 
             return self.driver.build_result("done")

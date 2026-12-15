@@ -32,7 +32,7 @@ from ..vpn import ensure_standby_active, vpn_ready, vpn_state
 from ..window import BUILD_MODE_ENV, OutsideWindow, PhoneLock, WIB, WindowGuard
 from . import creators
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
-from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health
+from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health, refresh_feed_tab
 from .instagram import InstagramWarmup, reel_authors, reel_metadata
 from .niche_extract import extract_niche_signals
 from .plan import stable_target_id
@@ -1923,6 +1923,7 @@ def sample_probe_feed(
     deadline: datetime | None = None,
     now=lambda: datetime.now(WIB),
     require_organic_surface: bool = False,
+    refresh_feed: bool = False,
 ) -> None:
     """Read at most `limit` feed positions, including ads and repeats."""
     if not 0 <= limit <= 20:
@@ -1934,17 +1935,22 @@ def sample_probe_feed(
         return
     gate = PhoneGateReader(worker)
     gate.driver.check_environment()
-    worker.poster._back_to_feed()
-    height = gate.screen.size()[1]
+    refreshed = False
+    if refresh_feed:
+        refreshed = refresh_feed_tab(worker)
+        result.checkpoints["feed_refreshed"] = refreshed
+    if not refreshed:
+        worker.poster._back_to_feed()
+        height = gate.screen.size()[1]
 
-    def tab_band(element):
-        y = element.center[1]
-        return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
+        def tab_band(element):
+            y = element.center[1]
+            return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
 
-    if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
-        if require_organic_surface:
-            result.checkpoints["organic_feed_confirmed"] = False
-        return
+        if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
+            if require_organic_surface:
+                result.checkpoints["organic_feed_confirmed"] = False
+            return
 
     items = []
     positions_read = 0
@@ -2296,6 +2302,19 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                         worker._run_search_stream(deadline=deadline - timedelta(seconds=65 if sample_feed else 5))
                     else:
                         worker._run_seed_phase()
+                except SessionCutoff as cutoff:
+                    if not (
+                        sample_feed
+                        and cutoff.reason_code == "window_cutoff"
+                        and now() < deadline - timedelta(seconds=8)
+                    ):
+                        raise
+                    driver.end_item()
+                    events.append({
+                        "t": "seed_phase_cutoff",
+                        "reason": "seed_reserve",
+                        "remaining_s": round((deadline - now()).total_seconds(), 2),
+                    })
                 finally:
                     spec.must_finish_by = deadline
                     result.seed_time = max(0.0, (now() - seed_start).total_seconds())
@@ -2303,7 +2322,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     if spec.search_stream:
                         result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
                 sample_probe_feed(
-                    worker, result, sample_feed, deadline=deadline, now=now, require_organic_surface=is_build_probe,
+                    worker,
+                    result,
+                    sample_feed,
+                    deadline=deadline,
+                    now=now,
+                    require_organic_surface=is_build_probe,
+                    refresh_feed=True,
                 )
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__

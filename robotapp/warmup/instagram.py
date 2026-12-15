@@ -219,6 +219,7 @@ class InstagramWarmup:
                     self.driver.videos_seen += 1
                 setup_instagram_profile(self.driver, self.poster)
 
+            did_search = bool(spec.search_stream or spec.seed_and_steer or spec.anchor_query or spec.search_queries)
             if spec.search_stream:
                 self._run_search_stream()
             elif spec.seed_and_steer:
@@ -227,7 +228,8 @@ class InstagramWarmup:
                 query = spec.anchor_query or spec.search_queries[0]
                 self._search_steer(query, off_niche=False)
 
-            self._open_reels_tab()
+            if not (did_search and self._refresh_feed_after_search()):
+                self._open_reels_tab()
             self._reels_loop()
             min_share = _NSF2_MIN_NICHE_SHARE if self._is_nsf2_long_session() else _MIN_NICHE_SHARE
             if (spec.seed_and_steer and float(spec.targets.get("watch_time_s") or 0) > 0
@@ -243,6 +245,11 @@ class InstagramWarmup:
             log.warning("instagram warmup failed: %s", exc)
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
+
+    def _refresh_feed_after_search(self) -> bool:
+        from .first_post import refresh_feed_tab
+
+        return refresh_feed_tab(self)
 
     def _open_reels_tab(self) -> None:
         for _ in range(3):

@@ -131,6 +131,7 @@ class TikTokWarmup:
                 setup_tiktok_profile(self.driver, self.poster)
                 self._return_to_foryou()
 
+            did_search = bool(spec.search_stream or spec.seed_and_steer or spec.anchor_query or spec.search_queries)
             if spec.search_stream:
                 self._run_search_stream()
                 if self.driver.watch_s < float(spec.targets.get("watch_time_s") or 0):
@@ -141,6 +142,10 @@ class TikTokWarmup:
                 query = spec.anchor_query or spec.search_queries[0]
                 self._search_steer(query, off_niche=False)
 
+            if did_search and self.driver.watch_s < float(spec.targets.get("watch_time_s") or 0):
+                from .first_post import refresh_feed_tab
+
+                refresh_feed_tab(self)
             self._feed_loop()
             return self.driver.build_result("done")
         except SessionCutoff as stop:
@@ -1669,6 +1674,7 @@ class TikTokWarmup:
                 caption_parts.append(t or d)
             elif (
                 t
+                and not e.resource_id.endswith(":id/dvc")
                 and e.bounds[0] < width * 0.78
                 and height * 0.68 <= e.bounds[1] <= height * 0.85
                 and not e.says("Follow")

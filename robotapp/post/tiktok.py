@@ -769,13 +769,29 @@ class TikTokPoster(PosterFlowMixin):
 
     def _handle_from_tree(self) -> str | None:
         home_els = self._take_cached_elements()
+        elements: list[Element] = []
+        _, height = self.screen.size()
         try:
             self._cached_elements = home_els
             self._tap_nav("Profile")
-            elements = wait_for(self.screen, PROFILE, 20)
+            elements = wait_for(self.screen, PROFILE, 10)
         except ScreenTimeout:
-            # The dialog below hides the whole profile, so the profile check times out under it.
             elements = self.screen.elements()
+            still_on_bottom_nav = any(
+                e.enabled
+                and not is_system_nav(e)
+                and not (e.resource_id or "").startswith("com.android.systemui:")
+                and e.says("Profile")
+                and e.bounds[1] >= height * 0.85
+                for e in elements
+            )
+            if still_on_bottom_nav and find_exact(elements, "Save draft") is None:
+                try:
+                    self._cached_elements = elements
+                    self._tap_nav("Profile")
+                    elements = wait_for(self.screen, PROFILE, 10)
+                except ScreenTimeout:
+                    elements = self.screen.elements()
         for attempt in range(3):
             for element in elements:
                 for text in (element.text, element.desc):
@@ -788,6 +804,8 @@ class TikTokPoster(PosterFlowMixin):
             if draft is not None:
                 log.info("tiktok: closing 'Continue editing this post?' with Save draft")
                 self.screen.tap(draft)
+                time.sleep(0.35)
+                elements = self.screen.elements()
             elif attempt == 0:
                 # 03:00: the handle was unreadable and no "Save draft" was in the tree. Back closes
                 # a dialog without choosing; then open Profile again and read once more.
@@ -795,10 +813,12 @@ class TikTokPoster(PosterFlowMixin):
                 self.screen.press_back()
                 time.sleep(0.3)
                 self._tap_nav("Profile")
+                try:
+                    elements = wait_for(self.screen, PROFILE, 6)
+                except ScreenTimeout:
+                    elements = self.screen.elements()
             else:
                 return None
-            time.sleep(0.35)
-            elements = self.screen.elements()
         return None
 
     def _tap_nav(self, label: str) -> bool:
@@ -811,13 +831,20 @@ class TikTokPoster(PosterFlowMixin):
         width, height = self.screen.size()
         cached = self._take_cached_elements()
         cur = cached if cached is not None else self.screen.elements()
-        for element in cur:
-            if is_system_nav(element) or (element.resource_id or "").startswith("com.android.systemui:"):
-                continue
-            if element.enabled and element.says(label) and element.bounds[1] >= height * 0.85:
-                self.screen.tap(element)
-                return True
-        return False
+        matches = [
+            element
+            for element in cur
+            if not is_system_nav(element)
+            and not (element.resource_id or "").startswith("com.android.systemui:")
+            and element.enabled
+            and element.says(label)
+            and element.bounds[1] >= height * 0.85
+        ]
+        if not matches:
+            return False
+        target = next((e for e in matches if e.clickable), matches[0])
+        self.screen.tap(target)
+        return True
 
     def _open_editor(self, spec: PostSpec) -> None:
         """Get the clip into TikTok's editor.
