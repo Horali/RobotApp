@@ -16,6 +16,7 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Fee
 4. Report at 3/3 live or stuck after 5 tries on same failure.
 
 ## Current state
+- PM live loop 2026-12-15 17:22-19:23 WIB (no AI, branch e47af7a, 12-min probes, start limit 43 C via NSF2_MAX_START_C): 15 probes, full log and stop reasons in `data/nichebench/pm-live-log.md` (not in git). FIRST LIVE PASS: IG seed `pm_ig_seed_1901` passed (robocosan_hololive, 10 verified watches from 1 search, 340/340 s niche). TT seed: 3 verified niche watches/search, cut by the time limit (1738, 1849). TT stream: 2/3 and 7-8 verified watches (1824, 1912; 1912 ended on adb RemoteDisconnected). IG stream 0/3 twice. YT seed 0/3 twice. Failures to fix: TT too slow per watch, IG stream 0 verified, account_guard (1753), cleanup error (1849), RemoteDisconnected (1912), VPN drop x2.
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2`. Prompt: `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`. Draft PR https://github.com/Horali/RobotApp/pull/13. No push or merge now.
 - Owner directive: vtubers build probes allowed now, any number and duration. No search cap or cooldown. Log every search in `data/sst-tmp/live_search_ledger.json`.
 - Hard guards: User 11 -> User 0; no Samsung/Post/Download/CAPTCHA; heat <42/45 C; lock; main/ClipMaker read-only.
