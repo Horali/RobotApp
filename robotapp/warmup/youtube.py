@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from ..post.youtube import HOME, YOUTUBE, YouTubePoster
 from ..ui import Element, find, find_exact
 from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked, is_safe_warmup_target
 from .creators import platform_seed_allowlist
+from .first_post import S11_GATE_REPAIRS_ENV
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -54,6 +57,10 @@ _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Z
 
 def extract_youtube_handle(elements: list[Element], height: int = 2400) -> str | None:
     """Extract a YouTube ``@handle`` from header elements on You/Channel screens (ignoring emails)."""
+    return next(_youtube_header_handles(elements, height), None)
+
+
+def _youtube_header_handles(elements: list[Element], height: int) -> Iterator[str]:
     for e in filter_app_elements(elements):
         if e.bounds[1] < 80 or e.bounds[1] > height * 0.60:
             continue
@@ -62,10 +69,8 @@ def extract_youtube_handle(elements: list[Element], height: int = 2400) -> str |
             if not txt or "@" not in txt:
                 continue
             cleaned = _EMAIL_RE.sub("", txt)
-            m = _YT_HANDLE_RE.search(cleaned)
-            if m:
-                return f"@{m.group(1)}"
-    return None
+            for match in _YT_HANDLE_RE.finditer(cleaned):
+                yield f"@{match.group(1)}"
 
 
 def _check_youtube_signin_block(elements: list[Element]) -> None:
@@ -846,8 +851,6 @@ class YouTubeWarmup:
 
     def _verify_seed_channel(self, expected: str, title: str) -> str | None:
         height = self.screen.size()[1]
-        target = SeedTarget(query="", handle=expected, verified_title=title)
-
         page = filter_app_elements(self.screen.elements())
         profile_tabs = [
             e for e in page if height * 0.08 <= e.bounds[1] <= height * 0.75
@@ -858,13 +861,20 @@ class YouTubeWarmup:
         ) for e in page):
             return None
         header_bottom = min(e.bounds[1] for e in profile_tabs)
-        handle, els, _ = self._with_optional_ocr(
-            lambda cur: extract_youtube_handle([e for e in cur if e.bounds[1] < header_bottom], height),
-        )
-        if handle:
-            return norm_handle_strict(handle)
-        # OCR can supply the header while accessibility supplies the tabs.
-        return self._match_hidden_handle_channel([*page, *els], target, height)
+
+        def read_header_handles(els: list[Element]) -> set[str] | None:
+            header = [e for e in (*page, *els) if e.bounds[1] < header_bottom]
+            return {norm_handle_strict(handle) for handle in _youtube_header_handles(header, height)} or None
+
+        handles, els, _ = self._with_optional_ocr(read_header_handles)
+        if handles:
+            return next(iter(handles)) if len(handles) == 1 else None
+        if os.environ.get(S11_GATE_REPAIRS_ENV) != "1":
+            return None
+        # Display titles can be copied. Reserve this fallback for opt-in probes.
+        header = [e for e in (*page, *els) if 80 <= e.bounds[1] <= height * 0.60 and e.bounds[1] < header_bottom]
+        target = SeedTarget(query="", handle=expected, verified_title=title)
+        return self._match_hidden_handle_channel([*header, *profile_tabs], target, height)
 
     def _watch_seed_channel(self, handle: str, title: str, deadline: float, *, max_long: int = 2) -> int:
         width, height = self.screen.size()

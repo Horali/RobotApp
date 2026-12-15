@@ -194,6 +194,61 @@ def test_filtered_result_ocr_and_channel_title_match():
     assert yt._match_hidden_handle_channel([*tabs, replace(header, text="hololive English Fans")], target, 2460) is None
 
 
+@pytest.mark.parametrize(("title", "handle", "title_bounds", "ocr_label", "handle_bounds", "tab_y"), [
+    pytest.param("hololive English", "hololiveenglish", (312, 541, 1032, 730),
+                 "@hololiveEnglish %1.06M 620", (313, 748, 963, 796), 1157, id="r3-yt-0037-0038"),
+    pytest.param("Ahoy VTuber Ch.", "ahoyvtuber", (176, 534, 901, 649),
+                 "@AhoyVTuber %961 9", (291, 661, 793, 716), 900, id="r3b-yt-0038-0039"),
+])
+def test_verify_seed_channel_requires_handle_by_default(
+    monkeypatch, title, handle, title_bounds, ocr_label, handle_bounds, tab_y,
+):
+    monkeypatch.delenv("ROBOTAPP_S11_GATE_REPAIRS", raising=False)
+    page = [
+        Element(desc=title, bounds=title_bounds),
+        Element(desc="Videos", bounds=(100, tab_y, 260, tab_y + 90)),
+    ]
+    ocr = []
+
+    class OpenChannel(XmlReplayScreen):
+        def elements(self, *, force_ocr=False):
+            return ocr if force_ocr else page
+
+    clock = SimClock()
+    screen = OpenChannel("youtube", clock=clock)
+    screen._size = (1080, 2460)
+    yt = runner(clock, screen)
+    assert yt._verify_seed_channel(handle, title) is None
+
+    ocr.append(Element(text=ocr_label, bounds=handle_bounds, resource_id="vision:ocr"))
+    assert yt._verify_seed_channel(handle, title) == handle
+
+
+@pytest.mark.parametrize("identity_requires_ocr", [False, True], ids=["accessibility", "ocr"])
+def test_verify_seed_channel_rejects_conflicting_handles_with_gate_repairs(monkeypatch, identity_requires_ocr):
+    monkeypatch.setenv("ROBOTAPP_S11_GATE_REPAIRS", "1")
+    page = [
+        Element(desc="hololive English, Verified", bounds=(312, 541, 1032, 730)),
+        Element(desc="Videos", bounds=(100, 1157, 260, 1247)),
+    ]
+    identity = []
+
+    class OpenChannel(XmlReplayScreen):
+        def elements(self, *, force_ocr=False):
+            return page + identity if force_ocr == identity_requires_ocr else page
+
+    clock = SimClock()
+    screen = OpenChannel("youtube", clock=clock)
+    yt = runner(clock, screen)
+    assert yt._verify_seed_channel("hololiveenglish", "hololive English") == "hololiveenglish"
+
+    identity.append(Element(text="@hololiveEnglishDaily", bounds=(313, 748, 963, 796)))
+    assert yt._verify_seed_channel("hololiveenglish", "hololive English") == "hololiveenglishdaily"
+
+    identity.insert(0, Element(text="@hololiveEnglish", bounds=(313, 800, 963, 848)))
+    assert yt._verify_seed_channel("hololiveenglish", "hololive English") is None
+
+
 def _hololive_channel_buttons(y1: int, y2: int) -> list[Element]:
     return [
         Element(desc="Subscribe to hololive English.", bounds=(36, y1, 528, y2), clickable=True),
