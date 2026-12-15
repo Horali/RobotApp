@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 20:30
+Updated: 2026-12-15 22:28
 Agent: T3 Code, Antigravity Sub3 gemini-pro-orchestrator-neon (no subagents)
 Touches: none
 
@@ -39,6 +39,10 @@ Base Python 3.12 `-B` (the venv Python gives "Access denied"), env `PYTHONPATH=C
 
 ## Hard rules
 Never press Post/Share/Upload/Download. Never type passwords or codes. Never solve a CAPTCHA. Never uninstall or clear app data. Never touch User 0, the Samsung or GTA 6 Clips. Heat: start under 43 C, stop at 45 C. No phone use 05:30-10:00 WIB. Phone locked: wait. Never create `window_override.json`. Do not loosen gates or is_niche. No secrets in files. No AI attribution in commits. Conventional Commits. Stage by name.
+
+## Progress (Batch A Step 1 done)
+- Fix 1 committed (`explore/nsf2-fixes` b559bb6): `clip_length.py`, 70-130% adaptive watch (`base.py`), IG Reels-tab/tile retry (`instagram.py`). `tests/test_nsf2_clip_length.py` 5/5 pass.
+- Live IG `fx_a1_ig_5` (6m): 3/3 verified (`hololiveproduction_en`, `playback_verified_watches=3`), varying watch_s (23.94s loop-detected 16.4s, 30.11s, 33.92s). Next: Fix 2 feed refresh + live TT probe.
 
 ## Done when
 Batch A works live (the watch times vary, the feed refreshes, niche feed items get watched, and likes or follows happen), Instagram seed passes 3/3 live, then TikTok seed 3/3. Report to Queen Hora after each batch. Same failure 5 times in a row: stop and report.
