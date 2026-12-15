@@ -2155,7 +2155,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             out_resolved == shared_resolved or shared_resolved in out_resolved.parents
         ):
             raise ValueError("build probe cannot write under main RobotApp/data")
-    check_probe_window(now())
+    opened_at = now()
+    check_probe_window(opened_at)
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
@@ -2181,7 +2182,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         (out / f"screen-{reads:04d}{suffix}.json").write_text(json.dumps(rows), encoding="utf-8")
 
     try:
-        lock.acquire(wait_s=60)
+        lock_until = opened_at + timedelta(minutes=max(30.0, float(minutes) + 10.0))
+        try:
+            lock.acquire(until=lock_until, wait_s=60)
+        except TypeError:
+            lock.acquire(wait_s=60)
         locked = True
         start = now()
         check_probe_window(start)
@@ -2250,7 +2255,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             )
         guard.check("after discovery")
         battery = phone.battery()
-        max_start_c = min(float(os.environ.get("NSF2_MAX_START_C", "42.0")), 44.0)
+        try:
+            raw_start_c = float(os.environ.get("NSF2_MAX_START_C", "42.0"))
+        except ValueError:
+            raw_start_c = 42.0
+        max_start_c = min(raw_start_c, 44.0) if math.isfinite(raw_start_c) and raw_start_c > 0 else 42.0
         if battery.temperature_c >= max_start_c or battery.level < 26:
             raise SessionCutoff("startup_limits", f"requires under {max_start_c:g} C and at least 26% battery")
         guard.check("after battery")

@@ -752,11 +752,13 @@ def open_pinned_usb_phone(
     link_dead_limit_s: float = LINK_DEAD_LIMIT_S,
     persistent_socket: bool = False,
     relink_poll_s: float = 0.5,
-    relink_max_attempts: int = 4,
+    relink_max_attempts: int = 10,
     discover_fn: Callable[..., str] | None = None,
     phone_cls: type[PinnedUsbAdbPhone] | None = None,
 ) -> PinnedUsbAdbPhone:
     """Discover and construct a strictly pinned USB phone for NSF2 build probes."""
+    if guard is not None:
+        guard.check("discover pinned USB phone")
     want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
     if discover_fn is None:
         serial = discover_pinned_usb_serial(
