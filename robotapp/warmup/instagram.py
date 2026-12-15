@@ -23,7 +23,7 @@ from .base import (
     filter_app_elements,
     is_safe_warmup_target,
 )
-from .creators import platform_seed_allowlist
+from .creators import is_niche, platform_seed_allowlist
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -359,14 +359,18 @@ class InstagramWarmup:
 
     def _seed_history_path(self) -> Path | None:
         ledger = self.driver.search_ledger_path
-        return Path(ledger).with_name("recent_seeds.json") if ledger is not None else None
+        if ledger is None:
+            return None
+        return Path(ledger).parent / "recent_seeds.json"
 
     def _seed_history_enabled(self) -> bool:
         return self.driver.search_ledger_path is not None or getattr(self.phone, "serial", "") != "fake:5555"
 
     def _seed_miss_history_path(self) -> Path:
-        history = self._seed_history_path() or Settings().data_dir / "sst-tmp" / "recent_seeds.json"
-        return history.with_name("instagram_seed_misses.json")
+        ledger = self.driver.search_ledger_path
+        if ledger is not None:
+            return Path(ledger).parent / "instagram_seed_misses.json"
+        return Settings().data_dir / "sst-tmp" / "instagram_seed_misses.json"
 
     def _recent_seed_handles(self) -> set[str]:
         if not self._seed_history_enabled():
@@ -464,6 +468,8 @@ class InstagramWarmup:
         targets = pick_seed_targets(
             self.driver.brand_ref(), "instagram", used_handles=self._seed_attempted | own, recent_handles=recent,
         )
+        if long_session:
+            targets = self._nsf2_rank_seed_targets(targets, recent)
         fixture_handles = getattr(self.screen, "expected_seed_handles", ())
         if getattr(self.phone, "serial", "") == "fake:5555" and self._seed_attempted and fixture_handles:
             targets = [
@@ -493,6 +499,25 @@ class InstagramWarmup:
             "seeded_handles": self._phase_seeded_handles.copy(), "seed_phase_s": round(self.driver.clock() - start, 2),
         })
         return seeded
+
+    def _nsf2_rank_seed_targets(
+        self, targets: list[SeedTarget], recent: set[str] | None,
+    ) -> list[SeedTarget]:
+        """Stable-sort targets so handles that mark the niche on their own come first."""
+        brand = self.driver.brand_ref()
+        recent_norm = {norm_handle_strict(h) for h in recent or ()}
+
+        def tier(target: SeedTarget) -> int:
+            handle = norm_handle_strict(target.handle)
+            if handle not in recent_norm:
+                if is_niche(handle, brand):
+                    return 0
+                if any(is_niche(norm_handle_strict(h), brand) for h in target.alternate_handles):
+                    return 1
+                return 2
+            return 3 if is_niche(handle, brand) else 4
+
+        return sorted(targets, key=tier)
 
     def _seed_creator(self, target: SeedTarget, *, seed_deadline_t: float) -> str | bool:
         long_session = self._is_nsf2_long_session()
@@ -747,6 +772,8 @@ class InstagramWarmup:
         own = self.spec.own_handles | {self.spec.account_handle}
         primary = norm_handle_strict(target.handle)
         primary_compact = re.sub(r"[._]", "", primary)
+        long_session = self._is_nsf2_long_session()
+        brand = self.driver.brand_ref()
         primary_seen = False
         lookalike_seen = False
         any_rows_seen = False
@@ -777,9 +804,12 @@ class InstagramWarmup:
                     _REEL_AUTHOR.fullmatch(raw) and handle in allowed and handle not in self._seed_attempted
                     and not is_own_account(handle, own) and height * 0.08 <= row.center[1] <= height * 0.92
                 ):
-                    candidates.append((handle in recent, priority.get(handle, len(priority)), row))
+                    niche_rank = 0 if not long_session or is_niche(handle, brand) else 1
+                    candidates.append((
+                        handle in recent, niche_rank, priority.get(handle, len(priority)), row,
+                    ))
             if candidates:
-                return min(candidates, key=lambda candidate: candidate[:2])[2]
+                return min(candidates, key=lambda candidate: candidate[:3])[3]
             if not rows or page == 2 or not hasattr(self.screen, "swipe_curve"):
                 break
             self.screen.swipe_curve(self.driver.human.curve_swipe(
@@ -936,12 +966,16 @@ class InstagramWarmup:
         full_watches = 0
         skips = 0
         max_skips = 6 if long_session else 4
+        non_niche_skips = 0
+        max_non_niche_skips = 6
+        brand = self.driver.brand_ref()
         seen_reels = self._seen_seed_reels if (seed and self._seen_seed_reels is not None) else set()
         last_failed_sig: tuple[tuple[str, ...], str] | None = None
         same_failed_streak = 0
         target = float(self.spec.targets.get("watch_time_s") or 0)
         while (not verified_state.exhausted()) if verified_state is not None else (full_watches < count):
             reel_key: tuple[str, str] | None = None
+            skipped_non_niche = False
             for poll in range(3):
                 if self.driver.clock() >= deadline:
                     return full_watches
@@ -954,6 +988,19 @@ class InstagramWarmup:
                     caption = _reel_caption(elements, authors[0])
                     norm_cap = " ".join(caption.casefold().split())
                     candidate_key = (norm_handle_strict(authors[0]), norm_cap)
+                    if seed and long_session and caption and candidate_key not in seen_reels:
+                        meta_author, meta_caption = reel_metadata(elements)
+                        if (
+                            meta_author and meta_caption
+                            and not is_niche(f"{meta_author} {meta_caption}", brand)
+                            and not is_niche(handle, brand)
+                        ):
+                            if non_niche_skips >= max_non_niche_skips:
+                                return full_watches
+                            non_niche_skips += 1
+                            skipped_non_niche = True
+                            self.driver.swipe_next_feed_item()
+                            break
                     if caption and candidate_key not in seen_reels and (
                         seed or self.driver.is_niche_text(f"{authors[0]} {caption}")
                     ):
@@ -961,7 +1008,11 @@ class InstagramWarmup:
                         break
                 if poll < 2:
                     self.driver.sleep(1.0)
-            else:
+            if skipped_non_niche:
+                last_failed_sig = None
+                same_failed_streak = 0
+                continue
+            if reel_key is None:
                 has_viewer = any(e.resource_id.endswith(_IG_REEL_VIEWER_SURFACES) for e in elements)
                 is_player = is_real_video_player("instagram", elements)
                 can_skip_surface = is_player or (long_session and has_viewer and full_watches > 0)

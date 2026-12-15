@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from robotapp.fake import FakePhone, FakeScreen, fake_warmup_guard
 from robotapp.ui import Element
+from robotapp.warmup import instagram as instagram_mod
 from robotapp.warmup.base import WarmupSessionDriver
-from robotapp.warmup.creators import platform_seed_allowlist
+from robotapp.warmup.creators import is_niche, platform_seed_allowlist
 from robotapp.warmup.instagram import (
     IG_LOOKALIKE_ROTATION_ENV,
     InstagramWarmup,
@@ -23,7 +25,7 @@ from robotapp.warmup.replay_screen import (
     build_vtubers_spec,
     load_xml_elements,
 )
-from robotapp.warmup.seed_steer import SeedTarget, recent_seeded_handles
+from robotapp.warmup.seed_steer import SeedTarget, recent_seeded_handles, record_seeded_handle
 from robotapp.window import WIB
 
 OWN = "horalixscripts8"
@@ -565,3 +567,131 @@ def test_actual_reconstructed_fixture_accounts_tab_and_non_player_rejection(tmp_
     clock = SimClock(start=0.0)
     driver, _ = _make_driver(_FixtureScreen(), clock, tmp_path=tmp_path)
     assert InstagramWarmup(driver)._open_seed_accounts(fixture_els) is True
+
+
+# ---------------------------------------------------------------------------
+# 4. Long-session niche ranking, account preference, reel skip, ledger safety
+# ---------------------------------------------------------------------------
+
+
+def _seed_target_order(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    nsf2_long_session: bool,
+    recent: str = "",
+) -> list[str]:
+    clock = SimClock(start=0.0)
+    screen = FakeScreen()
+    driver, _ = _make_driver(
+        screen, clock, tmp_path=tmp_path, nsf2_long_session=nsf2_long_session,
+    )
+    if recent:
+        record_seeded_handle("instagram", recent, ledger_path=tmp_path / "recent_seeds.json")
+    worker = InstagramWarmup(driver)
+    order: list[str] = []
+
+    def capture(target: SeedTarget, **kwargs: Any) -> bool:
+        order.append(target.handle)
+        return False
+
+    monkeypatch.setattr(worker, "_seed_creator", capture)
+    worker._run_seed_phase()
+    return order
+
+
+def test_long_session_ranks_self_niche_targets_and_rotates_recent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    ranked = _seed_target_order(monkeypatch, tmp_path / "fresh", nsf2_long_session=True)
+    assert all(is_niche(handle, "vtubers") for handle in (ROBOCO, NENE, "nijisanji_en"))
+    for preferred in (ROBOCO, NENE, "nijisanji_en"):
+        assert ranked.index(preferred) < ranked.index("hololiveproduction_en")
+        assert ranked.index(preferred) < ranked.index("kobokanaeru")
+
+    rotated = _seed_target_order(
+        monkeypatch, tmp_path / "recent", nsf2_long_session=True, recent=ROBOCO,
+    )
+    assert rotated[0] == NENE
+    assert rotated.index(ROBOCO) > rotated.index("hololiveproduction_en")
+
+    default = _seed_target_order(monkeypatch, tmp_path / "default", nsf2_long_session=False)
+    assert default[0] == "hololiveproduction_en"
+
+
+def test_long_session_accounts_prefers_handle_that_matches_niche(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    clock = SimClock(start=0.0)
+    screen = _LongSessionIgScreen(
+        clock,
+        account_rows=["hololiveproduction_en", ROBOCO],
+        creator_reels={ROBOCO: [_reel_frame(ROBOCO, "Hololive clip #hololive")]},
+    )
+    driver, _ = _make_driver(screen, clock, tmp_path=tmp_path, nsf2_long_session=True)
+    worker = InstagramWarmup(driver)
+    screen.expected_seed_handles = [ROBOCO]
+    monkeypatch.setattr(worker, "_watch_creator_reels", lambda *args, **kwargs: 10)
+
+    assert worker._seed_creator(
+        SeedTarget("hololive", "hololiveproduction_en"), seed_deadline_t=clock.now() + 260.0,
+    ) == ROBOCO
+    assert screen.opened_profiles == [ROBOCO]
+    assert screen.typed_queries == ["hololive"]
+
+
+def test_long_session_skips_non_niche_reel_then_watches_next_niche_reel(tmp_path: Path) -> None:
+    clock = SimClock(start=0.0)
+    handle = "kobokanaeru"
+    assert is_niche(handle, "vtubers") is False
+    frames = [
+        _reel_frame(handle, "Premier League football highlight"),
+        _reel_frame(handle, "Hololive clip number 1 #hololive"),
+    ]
+    screen = _LongSessionIgScreen(clock, account_rows=[handle], creator_reels={handle: frames})
+    screen.state = "seed_watch"
+    screen.current_profile = handle
+    driver, events = _make_driver(screen, clock, tmp_path=tmp_path, nsf2_long_session=True)
+    worker = InstagramWarmup(driver)
+
+    watched = worker._watch_creator_reels(handle, count=1, deadline=clock.now() + 120.0, seed=True)
+
+    assert watched == 1
+    assert screen.reel_idx == 1
+    assert driver.videos_seen == 1
+    assert driver.watch_stats()["niche_full"] == 1
+    seed_watches = [e for e in events if e.get("t") == "seed_watch"]
+    assert len(seed_watches) == 1 and seed_watches[0]["full_watch"] is True
+
+
+def test_seed_history_and_misses_stay_inside_ledger_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setenv(IG_LOOKALIKE_ROTATION_ENV, "1")
+    fake_data = tmp_path / "main_data"
+    monkeypatch.setattr(instagram_mod, "Settings", lambda: SimpleNamespace(data_dir=fake_data))
+    clock = SimClock(start=0.0)
+    screen = _PrismChipScreen(rows_page0=("vestia.zetaa", "zeta.vestias"))
+    driver, _ = _make_driver(screen, clock, tmp_path=tmp_path)
+    worker = InstagramWarmup(driver)
+
+    history = worker._seed_history_path()
+    miss_history = worker._seed_miss_history_path()
+    assert history == tmp_path / "recent_seeds.json"
+    assert miss_history == tmp_path / "instagram_seed_misses.json"
+
+    worker._record_seed_history(ROBOCO)
+    assert worker._open_seed_accounts(screen.elements()) is True
+    target = SeedTarget(query="Vestia Zeta", handle="vestiazeta")
+    found = worker._find_seed_account(
+        target, {"vestiazeta", ROBOCO}, set(), deadline=clock.now() + 60.0, remember_miss=True,
+    )
+    assert found is None
+    assert "robocosan_hololive" in recent_seeded_handles(
+        "instagram", ledger_path=tmp_path / "recent_seeds.json",
+    )
+    assert "vestiazeta" in recent_seeded_handles(
+        "instagram", ledger_path=tmp_path / "instagram_seed_misses.json",
+    )
+    assert not (tmp_path / "recent_seed_misses.json").exists()
+    assert not fake_data.exists()
