@@ -2047,6 +2047,13 @@ def sample_probe_feed(
                 and worker._is_ad_or_live(elements)
             ):
                 continue
+            if gate.platform == "instagram" and any(
+                e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                for e in elements
+            ):
+                gate.screen.press_back()
+                gate.driver.sleep(0.8)
+                elements = gate.read()
             if require_organic_surface and not _has_confirmed_organic_feed_surface(gate.platform, worker, elements):
                 continue
             if gate.platform == "instagram":
@@ -2098,6 +2105,31 @@ def sample_probe_feed(
                 remaining_items=remaining_items,
             )
             elements = enriched.elements
+            if (
+                gate.platform == "instagram"
+                and not isinstance(gate.screen, CapturedScreen)
+                and (
+                    enriched.caption_expanded
+                    or enriched.ocr_used
+                    or any(
+                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                        for e in elements
+                    )
+                )
+            ):
+                try:
+                    live_after = filter_app_elements(gate.screen.elements()) if is_live_phone else elements
+                    if any(
+                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                        for e in live_after
+                    ):
+                        gate.screen.press_back()
+                        gate.driver.sleep(0.8)
+                        live_after = filter_app_elements(gate.screen.elements())
+                        if live_after:
+                            elements = live_after
+                except Exception:  # noqa: BLE001
+                    pass
             creator = enriched.creator or creator
             caption = enriched.caption or caption
             sig = enriched.signals
@@ -2145,6 +2177,7 @@ def sample_probe_feed(
                         "truncated": sig.truncated,
                     },
                 }
+                items.append(item_dict)
                 if watch_niche and bool(reason) and item_id not in watched_feed_ids:
                     watch_reserve_s = 28.0 if gate.platform == "youtube" else 12.0
                     rem_s = (deadline - now()).total_seconds() - watch_reserve_s if deadline is not None else 60.0
@@ -2213,7 +2246,6 @@ def sample_probe_feed(
                     gate.driver.videos_seen += 1
                     gate.driver.off_niche_videos += 1
                     feed_off_skipped += 1
-                items.append(item_dict)
     except SessionCutoff as cutoff:
         if cutoff.reason_code != "window_cutoff":
             raise

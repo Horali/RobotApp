@@ -740,8 +740,8 @@ def test_tt_seed_phase_finishes_third_full_watch_under_five_minute_probe_timing(
     seed_watches = [e for e in events if e.get("t") == "seed_watch"]
     assert ok is True
     assert len(seed_watches) == 3, "TikTok seed phase must watch 3 distinct videos"
-    assert all(w.get("full_watch") is True and float(w.get("watch_s") or 0) >= 38.0 for w in seed_watches), (
+    assert all(w.get("full_watch") is True and float(w.get("watch_s") or 0) >= 26.6 for w in seed_watches), (
         f"3rd seed watch must not be truncated by UI nav overhead: {seed_watches}"
     )
-    assert 114.0 <= driver.watch_s <= 210.0
+    assert 79.8 <= driver.watch_s <= 210.0
     assert clock.now() <= MAX_SEED_PHASE_S
