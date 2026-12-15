@@ -712,6 +712,8 @@ class WarmupSessionDriver:
             check_package=check_pkg, sleep=self.sleep,
         ):
             return
+        if hasattr(self.screen, "elements"):
+            self.screen.elements()
         self._play_closed = [t for t in self._play_closed if now - t < self.PLAY_SHEET_WINDOW_S] + [now]
         self.emit({"t": "info", "name": "play sheet closed", "count": len(self._play_closed)})
         if len(self._play_closed) >= self.PLAY_SHEET_LOOP:

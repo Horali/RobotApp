@@ -23,6 +23,7 @@ from .. import timezone
 from ..adb import AdbPhone
 from ..cli import ensure_vpn
 from ..errors import NeedsHuman, NonRecoverableStop
+from ..play_sheet import dismiss_control, says_play_sheet
 from ..reconnect import is_wifi_serial, load_transport_cache
 from ..recovery import detect_non_recoverable
 from ..spaces import restore_screen_timeout, wake_screen_stealth
@@ -1559,18 +1560,42 @@ class GuardedScreen:
                     raise SessionCutoff("write_guard", "refused a protected coordinate")
 
     def tap_xy(self, x, y, **kwargs):
+        had_non_play = bool(self.current) and not says_play_sheet(self.current)
         self._check_point(x, y)
         current = self.elements()
+        if had_non_play and says_play_sheet(current):
+            self.press_back()
+            time.sleep(0.35)
+            current = self.elements()
+            if says_play_sheet(current):
+                btn = dismiss_control(current)
+                if btn is not None and not self._forbidden(btn):
+                    self.verify()
+                    self.raw.tap_xy(
+                        *self.raw.human.tap_point(btn.bounds),
+                        target_w=max(1, btn.bounds[2] - btn.bounds[0]),
+                    )
+                    self.current = []
+                    time.sleep(0.35)
+                    current = self.elements()
+            if says_play_sheet(current):
+                raise SessionCutoff("write_guard", "Play sheet remained over target coordinate")
         self._check_point(x, y)
         if not any(e.enabled and (e.clickable or e.text or e.desc)
                    and e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3] for e in current):
             raise SessionCutoff("write_guard", "refused a coordinate without a visible target")
         self.verify()
+        dismissed_play = says_play_sheet(self.current)
         self.raw.tap_xy(x, y, **kwargs)
+        if dismissed_play:
+            self.current = []
 
     def press_back(self):
         self.verify()
+        dismissed_play = says_play_sheet(self.current)
         self.raw.press_back()
+        if dismissed_play:
+            self.current = []
 
     def swipe_curve(self, plan):
         self.verify()
