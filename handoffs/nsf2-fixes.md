@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 23:23
+Updated: 2026-12-15 23:57
 Agent: T3 Code, Antigravity Sub3 gemini-pro-orchestrator-neon (no subagents)
 Touches: none
 
@@ -44,9 +44,9 @@ Never press Post/Share/Upload/Download. Never type passwords or codes. Never sol
 - Fix 1 (`b559bb6`): `clip_length.py`, 70-130% watch (`base.py`), IG Reels-tab/tile fix. Live IG `fx_a1_ig_5`: 3/3 (`23.94s`, `30.11s`, `33.92s`).
 - Fix 2 (`1aa050b`): `refresh_feed_tab`, seed-reserve transition, TT/IG profile-tap retry, `:id/dvc` filter. Live TT `fx_a2_tt_3`: 2/2, `feed_refreshed=True`.
 - Fix 3 (`0a75160`): niche feed watch & fast off-niche skip (`nichebench.py`). Live IG `fx_a3_ig`: 2/2 loop, 6/6 off skipped.
-- Fix 4 (committed): `niche_writes.py`, vtubers test-brand session cap lift (`base.py`), IG/TT/probe write hooks.
-  - Live IG `fx_a4_ig_2` (12m, allow-writes): PASS `seed_ok=True`, 4 verified seed watches + 2 feed niche (`momenzuvt` 25.14s loop 26.8s, `moricalliope_official` 40.78s loop 37.7s), 5 off skipped, 4 likes, 2 follows.
-  - Live TT `fx_a4_tt` (12m, allow-writes): PASS `seed_ok=True`, 4 verified seed watches (`33.4-47.0s`), `feed_refreshed=True`, 7 off skipped, 2 likes, 1 follow. Next: merge `explore/niche-seed-feed-2` & Batch B.
+- Fix 4 (`c5ed7c2`): `niche_writes.py`, vtubers cap lift, IG/TT/probe write hooks. Live IG `fx_a4_ig_2` & TT `fx_a4_tt`: PASS (`seed_ok=True`, real likes/follows).
+- Merge (`eed7506`) + test alignment (`7e7bae4`): merged `origin/explore/niche-seed-feed-2`.
+- Fix 6 (`86e0be6`): IG `For you` / `Features` search-stream grid, swipe-creator match, settle check, `_feed_fingerprint` volatile filter. Live IG `fx_b6_ig_stream_2` (`allow-writes`): PASS (`search_stream_ok=True`, 7 verified watches, loops `17.0-28.4s`, watch `19.8-45.5s`, 5 likes). Next: Fix 5 (TT seed 10/10).
 
 ## Done when
 Batch A works live (the watch times vary, the feed refreshes, niche feed items get watched, and likes or follows happen), Instagram seed passes 3/3 live, then TikTok seed 3/3. Report to Queen Hora after each batch. Same failure 5 times in a row: stop and report.
