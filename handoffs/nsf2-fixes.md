@@ -1,8 +1,8 @@
 # NSF2 fixes: watch behavior and live passes
 
-Status: waiting
-Needs user: no (waiting for PM phone-free signal after owner-hora finishes and Infinix charges >=35%)
-Updated: 2026-12-16 02:18
+Status: active
+Needs user: no
+Updated: 2026-12-16 03:24
 Agent: T3 Code, Antigravity ULTRA Gemini 4 Neon (subagents allowed for read/code; main only touches phone)
 Touches: none
 
@@ -47,10 +47,9 @@ Never press Post/Share/Upload/Download. Never type passwords or codes. Never sol
 - Fix 4 (`c5ed7c2`): `niche_writes.py`, vtubers cap lift, IG/TT/probe write hooks. Live IG `fx_a4_ig_2` & TT `fx_a4_tt`: PASS (`seed_ok=True`, real likes/follows).
 - Merge (`eed7506`) + test alignment (`7e7bae4`): merged `origin/explore/niche-seed-feed-2`.
 - Fix 6 (`86e0be6`): IG `For you` / `Features` search-stream grid, swipe-creator match, settle check, `_feed_fingerprint` volatile filter. Live IG `fx_b6_ig_stream_2` (`allow-writes`): PASS (`search_stream_ok=True`, 7 verified watches, loops `17.0-28.4s`, watch `19.8-45.5s`, 5 likes).
-- Fix 5 (`8baabc1`): TikTok `:id/vxb` (0-10000) seekbar clip-length measurement (zero screencap), short-clip 22s live initial estimate, wall-clock `watch_slice_loop`, faster player swipes, inline `"Ad"` badge filter & non-creator skip, `niche_writes` element reuse, `feed_reserve_s=100s`. Live TT `fx_b5_tt_10_4` (pre-`"Ad"` skip): PASS (`seed_ok=True`, 9 reported / 8 verified watches across 2 creators, 7/9 real clip lengths via `progress_bar`/`loop`, 3 likes, 2 follows; 1 black-intro `blank_frame` + 52.7s lost on `"Ad"` badge before fix).
-- Batch C (`746c217`): TT `_handle_from_tree` ignores For You `"Following"` + `@caption`, `U2Screen._rebind_u2` retries `RemoteDisconnected` on same serial, IG `_enter_search_and_submit` nav retry, TT stream `"Videos"` tab retry (`42/42` pass).
-- Merge (`0476747`) + reliability (`4d2f3cb`): merged `origin/explore/niche-seed-feed-2` (`244/244` pass), guarded IG `_watch_creator_reels` premature follow/back + added `seed_skip` events, TT scrolled profile `:id/tv_play_count` verification, `_check_vpn`/`recover_vpn` transient-timeout guard, and `sample_probe_feed` per-item `feed_enrich` budget (`123/123` pass).
-- Next (once PM confirms phone is free and charged >=35%, <43 C): 1) live TT `fx_b5_tt_10_5` (10/10 verified seed watches); 2) final 3/3 live IG seed passes (`fx_done_ig_1..3`) and 3/3 live TT seed passes (`fx_done_tt_1..3`).
+- Fix 5 (`8baabc1`, `9e9ce75`): TikTok `:id/vxb` seekbar length, wall-clock loop, `"Ad"` filter, human player swipe, long-session `stable_watch_id` dedup, feed `window_cutoff` guard. Live TT `fx_b5_tt_10_7` (`allow-writes`): **PASS 10/10** (`seed_ok=True`, `10.0` verified watches/search on `@fbkfoxhololive`, `0` unverified/dups, `feed_refreshed=True`, `2/6` organic VTuber feed hits watched, 4/4 off skipped, 3 likes, 1 follow, `98.6%` niche share). **Batch B complete.**
+- Batch C (`746c217`, `0476747`, `4d2f3cb`, `9ed0c4e`): TT account guard, `u2` `RemoteDisconnected` rebind, IG search/follow/skip fixes, TT scrolled profile, VPN timeout retry, `feed_enrich` budget, merged latest `origin/explore/niche-seed-feed-2`.
+- Next (Done-when live passes): Instagram seed 3/3 (`fx_done_ig_1..3`), then TikTok seed 3/3 (`fx_done_tt_1..3`).
 
 ## Done when
 Batch A works live (the watch times vary, the feed refreshes, niche feed items get watched, and likes or follows happen), Instagram seed passes 3/3 live, then TikTok seed 3/3. Report to Queen Hora after each batch. Same failure 5 times in a row: stop and report.
