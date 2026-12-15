@@ -143,6 +143,12 @@ def niche_keywords(queries: list[str], persona_keywords: list[str] | None = None
 
 
 _INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
+_CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def split_camel_text(text: str) -> str:
+    """Insert spaces at ASCII camelCase boundaries without altering non-ASCII text."""
+    return _CAMEL_SPLIT_RE.sub(" ", text or "")
 
 
 def normalize_niche_text(text: str) -> str:
