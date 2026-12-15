@@ -114,3 +114,49 @@ The robot seeded `@robocosan_hololive` (10 verified watches) and then sampled 8 
    - Wire `extract_niche_signals` across `instagram.py`, `tiktok.py`, `youtube.py`, `search_stream.py`, `organic_feed.py`, `first_post.py`, `nichebench.py`, and `tools/nsf2_replay.py`.
 3. **Rank 3 — Reviewable auto-learned creators (`learned_creators.py`):**
    - Store candidates in `data/learned_creators.json`. Promote a creator handle to `approved` only after `3+` distinct clips match via static rules (never self-reinforced from learned handles), recording `promoted_at`, `source`, `matched_count`, and sample captions, with a `rejected` override list.
+
+---
+
+## 6. Saved-Screen Replay Results (Step 5)
+
+The script `tools/niche_detection_replay.py` replayed all four saved capture roots (`499` unique player screens across `73` directories). It compared the old `LEGACY_VTUBERS_TERMS` matcher against the new `creators.niche_reason` and `extract_niche_signals` matcher.
+
+| App | Surface | Unique items | Before hits | After hits | Gain | Regressions |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Instagram | Organic feed | 157 | 3 | 12 | +9 | 0 |
+| Instagram | Seed / stream | 39 | 11 | 36 | +25 | 0 |
+| TikTok | Organic feed | 119 | 3 | 3 | +0 | 0 |
+| TikTok | Seed / stream | 118 | 51 | 117 | +66 | 0 |
+| YouTube | Organic feed | 47 | 0 | 4 | +4 | 0 |
+| YouTube | Seed / stream | 19 | 6 | 19 | +13 | 0 |
+| **Total** | **All** | **499** | **74** | **191** | **+117** | **0** |
+
+The new matcher raised hits from `74/499` (`14.8%`) to `191/499` (`38.3%`). Organic feed hits rose from `6/323` to `19/323` (`+13`), with `0` regressions on items that matched before. We inspected all `117` new matches and found `0` false hits. Offline `tools/nichebench.py --no-local` passed `legacy(modeled) 9/9` with `0` regressions.
+
+### 20-Item Hand-Check Audit
+We audited all `13` new organic feed matches, `6` new seed matches across all three apps, and `5` hard negative screens (`20` sampled items shown below; `0` false hits):
+
+| # | App / Surface | Capture Screen | Creator / Display Name | Caption Snippet | Before | After Verdict | Match Reason / Note |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | YT / feed | `nsf2_yt_pre6/screen-0018-ocr.json` | `@SimpostingCh` | `This Superchat Is Slick It Caught Ina Off` | Off | **NICHE** | `fan:simpostingch` (+ `ina funny moments`) |
+| 2 | IG / feed | `pm_ig_seed_1749/screen-0049.json` | `hololiveid_official` / `hololive (Bahasa Indonesia)` | `[Anime] Galaksi Robo Sakti …` | Off | **NICHE** | `seed_handle:hololiveid_official` |
+| 3 | YT / feed | `pm_yt_seed_1803/screen-0146-ocr.json` | `@HoloShortClips` | `Biboo Shows Men's Worst Nightmare!!` | Off | **NICHE** | `fan_handle:holoshortclips` (+ `biboo`) |
+| 4 | IG / feed | `pm_ig_stream_1835/screen-0082.json` | `momenzuvt` / `Momenzu (モメンズ)` | `She asked for the map. The chest handed h…` | Off | **NICHE** | `fan:momenzuvt` |
+| 5 | IG / feed | `pm_ig_seed_1901/screen-0096.json` | `randomvtubersclip` / `Random Vtuber Clip` | `Miko Only Wanted to Sing! …` | Off | **NICHE** | `compound:vtuber` |
+| 6 | IG / feed | `r1_ig_b/screen-0063.json` | `momenzuvt` / `Momenzu (モメンズ)` | `Where did Kyoko's money go? Internal…` | Off | **NICHE** | `fan:momenzuvt` |
+| 7 | IG / feed | `r1_ig_b/screen-0077.json` | `hololiveproduction_en` / `hololive (English)` | `[New hologra‼] …` | Off | **NICHE** | `seed_handle:hololiveproduction_en` |
+| 8 | YT / feed | `r1_yt/screen-0046.json` | `@PebbleSonaa` | `I Challenged Biboo to Edit Her Own Clips...` | Off | **NICHE** | `fan:pebblesonaa` |
+| 9 | YT / feed | `r2b_yt/screen-0038.json` | `@Vadur` | `Raora's Gaming Side Chick` | Off | **NICHE** | `kw:raora` |
+| 10 | IG / seed | `pm_ig_seed_1730/screen-0035.json` | `hololiveproduction_en` / `hololive (English)` | `⚾ #hololiveDodgers ⚾ …` | Off | **NICHE** | `seed_handle:hololiveproduction_en` |
+| 11 | IG / seed | `pm_ig_seed_1730/screen-0048.json` | `hololiveproduction_en` / `hololive (English)` | `"I think I'm a bit tipsy... Can I…` | Off | **NICHE** | `seed_handle:hololiveproduction_en` |
+| 12 | TT / seed | `nsf2_tt_seed3/screen-0041.json` | `猫又おかゆ(本物)` | `猫又おかゆ(本物) · 2025-05-26 Reporting…` | Off | **NICHE** | `kw:猫又おかゆ` |
+| 13 | TT / seed | `nsf2_tt_seed3/screen-0042.json` | `猫又おかゆ(本物)` | `猫又おかゆ(本物) · 2025-05-25 I tried sing…` | Off | **NICHE** | `kw:猫又おかゆ` |
+| 14 | YT / seed | `pm_yt_seed_1803/screen-0044-ocr.json` | `@hololiveEnglish` | `The Smartest Milkmaids 2.0` | Off | **NICHE** | `seed_handle:hololiveenglish` |
+| 15 | YT / seed | `pm_yt_seed_1803/screen-0048-ocr.json` | `@hololiveEnglish` | `They won't leave me alone #prank` | Off | **NICHE** | `seed_handle:hololiveenglish` |
+| 16 | IG / feed | `nsf2_ig_pre3/screen-0023.json` | `mini_highlandcow` / `Grand Cru Miniature...` | `We are so excited to announce that…` | Off | Off-niche | Correct reject (cattle farm) |
+| 17 | IG / feed | `pm_ig_seed_1749/screen-0037.json` | `foreverafterinstantly` / `Luxury Wedding Cont...` | `From a white Christmas to the winter…` | Off | Off-niche | Correct reject (wedding) |
+| 18 | IG / seed | `pm_ig_stream_1757/screen-0059.json` | `hellobeacon` | `SOMETIMES YOU HAVE TO MAKE SOME …` | Off | Off-niche | Correct reject (Critical Role trap) |
+| 19 | IG / seed | `pm_ig_stream_1757/screen-0067.json` | `hellobeacon` | `NO, IT'S OKAY. She has a plan. ⚔️✨ …` | Off | Off-niche | Correct reject (Critical Role trap) |
+| 20 | IG / feed | `pm_ig_stream_1757/screen-0106.json` | `chelseabythe.sea` / `C H E L S E A` | `Christmas by the sea, the Nantucket...` | Off | Off-niche | Correct reject (holiday travel) |
+
+(Other new feed items beyond the 20-row sample—`r5_ig/screen-0041.json` `cooccur:kobo+zeta`, `r5_ig/screen-0045.json` `compound:vtuber`, `ig-feed-s11d/read-014.json` `seed_handle:hololiveproduction_en`, and `ig-feed-s11d/read-022.json` `compound:suzunatsuzuri`—plus hard negative screens `2kd_zeta`, `taotan cos`, and TT `:id/tv_upvote` reposts also scored with `0` false hits.)
