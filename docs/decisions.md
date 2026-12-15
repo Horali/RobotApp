@@ -52,7 +52,18 @@
 - `robotapp.cli --fake sitting` stops at the leak check/VPN preflight, so the fake sitting proof is the in-process
   `sitting.run` tests in `tests/test_browse_surface.py`.
 
+## 2026-12-15: niche seed-and-feed landing ([NSF])
+- Release candidate `8a450c6` over `d792dbd` passed the full offline suite (`python -I -S data/offline_pytest.py -ra --durations=10`, **1,298 passed, 0 failed, 0 skipped, 0 exclusions**) and the opt-in `ROBOTAPP_S11_GATE_REPAIRS=1` subset (**75 passed**). `nichebench --app all` rose from `2/9` to `9/9`. `ClipMaker` warmup telemetry landed separately at `76f6f28`.
+- Keep `WarmupSpec.search_stream` (`--search-stream`, literal JSON bool `true` only), `ROBOTAPP_IG_LOOKALIKE_ROTATION=1`, `ROBOTAPP_S11_GATE_REPAIRS=1` (experimental first-post readers and YouTube title-only fallback), and `--sample-feed-niche` **off by default** until live-verified. Existing gate evidence still feeds `feed_niche` to ClipMaker.
+- Transport identity (`robotapp/reconnect.py`) must fail closed when `adb devices -l` lacks model metadata (never bypass for test doubles; Infinix `X6815D` pinned, `SM-*` refused; cache only verified Wi-Fi transports). User 11 VPN recovery hit **0 VPN drops across 17 live probes** (`docs/vpn-user11-root-cause.md`); late recovery past 10 s fails closed, though individual relink/U2 calls can exceed 10 s.
+- Live seeding passed on IG (`kobokanaeru`, `moonahoshinova`, 100% watch share) and TT (`suisei_hosimati_hololive`, `hololive_official`, 100% watch share; 5m probe cut watch #3 at 19.36 s), with `13/13` swipe retries recovered (`docs/niche-seed-feed-report.md`).
+- Offline test isolation: `tests/conftest.py` isolates `LOCALAPPDATA` and `ROBOTAPP_DATA` per test so offline runs never collide with `PhoneLock` or production `data/`.
+- Delegation verdict (`docs/nsf-land-ab-report.md`): default to `codex` `gpt-6.2-sol` (`reasoningEffort=medium`; `high` only for risky untested gate repairs); use `opencode` `deepseek-v4.1-flash` (`variant=max`) for read-only audits, docs, or narrowly scoped fixes with explicit red-green specs.
+
 ## Open follow-ups (not started)
 - A watcher that keeps the phone on the laptop's Wi-Fi between jobs and reopens 5555 over USB.
 - Upload-sandwich browse: the new surface is built but its default is OLD until the live proof (`tools/browse_proof.py`, see S5 entry). Then flip `DEFAULT_SURFACES` / `DEFAULT_NICHE_SKIP`. Check the morning window still fits.
 - Run B for the 4 gates.
+- Fix `YouTubeWarmup._video_cards` on `Videos`-only channels (`r3b_yt` `ahoyvtuber`).
+- Run one clean live pass for YT, TT (`>= 6m`), IG lookalike rotation (`vestiazeta`), and opt-in `--search-stream`.
+- Bound VPN recovery/UI read latency within the 10-second recovery window.
