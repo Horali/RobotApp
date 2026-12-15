@@ -1791,12 +1791,53 @@ def current_user(phone) -> int:
     return int(user)
 
 
+def _is_recoverable_infra_exc(exc: BaseException) -> bool:
+    """True for infrastructure/transport/UI-binding exceptions that should stop cleanly and write a report."""
+    import xml.etree.ElementTree as ET
+
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, OutsideWindow)):
+        return False
+    if isinstance(exc, (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman, ET.ParseError)):
+        return True
+    mod = (getattr(type(exc), "__module__", "") or "").lower()
+    return mod.startswith(("uiautomator2", "adbutils", "http.client", "urllib3", "requests"))
+
+
+def _mkdir_with_retry(path: Path, *, attempts: int = 4, sleep=time.sleep) -> Path:
+    """Create `path`, retrying transient Windows PermissionError (`WinError 5`) from AV/indexer locks."""
+    for attempt in range(max(1, attempts)):
+        try:
+            path.mkdir(parents=True, exist_ok=False)
+            return path
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            sleep(0.25 * (attempt + 1))
+        except FileExistsError:
+            path = path.with_name(f"{path.name}-{attempt + 1}")
+    return path
+
+
+def _write_text_with_retry(path: Path, content: str, *, attempts: int = 4, sleep=time.sleep) -> None:
+    """Write report/event JSON cleanly across transient Windows file-lock hiccups."""
+    for attempt in range(max(1, attempts)):
+        try:
+            path.write_text(content, encoding="utf-8")
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            sleep(0.2 * (attempt + 1))
+
+
 def cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep) -> None:
-    def attempt(action, callback):
+    def attempt(action, callback) -> bool:
         try:
             callback()
+            return True
         except Exception as exc:
             events.append({"t": "cleanup_error", "action": action, "error": type(exc).__name__})
+            return False
 
     def return_owner():
         active = current_user(phone)
@@ -1812,14 +1853,23 @@ def cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, event
 
     with phone.guard.cleanup():
         if screen is not None:
-            attempt("detach screen", screen.detach)
+            closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+            if callable(closer):
+                attempt("detach screen", closer)
+        owner_ok = True
         if switched:
             if previous_timeout is not None:
                 attempt("restore screen timeout", lambda: restore_screen_timeout(phone, USER, previous_timeout))
-            attempt("return to User 0", return_owner)
-            attempt("stop User 11", lambda: phone.stop_user(USER))
+            owner_ok = attempt("return to User 0", return_owner)
+            if owner_ok:
+                attempt("stop User 11", lambda: phone.stop_user(USER))
+            else:
+                events.append({"t": "cleanup_error", "action": "stop User 11", "error": "user0_unverified"})
         if zone_changed:
-            attempt("restore Jakarta time", lambda: timezone.set_zone(phone, timezone.JAKARTA))
+            if owner_ok:
+                attempt("restore Jakarta time", lambda: timezone.set_zone(phone, timezone.JAKARTA))
+            else:
+                events.append({"t": "cleanup_error", "action": "restore Jakarta time", "error": "user0_unverified"})
 
 
 _RESIDUE_RESOURCE_SUFFIXES = (
@@ -2243,11 +2293,10 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
     result = CaseResult(f"live_{label}", app, "feed" if is_feed_only else ("search_stream" if search_stream else "seed"))
-    out = out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}"
-    out.mkdir(parents=True, exist_ok=False)
+    out = _mkdir_with_retry(out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
     lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
     screen = driver = watch = phone = None
-    switched = zone_changed = locked = False
+    switched = zone_changed = locked = ledger_snapshotted = False
     previous_timeout = None
     seed_start = None
     reason = ""
@@ -2282,6 +2331,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if is_feed_only:
             try:
                 ledger_before_keys, ledger_before_total = _snapshot_ledger_state(ledger, app)
+                ledger_snapshotted = True
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 raise SessionCutoff("search_guard", "search ledger unreadable in feed-only mode") from exc
         else:
@@ -2294,6 +2344,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             if is_build_probe:
                 try:
                     ledger_before_keys, ledger_before_total = _snapshot_ledger_state(ledger, app)
+                    ledger_snapshotted = True
                 except (OSError, UnicodeDecodeError, ValueError) as exc:
                     raise SessionCutoff("search_budget", "search ledger unavailable") from exc
         if is_build_probe:
@@ -2384,11 +2435,21 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             sleep(min(seconds, max(0, (active_deadline - now()).total_seconds())))
             guard.check("after sleep")
 
+        def recovery_sleep(seconds):
+            guard.check("vpn recovery")
+            active_deadline = guard.deadline if guard.deadline is not None else deadline
+            sleep(min(seconds, max(0, (active_deadline - now()).total_seconds())))
+            guard.check("after vpn recovery sleep")
+
         verify()
         ensure_standby_active(phone, USER)
         startup_ok = ensure_vpn(phone, None, None, None, USER, "", events.append,
                                 wait_s=25.0, sleep=guarded_sleep, require_lockdown=True)
         status = vpn_state(phone, USER)
+        if startup_ok and not vpn_ready(status):
+            # Re-probe once after a short settle so a single ADB hiccup does not fail a healthy startup VPN.
+            recovery_sleep(1.5)
+            status = vpn_state(phone, USER)
         if not startup_ok or not status.get("up") or status.get("sfa_alive") is False:
             result.vpn_drops += 1
             events.append({"t": "vpn_dropped", "user": USER})
@@ -2407,7 +2468,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             result.vpn_drops += 1
             events.append({"t": "vpn_dropped", "user": USER})
             return ensure_vpn(phone, raw_screen, None, None, USER, "", events.append,
-                              in_run=True, sleep=guarded_sleep)
+                              in_run=True, sleep=recovery_sleep)
 
         spec = build_vtubers_spec(
             app, watch_time_s=max(1, int(min(minutes, 6.0) * 60) - (45 if sample_feed else 20)),
@@ -2515,7 +2576,9 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     refresh_feed=True,
                     watch_niche=True,
                 )
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
+    except Exception as exc:  # noqa: BLE001 - also catch u2/adbutils/http exceptions so reports still write
+        if not _is_recoverable_infra_exc(exc):
+            raise
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
         detail = EMAIL.sub("<email>", str(exc)).strip()
         if detail:
@@ -2545,7 +2608,15 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 else:
                     cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
         finally:
-            if locked:
+            if phone is not None:
+                closer = getattr(phone, "close", None)
+                if callable(closer):
+                    try:
+                        closer()
+                    except Exception:  # noqa: BLE001
+                        pass
+            held_fn = getattr(lock, "held_by_me", None)
+            if locked or (callable(held_fn) and held_fn()):
                 try:
                     if lock.release() is False:
                         raise RuntimeError("phone lock was not released")
@@ -2560,7 +2631,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
 
     cleanup_failed = any(ev["t"] == "cleanup_error" for ev in events)
     observed_metrics = None
-    if is_build_probe and (is_feed_only or watch is None or watch.nsf2_metrics is None):
+    if is_build_probe and ledger_snapshotted and (is_feed_only or watch is None or watch.nsf2_metrics is None):
         observed_metrics, ledger_added, event_searches, ledger_corrupt = _observe_ledger_and_event_searches(
             ledger_path_used, app, ledger_before_keys, ledger_before_total, events,
         )
@@ -2641,12 +2712,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             "evidence": watch.playback_evidence if watch is not None else [],
             "nsf2_metrics": nsf2_metrics,
         }
-        (out / "playback_evidence.json").write_text(
+        _write_text_with_retry(
+            out / "playback_evidence.json",
             EMAIL.sub("<email>", json.dumps(evidence_payload, indent=2)),
-            encoding="utf-8",
+            sleep=sleep,
         )
-    (out / "events.json").write_text(EMAIL.sub("<email>", json.dumps(events, indent=2)), encoding="utf-8")
-    (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    _write_text_with_retry(out / "events.json", EMAIL.sub("<email>", json.dumps(events, indent=2)), sleep=sleep)
+    _write_text_with_retry(out / "report.json", json.dumps(report, indent=2), sleep=sleep)
     return report
 
 

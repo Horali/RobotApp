@@ -239,9 +239,20 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
     time.sleep(1.0)
     import_profile(phone, url, user)
     seen: set[str] = set()
+    no_profile_ticks = 0
+    resent_deep_link = False
     for _ in range(40):
         time.sleep(1.0)
-        elements = screen.elements()
+        try:
+            elements = screen.elements()
+        except Exception as exc:  # noqa: BLE001 - transient u2 disconnect during import poll
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
+            log.warning("sfa_import: screen read hiccup (%s); retrying", type(exc).__name__)
+            time.sleep(1.0)
+            continue
         text = " ".join(e.text + " " + e.desc for e in elements)
         low = text.lower()
         if "decode config" in low or "parse config" in low:
@@ -252,7 +263,11 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
             order = ("Close app", "Wait", "OK") if ("xos launcher" in low or "keeps stopping" in low or "has stopped" in low) else ("Wait", "Close app", "OK")
             btn = next((find_exact(elements, lbl) for lbl in order if find_exact(elements, lbl) is not None), None)
             if btn is not None:
-                screen.tap(btn)
+                if btn.bounds != (0, 0, 0, 0) and hasattr(phone, "shell"):
+                    cx, cy = btn.center
+                    phone.shell(f"input tap {cx} {cy}", timeout=10)
+                else:
+                    screen.tap(btn)
             else:
                 screen.press_back()
             time.sleep(1.5)
@@ -260,7 +275,11 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
         if "overlay on the lock screen" in low or "requests to display an overlay" in low:
             deny_btn = next((find_exact(elements, lbl) for lbl in ("DENIED", "Deny", "Don't allow", "Cancel") if find_exact(elements, lbl) is not None), None)
             if deny_btn is not None:
-                screen.tap(deny_btn)
+                if deny_btn.bounds != (0, 0, 0, 0) and hasattr(phone, "shell"):
+                    cx, cy = deny_btn.center
+                    phone.shell(f"input tap {cx} {cy}", timeout=10)
+                else:
+                    screen.tap(deny_btn)
             else:
                 screen.press_back()
             time.sleep(1.2)
@@ -334,6 +353,16 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
                 phone.start_app(SFA_PACKAGE, user)
                 time.sleep(1.5)
                 continue
+        if "import OK" not in seen and "no profiles configured" in low:
+            no_profile_ticks += 1
+            if no_profile_ticks >= 4 and not resent_deep_link:
+                resent_deep_link = True
+                emit({"t": "info", "name": "sfa", "action": "resend_import_link"})
+                import_profile(phone, url, user)
+                time.sleep(1.5)
+                continue
+        else:
+            no_profile_ticks = 0
         if (
             "import OK" in seen
             and "no profiles configured" not in low
@@ -440,7 +469,11 @@ def _probe_shell(phone: Phone, command: str, deadline: float | None, *, timeout:
         return ""
     try:
         return phone.shell(command, timeout=timeout) or ""
-    except Exception:  # noqa: BLE001 - unverified evidence is handled by the caller
+    except Exception as exc:  # noqa: BLE001 - unverified evidence is handled by the caller
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         return ""
 
 
@@ -565,20 +598,48 @@ def vpn_state(phone: Phone, user: int, *, deadline: float | None = None) -> dict
     ]
     if user != 0:
         cmds.extend((uid_cmd, _UID_PS))
-    timeout = 15 if deadline is None else min(2.0, deadline - time.monotonic())
-    batched = batch_shell(phone, cmds, timeout=timeout) if timeout > 0 else None
+    remaining = None if deadline is None else (deadline - time.monotonic())
+    timeout = 15.0 if remaining is None else max(2.5, min(5.0, remaining))
+    batched = batch_shell(phone, cmds, timeout=timeout) if (remaining is None or remaining > 0) else None
+    if batched is None and isinstance(phone, AdbPhone) and (deadline is None or (deadline - time.monotonic()) > 0.2):
+        # One bounded retry prevents a single slow Windows ADB round-trip from reporting a false drop.
+        rem_retry = 3.5 if deadline is None else max(2.5, min(3.5, deadline - time.monotonic()))
+        batched = batch_shell(phone, cmds, timeout=rem_retry)
     if batched is not None or deadline is not None:
-        readings = batched if batched is not None else [_probe_shell(phone, cmd, deadline) for cmd in cmds]
+        if batched is not None:
+            readings = batched
+        else:
+            rem_fb = 0.0 if deadline is None else (deadline - time.monotonic())
+            if rem_fb <= 0.2:
+                readings = [""] * len(cmds)
+            else:
+                readings = [_probe_shell(phone, cmd, deadline, timeout=min(2.0, rem_fb)) for cmd in cmds]
+        if (
+            isinstance(phone, AdbPhone)
+            and user != 0
+            and not any((r or "").strip() for r in readings)
+            and (deadline is None or (deadline - time.monotonic()) > 0.2)
+        ):
+            rem_last = 3.5 if deadline is None else max(1.0, min(3.5, deadline - time.monotonic()))
+            retry_batched = batch_shell(phone, cmds, timeout=rem_last)
+            if retry_batched is not None:
+                readings = retry_batched
         connectivity, app, lockdown = readings[:3]
     else:
+        from .adb import _is_fatal_adb_guard
+
         try:
             connectivity = phone.shell(_VPN_CONNECTIVITY_CMD)
         except Exception as exc:  # noqa: BLE001 - an unreadable phone is not a working tunnel
+            if _is_fatal_adb_guard(exc):
+                raise
             return {"up": False, "always_on_app": "", "lockdown": False, "detail": f"could not read it: {exc}"}
         try:
             app = phone.settings_get("secure", "always_on_vpn_app", user)
             lockdown = phone.settings_get("secure", "always_on_vpn_lockdown", user)
         except Exception as exc:  # noqa: BLE001 - settings could not confirm lockdown
+            if _is_fatal_adb_guard(exc):
+                raise
             return {"up": bool(_vpn_lines_for_user(connectivity, user)), "always_on_app": "", "lockdown": False,
                     "detail": f"settings unreadable: {exc}"}
     app = app.strip()
@@ -638,22 +699,41 @@ def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) ->
         return
     resolved = phone.shell(
         f"cmd package resolve-activity --brief --user {user} {package}",
-        timeout=min(rem, 1.5),
+        timeout=max(1.5, min(rem, 2.5)),
     )
     launcher = re.compile(rf"{re.escape(package)}/[\w.$]+")
     component = next((line for raw in resolved.splitlines() if launcher.fullmatch(line := raw.strip())), "")
     if not component:
+        # Cold secondary users can fail resolve-activity briefly; fall back to explicit LAUNCHER intent.
+        intent_rem = max(1.5, deadline - time.monotonic())
+        out = phone.shell(
+            f"am start{wait} --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
+            timeout=intent_rem,
+        ).strip()
+        if out and "error:" not in out.lower() and "does not exist" not in out.lower() and "unable to resolve" not in out.lower():
+            return
         raise RuntimeError(f"could not resolve launcher activity for {package} in user {user}")
     if isinstance(cache, dict):
         cache[cache_key] = component
     rem = deadline - time.monotonic()
     if rem <= 0:
         return
-    out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=rem).strip()
+    out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=max(1.5, rem)).strip()
     if "error:" in out.lower() or "does not exist" in out.lower():
         if isinstance(cache, dict):
             cache.pop(cache_key, None)
         raise RuntimeError(out)
+
+
+def _parse_focus_window(raw: str) -> tuple[str, int] | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if any(shade in text.lower() for shade in ("notificationshade", "statusbar", "keyguard")):
+        m = re.search(r"\bu(\d+)\b", text)
+        return ("com.android.systemui", int(m[1]) if m else 0)
+    match = re.search(r"\bu(\d+)\s+([\w.]+)/", text)
+    return (match[2], int(match[1])) if match else None
 
 
 def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
@@ -663,20 +743,83 @@ def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
     try:
         if not isinstance(phone, AdbPhone):
             return phone.fore_app()
-        focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=timeout)
-        match = re.search(r"\bu(\d+)\s+([\w.]+)/", focus)
-        return (match[2], int(match[1])) if match else None
-    except Exception:  # noqa: BLE001 - the caller handles an unverified foreground
+        started = time.monotonic()
+        # Windows ADB subprocess spawn over wireless debugging often exceeds 0.6 s; floor at 2.5 s.
+        eff_timeout = max(float(timeout), 2.5)
+        batched = batch_shell(
+            phone,
+            [
+                "dumpsys window displays | grep -m1 mCurrentFocus",
+                "dumpsys activity activities | grep -m1 topResumedActivity",
+            ],
+            timeout=eff_timeout,
+        )
+        if batched is not None:
+            focus_hit = _parse_focus_window(batched[0])
+            if focus_hit is not None:
+                return focus_hit
+            resumed_hit = _parse_focus_window(batched[1])
+            if resumed_hit is not None:
+                return resumed_hit
+        rem = eff_timeout - (time.monotonic() - started)
+        if rem <= 0.2:
+            return None
+        focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=max(1.0, rem))
+        return _parse_focus_window(focus)
+    except Exception as exc:  # noqa: BLE001 - the caller handles an unverified foreground
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         return None
 
 
 def vpn_failure_snapshot(phone: Phone, user: int) -> dict[str, object]:
     """Capture bounded, best-effort evidence after recovery fails."""
-    deadline = time.monotonic() + 2.0
-    current = _probe_shell(phone, "am get-current-user", deadline, timeout=0.4).strip()
-    service = sfa_service_state(phone, user, deadline=min(deadline, time.monotonic() + 0.5))
-    exit_info = _probe_shell(phone, f"dumpsys activity exit-info {SFA_PACKAGE}", deadline, timeout=0.5)
-    connectivity = _probe_shell(phone, _VPN_CONNECTIVITY_CMD, deadline, timeout=0.5)
+    if isinstance(phone, AdbPhone):
+        cmds = [
+            "am get-current-user",
+            f"dumpsys activity services {SFA_PACKAGE}",
+            f"dumpsys activity exit-info {SFA_PACKAGE}",
+            _VPN_CONNECTIVITY_CMD,
+        ]
+        batched = batch_shell(phone, cmds, timeout=4.5)
+        if batched is not None:
+            current, svc_raw, exit_info, connectivity = (item.strip() for item in batched)
+            service = {"present": None, "pid": None, "foreground": None}
+            sections = re.split(r"(?m)^\s*User (\d+) active services:\s*$", svc_raw)
+            body_out = svc_raw
+            if len(sections) > 1:
+                body_out = next((body for owner, body in zip(sections[1::2], sections[2::2]) if int(owner) == user), "")
+                service["present"] = False
+            elif "ACTIVITY MANAGER SERVICES" in svc_raw or "(nothing)" in svc_raw:
+                service["present"] = False
+            records = re.split(r"(?m)^\s*\*\s+ServiceRecord\{", body_out)[1:]
+            component = rf"^\S+\s+u{user}\s+{re.escape(SFA_PACKAGE)}/(?:{re.escape(SFA_PACKAGE)})?\.bg\.VPNService(?=[\s}}])"
+            for record in records:
+                if not re.match(component, record):
+                    continue
+                service["present"] = True
+                process = re.search(rf"\bapp=ProcessRecord\{{\S+\s+([1-9]\d*):{re.escape(SFA_PACKAGE)}(?::[^/\s]+)?/", record)
+                if process:
+                    service["pid"] = int(process[1])
+                elif re.search(r"\bapp=null\b", record):
+                    service["pid"] = 0
+                foreground = re.search(r"\bisForeground=(true|false)\b", record)
+                if foreground:
+                    service["foreground"] = foreground[1] == "true"
+                break
+            return {
+                "current_user": int(current) if current.isdecimal() else None,
+                "service": service,
+                "exit_info": exit_info[-1600:],
+                "connectivity": "\n".join(_vpn_lines_for_user(connectivity, user) or connectivity.splitlines()[:4])[:800],
+            }
+    deadline = time.monotonic() + 6.0
+    current = _probe_shell(phone, "am get-current-user", deadline, timeout=2.0).strip()
+    service = sfa_service_state(phone, user, deadline=min(deadline, time.monotonic() + 2.0))
+    exit_info = _probe_shell(phone, f"dumpsys activity exit-info {SFA_PACKAGE}", deadline, timeout=2.0)
+    connectivity = _probe_shell(phone, _VPN_CONNECTIVITY_CMD, deadline, timeout=2.0)
     return {
         "current_user": int(current) if current.isdecimal() else None,
         "service": service,

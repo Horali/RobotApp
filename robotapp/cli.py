@@ -21,6 +21,7 @@ import os
 import random
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
@@ -312,6 +313,14 @@ def _running_secondary_users(phone) -> list[int]:
     return sorted(u.id for u in phone.users() if not u.owner and u.running)
 
 
+def _read_active_user(phone) -> int | None:
+    reader = getattr(phone, "read_current_user", None)
+    if callable(reader):
+        return reader()
+    val = phone.current_user()
+    return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
+
+
 def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> bool:
     """Leave the phone the way other scripts expect it (section 9): owner user 0 in front, zero secondary spaces running.
 
@@ -322,12 +331,13 @@ def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> 
     with _phone_cleanup(phone):
         owner_front = False
         try:
-            if phone.current_user() != 0:
+            cur = _read_active_user(phone)
+            if cur != 0:
                 phone.switch_user(0)
                 deadline = time.monotonic() + 10.0
                 delay = 0.12
                 while True:
-                    if phone.current_user() == 0:
+                    if _read_active_user(phone) == 0:
                         owner_front = True
                         break
                     if time.monotonic() >= deadline:
@@ -339,6 +349,10 @@ def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> 
                 owner_front = True
         except Exception as exc:  # noqa: BLE001 - never mask the job's own result
             log.warning("could not switch back to the owner user: %s", exc)
+
+        if not owner_front:
+            log.warning("leave_space: owner user 0 is not confirmed in front; refusing to stop active secondary user")
+            return False
 
         remaining: list[int] = []
         try:
@@ -379,6 +393,7 @@ def _cleanup_space(
     stop_packages: tuple[str, ...] = (),
     user: int = 0,
     reset_stayon: bool = True,
+    allow_relink_past_limit: bool = False,
 ) -> None:
     """Safe teardown in strict order: detach screen -> stop apps -> stayon=0 -> leave_space -> Jakarta TZ.
 
@@ -393,35 +408,55 @@ def _cleanup_space(
                 closer()
             except Exception:  # noqa: BLE001
                 pass
-    if getattr(phone, "link_dead_exceeded", lambda: False)():
-        log.warning("cleanup_space: ADB link dead past limit; skipping teardown commands so no in-flight upload is killed")
-        return
-    with _phone_cleanup(phone):
-        from .adb import batch_shell
-
-        pre_cmds = [f"am force-stop --user {user} {pkg}" for pkg in stop_packages if user != 0 and pkg]
-        if reset_stayon:
-            pre_cmds.extend(["svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"])
-        if pre_cmds and batch_shell(phone, pre_cmds, timeout=15) is None:
-            if user != 0:
-                for pkg in stop_packages:
-                    if not pkg:
-                        continue
+    try:
+        if getattr(phone, "link_dead_exceeded", lambda: False)():
+            relinked = False
+            if allow_relink_past_limit:
+                relinker = getattr(phone, "_relink", None)
+                if callable(relinker):
                     try:
-                        phone.force_stop(pkg, user)
+                        relinked = bool(relinker())
+                    except Exception:  # noqa: BLE001
+                        relinked = False
+            if not relinked:
+                log.warning("cleanup_space: ADB link dead past limit; skipping teardown commands so no in-flight upload is killed")
+                return
+        with _phone_cleanup(phone):
+            from .adb import batch_shell
+
+            pre_cmds = [f"am force-stop --user {user} {pkg}" for pkg in stop_packages if user != 0 and pkg]
+            if reset_stayon:
+                pre_cmds.extend(["svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"])
+            if pre_cmds and batch_shell(phone, pre_cmds, timeout=15) is None:
+                if user != 0:
+                    for pkg in stop_packages:
+                        if not pkg:
+                            continue
+                        try:
+                            phone.force_stop(pkg, user)
+                        except Exception:  # noqa: BLE001
+                            pass
+                if reset_stayon:
+                    for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
+                        try:
+                            phone.shell(cmd, timeout=10)
+                        except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
+                            pass
+            left_ok = leave_space(phone)
+            if restore_tz:
+                if left_ok is False:
+                    log.warning("cleanup_space: skipping Jakarta timezone restore because User 0/space teardown was incomplete")
+                else:
+                    try:
+                        if phone.timezone() != timezone.JAKARTA:
+                            timezone.to_jakarta(phone)
                     except Exception:  # noqa: BLE001
                         pass
-            if reset_stayon:
-                for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
-                    try:
-                        phone.shell(cmd, timeout=10)
-                    except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
-                        pass
-        leave_space(phone)
-        if restore_tz:
+    finally:
+        phone_close = getattr(phone, "close", None)
+        if callable(phone_close):
             try:
-                if phone.timezone() != timezone.JAKARTA:
-                    timezone.to_jakarta(phone)
+                phone_close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -689,7 +724,7 @@ def cmd_provision(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "info", "name": "space ready", "user": space_user, "ok": result.ok})
         return EXIT_OK if result.ok else EXIT_ERROR
     finally:
-        leave_space(phone)
+        _cleanup_space(phone, screen=locals().get("screen"), restore_tz=bool(args.zone), allow_relink_past_limit=True)
 
 
 def setup_vpn(
@@ -725,8 +760,17 @@ def setup_vpn(
                 pass
             try:
                 sfa_import(phone, screen, import_url, user, emit)
-            except RuntimeError as exc:
-                return False, str(exc)
+            except Exception as exc:  # noqa: BLE001 - catch transport/runtime import failures, propagate fatal guards & bugs
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
+                if isinstance(exc, (RuntimeError, OSError, subprocess.SubprocessError)):
+                    return False, f"{type(exc).__name__}: {exc}"
+                mod = (getattr(type(exc), "__module__", "") or "").lower()
+                if mod.startswith(("uiautomator2", "adbutils", "http.client", "urllib3", "requests")):
+                    return False, f"{type(exc).__name__}: {exc}"
+                raise
             for _ in range(20):
                 if served["done"]:
                     break
@@ -797,48 +841,114 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
     if deadline is not None and isinstance(phone, AdbPhone):
         from .vpn import recovery_foreground
 
+        _sfa_dialog_pkgs = ("vpndialogs", "permissioncontroller", "hoffnung", "packageinstaller")
+
+        def _is_sfa_or_dialog_fore() -> tuple[bool, bool]:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False, False
+            fore = recovery_foreground(phone, min(2.5, rem))
+            if fore == (SFA_PACKAGE, user):
+                return True, False
+            pkg = (fore[0] if isinstance(fore, tuple) and fore else "").lower()
+            if pkg == "android" or any(tok in pkg for tok in _sfa_dialog_pkgs):
+                return True, True
+            return False, False
+
         def _read_recovery_elements() -> list:
             if screen is not None and callable(getattr(screen, "elements", None)):
                 try:
                     elements = list(screen.elements())
                     if elements:
                         return elements
-                except Exception:  # noqa: BLE001 - fall back to raw uiautomator dump
-                    pass
-            rem = min(2.5, deadline - time.monotonic())
+                except Exception as exc:  # noqa: BLE001 - fall back to raw uiautomator dump
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
+            rem = min(3.0, deadline - time.monotonic())
             if rem <= 0:
                 return []
-            path = f"/data/local/tmp/robotapp-vpn-{int(user)}.xml"
+            uid_tag = int(user) if user is not None else 0
+            path = f"/data/local/tmp/robotapp-vpn-{uid_tag}.xml"
             xml = phone.shell(
                 f"rm -f {path}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
-                timeout=rem,
+                timeout=max(1.0, rem),
             )
             try:
                 return parse_hierarchy_xml(xml)
             except ParseError:
                 return []
 
-        if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+        def _direct_tap(btn, label_note: str) -> None:
+            rem = deadline - time.monotonic()
+            if rem <= 0 or not btn.area:
+                return
+            x, y = btn.center
+            phone.shell(f"input tap {x} {y}", timeout=max(1.5, min(2.5, rem)))
+            emit({"t": "info", "name": "tapped", "label": label_note})
+
+        ok_fore, _ = _is_sfa_or_dialog_fore()
+        if not ok_fore:
             return
-        for attempt in range(2):
+        for attempt in range(3):
             elements = _read_recovery_elements()
+            if not elements:
+                if attempt < 2 and deadline - time.monotonic() > 1.0:
+                    time.sleep(0.4)
+                    continue
+                return
+            low_text = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
+            if "overlay on the lock screen" in low_text or "display an overlay" in low_text or "requests to display an overlay" in low_text:
+                for lbl in ("DENIED", "Deny", "Don't allow", "Cancel", "ALLOW", "Allow"):
+                    btn = find_exact(elements, lbl)
+                    if btn is not None and btn.enabled and btn.area:
+                        _direct_tap(btn, f"{lbl} (overlay dialog)")
+                        time.sleep(0.4)
+                        break
+                continue
+            if "connection request" in low_text or "wants to set up a vpn" in low_text:
+                ok_btn = find_exact(elements, "OK")
+                if ok_btn is not None and ok_btn.enabled and ok_btn.area:
+                    _direct_tap(ok_btn, "OK (VPN permission)")
+                    time.sleep(0.4)
+                    continue
+            if "are you sure to import" in low_text:
+                cancel_btn = find_exact(elements, "Cancel")
+                if cancel_btn is not None and cancel_btn.enabled and cancel_btn.area:
+                    _direct_tap(cancel_btn, "Cancel (stale import)")
+                    time.sleep(0.4)
+                    continue
             if find_exact(elements, "Started") is not None:
                 return
+            dismissed_prompt = False
+            for lbl in ("No, thanks", "Allow"):
+                prompt_btn = find_exact(elements, lbl)
+                if prompt_btn is not None and prompt_btn.enabled and prompt_btn.area:
+                    _direct_tap(prompt_btn, lbl)
+                    time.sleep(0.4)
+                    dismissed_prompt = True
+                    break
+            if dismissed_prompt:
+                continue
             for label in start_labels:
                 button = find_exact(elements, label)
                 if button is None or not button.enabled or not button.area:
                     continue
-                if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+                ok_now, is_dialog = _is_sfa_or_dialog_fore()
+                if not ok_now or is_dialog:
                     return
-                timeout = min(0.8, deadline - time.monotonic())
-                if timeout > 0:
-                    x, y = button.center
-                    phone.shell(f"input tap {x} {y}", timeout=timeout)
-                    emit({"t": "info", "name": "tapped", "label": label})
+                _direct_tap(button, label)
                 return
-            if attempt == 0 and deadline - time.monotonic() > 1.2:
+            dash = find_exact(elements, "Dashboard")
+            if dash is not None and dash.enabled and dash.area and attempt < 2 and deadline - time.monotonic() > 1.0:
+                _direct_tap(dash, "Dashboard")
+                time.sleep(0.5)
+                continue
+            if attempt < 2 and deadline - time.monotonic() > 1.2:
                 time.sleep(0.4)
-                if recovery_foreground(phone, min(0.6, deadline - time.monotonic())) != (SFA_PACKAGE, user):
+                ok_now, _ = _is_sfa_or_dialog_fore()
+                if not ok_now:
                     return
         return
 
@@ -890,7 +1000,8 @@ def _tap_start_if_present(screen, emit, *, phone=None, user: int | None = None, 
         return
     if phone is not None and user is not None:
         try:
-            fore = (phone.fore_app() or "").lower()
+            raw_fore = phone.fore_app()
+            fore = (raw_fore[0] if isinstance(raw_fore, tuple) else (raw_fore or "")).lower()
         except Exception:  # noqa: BLE001
             fore = ""
         if fore and SFA_PACKAGE not in fore and not any(
@@ -973,6 +1084,7 @@ def cmd_leak(args: argparse.Namespace, settings: Settings) -> int:
 
     phone, _ = build(args, settings)
     enter_space(phone, args.user)
+    screen = None
     try:
         screen = screen_for(phone, settings)
         if args.user == 0:
@@ -984,7 +1096,7 @@ def cmd_leak(args: argparse.Namespace, settings: Settings) -> int:
             _ensure_vpn_up(phone, screen, args.user, emit)
             result = check_us(phone, screen, args.user, expected_ip=args.expected_ip or None, shots_dir=settings.shots_dir)
     finally:
-        leave_space(phone)
+        _cleanup_space(phone, screen=screen, restore_tz=False, allow_relink_past_limit=True)
     emit({"t": "leakcheck", **result.as_dict()})
     return EXIT_OK if result.ok else EXIT_ERROR
 
@@ -1233,7 +1345,7 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         return EXIT_OK if result.logged_in else EXIT_ERROR
     finally:
         if leave:
-            leave_space(phone)
+            _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=True)
 
 
 _BLOCKED_PROFILE_ID = "a71775cde9e44208b00c71b2be00fdce"
@@ -1572,7 +1684,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "error", "job": current_job_id, "app": current_app, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise
     finally:
-        _cleanup_space(phone, restore_tz=True)
+        _cleanup_space(phone, screen=locals().get("screen"), restore_tz=True, allow_relink_past_limit=True)
 
 
 def _resolve_signup_dob(args: argparse.Namespace, *, rng: random.Random | None = None) -> tuple[int, int, int]:
@@ -1593,7 +1705,10 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
     from .vpn import SFA_PACKAGE
 
     state = vpn_state(phone, user)
-    if state.get("up") or state.get("always_on_app") != SFA_PACKAGE:
+    if state.get("up"):
+        return
+    configured_app = str(state.get("always_on_app") or "").strip()
+    if configured_app not in ("", "null", SFA_PACKAGE):
         return
     emit({"t": "info", "name": "vpn wake", "user": user})
     phone.start_app(SFA_PACKAGE, user)
@@ -1604,7 +1719,10 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
             emit({"t": "info", "name": "vpn wake", "user": user, "up": True})
             return
         if screen is not None:
-            _tap_start_if_present(screen, emit, phone=phone, user=user)
+            try:
+                _tap_start_if_present(screen, emit, phone=phone, user=user)
+            except Exception:  # noqa: BLE001
+                pass
         time.sleep(2.0)
     raise RobotError(f"VPN for user {user} did not wake up under lockdown")
 
@@ -1730,7 +1848,7 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
         emit(result.as_event())
         return EXIT_OK if result.ok or result.outcome == "dry_run" else EXIT_ERROR
     finally:
-        leave_space(phone)
+        _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=False)
 
 
 def cmd_screen(args: argparse.Namespace, settings: Settings) -> int:
@@ -1815,6 +1933,10 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
         try:
             return vpn_state(phone, user, deadline=deadline) if live_phone else vpn_state(phone, user)
         except Exception as exc:  # noqa: BLE001 - keep polling if a probe fails
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             return {"up": False, "detail": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
     def foreground_user_matches() -> bool:
@@ -1823,13 +1945,21 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
             return False
         try:
             if live_phone:
-                return phone.shell("am get-current-user", timeout=min(0.5, remaining)).strip() == str(user)
+                # Windows ADB subprocess spawn over mDNS often exceeds 0.5 s (caused nd_ig_2 false fail).
+                user_timeout = min(3.0, remaining) if remaining >= 2.0 else max(0.5, remaining)
+                return phone.shell("am get-current-user", timeout=user_timeout).strip() == str(user)
             return phone.current_user() == user
-        except Exception:  # noqa: BLE001 - absent or unreadable user cannot confirm recovery
+        except Exception as exc:  # noqa: BLE001 - absent or unreadable user cannot confirm recovery
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             return False
 
     def recovered(state: dict) -> bool:
-        if not vpn_ready(state) or not foreground_user_matches() or clock() > deadline:
+        if not vpn_ready(state) or not foreground_user_matches():
+            return False
+        if not live_phone and clock() > deadline:
             return False
         emit({"t": "info", "name": "vpn ok", "user": user, "elapsed_s": round(clock() - started, 2)})
         return True
@@ -1847,24 +1977,42 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
             return True
 
     phase = "stored_profile"
-    if phone is not None and clock() < deadline:
+    second_nudge_done = False
+
+    def _nudge_sfa() -> None:
+        nonlocal phase
+        if phone is None or clock() >= deadline:
+            return
         try:
             if not foreground_user_matches():
                 phase = "user_not_in_foreground"
-            else:
-                start_recovery_app(phone, SFA_PACKAGE, user, min(2.0, deadline - clock()))
-                if screen is not None and clock() < deadline:
-                    if live_phone:
-                        _tap_start_if_present(screen, emit, phone=phone, user=user, deadline=deadline)
-                    else:
-                        _tap_start_if_present(screen, emit, phone=phone, user=user)
+                return
+            phase = "stored_profile"
+            start_recovery_app(phone, SFA_PACKAGE, user, min(3.0, max(1.0, deadline - clock())))
+            if screen is not None and clock() < deadline:
+                if live_phone:
+                    _tap_start_if_present(screen, emit, phone=phone, user=user, deadline=deadline)
+                else:
+                    _tap_start_if_present(screen, emit, phone=phone, user=user)
         except Exception as exc:  # noqa: BLE001 - Android may still start the stored profile on its own
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
+
+    _nudge_sfa()
 
     while clock() < deadline:
         state = check()
-        if phase != "user_not_in_foreground" and recovered(state):
+        if recovered(state):
             return True
+        if live_phone and not second_nudge_done and (clock() - started) >= 5.0:
+            second_nudge_done = True
+            _nudge_sfa()
+            state = check()
+            if recovered(state):
+                return True
         remaining = deadline - clock()
         if remaining > 0:
             sleep(min(0.5, remaining))
@@ -1895,15 +2043,20 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     # few seconds after the robot enters the space again. Wait for that (or kick dead SFA awake) before
     # paying for a full profile rebuild.
     if not vpn_ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
-        if state.get("sfa_alive") is False and phone is not None:
+        if state.get("sfa_alive") in (False, None) and phone is not None:
             emit({"t": "warning", "name": "sfa dead, restarting", "user": user})
             try:
                 phone.start_app(SFA_PACKAGE, user)
             except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
             whitelist_doze(phone, SFA_PACKAGE)
         waited = 0.0
         polls = 0
+        restarted_mid = False
         while waited < wait_s and not vpn_ready(state):
             sleep(2.5)
             waited += 2.5
@@ -1911,9 +2064,21 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             if screen is not None and (polls == 1 or polls % 2 == 1):
                 try:
                     _tap_start_if_present(screen, emit, phone=phone, user=user)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
             state = vpn_state(phone, user)
+            if not vpn_ready(state) and not restarted_mid and waited >= (wait_s / 2.0) and phone is not None:
+                restarted_mid = True
+                try:
+                    phone.start_app(SFA_PACKAGE, user)
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
     if vpn_ready(state):
         emit({"t": "info", "name": "vpn ok", "user": user})
         return True
@@ -1931,6 +2096,10 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         try:
             state = rebuild()
         except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
+            from .adb import _is_fatal_adb_guard
+
+            if _is_fatal_adb_guard(exc):
+                raise
             emit({"t": "error", "name": "vpn rebuild", "try": attempt, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
             log.error("vpn rebuild try %d failed (user %s): %s: %s", attempt, user, type(exc).__name__, str(exc)[:300])
             state = {"up": False}
@@ -1946,14 +2115,17 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
 def cmd_leave_space(args: argparse.Namespace, settings: Settings) -> int:
     """Switch back to owner user 0, stop secondary spaces, and restore Jakarta TZ / stayon=0."""
     phone, _ = build(args, settings)
-    _cleanup_space(phone, restore_tz=True)
+    _cleanup_space(phone, restore_tz=True, allow_relink_past_limit=True)
     with _phone_cleanup(phone):
-        user = phone.current_user()
         try:
-            running_secondary = _running_secondary_users(phone)
+            user = _read_active_user(phone)
         except Exception:  # noqa: BLE001
-            running_secondary = []
-    ok = user == 0 and not running_secondary
+            user = None
+        try:
+            running_secondary: list[int] | None = _running_secondary_users(phone)
+        except Exception:  # noqa: BLE001
+            running_secondary = None
+    ok = user == 0 and running_secondary is not None and not running_secondary
     emit({"t": "leave_space", "current_user": user, "running_secondary": running_secondary, "ok": ok})
     return EXIT_OK if ok else EXIT_ERROR
 
@@ -2402,6 +2574,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             restore_tz=True,
             stop_packages=(package,) if package else (),
             user=spec.user,
+            allow_relink_past_limit=True,
         )
 
 
@@ -2437,6 +2610,7 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
             restore_tz=args.user != 0,
             stop_packages=(package,) if (args.user != 0 and package) else (),
             user=args.user,
+            allow_relink_past_limit=True,
         )
     if views is None:
         emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": "could not read the number"})
@@ -2806,22 +2980,29 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
-        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
+        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
+        "setup-next", "release", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
     )
     if args.command == "screen" and (
         getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")
     ):
         needs_lock = False
+    locked = False
     if needs_lock:
         try:
             lock.acquire(wait_s=60)
+            locked = True
         except LockHeld as exc:
             log.error("%s", exc)
             emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
             return EXIT_LOCKED
-        write_status(settings.data_dir / "status.json", {"job": args.command, "state": "running", "pid": None})
 
     try:
+        if locked:
+            try:
+                write_status(settings.data_dir / "status.json", {"job": args.command, "state": "running", "pid": os.getpid()})
+            except OSError as exc:
+                log.warning("could not write running status.json: %s", exc)
         return int(args.func(args, settings))
     except (RobotError, ChameleonError, ApkRejected) as exc:
         log.error("%s", exc)
@@ -2836,9 +3017,15 @@ def main(argv: list[str] | None = None) -> int:
         emit({"t": "error", "reason": f"{type(exc).__name__}: {exc}"})
         return EXIT_ERROR
     finally:
-        if needs_lock:
-            lock.release()
-            write_status(settings.data_dir / "status.json", {"job": args.command, "state": "idle"})
+        if locked or (needs_lock and lock.held_by_me()):
+            try:
+                lock.release()
+            except Exception as exc:  # noqa: BLE001 - always continue to reset status.json
+                log.warning("could not release phone lock: %s", exc)
+            try:
+                write_status(settings.data_dir / "status.json", {"job": args.command, "state": "idle"})
+            except Exception as exc:  # noqa: BLE001 - never mask command exit code
+                log.warning("could not write idle status.json: %s", exc)
 
 
 if __name__ == "__main__":
