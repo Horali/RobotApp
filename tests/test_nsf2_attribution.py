@@ -137,6 +137,7 @@ def test_flush_pending_never_grants_full_or_niche_credit_but_keeps_real_dwell_in
         [
             _ig_reel("kureijiollie", "hololive karaoke clip 1"),
             _ig_reel("kureijiollie", "hololive karaoke clip 1"),
+            _ig_reel("kureijiollie", "hololive karaoke clip 1"),
         ],
     )
     record_live_search("instagram", "kureiji ollie", mode="attempt", ok=False, ledger_path=ledger)
@@ -168,6 +169,8 @@ def test_ads_and_chrome_are_not_counted_as_watches_or_denominator(tmp_path):
         [
             _ig_reel("kureijiollie", "hololive sponsored clip", ad=True),
             _ig_reel("kureijiollie", "hololive sponsored clip", ad=True),
+            _ig_reel("kureijiollie", "hololive sponsored clip", ad=True),
+            chrome,
             chrome,
             chrome,
         ],
@@ -199,6 +202,8 @@ def test_late_duplicate_and_mismatched_events_never_consume_different_item(tmp_p
         [
             _ig_reel("kureijiollie", "hololive clip 1"),
             _ig_reel("kureijiollie", "hololive clip 1"),
+            _ig_reel("kureijiollie", "hololive clip 1"),
+            _ig_reel("kureijiollie", "hololive clip 2"),
             _ig_reel("kureijiollie", "hololive clip 2"),
             _ig_reel("kureijiollie", "hololive clip 2"),
         ],
@@ -244,13 +249,17 @@ def test_profile_temporal_order_and_wrong_profile_clears_active_profile(tmp_path
             # Watch 0: BEFORE seed_profile
             _ig_reel("kureijiollie", "hololive before profile"),
             _ig_reel("kureijiollie", "hololive before profile"),
+            _ig_reel("kureijiollie", "hololive before profile"),
             # Watch 1: while kureijiollie is active
+            _ig_reel("kureijiollie", "hololive active profile"),
             _ig_reel("kureijiollie", "hololive active profile"),
             _ig_reel("kureijiollie", "hololive active profile"),
             # Watch 2: after wrong_profile cleared active profile
             _ig_reel("kureijiollie", "hololive after wrong profile"),
             _ig_reel("kureijiollie", "hololive after wrong profile"),
+            _ig_reel("kureijiollie", "hololive after wrong profile"),
             # Watch 3: after switching active profile to hololiveproduction_en
+            _ig_reel("kureijiollie", "hololive stale creator"),
             _ig_reel("kureijiollie", "hololive stale creator"),
             _ig_reel("kureijiollie", "hololive stale creator"),
         ],
@@ -298,6 +307,7 @@ def test_strict_is_niche_rejects_non_niche_video_from_allowlisted_creator_and_ke
         [
             _ig_reel("hololiveproduction_en", "[New hologra!!]"),
             _ig_reel("hololiveproduction_en", "[New hologra!!]"),
+            _ig_reel("hololiveproduction_en", "[New hologra!!]"),
         ],
     )
     record_live_search("instagram", "hololiveproduction_en", mode="attempt", ok=False, ledger_path=ledger)
@@ -328,8 +338,11 @@ def test_tiktok_rolling_post_time_does_not_double_count_verified_seeds(tmp_path)
         [
             _tt_video("hololive_official", "hololive dance 1", post_time="· 59m ago"),
             _tt_video("hololive_official", "hololive dance 1", post_time="· 59m ago"),
+            _tt_video("hololive_official", "hololive dance 1", post_time="· 59m ago"),
             _tt_video("hololive_official", "hololive dance 1", post_time="· 1h ago"),
             _tt_video("hololive_official", "hololive dance 1", post_time="· 1h ago"),
+            _tt_video("hololive_official", "hololive dance 1", post_time="· 1h ago"),
+            _tt_video("hololive_official", "hololive dance 1", post_time="· 2h ago"),
             _tt_video("hololive_official", "hololive dance 1", post_time="· 2h ago"),
             _tt_video("hololive_official", "hololive dance 1", post_time="· 2h ago"),
         ],
@@ -358,8 +371,11 @@ def test_pre_search_watches_do_not_count_toward_strict_seed_ok(tmp_path):
         [
             _ig_reel("kureijiollie", "hololive pre 1"),
             _ig_reel("kureijiollie", "hololive pre 1"),
+            _ig_reel("kureijiollie", "hololive pre 1"),
             _ig_reel("kureijiollie", "hololive pre 2"),
             _ig_reel("kureijiollie", "hololive pre 2"),
+            _ig_reel("kureijiollie", "hololive pre 2"),
+            _ig_reel("kureijiollie", "hololive pre 3"),
             _ig_reel("kureijiollie", "hololive pre 3"),
             _ig_reel("kureijiollie", "hololive pre 3"),
         ],
@@ -404,8 +420,11 @@ def test_ledger_day_rollover_and_list_replacement_keeps_failed_and_unanswered_re
         [
             _ig_reel("kureijiollie", "hololive clip 1"),
             _ig_reel("kureijiollie", "hololive clip 1"),
+            _ig_reel("kureijiollie", "hololive clip 1"),
             _ig_reel("kureijiollie", "hololive clip 2"),
             _ig_reel("kureijiollie", "hololive clip 2"),
+            _ig_reel("kureijiollie", "hololive clip 2"),
+            _ig_reel("kureijiollie", "hololive clip 3"),
             _ig_reel("kureijiollie", "hololive clip 3"),
             _ig_reel("kureijiollie", "hololive clip 3"),
         ],
@@ -460,8 +479,11 @@ def test_nsf2_verified_count_callback_reports_strict_credited_without_granting_p
         [
             _ig_reel("kureijiollie", "hololive cb 1"),
             _ig_reel("kureijiollie", "hololive cb 1"),
+            _ig_reel("kureijiollie", "hololive cb 1"),
             _ig_reel("kureijiollie", "hololive cb 1"),  # duplicate
             _ig_reel("kureijiollie", "hololive cb 1"),
+            _ig_reel("kureijiollie", "hololive cb 1"),
+            _ig_reel("kureijiollie", "hololive cb 2"),
             _ig_reel("kureijiollie", "hololive cb 2"),
             _ig_reel("kureijiollie", "hololive cb 2"),
         ],
@@ -497,3 +519,28 @@ def test_nsf2_verified_count_callback_reports_strict_credited_without_granting_p
     # Non-opt-in WatchEvidence does not expose nsf2_verified_count.
     non_opt_driver, _, _ = _make_harness(tmp_path / "non_opt", "instagram", [], require_proof=False)
     assert getattr(non_opt_driver, "nsf2_verified_count", None) is None
+
+
+def test_aba_identity_change_across_watch_frames_grants_no_credit(tmp_path):
+    driver, watch, ledger = _make_harness(
+        tmp_path,
+        "instagram",
+        [
+            _ig_reel("kureijiollie", "hololive clip A"),
+            _ig_reel("kureijiollie", "hololive clip B"),
+            _ig_reel("kureijiollie", "hololive clip A"),
+        ],
+    )
+    record_live_search("instagram", "kureiji ollie", mode="attempt", ok=False, ledger_path=ledger)
+    driver.emit({"t": "seed_profile", "ok": True, "expected": "kureijiollie", "actual": "kureijiollie"})
+    driver.begin_item("niche", est_len_s=10.0)
+    driver.watch_slice_loop(10.0)
+    driver.emit({"t": "seed_watch", "app": "instagram", "handle": "kureijiollie", "kind": "reel", "full_watch": True})
+    driver.emit_search("kureiji ollie", ok=True)
+
+    result = bench.CaseResult("aba", "instagram", "seed")
+    watch.score(result)
+    metrics = result.checkpoints["nsf2_metrics"]
+    assert metrics["niche_watches"] == 0
+    assert result.verified_seeds == 0
+    assert result.passed is False
