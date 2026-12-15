@@ -11,7 +11,7 @@ FACTS SO FAR (round 1, 2026-12-15)
 - Brand vtubers, Android user 11, Infinix_X6815D. Handles: IG horalixscripts8, TT vtubersclips70, YT vtubersclips90. Niche: hololive / vtuber.
 - Live seed_ok: IG 2/6, TT 0/6 (2 near passes), YT 0/5. feed_niche 1/146. VPN drops 0/19. Watch share is 100% once seeded.
 - THE BOTTLENECK: max 6 searches per app per day, and round 1 spent them on probes that failed for bugs a replay could catch. You cannot iterate on the phone. Iterate offline.
-- Search ledger 2026-12-15: instagram 6/6, tiktok 6/6, youtube 6/6. No new search on any app until 00:00 WIB.
+- vtubers is a TEST brand (Queen Hora, 2026-12-15): account risk on it does not matter. No search cap, no write caps, no session limits on vtubers. Run as many live probes as you need, now.
 - Known bugs: IG `_open_seed_accounts` leaves "For you" selected, not "Accounts" (postland_ig_rot screens 0018-0022), so `remember_miss` never runs. YT: after "Type: Shorts" a 2x2 Litho grid has clickable=False and empty labels (postland_yt_stream screen-0028); Videos-only channels give `_video_cards == []` (r3b_yt ahoyvtuber). TT: the 5-min probe budget cuts the 3rd seed watch at 19.4 s of 38 s (r5_tt).
 - Captures: RobotApp-niche\data\nichebench (17 runs), RobotApp\data\nichebench (2 runs), RobotApp\data\s11-2026-12-14.
 
@@ -37,8 +37,8 @@ IDEAS TO TRY (not a limit)
 HARD GUARDS
 1. Phone: vtubers user 11 only; return to User 0 at the end. Never the Samsung (SM_*), never other brands, never GTA 6 Clips (a71775cd...).
 2. Never press Post/Share/Upload. Never type passwords or codes. Never solve a CAPTCHA (stop: NeedsHuman). Never tap Play "Download". Never uninstall an app or clear its data.
-3. Queen Hora allows daytime live probes on 2026-12-15 in build mode (build=True), short probes only. Never create window_override.json. No phone use 05:30-10:00 WIB (the posting run). Stop live work if a ClipMaker sitting starts (data/status.json).
-4. Max 6 searches per app per WIB day, 20 min apart (ledger data/sst-tmp/live_search_ledger.json). Short probes only. Writes only inside plan caps and the write gate.
+3. Daytime live runs on vtubers are allowed now, in build mode (build=True), any length. Never create window_override.json. No phone use 05:30-10:00 WIB (the posting run). Stop live work if a ClipMaker sitting starts (data/status.json).
+4. vtubers only: no search cap, no write caps, any number of probes (keep logging searches in data/sst-tmp/live_search_ledger.json). Every other brand keeps all its limits.
 5. Take the phone lock; wait, never break it. Heat: start below 42 C, stop at 45 C. Do not run the robot Wi-Fi sync.
 6. Do not loosen gates or is_niche. All RobotApp tests and ClipMaker tests/test_warmup_gates.py pass.
 7. Never read or print secrets, .env, tokens or passwords.
@@ -47,7 +47,7 @@ HARD GUARDS
 Use a swarm of subagents for code and replay work. Only ONE agent may use the phone at a time.
 
 BE LUCID
-Before a risky idea, ask "how bad is this?" and show the real trade-off. More searches, writes or odd tap patterns put a real account at risk. If the cost is real, cut the scope and say so.
+Before a risky idea, ask "how bad is this?" and show the real trade-off. vtubers account risk is accepted. Real costs that remain: phone heat, the other brands' accounts and the 06:00-10:00 posting run. If one of those is at risk, cut the scope and say so.
 
 PRS IN TWO PHASES
 One exploration PR may be large; it is proof. Tag its title and every commit [NSF2]. When the targets are met, a fresh agent makes small PRs (about 300 lines each) with before/after nichebench numbers and passing tests.
