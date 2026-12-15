@@ -21,9 +21,9 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 2. **PASS 2/3 — `yt_fx_8`** (`20261216-020156-341179-youtube-yt_fx_8`, `1732675`): `seed_ok=true`, `passed=true`, **5 verified seed watches** on `hololiveenglish`, `181.7s` niche watch (`100%` share), `len_from_ui=6`, `avg_pct=0.963`, `feed_refreshed=true`, `3` feed items, `0` VPN drops.
 3. **Run 3/3 waiting**: `yt_fx_9` stopped cleanly before touching the phone (`LockHeld` by `owner-hora` until `2026-12-16 10:00 WIB`).
 
-## Current state (2026-12-16 02:18)
-- Branch `explore/nsf2-youtube` (`5b29f72`) is pushed and merged with both `origin/explore/niche-seed-feed-2` and `origin/explore/nsf2-fixes`.
-- Waiting on `owner-hora` phone lock; run `yt_fx_10` once the phone lock is free (outside `05:30-10:00 WIB`) to complete 3/3 live.
+## Current state (2026-12-16 02:21)
+- Branch `explore/nsf2-youtube` (`0450b43`) is pushed and merged cleanly with latest `origin/explore/niche-seed-feed-2` and `origin/explore/nsf2-fixes` (`4d2f3cb`); 130 targeted tests pass.
+- Waiting on `owner-hora` phone lock (zero phone/adb touches); ready to run `yt_fx_10` once PM confirms phone is free to complete 3/3 live.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
