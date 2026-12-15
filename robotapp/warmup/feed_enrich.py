@@ -285,7 +285,23 @@ def find_caption_expand_target(
     return None
 
 
-def caption_expand_tap_point(platform: str, target: Element) -> tuple[int, int]:
+def _find_tt_cqd_for(target: Element, elements: list[Element] | None) -> Element | None:
+    if not elements:
+        return None
+    tx1, ty1, tx2, ty2 = target.bounds
+    for e in elements:
+        if e.resource_id.endswith(":id/cqd") and e.area > 0:
+            x1, y1, x2, y2 = e.bounds
+            if x1 >= tx1 - 8 and x2 <= tx2 + 8 and y1 >= ty1 - 8 and y2 <= ty2 + 8:
+                return e
+    return None
+
+
+def caption_expand_tap_point(
+    platform: str,
+    target: Element,
+    elements: list[Element] | None = None,
+) -> tuple[int, int]:
     """Compute a precise coordinate on ``…more`` / ``…`` / ``See more`` to avoid ``#hashtag`` / ``@mention`` links."""
     x1, y1, x2, y2 = target.bounds
     box_w = max(1, x2 - x1)
@@ -293,13 +309,25 @@ def caption_expand_tap_point(platform: str, target: Element) -> tuple[int, int]:
     plat = (platform or "").strip().lower()
     raw = strip_bidi(target.text or target.desc or "").replace("\xa0", " ")
     if plat == "tiktok":
+        has_see_orig = bool(_TT_SEE_ORIG_RE.search(raw))
+        cqd = _find_tt_cqd_for(target, elements)
+        if cqd is not None:
+            cx1, cy1, cx2, cy2 = cqd.bounds
+            cqd_w = max(1, cx2 - cx1)
+            ty = (cy1 + cy2) // 2
+            if has_see_orig:
+                # Real Infinix dumps expose :id/cqd spanning "…more | See original"; "…more" sits on the left (~116px).
+                tx = cx1 + min(60, max(24, cqd_w // 6))
+            else:
+                tx = (cx1 + cx2) // 2
+            return int(tx), int(ty)
         ty = max(y1 + 14, y2 - min(24, max(12, box_h // 4)))
         last_line = raw.rsplit("\n", 1)[-1].strip()
         prefix_before_more = _TT_TRUNCATED_RE.sub("", last_line).strip()
-        if "\n" in raw and len(prefix_before_more) <= 14:
+        if has_see_orig:
+            tx = max(x1 + 60, x2 - min(410, max(260, box_w // 2)))
+        elif "\n" in raw and len(prefix_before_more) <= 14:
             tx = min(x2 - 40, x1 + max(52, len(prefix_before_more) * 18 + 44))
-        elif _TT_SEE_ORIG_RE.search(last_line):
-            tx = max(x1 + 60, x2 - min(285, max(120, box_w // 3)))
         else:
             tx = max(x1 + 60, x2 - min(55, max(24, box_w // 12)))
         return int(tx), int(ty)
@@ -403,6 +431,11 @@ def _tap_point_safe(screen: Any, raw_elements: list[Element], x: int, y: int, ta
     return False
 
 
+def _is_optional_tap_guard_cutoff(exc: BaseException) -> bool:
+    """True when GuardedScreen declined an optional expand/collapse coordinate after a UI shift."""
+    return isinstance(exc, SessionCutoff) and getattr(exc, "reason_code", "") in ("write_guard", "search_guard")
+
+
 def _collapse_expanded_caption(
     platform: str,
     screen: Any,
@@ -431,12 +464,14 @@ def _collapse_expanded_caption(
                 if _tap_point_safe(screen, after_raw_els, cx, cy, el):
                     sleep(0.25)
                     return
-            except _FATAL_STOP:
-                raise
+            except _FATAL_STOP as exc:
+                if not _is_optional_tap_guard_cutoff(exc):
+                    raise
+                return
             except Exception:  # noqa: BLE001 - best-effort collapse
                 return
 
-    # 2. On TikTok, inline "Hide" sits at the bottom-right of an expanded :id/desc.
+    # 2. On TikTok, inline "Hide" / "Hide | See original" sits inside :id/cqd or bottom-right of :id/desc.
     if plat == "tiktok":
         before_h = max(
             (e.bounds[3] - e.bounds[1] for e in before_els if e.resource_id.endswith(":id/desc") and e.area > 0),
@@ -450,19 +485,29 @@ def _collapse_expanded_caption(
             after_h = after_desc.bounds[3] - after_desc.bounds[1]
             raw_desc = _clean(after_desc.text or after_desc.desc)
             if after_h > before_h + 30 or bool(_TT_INLINE_HIDE_RE.search(raw_desc)):
-                x1, y1, x2, y2 = after_desc.bounds
-                tx = max(x1 + 60, x2 - 55)
-                ty = max(y1 + 14, y2 - 24)
+                has_see_orig = bool(_TT_SEE_ORIG_RE.search(raw_desc))
+                cqd = _find_tt_cqd_for(after_desc, after_app_els)
+                if cqd is not None:
+                    cx1, cy1, cx2, cy2 = cqd.bounds
+                    cqd_w = max(1, cx2 - cx1)
+                    tx = (cx1 + min(48, max(20, cqd_w // 8))) if has_see_orig else ((cx1 + cx2) // 2)
+                    ty = (cy1 + cy2) // 2
+                else:
+                    x1, y1, x2, y2 = after_desc.bounds
+                    tx = max(x1 + 60, x2 - 410) if has_see_orig else max(x1 + 60, x2 - 55)
+                    ty = max(y1 + 14, y2 - 24)
                 try:
-                    if _tap_point_safe(screen, after_raw_els, tx, ty, after_desc):
+                    if _tap_point_safe(screen, after_raw_els, int(tx), int(ty), after_desc):
                         sleep(0.25)
                         return
-                except _FATAL_STOP:
-                    raise
+                except _FATAL_STOP as exc:
+                    if not _is_optional_tap_guard_cutoff(exc):
+                        raise
+                    return
                 except Exception:  # noqa: BLE001 - best-effort collapse
                     return
 
-    # 3. On Instagram, if clips_caption_component grew upward (or caption expanded), tap upper video scrim.
+    # 3. On Instagram, only tap upper video scrim when caption actually grew (never mute unexpanded Reels).
     if plat == "instagram":
         before_y1 = min(
             (e.bounds[1] for e in before_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0),
@@ -472,13 +517,14 @@ def _collapse_expanded_caption(
             (e.bounds[1] for e in after_app_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0),
             default=height,
         )
-        if expanded or after_y1 < before_y1 - 30:
+        if after_y1 < before_y1 - 30 or (expanded and after_y1 < before_y1):
             tx, ty = int(width * 0.50), int(height * 0.24)
             try:
                 if _tap_point_safe(screen, after_raw_els, tx, ty):
                     sleep(0.25)
-            except _FATAL_STOP:
-                raise
+            except _FATAL_STOP as exc:
+                if not _is_optional_tap_guard_cutoff(exc):
+                    raise
             except Exception:  # noqa: BLE001 - best-effort collapse
                 pass
 
@@ -504,9 +550,14 @@ def _recover_if_left_player(
         except Exception:  # noqa: BLE001
             return elements
     try:
-        screen.press_back()
-        sleep(0.35)
-        return filter_app_elements(screen.elements())
+        for _ in range(2):
+            screen.press_back()
+            sleep(0.35)
+            recovered = filter_app_elements(screen.elements())
+            if is_real_video_player(platform, recovered, long_form=False) or not recovered:
+                return recovered
+            elements = recovered
+        return elements
     except _FATAL_STOP:
         raise
     except Exception:  # noqa: BLE001 - keep existing elements if recovery fails
@@ -554,6 +605,7 @@ def enrich_feed_niche(
     allow_ocr: bool = True,
     deadline: datetime | None = None,
     now: Callable[[], datetime] | None = None,
+    remaining_items: int = 1,
 ) -> EnrichedFeedResult:
     """Enrich an unmatched feed item via settle, safe caption expand, and selective local OCR."""
     plat = (platform or "").strip().lower()
@@ -649,15 +701,17 @@ def enrich_feed_niche(
             pass
 
     # Step 2: Safe 1-tap caption expand ("…more" on TT, "…" / "See more" on IG).
+    extra_items = max(0, int(remaining_items) - 1)
+    expand_min_s = 10.0 + extra_items * 5.5
     if (
         allow_tap_expand
         and _supports_live_taps(screen)
-        and _has_time_budget(deadline, now, min_s=10.0)
+        and _has_time_budget(deadline, now, min_s=expand_min_s)
         and is_caption_truncated(plat, cur_caption or sig.caption, app_els)
     ):
         target = find_caption_expand_target(plat, app_els, screen_size)
         if target is not None:
-            tx, ty = caption_expand_tap_point(plat, target)
+            tx, ty = caption_expand_tap_point(plat, target, app_els)
             if point_is_safe_to_tap(screen, raw_els, tx, ty):
                 pre_expand_els = app_els
                 pre_len = len(sig.caption)
@@ -710,13 +764,14 @@ def enrich_feed_niche(
                         else:
                             app_els = _recover_if_left_player(plat, screen, exp_els, sleep)
                             raw_els = list(getattr(screen, "current", None) or app_els)
-                except _FATAL_STOP:
-                    raise
+                except _FATAL_STOP as exc:
+                    if not _is_optional_tap_guard_cutoff(exc):
+                        raise
                 except Exception:  # noqa: BLE001 - never break feed sampling on expand error
                     pass
 
     # Step 3: Selective local RapidOCR pass on unmatched sparse / landscape / high-prior / YT items.
-    ocr_min_s = 18.0 if plat == "youtube" else 12.0
+    ocr_min_s = (18.0 if plat == "youtube" else 12.0) + extra_items * 7.5
     if (
         allow_ocr
         and _supports_force_ocr(screen)

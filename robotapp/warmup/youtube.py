@@ -2020,6 +2020,9 @@ class YouTubeWarmup:
             app_els = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
             self.driver.check_environment(app_els)
             creator, title = self._extract_shorts_meta_with_ocr(app_els)
+            ocr_cached = getattr(self, "_last_shorts_ocr_els", None)
+            if ocr_cached:
+                app_els = ocr_cached
             if "sponsored" in f"{creator} {title}".lower():
                 self.driver.begin_item("ad", mode="ad")
                 ad_dwell = 1.2 if self.spec.test_mode else 3.0
@@ -2667,6 +2670,7 @@ class YouTubeWarmup:
                 and not low.startswith(("go to channel ", "subscribe to "))
                 and not re.match(r"^search\s*[\"']", low)
                 and not re.match(r"^\d+\s+minutes?\s+\d+\s+seconds?\s+of\s+\d+\s+minutes?", low)
+                and not val.endswith(", ,")
                 and e.bounds[0] < width * 0.78
                 and height * 0.55 <= e.bounds[1] <= height * 0.92
                 and not any(v == val for _, v in title_candidates)
@@ -2701,6 +2705,7 @@ class YouTubeWarmup:
 
     def _extract_shorts_meta_with_ocr(self, els: list[Element]) -> tuple[str, str]:
         """Extract Shorts creator/caption with safe OCR fallback when player accessibility metadata is blank."""
+        self._last_shorts_ocr_els = None
         creator, caption = self._extract_shorts_meta(els)
         if creator and caption:
             return creator, caption
@@ -2725,5 +2730,6 @@ class YouTubeWarmup:
             return creator, caption
         if not self._seed_playing(ocr_els, shorts=True):
             return creator, caption
+        self._last_shorts_ocr_els = ocr_els
         ocr_creator, ocr_caption = self._extract_shorts_meta(ocr_els)
         return creator or ocr_creator, caption or ocr_caption
