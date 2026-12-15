@@ -1051,11 +1051,23 @@ class AdbPhone:
             self._component_cache.pop(cache_key, None)
             component = ""
 
-        deadline = time.monotonic() + 15
+        def _parse_component(raw_out: str) -> str:
+            for line in (raw_out or "").splitlines():
+                val = line.strip()
+                if "/" in val and " " not in val and not val.lower().startswith(("error", "no activity")):
+                    return val
+            return ""
+
+        deadline = time.monotonic() + 25
         delay = 0.25
         while time.monotonic() < deadline and not component:
-            out = self.shell(f"cmd package resolve-activity --brief --user {user} {package}", timeout=30)
-            component = next((line.strip() for line in out.splitlines() if "/" in line and " " not in line.strip()), "")
+            for resolve_cmd in (
+                f"cmd package resolve-activity --brief --user {user} {package}",
+                f"cmd package resolve-activity --brief --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER {package}",
+            ):
+                component = _parse_component(self.shell(resolve_cmd, timeout=30))
+                if component:
+                    break
             if not component:
                 try:
                     self.shell(f"pm install-existing --user {user} {package}", timeout=30)
@@ -1063,6 +1075,29 @@ class AdbPhone:
                     pass
                 time.sleep(delay)
                 delay = min(1.5, delay * 1.8)
+        if not component and int(user) != 0:
+            # Cold secondary users can fail resolve-activity briefly even when dumpsys confirms installed=true.
+            pkg_dump = self.shell(f"dumpsys package {package}", timeout=30)
+            user_block_re = re.compile(
+                rf"User\s+{int(user)}:(?:(?!\bUser\s+\d+:).)*?installed=true",
+                re.S | re.I,
+            )
+            if user_block_re.search(pkg_dump):
+                component = _parse_component(
+                    self.shell(f"cmd package resolve-activity --brief --user 0 {package}", timeout=30)
+                )
+                if not component:
+                    out = self.shell(
+                        f"am start --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
+                        timeout=30,
+                    ).strip()
+                    if (
+                        out
+                        and "error:" not in out.lower()
+                        and "does not exist" not in out.lower()
+                        and "unable to resolve" not in out.lower()
+                    ):
+                        return out
         if not component:
             raise RuntimeError(f"{package} is not installed in user {user}")
         self._component_cache[cache_key] = component
