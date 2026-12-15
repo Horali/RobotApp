@@ -1,8 +1,8 @@
 # NSF2 YouTube: seed passes live
 
-Status: active
-Needs user: no
-Updated: 2026-12-16 02:15
+Status: waiting
+Needs user: Release the `owner-hora` phone lock (held until 2026-12-16 10:00 WIB) when ready for run 3/3 (`yt_fx_10`).
+Updated: 2026-12-16 02:18
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
@@ -19,9 +19,11 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 ## Live proof streak (target: 3/3 in a row)
 1. **PASS 1/3 — `yt_fx_7`** (`20261216-014805-092112-youtube-yt_fx_7`, `d57542e`): `seed_ok=true`, `passed=true`, **4 verified seed watches** on `hololiveenglish`, `123.6s` niche watch (`100%` share), `len_from_ui=4`, `feed_refreshed=true`, `7` feed items, `5/5` stuck swipes recovered, `0` VPN drops.
 2. **PASS 2/3 — `yt_fx_8`** (`20261216-020156-341179-youtube-yt_fx_8`, `1732675`): `seed_ok=true`, `passed=true`, **5 verified seed watches** on `hololiveenglish`, `181.7s` niche watch (`100%` share), `len_from_ui=6`, `avg_pct=0.963`, `feed_refreshed=true`, `3` feed items, `0` VPN drops.
+3. **Run 3/3 waiting**: `yt_fx_9` stopped cleanly before touching the phone (`LockHeld` by `owner-hora` until `2026-12-16 10:00 WIB`).
 
-## Current state (2026-12-16 02:15)
-- Merging latest `origin/explore/nsf2-fixes` (`0476747`) and running live probe `yt_fx_9` (run 3/3; phone AC charging at 42%, 40.3 C).
+## Current state (2026-12-16 02:18)
+- Branch `explore/nsf2-youtube` (`5b29f72`) is pushed and merged with both `origin/explore/niche-seed-feed-2` and `origin/explore/nsf2-fixes`.
+- Waiting on `owner-hora` phone lock; run `yt_fx_10` once the phone lock is free (outside `05:30-10:00 WIB`) to complete 3/3 live.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
