@@ -818,14 +818,26 @@ class WarmupSessionDriver:
         from ..vpn import vpn_ready, vpn_state
 
         self._last_vpn = self.clock()
+        state: dict[str, object] = {}
         try:
             if isinstance(self.phone, AdbPhone):
-                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 1.5)
+                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 2.5)
             else:
                 state = vpn_state(self.phone, self.spec.user)
             ready = vpn_ready(state)
         except Exception:  # noqa: BLE001 - a failed probe takes the same recovery path as a down tunnel
             ready = False
+        if (
+            not ready
+            and isinstance(self.phone, AdbPhone)
+            and state.get("sfa_alive") is None
+            and not state.get("always_on_app")
+        ):
+            try:
+                state = vpn_state(self.phone, self.spec.user, deadline=self.clock() + 2.5)
+                ready = vpn_ready(state)
+            except Exception:  # noqa: BLE001
+                ready = False
         if ready:
             return
         deadline = self.clock() + 10.0

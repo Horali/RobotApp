@@ -2024,6 +2024,13 @@ def sample_probe_feed(
             getattr(worker, "phone", None) or getattr(gate.driver, "phone", None),
             AdbPhone,
         )
+        remaining_items = max(1, limit - index)
+        rem_feed_s = (deadline - now()).total_seconds() if deadline is not None else 60.0
+        allow_heavy_enrich = (
+            is_live_phone
+            and not isinstance(gate.screen, CapturedScreen)
+            and (rem_feed_s / remaining_items) >= 5.5
+        )
         enriched = enrich_feed_niche(
             gate.platform,
             gate.screen,
@@ -2032,8 +2039,8 @@ def sample_probe_feed(
             creator=creator,
             caption=caption,
             sleep=getattr(gate.driver, "sleep", time.sleep),
-            allow_tap_expand=is_live_phone and not isinstance(gate.screen, CapturedScreen),
-            allow_ocr=is_live_phone and not isinstance(gate.screen, CapturedScreen),
+            allow_tap_expand=allow_heavy_enrich,
+            allow_ocr=allow_heavy_enrich,
             deadline=deadline,
             now=now,
         )
@@ -2088,6 +2095,13 @@ def sample_probe_feed(
             if watch_niche and bool(reason) and item_id not in watched_feed_ids:
                 rem_s = (deadline - now()).total_seconds() - 6.0 if deadline is not None else 60.0
                 if rem_s >= 4.0:
+                    if enriched.caption_expanded and is_live_phone and not isinstance(gate.screen, CapturedScreen):
+                        try:
+                            fresh_els = filter_app_elements(gate.screen.elements())
+                            if fresh_els:
+                                elements = fresh_els
+                        except Exception:  # noqa: BLE001
+                            pass
                     try:
                         spent, full = gate.driver.watch_niche_item(
                             elements,
@@ -2358,6 +2372,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
 
         def recover_vpn():
             verify()
+            if vpn_ready(vpn_state(phone, USER)):
+                return True
             result.vpn_drops += 1
             events.append({"t": "vpn_dropped", "user": USER})
             return ensure_vpn(phone, raw_screen, None, None, USER, "", events.append,
