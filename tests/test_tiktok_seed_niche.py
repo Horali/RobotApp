@@ -4,8 +4,9 @@ from types import SimpleNamespace
 import pytest
 
 from robotapp.ui import Element
+from robotapp.warmup import tiktok as tiktok_mod
 from robotapp.warmup.first_post import S11_GATE_REPAIRS_ENV, PhoneGateReader, _tiktok_studio_state
-from robotapp.warmup.creators import is_niche
+from robotapp.warmup.creators import is_niche, platform_seed_allowlist
 from robotapp.warmup.nichebench import ROOT, S11_NAME, SHARED_DATA, load_dump
 from robotapp.warmup.replay_screen import (
     WARMUP_SEARCH_FIXTURES, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
@@ -36,6 +37,8 @@ def replay(*handles, screen_type=XmlReplayScreen, watch_time_s=1200):
 
 
 class SeedProfileScreen(XmlReplayScreen):
+    profile_display_name = DISPLAY_NAME
+
     def tap(self, element):
         if self.screen_state == "creator_profile" and element.resource_id.endswith(":id/f_g"):
             x, y, _, _ = element.bounds
@@ -51,7 +54,7 @@ class SeedProfileScreen(XmlReplayScreen):
                 tiles.append(Element(resource_id="tiktok:id/f_g", clickable=True, bounds=(x, y, x + 350, y + 400)))
             return [
                 Element(text="Notifications", bounds=(36, 338, 220, 374)),
-                Element(text=f"\u2066{DISPLAY_NAME}\u2069", bounds=(36, 292, 668, 376)),
+                Element(text=f"\u2066{self.profile_display_name}\u2069", bounds=(36, 292, 668, 376)),
                 Element(text=f"@{self.current_profile_handle}", resource_id="tiktok:id/ta5",
                         bounds=(36, 382, 493, 427)),
                 *tiles,
@@ -466,18 +469,49 @@ def test_long_session_prefers_self_niche_seed_handles_in_continuation_order(monk
         assert worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=driver.clock() + 1800)
         return offered
 
+    orig_allow = platform_seed_allowlist
+
+    def _allow_with_plain(brand_name, platform):
+        base = orig_allow(brand_name, platform)
+        out = {}
+        inserted = False
+        for k, v in base.items():
+            if k == "nekomataokayu_hololive" and not inserted:
+                out["plaincreator"] = {
+                    "name": "Plain Creator",
+                    "handle": "plaincreator",
+                    "verified_title": "",
+                    "role": "related",
+                }
+                inserted = True
+            out[k] = v
+        if not inserted:
+            out["plaincreator"] = {
+                "name": "Plain Creator",
+                "handle": "plaincreator",
+                "verified_title": "",
+                "role": "related",
+            }
+        return out
+
+    monkeypatch.setattr(tiktok_mod, "platform_seed_allowlist", _allow_with_plain)
+    assert all(
+        is_niche(h, "vtubers")
+        for h in ("hololive_official", "hololive_en", "hololiveid_official", "nekomataokayu_hololive", "kobokanaeru")
+    )
+    assert not is_niche("plaincreator", "vtubers")
+
     default = candidate_calls(long_session=False)
     assert len(default) == 1
     assert default[0][0] == PRIMARY
-    assert default[0].index("hololiveid_official") < default[0].index("nekomataokayu_hololive")
+    assert default[0].index("plaincreator") < default[0].index("nekomataokayu_hololive")
 
     long_run = candidate_calls(long_session=True)
     assert long_run[0][0] == PRIMARY
     continuation = long_run[1]
-    for niche_handle in ("hololive_official", "hololive_en", "nekomataokayu_hololive"):
-        for other_handle in ("kobokanaeru", "hololiveid_official"):
-            assert continuation.index(niche_handle) < continuation.index(other_handle)
-    assert continuation[:3] == ["hololive_official", "hololive_en", "nekomataokayu_hololive"]
+    for niche_handle in ("hololive_official", "hololive_en", "hololiveid_official", "nekomataokayu_hololive"):
+        assert continuation.index(niche_handle) < continuation.index("plaincreator")
+    assert continuation[:3] == ["hololive_official", "hololive_en", "hololiveid_official"]
 
 
 def test_long_session_skips_non_niche_seed_video_then_watches_next_niche_video():
@@ -492,7 +526,7 @@ def test_long_session_skips_non_niche_seed_video_then_watches_next_niche_video()
             if self.screen_state == "seed_watch":
                 self.video_index = self.profile_video_idx
 
-    handle = "kobokanaeru"
+    handle = "plaincreator"
     assert is_niche(handle, "vtubers") is False
     worker, driver, screen = replay(handle, screen_type=SwipingSeedScreen)
     driver.nsf2_long_session = True
@@ -516,6 +550,8 @@ def test_long_session_skips_non_niche_seed_video_then_watches_next_niche_video()
 
 def test_long_session_self_niche_handle_skips_display_name_non_niche_videos_and_exits_profile():
     class CountingSeedScreen(SeedProfileScreen):
+        profile_display_name = "Plain Display Name"
+
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.tile_taps = 0
@@ -535,7 +571,7 @@ def test_long_session_self_niche_handle_skips_display_name_non_niche_videos_and_
     driver.nsf2_long_session = True
     screen.screen_state = "users_results"
     screen.videos = [
-        (DISPLAY_NAME, f"Premier League football highlight {i}", f"· {i + 1}d ago", f"Track {i}")
+        ("Plain Display Name", f"Premier League football highlight {i}", f"· {i + 1}d ago", f"Track {i}")
         for i in range(10)
     ]
     deadline = driver.clock() + 180

@@ -211,7 +211,7 @@ def test_watch_evidence_read_player_state_resolves_ocr_shorts_identity_stable(tm
 def test_long_session_skips_non_niche_short_then_watches_next_niche_short(tmp_path):
     chains = {
         "Tile P0-0": [
-            {"creator": "@hololiveEnglish", "caption": "Homemade pasta recipe #cooking #food"},
+            {"creator": "@plaincreator", "caption": "Homemade pasta recipe #cooking #food"},
             {"creator": "@hololiveEnglish", "caption": "Hololive clip 1 #hololive"},
         ],
     }

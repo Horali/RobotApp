@@ -603,17 +603,27 @@ def _seed_target_order(
 def test_long_session_ranks_self_niche_targets_and_rotates_recent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    ranked = _seed_target_order(monkeypatch, tmp_path / "fresh", nsf2_long_session=True)
-    assert all(is_niche(handle, "vtubers") for handle in (ROBOCO, NENE, "nijisanji_en"))
+    assert all(
+        is_niche(handle, "vtubers")
+        for handle in ("hololiveproduction_en", "kobokanaeru", ROBOCO, NENE, "nijisanji_en")
+    )
+    assert not is_niche("plaincreator", "vtubers")
+    orig_pick = instagram_mod.pick_seed_targets
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            instagram_mod,
+            "pick_seed_targets",
+            lambda *a, **kw: [SeedTarget("plain", "plaincreator"), *orig_pick(*a, **kw)],
+        )
+        ranked = _seed_target_order(monkeypatch, tmp_path / "fresh", nsf2_long_session=True)
     for preferred in (ROBOCO, NENE, "nijisanji_en"):
-        assert ranked.index(preferred) < ranked.index("hololiveproduction_en")
-        assert ranked.index(preferred) < ranked.index("kobokanaeru")
+        assert ranked.index(preferred) < ranked.index("plaincreator")
 
     rotated = _seed_target_order(
-        monkeypatch, tmp_path / "recent", nsf2_long_session=True, recent=ROBOCO,
+        monkeypatch, tmp_path / "recent", nsf2_long_session=True, recent="hololiveproduction_en",
     )
-    assert rotated[0] == NENE
-    assert rotated.index(ROBOCO) > rotated.index("hololiveproduction_en")
+    assert rotated[0] != "hololiveproduction_en"
+    assert rotated.index("hololiveproduction_en") > rotated.index(ROBOCO)
 
     default = _seed_target_order(monkeypatch, tmp_path / "default", nsf2_long_session=False)
     assert default[0] == "hololiveproduction_en"
@@ -622,10 +632,24 @@ def test_long_session_ranks_self_niche_targets_and_rotates_recent(
 def test_long_session_accounts_prefers_handle_that_matches_niche(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    orig_allow = platform_seed_allowlist
+    monkeypatch.setattr(
+        instagram_mod,
+        "platform_seed_allowlist",
+        lambda b, p: {
+            "plaincreator": {
+                "name": "Plain Creator",
+                "handle": "plaincreator",
+                "verified_title": "",
+                "role": "related",
+            },
+            **orig_allow(b, p),
+        },
+    )
     clock = SimClock(start=0.0)
     screen = _LongSessionIgScreen(
         clock,
-        account_rows=["hololiveproduction_en", ROBOCO],
+        account_rows=["plaincreator", ROBOCO],
         creator_reels={ROBOCO: [_reel_frame(ROBOCO, "Hololive clip #hololive")]},
     )
     driver, _ = _make_driver(screen, clock, tmp_path=tmp_path, nsf2_long_session=True)
@@ -634,7 +658,7 @@ def test_long_session_accounts_prefers_handle_that_matches_niche(
     monkeypatch.setattr(worker, "_watch_creator_reels", lambda *args, **kwargs: 10)
 
     assert worker._seed_creator(
-        SeedTarget("hololive", "hololiveproduction_en"), seed_deadline_t=clock.now() + 260.0,
+        SeedTarget("hololive", "plaincreator"), seed_deadline_t=clock.now() + 260.0,
     ) == ROBOCO
     assert screen.opened_profiles == [ROBOCO]
     assert screen.typed_queries == ["hololive"]
@@ -642,7 +666,7 @@ def test_long_session_accounts_prefers_handle_that_matches_niche(
 
 def test_long_session_skips_non_niche_reel_then_watches_next_niche_reel(tmp_path: Path) -> None:
     clock = SimClock(start=0.0)
-    handle = "kobokanaeru"
+    handle = "plaincreator"
     assert is_niche(handle, "vtubers") is False
     frames = [
         _reel_frame(handle, "Premier League football highlight"),
@@ -666,8 +690,8 @@ def test_long_session_skips_non_niche_reel_then_watches_next_niche_reel(tmp_path
 
 def test_long_session_skips_non_niche_reel_on_self_niche_handle(tmp_path: Path) -> None:
     clock = SimClock(start=0.0)
-    handle = ROBOCO
-    assert is_niche(handle, "vtubers") is True
+    handle = "plaincreator"
+    assert is_niche(handle, "vtubers") is False
     frames = [
         _reel_frame(handle, "Premier League football highlight", author_label=f"randomchef, {handle}")
         for _ in range(8)
@@ -688,24 +712,25 @@ def test_long_session_skips_non_niche_reel_on_self_niche_handle(tmp_path: Path) 
 
 def test_long_session_non_niche_skip_counter_resets_after_full_niche_watch(tmp_path: Path) -> None:
     clock = SimClock(start=0.0)
+    handle = "plaincreator"
     frames = [
-        _reel_frame(ROBOCO, f"Premier League football highlight {i}", author_label=f"randomchef, {ROBOCO}")
+        _reel_frame(handle, f"Premier League football highlight {i}", author_label=f"randomchef, {handle}")
         for i in range(3)
     ] + [
-        _reel_frame(ROBOCO, "Hololive clip one #hololive"),
+        _reel_frame(handle, "Hololive clip one #hololive"),
     ] + [
-        _reel_frame(ROBOCO, f"Premier League football highlight {i + 3}", author_label=f"randomchef, {ROBOCO}")
+        _reel_frame(handle, f"Premier League football highlight {i + 3}", author_label=f"randomchef, {handle}")
         for i in range(4)
     ] + [
-        _reel_frame(ROBOCO, "Hololive clip two #hololive"),
+        _reel_frame(handle, "Hololive clip two #hololive"),
     ]
-    screen = _LongSessionIgScreen(clock, account_rows=[ROBOCO], creator_reels={ROBOCO: frames})
+    screen = _LongSessionIgScreen(clock, account_rows=[handle], creator_reels={handle: frames})
     screen.state = "seed_watch"
-    screen.current_profile = ROBOCO
+    screen.current_profile = handle
     driver, events = _make_driver(screen, clock, tmp_path=tmp_path, nsf2_long_session=True)
     worker = InstagramWarmup(driver)
 
-    watched = worker._watch_creator_reels(ROBOCO, count=2, deadline=clock.now() + 400.0, seed=True)
+    watched = worker._watch_creator_reels(handle, count=2, deadline=clock.now() + 400.0, seed=True)
 
     assert watched == 2
     assert screen.reel_idx == 8

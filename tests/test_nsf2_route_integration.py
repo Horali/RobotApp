@@ -20,7 +20,9 @@ import pytest
 
 from robotapp.fake import FakePhone, FakeScreen, fake_warmup_guard
 from robotapp.ui import Element
+from robotapp.warmup import youtube as youtube_mod
 from robotapp.warmup.base import WarmupSessionDriver
+from robotapp.warmup.creators import platform_seed_allowlist
 from robotapp.warmup.nichebench import GuardedScreen
 from robotapp.warmup.replay_screen import SimClock, build_vtubers_spec
 from robotapp.warmup.search_budget import summary
@@ -676,7 +678,7 @@ def test_illustrative_blank_grid_recovery_preserves_verified_continuation_10_wat
 
 
 def test_illustrative_blank_grid_recovery_shorts_shelf_positive_and_off_niche_negative(
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     """Illustrative guarded trace: retained clickable authorized Shorts shelf tile works when
     creator+player+is_niche are verified, and fails closed with 0 watch credit on off-niche caption.
@@ -744,11 +746,33 @@ def test_illustrative_blank_grid_recovery_shorts_shelf_positive_and_off_niche_ne
     assert [e.get("ok") for e in events_pos if e.get("t") == "search"] == [True]
 
     # Negative: real player + authorized creator, but OFF-NICHE caption -> 0 watch credit, fail closed.
+    orig_allow = platform_seed_allowlist
+    monkeypatch.setattr(
+        youtube_mod,
+        "platform_seed_allowlist",
+        lambda b, p: {
+            **orig_allow(b, p),
+            "plaincreator": {
+                "name": "Plain Creator",
+                "handle": "plaincreator",
+                "verified_title": "Plain Creator",
+                "role": "related",
+            },
+        },
+    )
+    retained_shelf_off = [
+        *retained_shelf[:-1],
+        Element(
+            desc="Plain Cooking Clip @plaincreator - play Short",
+            bounds=(372, 420, 720, 1020),
+            clickable=True,
+        ),
+    ]
     raw_off = _RouteScreen(
         states={
             "home": _home_elements(),
             "search_edit": _search_edit_elements(),
-            "results_all": retained_shelf,
+            "results_all": retained_shelf_off,
             "more_menu": _more_menu_elements(),
             "filter_dialog": _filter_dialog_elements("All"),
             "filter_type_picker": _filter_type_picker_elements(),
@@ -765,9 +789,9 @@ def test_illustrative_blank_grid_recovery_shorts_shelf_positive_and_off_niche_ne
             ("filter_dialog", "all", "filter_type_picker"),
             ("filter_type_picker", "shorts", "filter_ready"),
             ("filter_ready", "apply", "blank_grid"),
-            ("results_all", "@hololiveenglish", "shorts_player"),
+            ("results_all", "@plaincreator", "shorts_player"),
         ],
-        clips=[("@hololiveEnglish", "Baking sourdough bread at home recipe")],
+        clips=[("@plaincreator", "Baking sourdough bread at home recipe")],
     )
     worker_off, driver_off, _, events_off, ledger_off = _make_guarded_worker(
         raw_off,

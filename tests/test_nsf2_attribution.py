@@ -299,23 +299,26 @@ def test_profile_temporal_order_and_wrong_profile_clears_active_profile(tmp_path
     assert result.passed is False
 
 
-def test_strict_is_niche_rejects_non_niche_video_from_allowlisted_creator_and_keeps_denominator(tmp_path):
-    assert not creators.is_niche("hololiveproduction_en [New hologra!!]", "vtubers")
+def test_strict_is_niche_rejects_non_niche_video_from_allowlisted_creator_and_keeps_denominator(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(bench, "_allowed_seed_handles", lambda _p: {"plainseedcreator"})
+    assert not creators.is_niche("plainseedcreator Morning coffee routine", "vtubers")
     driver, watch, ledger = _make_harness(
         tmp_path,
         "instagram",
         [
-            _ig_reel("hololiveproduction_en", "[New hologra!!]"),
-            _ig_reel("hololiveproduction_en", "[New hologra!!]"),
-            _ig_reel("hololiveproduction_en", "[New hologra!!]"),
+            _ig_reel("plainseedcreator", "Morning coffee routine"),
+            _ig_reel("plainseedcreator", "Morning coffee routine"),
+            _ig_reel("plainseedcreator", "Morning coffee routine"),
         ],
     )
-    record_live_search("instagram", "hololiveproduction_en", mode="attempt", ok=False, ledger_path=ledger)
-    driver.emit({"t": "seed_profile", "ok": True, "expected": "hololiveproduction_en", "actual": "hololiveproduction_en"})
+    record_live_search("instagram", "plainseedcreator", mode="attempt", ok=False, ledger_path=ledger)
+    driver.emit({"t": "seed_profile", "ok": True, "expected": "plainseedcreator", "actual": "plainseedcreator"})
     driver.begin_item("niche", est_len_s=12.0)
     driver.watch_slice_loop(12.0)
-    driver.emit({"t": "seed_watch", "app": "instagram", "handle": "hololiveproduction_en", "kind": "reel", "full_watch": True})
-    driver.emit_search("hololiveproduction_en", ok=True)
+    driver.emit({"t": "seed_watch", "app": "instagram", "handle": "plainseedcreator", "kind": "reel", "full_watch": True})
+    driver.emit_search("plainseedcreator", ok=True)
 
     result = bench.CaseResult("strict_niche", "instagram", "seed")
     watch.score(result)
