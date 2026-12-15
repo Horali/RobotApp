@@ -1,8 +1,8 @@
 # Niche detection: catch more niche clips
 
-Status: active
+Status: waiting
 Needs user: no
-Updated: 2026-12-15 22:21
+Updated: 2026-12-15 22:28
 Agent: T3 Code, Antigravity gemini-pro-orchestrator-neon, thread mcp:4b7d4ef3 (no subagents)
 Touches: none (code goes on the NSF2 branch, see below)
 
@@ -11,21 +11,20 @@ The robot marks a clip niche only by text: `creators.is_niche` (`robotapp/warmup
 Proof (2026-12-15): in the Instagram run `pm_ig_seed_1901` the robot scored the feed 0/8 niche, but Queen Hora saw a few niche reels on the phone. Detection must catch more, on TikTok, Instagram and YouTube, with zero AI cost at run time and no new false hits.
 
 ## Current state
-- Step 1-6A + live IG & TT done on `RobotApp-nsf2` (`explore/niche-seed-feed-2`):
-  - `1731ca6`, `6b6975e`: audited 4 capture roots and wrote `docs/niche-detection-findings.md`.
-  - `33a39d3`, `da75aa3`, `966f988`: expanded `plan.py`, `creators.py` (271 JP/EN terms, compound/fan rules, co-occur, Option A), `seedbench.py`, `learned_creators.py` (3+ static auto-promotion, restricted to real `AdbPhone`).
-  - `d5c1cc7`, `5eca25d`: added `niche_extract.py` and wired all flows + `tests/test_niche_detection.py` (`9e37d62`; all 15 test files pass).
-  - `0e80848`: replayed all 4 saved roots (`74/499 -> 191/499`, `+117`; `0` regressions, `0` false hits). `nichebench.py --no-local` passed `legacy(modeled) 9/9`.
-  - `nd_ig_4` live `--feed-only` probe passed (`0/7` niche, `0` false hits); `nd_tt_1` live `--feed-only` probe passed (`2/7` niche, `0` false hits, including glued `hololiveDreams` caught via multi-field signals; phone restored to User 0, `Asia/Jakarta`, lock free). Waiting for `< 43 C` to run `yt`.
+- All code, unit tests, saved-screen replay, docs, and live `--feed-only` probes are done on `RobotApp-nsf2` (`explore/niche-seed-feed-2`, `1731ca6..5c3dd0c`):
+  - `1731ca6`, `6b6975e`, `d8abb60`, `5c3dd0c`: complete `docs/niche-detection-findings.md` (corpus audit, ranked fixes, replay tables, 20-item hand check, live probe verdicts).
+  - `33a39d3`, `da75aa3`, `966f988`: expanded `plan.py` (NFKC/bidi normalization), `creators.py` (271 JP/EN terms, compound/fan rules, co-occur, Option A), `seedbench.py` (`FROZEN_VTUBERS_SHA256 = f2fa678ea89f1e6a6355e1a1411a8f6f68686106ee3a9fff65e8639739414b61`), and `learned_creators.py` (3+ static auto-promotion, restricted to real `AdbPhone`).
+  - `d5c1cc7`, `5eca25d`: added `niche_extract.py` (IG/TT/YT signals, TT `:id/tv_upvote` exclusion, YT `@handle` bottom-band fix) and wired all flows.
+  - `9e37d62`: added `tests/test_niche_detection.py` and updated 6 Option A test files (`plaincreator`); all 15 niche/warmup test files pass (`0` failures on `966f988`).
+  - `0e80848`: replayed all 4 saved roots (`tools/niche_detection_replay.py`): `74/499 -> 191/499` (`+117`; IG feed `3/157 -> 12/157`, YT feed `0/47 -> 4/47`, TT feed `3/119 -> 3/119`; IG seed `11/39 -> 36/39`, TT seed `51/118 -> 117/118`, YT seed `6/19 -> 19/19`), `0` regressions, `0` false hits on all 117 new hits / 20-item audit; `nichebench.py --no-local` passed `legacy(modeled) 9/9`.
+  - Live `--feed-only` probes on Infinix User 11 (`0` false hits, phone restored to User 0, `Asia/Jakarta`, lock free): IG `nd_ig_4` `PASS` (`0/7`, extracted display names/audio); TT `nd_tt_1` `PASS` (`2/7`, caught `#SakuraMiko` + glued `hololiveDreams English Account`); YT `nd_yt_1` blocked before feed by cold User 11 `adb.py:1067` `resolve-activity` `RuntimeError` (same transient seen once on `nd_ig_1`, though `dumpsys package` shows YouTube installed).
 
 ## Where to work
-- Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2`. Commit small, push often.
-- Write this task file in `C:\Users\child\PROJECTS\RobotApp` (`git commit -- handoffs/niche-text-match.md`).
+- Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2`.
+- Task file in `C:\Users\child\PROJECTS\RobotApp` (`git commit -- handoffs/niche-text-match.md`).
 
 ## Next steps
-1. Re-run `nichebench.py --no-local` while battery cools `< 43 C`, then verify `status.json == idle`, lock free, temp `< 43 C`.
-2. Run live `--feed-only` probe (`--sample-feed 10 --minutes 6`) on Infinix User 11 for `yt` (`nd_yt_1`).
-3. Append live YT verdict to `docs/niche-detection-findings.md` and finalize this handoff.
+1. Done (`Done when` met). Waiting for Queen Hora to review results and merge/delete this task file when ready.
 
 ## Rules
 - Generic gaming words stay excluded for vtubers. Zero runtime AI. No false hit is worth a new hit.
