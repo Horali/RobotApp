@@ -10,7 +10,7 @@ WHERE
 FACTS SO FAR (round 1, 2026-12-15)
 - Brand vtubers, Android user 11, Infinix_X6815D. Handles: IG horalixscripts8, TT vtubersclips70, YT vtubersclips90. Niche: hololive / vtuber.
 - Live seed_ok: IG 2/6, TT 0/6 (2 near passes), YT 0/5. feed_niche 1/146. VPN drops 0/19. Watch share is 100% once seeded.
-- THE BOTTLENECK: max 6 searches per app per day, and round 1 spent them on probes that failed for bugs a replay could catch. You cannot iterate on the phone. Iterate offline.
+- LIVE FIRST (owner rule): the phone is free all day and vtubers is the test brand. Iterate ON THE PHONE: live probe -> fix -> live probe. Write no new offline tests or tools during the loop; run the existing offline suite once before landing on main.
 - vtubers is a TEST brand (Queen Hora, 2026-12-15): account risk on it does not matter. No search cap, no write caps, no session limits on vtubers. Run as many live probes as you need, now.
 - Known bugs: IG `_open_seed_accounts` leaves "For you" selected, not "Accounts" (postland_ig_rot screens 0018-0022), so `remember_miss` never runs. YT: after "Type: Shorts" a 2x2 Litho grid has clickable=False and empty labels (postland_yt_stream screen-0028); Videos-only channels give `_video_cards == []` (r3b_yt ahoyvtuber). TT: the 5-min probe budget cuts the 3rd seed watch at 19.4 s of 38 s (r5_tt).
 - Captures: RobotApp-niche\data\nichebench (17 runs), RobotApp\data\nichebench (2 runs), RobotApp\data\s11-2026-12-14.
@@ -21,7 +21,7 @@ Does NOT count: loosening is_niche or a gate; counting ads, placeholders, duplic
 
 TARGETS
 1. Offline: seed_ok 100% on every capture for IG, TT and YT, including all 4 known bugs as red-then-green tests.
-2. Live: 3/3 seed passes per app with at least 2 different seed creators per app, and 0 live searches wasted (a live probe starts only after the full replay passes).
+2. Live: 3/3 seed passes on one app first (TikTok, else Instagram), then the others. YouTube is parked until one app passes.
 3. niche_watches_per_search >= 10 live on every app, at >= 90% niche watch share (one search must feed a long niche session).
 4. feed_niche printed per app every night, rising toward >= 70% by plan Day 4. VPN drops stay 0. Do not claim the feed target before the live numbers show it.
 
