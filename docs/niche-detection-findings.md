@@ -160,3 +160,20 @@ We audited all `13` new organic feed matches, `6` new seed matches across all th
 | 20 | IG / feed | `pm_ig_stream_1757/screen-0106.json` | `chelseabythe.sea` / `C H E L S E A` | `Christmas by the sea, the Nantucket...` | Off | Off-niche | Correct reject (holiday travel) |
 
 (Other new feed items beyond the 20-row sample—`r5_ig/screen-0041.json` `cooccur:kobo+zeta`, `r5_ig/screen-0045.json` `compound:vtuber`, `ig-feed-s11d/read-014.json` `seed_handle:hololiveproduction_en`, and `ig-feed-s11d/read-022.json` `compound:suzunatsuzuri`—plus hard negative screens `2kd_zeta`, `taotan cos`, and TT `:id/tv_upvote` reposts also scored with `0` false hits.)
+
+---
+
+## 7. Live Feed-Only Probe Verdicts (Step 6)
+
+### Instagram (`20261215-221026-732213-instagram-nd_ig_4`)
+We ran the live Instagram probe (`nd_ig_4`) on Infinix User 11 at `22:10` WIB with `--feed-only --sample-feed 10 --minutes 6`. The probe read `10` positions (`7` unique Reels) and extracted creator handles, display names, and audio lines without errors. All `7` sampled Reels came from non-niche lifestyle accounts, so the robot scored `0/7` niche with `0` false hits.
+
+| # | Creator | Display Name (`inline_follow_button`) | Audio | Caption Snippet | Robot Verdict | Human Verdict | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | `allegrairl` | `Allegra Kay \| Motherhood + Lifestyle` | `Meta AI` | `some things change & some things stay th …` | Off-niche | Off-niche | Correct reject |
+| 2 | `annaward__` | `Anna Ward` | `Olivia Rodrigo · honeybee` | `One month of married life .. #2026bride …` | Off-niche | Off-niche | Correct reject |
+| 3 | `thebeautyloverl` | `Beauty & Skincare` | `Auni · Twinkling Lights (Reimagined)` | `Flower Knows Snow Ballet Luminous …` | Off-niche | Off-niche | Correct reject |
+| 4 | `jasellenajar` | — | `Wham! · Last Christmas` | `A Christmas morning for the girls! ...... …` | Off-niche | Off-niche | Correct reject |
+| 5 | `nikimariephoto` | `Niki Marie Taylor` | `Laufey · Winter Wonderland` | `I’m about to become insufferable and I’m s …` | Off-niche | Off-niche | Correct reject |
+| 6 | `herdingthemoose` | `Bailey and Moose` | `Kelly Clarkson · Underneath the Tree` | `Seriously people! I can’t live without my mo …` | Off-niche | Off-niche | Correct reject |
+| 7 | `kenzzlauren` | `kenzie lauren` | `Martin Winch · Wicked Game` | `GIVEAWAY: WIN A VERMONT GETAWAY! …` | Off-niche | Off-niche | Correct reject (Vermont trap) |
