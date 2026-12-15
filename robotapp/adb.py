@@ -110,6 +110,7 @@ class Phone(Protocol):
     def pull(self, remote: str, local: Path) -> None: ...
     def reverse_port(self, device_port: int, host_port: int) -> str: ...
     def screencap(self, local: Path) -> None: ...
+    def screencap_bytes(self, timeout: int = ADB_TIMEOUT) -> bytes: ...
     def users(self) -> list[AndroidUser]: ...
     def battery(self) -> Battery: ...
     def current_user(self) -> int: ...
@@ -867,10 +868,34 @@ class AdbPhone:
         self.guard.check("open a port back to the laptop")
         return self._run(["reverse", f"tcp:{device_port}", f"tcp:{host_port}"], timeout=30)
 
+    def _run_bytes(self, args: list[str], timeout: int = ADB_TIMEOUT) -> bytes:
+        command = [str(self.adb), "-s", self.serial, *args]
+        done = subprocess.run(command, capture_output=True, timeout=timeout)
+        err_text = done.stderr.decode("utf-8", "replace")
+        if done.returncode != 0 and _link_lost(err_text):
+            self._mark_link_lost()
+            if self._relink_rounds():
+                command = [str(self.adb), "-s", self.serial, *args]
+                done = subprocess.run(command, capture_output=True, timeout=timeout)
+                err_text = done.stderr.decode("utf-8", "replace")
+        if done.returncode != 0:
+            if _link_lost(err_text):
+                dead_s = self._mark_link_lost()
+                if dead_s >= self.link_dead_limit_s:
+                    raise AdbLinkLostError(command, done.returncode, err_text, dead_s=dead_s)
+            raise AdbError(command, done.returncode, err_text)
+        self._mark_link_ok()
+        return bytes(done.stdout)
+
     def screencap(self, local: Path) -> None:
         self.guard.check("take a screenshot")
         local.parent.mkdir(parents=True, exist_ok=True)
         self._run(["exec-out", "screencap", "-p"], binary_path=local)
+
+    def screencap_bytes(self, timeout: int = ADB_TIMEOUT) -> bytes:
+        """Capture PNG screenshot bytes in memory through the existing guarded ADB transport."""
+        self.guard.check("take a screenshot")
+        return self._run_bytes(["exec-out", "screencap", "-p"], timeout=timeout)
 
     # -- facts -------------------------------------------------------------------------------------
     def users(self) -> list[AndroidUser]:
