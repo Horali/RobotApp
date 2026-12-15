@@ -281,10 +281,13 @@ def test_real_captures_passing_and_four_known_bugs():
     assert yt_r3b["passed"] is False
     assert yt_r3b["metrics"]["niche_watches"] == 0
 
-    # Bug 4: TT r5_tt fails honestly
+    # Bug 4 fixed (fa9acd2): TT r5_tt passes honestly with 3 verified watches
     tt_r5 = nr.replay_probe_capture(
         nr.DEFAULT_NICHE_DIR / "20261215-051658-238497-tiktok-r5_tt",
         "niche",
         sample_feed=20,
     )
-    assert tt_r5["passed"] is False
+    assert tt_r5["passed"] is True
+    assert tt_r5["wrong_profiles"] == []
+    assert tt_r5["verified_seeds"] == 3
+    assert tt_r5["metrics"]["niche_watches_per_search"] == 3.0

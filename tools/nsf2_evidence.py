@@ -76,10 +76,10 @@ def _canon() -> tuple | None:
         from robotapp.warmup.creators import is_niche
         from robotapp.warmup.nichebench import _allowed_seed_handles
         from robotapp.warmup.playback_proof import analyze_crop_image
-        from robotapp.warmup.seed_steer import norm_handle_strict
+        from robotapp.warmup.seed_steer import norm_handle_strict, strip_bidi
     except Exception:  # noqa: BLE001 - fail closed: nothing can be backed without the canon
         return None
-    return Image, analyze_crop_image, is_niche, norm_handle_strict, _allowed_seed_handles
+    return Image, analyze_crop_image, is_niche, norm_handle_strict, _allowed_seed_handles, strip_bidi
 
 
 def _instant(ts: Any) -> datetime | None:
@@ -129,7 +129,7 @@ def _crop_hash(run_dir: Path, frame: Any, canon: tuple) -> str | None:
 
 def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | None:
     """Return {creator, hashes, spent} when one playback_proof row is fully backed, else None."""
-    _, _, is_niche, norm_handle, _ = canon
+    _, _, is_niche, norm_handle, _, strip_bidi = canon
     spent = row.get("spent_s")
     ident, frames, pairs = row.get("start_identity"), row.get("frames"), row.get("pairs")
     vid = row.get("video_id")
@@ -152,7 +152,8 @@ def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | No
     hashes = [_crop_hash(run_dir, f, canon) for f in frames]
     if None in hashes or hashes != [f.get("sha256") for f in frames] or len(set(hashes)) != 3:
         return None
-    return {"creator": norm_handle(ident[0]), "hashes": hashes, "spent": float(spent)}
+    return {"creator": norm_handle(ident[0]), "raw_author_cf": strip_bidi(ident[0]).casefold(),
+            "hashes": hashes, "spent": float(spent)}
 
 
 def _sig(metrics: Any) -> tuple | None:
@@ -227,11 +228,36 @@ def _opened_handles(evs: list | None, app: str, canon: tuple) -> set[str]:
     """Seed handles this run really opened: ok profile event, no wrong profile, on the real allowlist."""
     allowed, norm, out = canon[4](app), canon[3], set()
     for e in evs or []:
-        if isinstance(e, dict) and e.get("t") == "seed_profile" and e.get("ok") is True and not e.get("wrong_profile"):
+        if (isinstance(e, dict) and e.get("t") == "seed_profile" and e.get("ok") is True
+                and not e.get("wrong_profile") and e.get("app") in (None, "", app)):
             got = norm(str(e.get("actual") or ""))
             if got and got == norm(str(e.get("expected") or "")) and got in allowed:
                 out.add(got)
     return out
+
+
+def _opened_profiles(evs: list | None, app: str, canon: tuple) -> tuple[set[str], dict[str, str]]:
+    """Verified opened handles plus display-name aliases mapped to them, fail closed on ambiguity."""
+    allowed, norm, strip_bidi = canon[4](app), canon[3], canon[5]
+    opened: set[str] = set()
+    claims: dict[str, set[str]] = {}
+    for e in evs or []:
+        if not (isinstance(e, dict) and e.get("t") == "seed_profile" and e.get("ok") is True
+                and not e.get("wrong_profile") and e.get("app") in (None, "", app)):
+            continue
+        got = norm(str(e.get("actual") or ""))
+        if not got or got != norm(str(e.get("expected") or "")) or got not in allowed:
+            continue
+        opened.add(got)
+        raw_dname = e.get("display_name")
+        if not isinstance(raw_dname, str) or not strip_bidi(raw_dname).strip():
+            continue
+        keys = {norm(raw_dname), strip_bidi(raw_dname).strip().casefold()}
+        for key in keys:
+            if key:
+                claims.setdefault(key, set()).add(got)
+    alias_to_handle = {key: next(iter(handles)) for key, handles in claims.items() if len(handles) == 1}
+    return opened, alias_to_handle
 
 
 def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: Counter,
@@ -282,11 +308,18 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
                         if proof and (row["video_id"] not in backed or proof["spent"] > backed[row["video_id"]]["spent"]):
                             backed[row["video_id"]] = proof
             opened = _opened_handles(evs, app, canon) if canon else set()
+            _, alias_to_handle = _opened_profiles(evs, app, canon) if canon else (set(), {})
+
+            def creator_handle(p: dict) -> str | None:
+                if p["creator"] in opened:
+                    return p["creator"]
+                return alias_to_handle.get(p["creator"]) or alias_to_handle.get(p.get("raw_author_cf", ""))
 
             def real(e: dict) -> bool:
                 """Backed by proof, no longer than the proof watched, and a seed watch of an opened seed creator."""
                 p = backed.get(e.get("video_id"))
-                return bool(p) and e["seconds"] <= p["spent"] + 0.01 and (e.get("phase") != "seed" or p["creator"] in opened)
+                return bool(p) and e["seconds"] <= p["spent"] + 0.01 and (
+                    e.get("phase") != "seed" or creator_handle(p) is not None)
 
             # Unbacked watches keep their seconds as non-niche dwell, so they cannot raise the share.
             events_a = [dict(e, is_niche=False) if e.get("kind") == "watch" and e.get("video_id") and not real(e) else e
@@ -302,7 +335,7 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
                 and e.get("verified_playback") is True and e.get("eligible") is True
                 and e.get("full_watch") is True and e.get("is_niche") is True and real(e)
             } & credited
-            creators = {backed[v]["creator"] for v in seed_ids}
+            creators = {creator_handle(backed[v]) for v in seed_ids} - {None}
             hashes_by_id = {v: backed[v]["hashes"] for v in credited}
         except (ValueError, TypeError, KeyError, AttributeError):
             problems.append("invalid_metric_events")

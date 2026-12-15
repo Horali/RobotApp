@@ -494,3 +494,94 @@ def test_real_nichebench_report_schema_compatibility(env):
     tt = ev.audit(env.root, env.ledger_path, ("tiktok",))["apps"]["tiktok"]
     assert tt["confirmed"] is True and tt["eligible_in_window"] == 3 and tt["bucket_floor"] == 10
     assert tt["creators"] == 2 and tt["vpn_drops_window"] == 0
+
+
+def _tiktok_audit(env: Env) -> dict:
+    return ev.audit(env.root, env.ledger_path, ("tiktok",))["apps"]["tiktok"]
+
+
+def _make_display_run(env: Env, minute=0, *, handle="hololive_official", display="hololive production",
+                      profile="verified") -> Path:
+    run = env.add_run("tiktok", minute, creators=(handle,))
+
+    def ev_fn(rows):
+        rows[:] = [e for e in rows if e.get("t") != "seed_profile"]
+        if profile != "missing":
+            rows.append({"t": "seed_profile", "app": "tiktok", "expected": handle,
+                         "actual": "@" + handle, "ok": profile != "ok_false",
+                         "wrong_profile": profile == "wrong", "display_name": display})
+
+    _edit(run / "events.json", ev_fn)
+
+    def proof_fn(data):
+        for r in data["evidence"]:
+            if r.get("t") == "playback_proof":
+                ident = [display, r["start_identity"][1]]
+                r.update(start_identity=ident, middle_identity=ident, end_identity=ident)
+
+    _edit(run / "playback_evidence.json", proof_fn)
+    return run
+
+
+def test_verified_tiktok_display_name_seed_watch_is_backed(env):
+    _make_display_run(env, 0)
+    app = _tiktok_audit(env)
+    rec = _rec(app)
+    assert "unbacked_credit" not in rec["problems"]
+    assert rec["eligible"] is True
+    assert rec["credited_niche_watches"] == rec["claimed_niche_watches"] == 10
+    assert rec["creators"] == 1 and app["creators"] == 1
+
+
+@pytest.mark.parametrize("profile", ["missing", "wrong", "ok_false"])
+def test_display_name_without_verified_seed_profile_is_rejected(env, profile):
+    _make_display_run(env, 0, profile=profile)
+    rec = _rec(_tiktok_audit(env))
+    assert "unbacked_credit" in rec["problems"] and rec["eligible"] is False
+
+
+def test_display_name_different_from_verified_profile_is_rejected(env):
+    run = _make_display_run(env, 0)
+
+    def proof_fn(data):
+        for r in data["evidence"]:
+            if r.get("t") == "playback_proof":
+                ident = ["hololive different", r["start_identity"][1]]
+                r.update(start_identity=ident, middle_identity=ident, end_identity=ident)
+
+    _edit(run / "playback_evidence.json", proof_fn)
+    rec = _rec(_tiktok_audit(env))
+    assert "unbacked_credit" in rec["problems"] and rec["eligible"] is False
+
+
+def test_ambiguous_display_name_across_handles_is_rejected(env):
+    run = env.add_run("tiktok", 0, creators=("hololive_official",))
+
+    def ev_fn(rows):
+        rows[:] = [e for e in rows if e.get("t") != "seed_profile"]
+        for handle in ("hololive_official", "gawrgura"):
+            rows.append({"t": "seed_profile", "app": "tiktok", "expected": handle,
+                         "actual": "@" + handle, "ok": True, "wrong_profile": False,
+                         "display_name": "hololive production"})
+
+    _edit(run / "events.json", ev_fn)
+
+    def proof_fn(data):
+        for r in data["evidence"]:
+            if r.get("t") == "playback_proof":
+                ident = ["hololive production", r["start_identity"][1]]
+                r.update(start_identity=ident, middle_identity=ident, end_identity=ident)
+
+    _edit(run / "playback_evidence.json", proof_fn)
+    rec = _rec(_tiktok_audit(env))
+    assert "unbacked_credit" in rec["problems"] and rec["eligible"] is False
+
+
+def test_handle_and_display_name_count_as_one_canonical_creator(env):
+    env.add_run("tiktok", 0, creators=("hololive_official",))
+    _make_display_run(env, 30)
+    app = _tiktok_audit(env)
+    recs = [r for r in app["timeline"] if r["type"] == "attempt"]
+    assert all("unbacked_credit" not in r["problems"] for r in recs)
+    assert [r["creators"] for r in recs] == [1, 1]
+    assert app["creators"] == 1
