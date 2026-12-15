@@ -205,7 +205,7 @@ def score_feed(result: CaseResult, items: list[dict], limit: int) -> None:
             continue
         seen.add(key)
         result.feed_total += 1
-        result.feed_hits += creators.is_niche(
+        result.feed_hits += bool(item.get("image_reason")) or creators.is_niche(
             niche_text,
             "vtubers",
             creator_handle=creator,
@@ -2115,6 +2115,7 @@ def sample_probe_feed(
                 sleep=getattr(gate.driver, "sleep", time.sleep),
                 allow_tap_expand=allow_heavy_enrich,
                 allow_ocr=allow_heavy_enrich,
+                allow_image_check=None if allow_heavy_enrich else False,
                 deadline=deadline,
                 now=now,
                 remaining_items=remaining_items,
@@ -2149,6 +2150,7 @@ def sample_probe_feed(
                     "caption": effective_caption,
                     "niche_text": niche_text,
                     "ocr_text": sig.ocr_text,
+                    "image_reason": enriched.reason if enriched.source == "local_image" else "",
                     "niche": bool(reason),
                     "legacy_niche": legacy_niche,
                     "pre_enrich_niche": bool(pre_enrich_reason),
@@ -2156,6 +2158,7 @@ def sample_probe_feed(
                     "enrichment_source": enriched.source,
                     "caption_expanded": enriched.caption_expanded,
                     "ocr_used": enriched.ocr_used,
+                    "image_used": enriched.image_used,
                     "extra": {
                         "handles": list(sig.handles),
                         "display_name": sig.display_name,

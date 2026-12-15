@@ -539,8 +539,18 @@ class WarmupSessionDriver:
             )
         return promoted
 
-    def clip_kind(self, text: str, *, off_owed: int = 0, creator: str = "", ocr_text: str = "") -> str:
+    def clip_kind(
+        self,
+        text: str,
+        *,
+        off_owed: int = 0,
+        creator: str = "",
+        ocr_text: str = "",
+        image_reason: str = "",
+    ) -> str:
         """``niche`` | ``owed`` | ``off`` | ``unknown`` for one clip's caption + creator text."""
+        if (image_reason or "").strip():
+            return "niche"
         if not (text or "").strip() and not (creator or "").strip() and not (ocr_text or "").strip():
             return "unknown"
         if self.is_niche_text(text, creator=creator, ocr_text=ocr_text):
