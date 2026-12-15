@@ -669,8 +669,34 @@ class Reconnector:
                 self.disconnect(cand)
             return False
 
+        def _is_mdns_alias(cand: str) -> bool:
+            low = (cand or "").strip().lower()
+            return low.endswith(("._adb-tls-connect._tcp", "._adb._tcp")) or "._adb-tls-connect." in low
+
+        def _is_confirmed_foreign(cand: str, long_map: dict[str, dict[str, str]]) -> bool:
+            meta = long_map.get(cand)
+            if not meta:
+                return False
+            model = (meta.get("model") or "").strip()
+            if _is_forbidden_model(model):
+                return True
+            if exp_model and model and model != exp_model:
+                return True
+            if meta.get("state") == "device":
+                ok, _ = self._matches_this_phone(
+                    cand,
+                    usb_serial=usb_serial,
+                    expected_model=exp_model,
+                    long_map=long_map,
+                )
+                return not ok
+            return False
+
         # 1. Instant fast-path: any alternative transport already listed as "device".
         devs = self.devices()
+        if not devs and self._clock() < deadline:
+            self.ensure_server()
+            devs = self.devices()
         long_devs = self.devices_long()
         for cand in other_candidates:
             if devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
@@ -692,22 +718,32 @@ class Reconnector:
                 return serial, _dedupe([serial, *ordered_pool])
 
         # 2. If any known transport (or failed_serial) is "offline", poke adb once and re-check.
-        if any(devs.get(c) == "offline" for c in ordered_pool) and self._clock() < deadline:
+        if (any(devs.get(c) == "offline" for c in ordered_pool) or _is_mdns_alias(failed_serial)) and self._clock() < deadline:
             self.reconnect_offline()
             devs = self.devices()
             long_devs = self.devices_long()
-            for cand in other_candidates:
-                if devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
+            for cand in (*other_candidates, failed_serial):
+                if cand and devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
                     self.remember([cand])
                     return cand, _dedupe([cand, *ordered_pool])
+            for serial, meta in long_devs.items():
+                if (
+                    is_wifi_serial(serial)
+                    and meta.get("state") == "device"
+                    and self._matches_this_phone(
+                        serial, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs
+                    )[0]
+                ):
+                    self.remember([serial])
+                    return serial, _dedupe([serial, *ordered_pool])
 
         # 3. Fast connect on known Wi-Fi alternatives (excluding the one that just died).
         for cand in other_candidates:
             if self._clock() >= deadline:
                 break
-            if not is_wifi_serial(cand):
+            if not is_wifi_serial(cand) or _is_mdns_alias(cand):
                 continue
-            if cand in long_devs and not _allowed(cand, long_map=long_devs):
+            if _is_confirmed_foreign(cand, long_devs):
                 continue
             rem = max(1.0, min(2.5, deadline - self._clock()))
             if self.connect(cand, timeout=rem) and _allowed(cand, newly_connected=True):
@@ -717,12 +753,12 @@ class Reconnector:
         # 4. mDNS discovery for this phone (catches DHCP IP shifts + TLS port changes + `:5555`).
         forbidden_ips: set[str] = set()
         if self._clock() < deadline:
+            devs = self.devices()
             long_devs = self.devices_long()
             forbidden_ips = {
                 s.split(":")[0]
                 for s in long_devs
-                if is_wifi_serial(s)
-                and not self._matches_this_phone(s, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs)[0]
+                if is_wifi_serial(s) and ":" in s and _is_confirmed_foreign(s, long_devs)
             }
             mdns_addrs = self.mdns_candidates(usb_serial=usb_serial)
             for addr in mdns_addrs:
@@ -760,11 +796,19 @@ class Reconnector:
 
         # 5. Last resort within budget: quick bounce of failed Wi-Fi serial, or re-check USB/cable.
         if self._clock() < deadline and is_wifi_serial(failed_serial):
-            self.disconnect(failed_serial)
-            rem = max(1.0, min(2.5, deadline - self._clock()))
-            if self.connect(failed_serial, timeout=rem) and _allowed(failed_serial, newly_connected=True):
-                self.remember([failed_serial])
-                return failed_serial, _dedupe([failed_serial, *ordered_pool])
+            if _is_mdns_alias(failed_serial):
+                self.reconnect_offline()
+                devs = self.devices()
+                long_devs = self.devices_long()
+                if devs.get(failed_serial) == "device" and _allowed(failed_serial, long_map=long_devs):
+                    self.remember([failed_serial])
+                    return failed_serial, _dedupe([failed_serial, *ordered_pool])
+            else:
+                self.disconnect(failed_serial)
+                rem = max(1.0, min(2.5, deadline - self._clock()))
+                if self.connect(failed_serial, timeout=rem) and _allowed(failed_serial, newly_connected=True):
+                    self.remember([failed_serial])
+                    return failed_serial, _dedupe([failed_serial, *ordered_pool])
 
         if self._clock() < deadline and cable_fallback:
             devs = self.devices()

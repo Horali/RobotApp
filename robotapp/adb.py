@@ -138,11 +138,17 @@ def _link_lost(text: str) -> bool:
     return (
         "device offline" in t
         or ("device '" in t and "not found" in t)
+        or "device not found" in t
         or "error: closed" in t
         or "no devices/emulators found" in t
         or "device unauthorized" in t
         or "protocol fault" in t
         or "device still authorizing" in t
+        or "broken pipe" in t
+        or "connection reset" in t
+        or "daemon not running" in t
+        or "cannot connect to daemon" in t
+        or "remote end closed" in t
     )
 
 
@@ -559,7 +565,7 @@ class AdbPhone:
             cmd = [str(self.adb), "-s", self.serial, "shell", command]
             if _link_lost(msg):
                 self._mark_link_lost()
-                if self._relink():
+                if self._relink_rounds():
                     try:
                         pers = self._shell_via_persistent(command, float(timeout))
                         out = pers if pers is not None else self._shell_via_socket_once(command, float(timeout))
@@ -674,11 +680,14 @@ class AdbPhone:
         already given up ("device not found"). A command that failed with "not found" never reached the
         phone, so trying again after another round cannot repeat an action.
         """
-        for _ in range(self.RELINK_ROUNDS):
+        for round_idx in range(self.RELINK_ROUNDS):
+            t0 = float(self._clock())
             if self._relink():
                 return True
             if self.link_dead_exceeded():
                 break
+            if round_idx + 1 < self.RELINK_ROUNDS and (float(self._clock()) - t0) < 1.0:
+                self._sleep(min(1.0, 0.4 * (round_idx + 1)))
         return False
 
     def _relink(self, wait_s: float = 9.0) -> bool:
@@ -906,9 +915,14 @@ class AdbPhone:
             raise AdbError(["dumpsys", "battery"], 1, out)
         return Battery(int(level.group(1)), int(temp.group(1)) / 10.0, status.group(1) if status else "?")
 
+    def read_current_user(self, *, timeout: float = 15.0) -> int | None:
+        """Return the active foreground Android user id, or None if ADB output is unreadable."""
+        out = (self.shell("am get-current-user", timeout=timeout) or "").strip()
+        return int(out) if out.isdigit() else None
+
     def current_user(self) -> int:
-        out = self.shell("am get-current-user").strip()
-        return int(out) if out.isdigit() else 0
+        parsed = self.read_current_user()
+        return parsed if parsed is not None else 0
 
     def max_users(self) -> int:
         out = self.shell("pm get-max-users").strip()
@@ -1068,12 +1082,19 @@ class AdbPhone:
                 for bad in ("error:", "does not exist", "unable to resolve", "not running", "securityexception")
             )
 
+        last_adb_error: AdbError | None = None
+        saw_clean_shell = False
+
         def _try_resolve(cmd: str) -> str:
+            nonlocal last_adb_error, saw_clean_shell
             try:
-                return _parse_component(self.shell(cmd, timeout=30))
+                raw = self.shell(cmd, timeout=30)
+                saw_clean_shell = True
+                return _parse_component(raw)
             except AdbLinkLostError:
                 raise
-            except AdbError:
+            except AdbError as exc:
+                last_adb_error = exc
                 return ""
 
         deadline = time.monotonic() + 25
@@ -1101,9 +1122,11 @@ class AdbPhone:
             # Cold secondary users can fail resolve-activity briefly even when active Packages confirms installed=true.
             try:
                 pkg_dump = self.shell(f"dumpsys package {package}", timeout=30)
+                saw_clean_shell = True
             except AdbLinkLostError:
                 raise
-            except AdbError:
+            except AdbError as exc:
+                last_adb_error = exc
                 pkg_dump = ""
             active_dump = pkg_dump.split("Hidden system packages:", 1)[0]
             user_line_re = re.compile(rf"^\s*User\s+{int(user)}:[^\n]*$", re.M | re.I)
@@ -1112,21 +1135,35 @@ class AdbPhone:
                 if re.search(r"\binstalled=true\b", line, re.I) and not re.search(r"\bhidden=true\b", line, re.I):
                     verified_installed_cold = True
                     break
+            if not verified_installed_cold:
+                try:
+                    listed = self.shell(f"pm list packages --user {user} {package}", timeout=20)
+                    saw_clean_shell = True
+                    if any(line.strip() == f"package:{package}" for line in listed.splitlines()):
+                        verified_installed_cold = True
+                except AdbLinkLostError:
+                    raise
+                except AdbError as exc:
+                    last_adb_error = exc
             if verified_installed_cold:
                 component = _try_resolve(f"cmd package resolve-activity --brief --user 0 {package}")
 
         if component:
             try:
                 out = self.shell(f"am start --user {user} -n '{component}'", timeout=30).strip()
+                saw_clean_shell = True
             except AdbLinkLostError:
                 raise
-            except AdbError:
+            except AdbError as exc:
+                last_adb_error = exc
                 out = ""
             if _am_start_ok(out):
                 self._component_cache[cache_key] = component
                 return out
-            if not verified_installed_cold:
+            self._component_cache.pop(cache_key, None)
+            if not verified_installed_cold and out:
                 return out
+            verified_installed_cold = True
 
         if verified_installed_cold:
             for attempt in range(2):
@@ -1135,14 +1172,18 @@ class AdbPhone:
                         f"am start --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
                         timeout=30,
                     ).strip()
+                    saw_clean_shell = True
                 except AdbLinkLostError:
                     raise
-                except AdbError:
+                except AdbError as exc:
+                    last_adb_error = exc
                     out = ""
                 if _am_start_ok(out):
                     return out
                 if attempt == 0:
                     time.sleep(1.0)
+        if not saw_clean_shell and last_adb_error is not None:
+            raise last_adb_error
         raise RuntimeError(f"{package} is not installed in user {user}")
 
     def install_existing(self, package: str, user: int) -> str:

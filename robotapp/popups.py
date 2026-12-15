@@ -39,7 +39,15 @@ SYSTEM_AUTO_HEAL_RULE_IDS: frozenset[str] = frozenset(
     }
 )
 _DIRECT_ADB_TAP_RULE_IDS: frozenset[str] = frozenset(
-    {"tiktok_lockscreen_overlay", "android_perm_notif", "android_perm_media"}
+    {
+        "tiktok_lockscreen_overlay",
+        "android_perm_notif",
+        "android_perm_media",
+        "android_xos_anr",
+        "android_app_crash",
+        "android_bg_anr",
+        "android_anr",
+    }
 )
 
 # Ordered: the first label found on screen wins (2026-12-04, self-healing Stage 2b).

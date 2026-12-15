@@ -295,34 +295,191 @@ class U2Screen:
         self._cached_size: tuple[int, int] | None = None
         self._in_anr_heal = False
 
+    def _sync_input_driver(self, target_serial: str) -> None:
+        if self.input_driver is not None and target_serial and getattr(self.input_driver, "serial", None) != target_serial:
+            try:
+                self.input_driver.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.input_driver.serial = target_serial
+
+    def _is_transient_u2_error(self, exc: BaseException) -> bool:
+        """True for recoverable uiautomator2 HTTP / adbutils / ADB hiccups (never control-stop guards)."""
+        import http.client
+        import socket
+
+        from .adb import AdbLinkLostError
+        from .errors import NeedsHuman, NonRecoverableStop
+        from .window import LockHeld, OutsideWindow
+
+        if isinstance(
+            exc,
+            (KeyboardInterrupt, OutsideWindow, LockHeld, NeedsHuman, NonRecoverableStop, AdbLinkLostError, ScreenTimeout),
+        ):
+            return False
+        if getattr(exc, "reason_code", ""):
+            return False
+        if isinstance(exc, (http.client.HTTPException, ConnectionError, TimeoutError, socket.timeout, EOFError)):
+            return True
+        mod = (getattr(type(exc), "__module__", "") or "").lower()
+        if mod.startswith(("uiautomator2", "adbutils", "urllib3", "requests", "http.client")):
+            return True
+        name = type(exc).__name__.lower()
+        msg = str(exc).lower()
+        return any(
+            tok in name or tok in msg
+            for tok in (
+                "remotedisconnected",
+                "remote end closed",
+                "badstatusline",
+                "incompleteread",
+                "connectionreset",
+                "connectionaborted",
+                "connectionrefused",
+                "broken pipe",
+                "protocolerror",
+                "httperror",
+                "uiautomation",
+                "uiautomator",
+                "atx",
+                "adberror",
+                "adbtimeout",
+                "device offline",
+                "not found",
+                "error: closed",
+                "timed out",
+                "read timed out",
+                "eof",
+            )
+        )
+
+    def _relink_phone_transport(self) -> bool:
+        if self.phone is None:
+            return False
+        relink_rounds = getattr(self.phone, "_relink_rounds", None)
+        if callable(relink_rounds):
+            try:
+                return bool(relink_rounds())
+            except Exception:  # noqa: BLE001
+                return False
+        relink = getattr(self.phone, "_relink", None)
+        if callable(relink):
+            try:
+                return bool(relink())
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    def _rebind_u2(self, *, force: bool = True, relink_phone: bool = True) -> bool:
+        """Re-attach uiautomator2 cleanly after RemoteDisconnected or ADB/mDNS transport change.
+
+        Never mutates `self.serial` until the new device attachment succeeds, so a transient failure
+        never permanently poisons future rebind attempts.
+        """
+        import logging
+
+        logger = logging.getLogger("robotapp")
+        old_serial = self.serial
+        relinked = False
+        if relink_phone and self.phone is not None:
+            is_online = True
+            online_fn = getattr(self.phone, "online", None)
+            if callable(online_fn):
+                try:
+                    is_online = bool(online_fn())
+                except Exception:  # noqa: BLE001
+                    is_online = False
+            if not is_online:
+                relinked = self._relink_phone_transport()
+
+        target = str(getattr(self.phone, "serial", "") or self.serial or "")
+        if not force and target == old_serial:
+            return True
+
+        dev_mod = getattr(type(self.device), "__module__", "")
+        is_real_u2 = dev_mod.startswith("uiautomator2")
+
+        stopper = getattr(self.device, "stop_uiautomator", None)
+        if callable(stopper):
+            try:
+                stopper(wait=False)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if is_real_u2 and target:
+            import uiautomator2 as u2
+
+            for try_idx in (0, 1):
+                try:
+                    new_dev = _within(ATTACH_TIMEOUT, lambda s=target: _attach(u2, s), "uiautomator2 rebind")
+                    self.device = new_dev
+                    self.serial = target
+                    self._attached = True
+                    self._sync_input_driver(target)
+                    if target != old_serial:
+                        logger.info("u2 screen rebound from %s to %s", old_serial, target)
+                    else:
+                        logger.info("u2 screen rebound on %s after disconnect", target)
+                    return True
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("u2 screen rebind to %s failed (try %d): %s", target, try_idx + 1, exc)
+                    if try_idx == 0 and relink_phone and not relinked:
+                        relinked = self._relink_phone_transport()
+                        new_target = str(getattr(self.phone, "serial", "") or target)
+                        if relinked or new_target != target:
+                            target = new_target
+                            continue
+                    return False
+            return False
+
+        # Non-u2 / test-stub device path: run reset/start hooks if available and commit synced serial.
+        recovered = False
+        for hook_name in ("reset_uiautomator", "start_uiautomator"):
+            hook = getattr(self.device, hook_name, None)
+            if callable(hook):
+                try:
+                    _within(ATTACH_TIMEOUT, hook, f"uiautomator2 {hook_name}")
+                    recovered = True
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("u2 stub %s failed: %s", hook_name, exc)
+        if not recovered and relink_phone and not relinked:
+            relinked = self._relink_phone_transport()
+            target = str(getattr(self.phone, "serial", "") or target)
+        if target and target != old_serial:
+            self.serial = target
+            self._sync_input_driver(target)
+            recovered = True
+        if recovered or relinked:
+            self._attached = True
+            return True
+        return False
+
     def _sync_serial(self) -> str:
         """Keep `self.serial`, `self.device`, and `input_driver.serial` in sync if `phone._relink()` switched transport."""
         live = str(getattr(self.phone, "serial", "") or "")
         if live and live != self.serial:
-            old = self.serial
-            self.serial = live
-            if self.input_driver is not None and getattr(self.input_driver, "serial", None) != live:
-                try:
-                    self.input_driver.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                self.input_driver.serial = live
-            # Rebind real uiautomator2 Device so screen reads/taps do not stay pinned to the dead transport.
             dev_mod = getattr(type(self.device), "__module__", "")
             if dev_mod.startswith("uiautomator2"):
-                try:
-                    import uiautomator2 as u2
-
-                    self.device = _within(ATTACH_TIMEOUT, lambda s=live: _attach(u2, s), "uiautomator2 rebind")
-                    self._attached = True
-                    import logging
-
-                    logging.getLogger("robotapp").info("u2 screen rebound from %s to %s", old, live)
-                except Exception as exc:  # noqa: BLE001
-                    import logging
-
-                    logging.getLogger("robotapp").warning("u2 screen rebind to %s failed: %s", live, exc)
+                self._rebind_u2(force=True, relink_phone=False)
+            else:
+                self.serial = live
+                self._sync_input_driver(live)
         return self.serial
+
+    def _run_u2_op(self, op, *, retries: int = 1, retry_sleep_s: float = 0.5):
+        """Run a uiautomator2 operation with `_ensure_attached` inside the recovery loop."""
+        for attempt in range(retries + 1):
+            try:
+                self._ensure_attached()
+                return op()
+            except Exception as exc:  # noqa: BLE001
+                if attempt >= retries or not self._is_transient_u2_error(exc):
+                    raise
+                if not self._rebind_u2(force=True, relink_phone=True):
+                    raise
+                time.sleep(retry_sleep_s)
+        raise AssertionError("unreachable")
 
     @classmethod
     def connect(
@@ -363,12 +520,14 @@ class U2Screen:
             except Exception as exc:  # noqa: BLE001 - retried, then raised
                 last = exc
                 if attempt + 1 < attempts:
-                    if phone is not None and hasattr(phone, "_relink"):
-                        try:
-                            if phone._relink():
-                                active_serial = phone.serial
-                        except Exception:  # noqa: BLE001
-                            pass
+                    if phone is not None:
+                        relinker = getattr(phone, "_relink_rounds", None) or getattr(phone, "_relink", None)
+                        if callable(relinker):
+                            try:
+                                if relinker():
+                                    active_serial = phone.serial
+                            except Exception:  # noqa: BLE001
+                                pass
                     _close_popups_adb(active_serial, guard=guard, phone=phone)
                     time.sleep(3.0)
         raise RuntimeError(f"uiautomator2 did not attach to {active_serial}: {last}")
@@ -420,28 +579,23 @@ class U2Screen:
 
     def _read_elements_once(self) -> list[Element]:
         self.guard.check("read the screen")
-        self._ensure_attached()
         import xml.etree.ElementTree as ET
 
         xml = ""
-        for attempt in (0, 1):
+        for attempt in range(3):
             try:
-                self._sync_serial()
+                self._ensure_attached()
                 xml = _within(DUMP_TIMEOUT, self.device.dump_hierarchy, "screen read")
                 break
             except ET.ParseError:
                 return []
-            except Exception:  # noqa: BLE001 - the server or adb link can drop; relink & retry once
-                if attempt:
+            except Exception as exc:  # noqa: BLE001 - u2 HTTP / adb / mDNS link can drop; rebind & retry
+                if attempt >= 2 or not self._is_transient_u2_error(exc):
                     raise
-                relink = getattr(self.phone, "_relink", None)
-                if callable(relink):
-                    try:
-                        if relink():
-                            self._sync_serial()
-                    except Exception:  # noqa: BLE001
-                        pass
-                time.sleep(2.0)
+                rebound = self._rebind_u2(force=True, relink_phone=True)
+                if not rebound and attempt >= 1:
+                    raise
+                time.sleep(0.5 if rebound else 1.5)
         self.last_xml = xml or ""
         try:
             return parse_hierarchy_xml(self.last_xml)
@@ -512,20 +666,23 @@ class U2Screen:
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.tap_xy: InputDriver failed (%s); falling back to u2", exc)
-        self._ensure_attached()
         press_ms = self.human.tap_press_ms()
-        jsonrpc = getattr(self.device, "jsonrpc", None)
-        if jsonrpc is not None and hasattr(jsonrpc, "click"):
-            def _rpc_click() -> None:
-                try:
-                    rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
-                    jsonrpc.click(rx, ry, press_ms)
-                except TypeError:
-                    self.device.click(x, y)
 
-            _within(ACTION_TIMEOUT, _rpc_click, "tap")
-        else:
-            _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
+        def _do_tap() -> None:
+            jsonrpc = getattr(self.device, "jsonrpc", None)
+            if jsonrpc is not None and hasattr(jsonrpc, "click"):
+                def _rpc_click() -> None:
+                    try:
+                        rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
+                        jsonrpc.click(rx, ry, press_ms)
+                    except TypeError:
+                        self.device.click(x, y)
+
+                _within(ACTION_TIMEOUT, _rpc_click, "tap")
+            else:
+                _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
+
+        self._run_u2_op(_do_tap, retries=1)
         time.sleep(self.human.post_tap_pause_s())
 
     def tap(self, element: Element) -> None:
@@ -555,8 +712,7 @@ class U2Screen:
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.long_press: InputDriver failed (%s); falling back to u2", exc)
-        self._ensure_attached()
-        _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press")
+        self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press"), retries=1)
         jitter(400, 900)
 
     def _pick_visible_editable(self, index: int):
@@ -778,30 +934,35 @@ class U2Screen:
         self.guard.check("type")
         if not text:
             return
-        self._ensure_attached()
         mean_s = ((min_ms + max_ms) / 2.0) / 1000.0
         std_s = max(0.015, (max_ms - min_ms) / 4000.0)
         steps = self.human.plan_keystrokes(
             text, mean_s=mean_s, std_s=std_s, allow_typos=False, allow_thinking=False,
         )
-        self._write_with_self_heal(text, steps, index=index, label="text", clear_before_send_keys=True)
+        self._run_u2_op(
+            lambda: self._write_with_self_heal(text, steps, index=index, label="text", clear_before_send_keys=True),
+            retries=1,
+        )
 
     def type_secret(self, secret: Secret, index: int = 1) -> None:
         """Human-speed Gaussian typing for passwords; the secret is dropped immediately after."""
         value = secret.reveal()
         self.guard.check("type")
-        self._ensure_attached()
-        field = self._editable(index)
         steps: list[KeystrokeStep] = []
         try:
-            try:
-                _within(ACTION_TIMEOUT, field.clear_text, "clear password field")
-            except Exception:  # noqa: BLE001 - an empty field may refuse a clear
-                pass
             steps = self.human.plan_keystrokes(
                 value, mean_s=0.175, std_s=0.050, allow_typos=False, allow_thinking=False,
             )
-            self._write_with_self_heal(value, steps, index=index, label="password", clear_before_send_keys=False)
+
+            def _do_secret() -> None:
+                field = self._editable(index)
+                try:
+                    _within(ACTION_TIMEOUT, field.clear_text, "clear password field")
+                except Exception:  # noqa: BLE001 - an empty field may refuse a clear
+                    pass
+                self._write_with_self_heal(value, steps, index=index, label="password", clear_before_send_keys=False)
+
+            self._run_u2_op(_do_secret, retries=1)
         finally:
             del steps
             del value
@@ -811,47 +972,50 @@ class U2Screen:
         self.guard.check("type")
         if not text:
             return
-        self._ensure_attached()
         steps = self.human.plan_keystrokes(text, allow_typos=True, allow_thinking=True)
-        self._write_with_self_heal(text, steps, index=0, label="text", clear_before_send_keys=True)
+        self._run_u2_op(
+            lambda: self._write_with_self_heal(text, steps, index=0, label="text", clear_before_send_keys=True),
+            retries=1,
+        )
         jitter(220, 520)
 
     def clear_field(self, index: int = 0) -> None:
         """Clear the active or visible EditText, self-healing stolen focus instead of crashing on [focused=True]."""
-        self._ensure_attached()
-        candidates = []
-        if self._has_focused_node():
-            candidates.append(self.device(focused=True))
-        existing = self._find_editable_without_fallback(index)
-        if existing is not None:
-            candidates.append(existing)
-        last_exc: Exception | None = None
-        for target in candidates:
-            try:
-                _within(ACTION_TIMEOUT, target.clear_text, "clear field")
-                return
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
-        recovered = self._recover_text_focus(index)
-        if recovered is not None:
-            try:
-                _within(ACTION_TIMEOUT, recovered.clear_text, "clear field")
-                return
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
-        if last_exc is not None and not _is_focus_error(last_exc):
-            raise last_exc
-        raise FocusLostError(f"no focused or visible text field to clear ({last_exc or 'missing focus'})")
+        def _do_clear() -> None:
+            candidates = []
+            if self._has_focused_node():
+                candidates.append(self.device(focused=True))
+            existing = self._find_editable_without_fallback(index)
+            if existing is not None:
+                candidates.append(existing)
+            last_exc: Exception | None = None
+            for target in candidates:
+                try:
+                    _within(ACTION_TIMEOUT, target.clear_text, "clear field")
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            recovered = self._recover_text_focus(index)
+            if recovered is not None:
+                try:
+                    _within(ACTION_TIMEOUT, recovered.clear_text, "clear field")
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if last_exc is not None and not _is_focus_error(last_exc):
+                raise last_exc
+            raise FocusLostError(f"no focused or visible text field to clear ({last_exc or 'missing focus'})")
+
+        self._run_u2_op(_do_clear, retries=1)
 
     def press_back(self) -> None:
-        self._ensure_attached()
-        _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back")
+        self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back"), retries=1)
         jitter(250, 600)
 
     def hide_keyboard(self) -> None:
         """Close the IME so the screen's own buttons (a bottom "Next") can be tapped."""
-        self._ensure_attached()
         try:
+            self._ensure_attached()
             _within(ACTION_TIMEOUT, self.device.hide_keyboard, "hide keyboard")
         except Exception:  # noqa: BLE001 - Android refuses when no IME is up; not an error
             pass
@@ -874,20 +1038,23 @@ class U2Screen:
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.swipe_curve: InputDriver failed (%s); falling back to u2", exc)
-        self._ensure_attached()
-        jsonrpc = getattr(self.device, "jsonrpc", None)
-        if jsonrpc is not None and hasattr(jsonrpc, "swipePoints"):
-            ppoints: list[int] = []
-            rel2abs = getattr(self.device, "pos_rel2abs", None)
-            for px, py in plan.points:
-                ax, ay = rel2abs(px, py) if callable(rel2abs) else (px, py)
-                ppoints.extend((int(ax), int(ay)))
-            steps = max(2, int(plan.segment_steps))
-            _within(ACTION_TIMEOUT, lambda: jsonrpc.swipePoints(ppoints, steps), "swipe")
-            return
-        x0, y0 = plan.points[0]
-        x1, y1 = plan.points[-1]
-        _within(ACTION_TIMEOUT, lambda: self.device.swipe(x0, y0, x1, y1, plan.duration_s), "swipe")
+
+        def _do_swipe() -> None:
+            jsonrpc = getattr(self.device, "jsonrpc", None)
+            if jsonrpc is not None and hasattr(jsonrpc, "swipePoints"):
+                ppoints: list[int] = []
+                rel2abs = getattr(self.device, "pos_rel2abs", None)
+                for px, py in plan.points:
+                    ax, ay = rel2abs(px, py) if callable(rel2abs) else (px, py)
+                    ppoints.extend((int(ax), int(ay)))
+                steps = max(2, int(plan.segment_steps))
+                _within(ACTION_TIMEOUT, lambda: jsonrpc.swipePoints(ppoints, steps), "swipe")
+                return
+            x0, y0 = plan.points[0]
+            x1, y1 = plan.points[-1]
+            _within(ACTION_TIMEOUT, lambda: self.device.swipe(x0, y0, x1, y1, plan.duration_s), "swipe")
+
+        self._run_u2_op(_do_swipe, retries=1)
 
     def swipe_up(self) -> None:
         width, height = self.size()
@@ -935,17 +1102,23 @@ class U2Screen:
 
     def screenshot(self, path: Path) -> None:
         self.guard.check("take a screenshot")
-        self._ensure_attached()
         path.parent.mkdir(parents=True, exist_ok=True)
-        _within(ACTION_TIMEOUT, lambda: self.device.screenshot(str(path)), "screenshot")
+        self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.screenshot(str(path)), "screenshot"), retries=1)
 
     def size(self) -> tuple[int, int]:
         if self._cached_size is not None and not self._attached:
             return self._cached_size
-        self._ensure_attached()
-        width, height = _within(ACTION_TIMEOUT, self.device.window_size, "window size")
-        self._cached_size = (int(width), int(height))
-        return self._cached_size
+        try:
+            width, height = self._run_u2_op(
+                lambda: _within(ACTION_TIMEOUT, self.device.window_size, "window size"),
+                retries=1,
+            )
+            self._cached_size = (int(width), int(height))
+            return self._cached_size
+        except Exception as exc:  # noqa: BLE001
+            if self._cached_size is not None and self._is_transient_u2_error(exc):
+                return self._cached_size
+            raise
 
     def clipboard(self) -> str | None:
         self._ensure_attached()
