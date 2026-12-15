@@ -2,26 +2,27 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 04:24
+Updated: 2026-12-16 04:56
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
-## Cause found (2026-12-15 21:55 + 2026-12-16 04:20, from saved screens, events and playback_evidence)
+## Cause found (2026-12-15 21:55 + 2026-12-16 04:55, from saved screens, events and playback_evidence)
 1. `pm_yt_seed_1840` / `1803`: old niche check (`33a39d3`), skipped OCR (`d11536f`), watermark/row-swap jitter (`c2c311f`).
 2. `yt_fx_4` / `5` / `6`: USB chooser & sticky Channels Spinner (`c2c311f`), Home video taps / ad abort / feed deadline (`591acc2`), `#SPONSORED` drift & ticking seekbar fingerprint (`d57542e`).
 3. `yt_fx_11`: YouTube dropped `-EN` from `Ch. hololive` titles; bottom Sponsored card dropped rows above it; `GuardedScreen.tap_xy` refused OCR `Subscribe` without fresh OCR re-check (`59254f1`).
-4. `yt_fx_12` (2/3 verified): USB cable reconnected mid-Watch 4, popping `Your Phone Is Charging` which pushed YouTube into PiP over `sing-box` then XOS Launcher with no focus recovery, plus mDNS cleanup error after USB appeared. Fixed all-around USB/PiP/SFA/Launcher self-healing in `5dcfadf`.
+4. `yt_fx_12` (2/3 verified): USB reconnect popped `Your Phone Is Charging`, pushing YouTube into PiP over `sing-box`/Launcher (`5dcfadf` adds all-around USB/PiP/SFA/Launcher self-healing).
+5. `yt_fx_13` (2/3 verified on `kosekibijou`, 0 cleanup errors, `feed_refreshed=true`): full-frame RapidOCR (12–39s/call) + 60s double `tail_s` left time for only 3 Shorts, so 1 Japanese hashtag OCR flicker left 2/3. Fixed by cropping fullscreen Shorts OCR to 40–94% height, capping ONNX threads at 4, and trimming `tail_s` to 5–15s.
 
 ## Live proof streak (target: 3/3 in a row)
 1. Prior passes: `yt_fx_7` (4 verified) and `yt_fx_8` (5 verified).
-2. Fresh streak starts now on `5dcfadf`: queuing `yt_fx_13`, `yt_fx_14`, `yt_fx_15` over USB `0953925324001286`.
+2. Fresh streak starts now: queuing `yt_fx_14`, `yt_fx_15`, `yt_fx_16` over USB `0953925324001286`.
 
-## Current state (2026-12-16 04:24)
-- Branch `explore/nsf2-youtube` (`5dcfadf`) is merged with latest `origin/explore/niche-seed-feed-2` (`5e66dc3`) and `origin/explore/nsf2-fixes` (`a169387`), pushed to `Horali`, 58 targeted tests pass.
-- Queuing `yt_fx_13` behind fixes thread's `fx_done_ig_3` (before 05:30 WIB cutoff).
+## Current state (2026-12-16 04:56)
+- Branch `explore/nsf2-youtube` has all fixes + Shorts OCR speedup pushed to `Horali`, merged with latest `niche-seed-feed-2` and `nsf2-fixes`.
+- Queuing `yt_fx_14` behind fixes thread's `fx_done_ig_3b` (before 05:30 WIB cutoff).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
