@@ -1,6 +1,6 @@
 # Niche seed feed 2 — interim report (2026-12-15)
 
-Status: interim (updated 2026-12-15 14:53 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `41120a1`. Local HEAD is `41120a1`. Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. Targets are pending.
+Status: interim (updated 2026-12-15 15:30 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `9c02b48`. Local HEAD is `c5e4b59` (unpushed replay-counter work). Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. Targets are pending. Plan Day 4 is unconfirmed.
 
 ## Goal
 Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Offline `seed_ok` must be 100% on every capture. Live proof needs 3/3 seed passes per app, 2+ seed creators, `niche_watches_per_search` >= 10 at >= 90% niche watch share, and nightly feed_niche rising toward >= 70% by Day 4.
@@ -37,7 +37,10 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Playback privacy fix `41120a1` (Gemini Neon ultra): guards playback capture in memory and stabilizes TT IDs. 17 red -> 85 green; 15 transport tests pass.
 - Static re-review of `f93d637` (Astra codex_pro3): flagged TT returns to feed before the exact handle check, a possible wireless retry, and the need for an actual zero-search assertion.
 - Review of `41120a1`: flagged missing midpoint identity, the need to enforce crop destination and User 11/app, no unguarded capture retry, and a stable ID need.
-- Pending fixes are split between Gemini accounts on distinct files (`robotapp/warmup/youtube.py`, `robotapp/warmup/search_stream.py`, `tools/nsf2_replay.py`, and new `tests/test_nsf2_recorded.py`). They are uncommitted with no verified test output yet. Both YT regressions remain red until they land.
+- YT video-card/Litho fix `a09c9ea` (Gemini Neon _3): both YT red regressions -> 2 pass. 35 pass including all 4 regressions; 40 related pass. Guards 84 s video-card decision and duplicate unlabeled Litho geometry. Offline synthetic: 10+ exact creator Shorts on one search. GuardedScreen rejects unlabeled tiles in a real probe; visible channel-first route kept. Simulated only, never live.
+- USB pin/identity module `26f1384` (Gemini Neon ultra): 24 new + 15 existing = 39 pass. Integration pending.
+- Missing/late events, ledger and stable IDs `9c02b48` (Gemini Neon _2): adds `nsf2_verified_count` read-only callback. 10 red -> 113 pass.
+- Docs `2107d9b` (OpenCode): records guard reviews and Instagram proof.
 - Phone preflight at 14:22 WIB (OpenCode Luna): USB transport, Infinix X6815D, User 0, normal initial state, idle battery 55%, 36.4 C, lock released, no app used. No live probe has run. No live claim.
 - Static audit (OpenCode Luna) found a shared ledger and a 6-minute code cap. It used obsolete round 1 scope. Discard its policy conclusion. Use the new directive above.
 - No live baseline numbers yet. No final live proof yet.
@@ -66,14 +69,17 @@ Agent quota is unavailable; T3 `task_status` has no quota field. Every row recor
 | Static re-review of `f93d637` | Astra codex_pro3 | flagged TT feed return before exact handle check, possible wireless retry, missing zero-search assertion | unavailable (no telemetry) |
 | Playback privacy + TT stable ID `41120a1` | Gemini Neon ultra | 1 rework (17 red -> 85 green + 15 transport) | unavailable (no telemetry) |
 | Review of `41120a1` | Astra codex_pro3 | flagged midpoint identity, crop destination + User 11/app enforcement, unguarded capture retry, stable ID need | unavailable (no telemetry) |
-| Pending YT/replay fixes (uncommitted, split) | Gemini accounts, distinct files | pending; `youtube.py`, `search_stream.py`, `nsf2_replay.py`, `test_nsf2_recorded.py`; no verified output yet | unavailable (no telemetry) |
+| YT video-card + Litho fix `a09c9ea` | Gemini Neon _3 | 2 YT red -> 2 pass; 35 pass incl all 4 regressions; 40 related; simulated 10+ exact creator Shorts/1 search | unavailable (no telemetry) |
+| USB pin/identity module `26f1384` | Gemini Neon ultra | 24 new + 15 existing = 39 pass; integration pending | unavailable (no telemetry) |
+| Playback credit + ledger + stable IDs `9c02b48` | Gemini Neon _2 | 10 red -> 113 pass; `nsf2_verified_count` read-only callback | unavailable (no telemetry) |
+| Docs `2107d9b` | OpenCode | 0 | unavailable (no telemetry) |
 | Phone preflight + static audit + nightly audit | OpenCode Luna | 0 | unavailable (no telemetry) |
 | Old doc revision `7a249a1` | prior revision | superseded by this refresh; baseline data unchanged | unavailable (no telemetry) |
 
 ## Target status
 | Target | Status | Evidence |
 | --- | --- | --- |
-| 1. Offline seed_ok 100% on all captures | pending | baseline simulator only; IG `90f41ad` green (11 focused + 69 related + 8 replay); playback `41120a1` green (85 + 15 transport); both YT regressions red; review items and pending fixes open |
+| 1. Offline seed_ok 100% on all captures | pending | IG `90f41ad` green; playback `41120a1` green (85 + 15 transport); YT `a09c9ea` 2 red -> 2 pass, 35 incl all 4 regressions, 40 related; `26f1384` 39 pass (integration pending); `9c02b48` 10 red -> 113 pass; review items open; simulated only |
 | 2. Live 3/3 per app, 0 wasted searches | pending | preflight only; no live probe ran; live diagnostics allowed with active safeguards; no live claim |
 | 3. niche_watches_per_search >= 10 live, >= 90% share | pending | 37 score tests green; `90f41ad` 10+ reels/1 profile or 6+4 simulated only; TikTok 10 watches/1 search simulated only; no live data |
 | 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | no live data; nightly audit plan only |
@@ -87,10 +93,43 @@ Agent quota is unavailable; T3 `task_status` has no quota field. Every row recor
 - YT has 5 nichebench runs, the fewest. Some runs are thin (`r1_ig` 2 screens, `r2_yt` 18).
 - S11 dumps are frozen historical captures with no screen order. Their DBs have no job or journal rows.
 - Loose `.log` files in s11 sit outside run dirs.
-- Open review items: TT feed return before exact handle check, possible wireless retry, missing zero-search assertion, missing midpoint identity, crop destination + User 11/app enforcement, unguarded capture retry, stable ID need. Both YT regressions are still red.
+- Open review items: TT feed return before exact handle check, possible wireless retry, missing zero-search assertion, missing midpoint identity, crop destination + User 11/app enforcement, unguarded capture retry, stable ID need. USB pin module integration pending.
+
+## Live acceptance checklist
+
+### Strict user constraints (verbatim from the main goal file)
+HARD GUARDS from `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`:
+1. Phone: vtubers user 11 only; return to User 0 at the end. Never the Samsung (SM_*), never other brands, never GTA 6 Clips (a71775cd...).
+2. Never press Post/Share/Upload. Never type passwords or codes. Never solve a CAPTCHA (stop: NeedsHuman). Never tap Play "Download". Never uninstall an app or clear its data.
+3. Daytime live runs on vtubers are allowed now, in build mode (build=True), any length. Never create window_override.json. No phone use 05:30-10:00 WIB (the posting run). Stop live work if a ClipMaker sitting starts (data/status.json).
+4. vtubers only: no search cap, no write caps, any number of probes (keep logging searches in data/sst-tmp/live_search_ledger.json). Every other brand keeps all its limits.
+5. Take the phone lock; wait, never break it. Heat: start below 42 C, stop at 45 C. Do not run the robot Wi-Fi sync.
+6. Do not loosen gates or is_niche. All RobotApp tests and ClipMaker tests/test_warmup_gates.py pass.
+7. Never read or print secrets, .env, tokens or passwords.
+8. Stage files by name, `git commit -- <paths>`, Conventional Commits, no AI attribution. Never merge, never push to main.
+9. Keep handoffs/niche-seed-feed-2.md (max 60 lines) up to date after each win.
+
+### Accepted live evidence (all must hold)
+- [ ] Each app (IG, TT, YT) has 3 consecutive scored attempts that pass, with 2 different creators across those 3 attempts.
+- [ ] Each search returns >= 10 unique verified niche watches at >= 90% actual watch time.
+- [ ] Count unique verified playback only after the actual ledger reservation. Do not count duplicates, ads, placeholders, app chrome, or unverified watches.
+- [ ] Keep search-free diagnostics separate from the 3 consecutive scored attempts. Do not mix them into a scored run.
+- [ ] Log every search in `data/sst-tmp/live_search_ledger.json`. Keep every failure; never retry to hide a failed run.
+- [ ] Stop on every stop condition (heat, lock, posting window, ClipMaker sitting, CAPTCHA, posting press). Do not bypass them.
+- [ ] `feed_niche` printed per app every night with source and date for each feed reading. Do not claim the >= 70% Day 4 target before live numbers show it. Plan Day 4 is unconfirmed.
+- [ ] VPN drops stay 0.
+
+### Attempts per app
+| App | Search-free diagnostics | Scored attempts (consecutive) | Best result | Live acceptance |
+| --- | --- | --- | --- | --- |
+| Instagram | none | none | none | pending |
+| TikTok | none | none | none | pending |
+| YouTube | none | none | none | pending |
+
+No attempt has run on the phone yet. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
 
 ## PRs and failed work
-- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `41120a1`. Local HEAD is `41120a1`. Never merge or push to main.
+- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `9c02b48`. Local HEAD is `c5e4b59` (unpushed). Never merge or push to main.
 - Old doc revision `7a249a1` is superseded by this refresh; actual baseline `7e4d9a3` data is preserved.
 - Metric rework: 11 failed before fixes (pre-search duplicates, conflicting labels, exact threshold); 37 green now.
 - Guard controls: 4 integration failures in `8af1a55` were fixed by `7bd8dd4` + `510bf2c`; 38 green now. Later `f93d637` went 4 failed -> 71 passed.
@@ -98,5 +137,8 @@ Agent quota is unavailable; T3 `task_status` has no quota field. Every row recor
 - IG Accounts: `90f41ad` fixed the `for_you` red test and short-list miss; 11 focused, 69 related, 8 replay pass. Simulated only.
 - Playback privacy: `41120a1` fixed 17 red tests to 85 green plus 15 transport pass.
 - Reviews flagged open items. `41120a1` review: midpoint identity, crop destination and User 11/app, unguarded capture retry, stable ID. `f93d637` static re-review: TT feed return before exact handle check, possible wireless retry, missing zero-search assertion.
-- Pending fixes are split between Gemini accounts on distinct files and remain uncommitted. Both YT regressions are still red until those land.
-- No live probe has run. No live proof yet.
+- YT video-card/Litho fix `a09c9ea`: 2 YT red -> 2 pass; 35 incl all 4 regressions; 40 related; offline synthetic 10+ exact creator Shorts on one search. Simulated only.
+- USB pin `26f1384`: 24 new + 15 existing = 39 pass; integration pending.
+- Playback credit `9c02b48`: 10 red -> 113 pass; `nsf2_verified_count` read-only callback; ledger + stable IDs.
+- Agent quota unavailable for every unit; no telemetry exists.
+- No live probe has run. No live proof yet. Plan Day 4 unconfirmed.
