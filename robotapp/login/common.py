@@ -17,6 +17,7 @@ from ..errors import NeedsHuman, RobotError
 from ..log import Secret
 from ..secrets import Chameleon
 from ..ui import Element, Screen, find, find_exact, is_system_nav
+from .devloop import DEVLOOP_DOMAIN, DevloopCodeReader, code_reader_for_email, is_devloop_email
 
 _PASSWORD_SCRUB_RE = re.compile(r"\b\d{6}\b")
 _OTP_SIX_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
@@ -363,6 +364,9 @@ def sync_gmail_inbox(
     sleep: Callable[[float], None] | None = None,
 ) -> list[Element]:
     """Open Gmail in `user`, exit open threads, switch to `email`, and pull-to-refresh Inbox."""
+    addr = (email or "").strip().lower()
+    if addr and (addr in BLOCKED_EMAILS or is_devloop_email(addr)):
+        raise RobotError(f"refusing to open Gmail inbox for {addr}")
     sleep_fn = time.sleep if sleep is None else sleep
     phone.start_app(_GMAIL_PKG, user)
     elements: list[Element] = []
@@ -521,7 +525,9 @@ class GmailCodeReader:
         return codes
 
     @classmethod
-    def snapshot_existing(cls, phone: Any, app: str | None = None) -> set[str]:
+    def snapshot_existing(cls, phone: Any, app: str | None = None, *, email: str = "") -> set[str]:
+        if is_devloop_email(email):
+            return DevloopCodeReader.snapshot_existing(phone, app=app, email=email)
         try:
             dump = phone.shell("dumpsys notification --noredact", timeout=20)
         except Exception:  # noqa: BLE001
@@ -620,6 +626,21 @@ class GmailCodeReader:
         screen: Any = None,
         return_package: str = "",
     ) -> str:
+        if is_devloop_email(email):
+            return DevloopCodeReader.poll_fresh_code(
+                phone,
+                user=user,
+                email=email,
+                app=app,
+                existing=existing,
+                dry_run=dry_run,
+                wait_s=wait_s,
+                emit=emit,
+                code_provider=code_provider,
+                sleep=sleep,
+                screen=screen,
+                return_package=return_package,
+            )
         sleep_fn = time.sleep if sleep is None else sleep
         if code_provider is not None:
             raw = (code_provider() or "").strip()

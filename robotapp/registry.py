@@ -104,6 +104,46 @@ class Registry:
     def set_brand_state(self, brand_id: str, state: str) -> None:
         self.db.execute("UPDATE brands SET state = ?, updated_at = ? WHERE brand_id = ?", (state, _now(), brand_id))
 
+    def link_account_email(
+        self,
+        brand_id: str,
+        *,
+        platform: str,
+        email_account_id: str,
+        email: str,
+        profile_id: str = "",
+        handle: str = "",
+    ) -> Brand:
+        """Attach an email account id and address to a brand's platform entry without touching other platforms."""
+        brand = self.brand(brand_id)
+        if brand is None:
+            raise KeyError(f"brand not found in registry: {brand_id}")
+        accounts = [dict(a) for a in brand.accounts]
+        matched = False
+        for item in accounts:
+            if item.get("platform") == platform and (not profile_id or not item.get("profile_id") or item.get("profile_id") == profile_id):
+                item["email_account_id"] = email_account_id
+                item["email"] = email
+                if profile_id and not item.get("profile_id"):
+                    item["profile_id"] = profile_id
+                if handle:
+                    item["handle"] = handle
+                matched = True
+                break
+        if not matched:
+            accounts.append({
+                "platform": platform,
+                "profile_id": profile_id,
+                "email_account_id": email_account_id,
+                "email": email,
+                "handle": handle,
+            })
+        self.db.execute(
+            "UPDATE brands SET accounts = ?, updated_at = ? WHERE brand_id = ?",
+            (json.dumps(accounts), _now(), brand_id),
+        )
+        return self.brand(brand_id)  # type: ignore[return-value]
+
     # -- spaces ------------------------------------------------------------------------------------
     def _space(self, user_id: int, name: str, state: str, brand_id: str | None) -> None:
         self.db.execute(

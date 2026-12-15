@@ -26,6 +26,7 @@ from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wa
 from .common import (
     AccountResult,
     GmailCodeReader,
+    code_reader_for_email,
     derive_signup_identity,
     non_system_elements,
     sanitize_hierarchy_xml,
@@ -386,7 +387,7 @@ class InstagramLogin:
         t0 = time.monotonic()
         act_name = "switch" if switch else "login"
         sec_strings = (secret.reveal(),) if secret is not None else ()
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="instagram")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="instagram", email=email)
 
         self._clean_launch(package)
         elements = self._wait_launch(package, timeout_s=60.0, step="login_launch", secrets=sec_strings, job_id=job_id)
@@ -573,7 +574,7 @@ class InstagramLogin:
             birth_day=birth_day,
         )
         sec_strings = (secret.reveal(),) if secret is not None else ()
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="instagram")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="instagram", email=email)
 
         self._clean_launch(package)
         elements = self._wait_launch(package, timeout_s=60.0, step="signup_launch", secrets=sec_strings, job_id=job_id)
@@ -703,14 +704,14 @@ class InstagramLogin:
                 if capture_dir is not None:
                     self._save_clean_fixture(capture_dir / "instagram_signup_code_form.xml", sec_strings)
                 if not code_entered:
-                    code = GmailCodeReader.poll_fresh_code(
+                    code = code_reader_for_email(email).poll_fresh_code(
                         self.phone,
                         user=self.user,
                         email=email,
                         app="instagram",
                         existing=existing_codes,
                         dry_run=dry_run,
-                        wait_s=75.0,
+                        wait_s=3.0 if dry_run else 75.0,
                         emit=self.emit,
                         code_provider=self.code_provider,
                         screen=self.screen,
@@ -1325,7 +1326,7 @@ class InstagramLogin:
 
             if CODE_FORM.matches(els):
                 if not entered_code:
-                    code = GmailCodeReader.poll_fresh_code(
+                    code = code_reader_for_email(email).poll_fresh_code(
                         self.phone,
                         user=self.user,
                         email=email,
