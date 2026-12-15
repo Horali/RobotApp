@@ -556,6 +556,7 @@ def test_run_live_pins_adb_phone_to_infinix_model_and_cache(tmp_path, monkeypatc
         )
 
     monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    (tmp_path / "status.json").write_text(json.dumps({"state": "idle"}), encoding="utf-8")
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "192.168.1.52:36065")
@@ -608,6 +609,7 @@ def test_run_live_aggregates_feed_swipe_checkpoints(tmp_path, monkeypatch):
             self.driver.emit({"t": "feed_swipe", "app": "youtube", "moved": True, "retry": False})
 
     monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    (tmp_path / "status.json").write_text(json.dumps({"state": "idle"}), encoding="utf-8")
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")
