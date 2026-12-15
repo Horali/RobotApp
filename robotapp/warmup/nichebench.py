@@ -245,7 +245,21 @@ def _resolve_youtube_shorts_elements(worker, screen, elements: list[Element]) ->
     ):
         return elements
     if not is_youtube_blank_litho_shorts_container(elements):
-        return elements
+        # Cause (2026-12-15, pm_yt_seed_1803): the middle and end reads showed a real player with partly
+        # labelled controls (so it is not a blank Litho frame) but no caption; identity was None and the proof
+        # failed with identity_unreadable. One OCR read fills the missing caption. Still fail closed.
+        if not (
+            is_real_video_player("youtube", elements, long_form=False)
+            and not _is_seed_or_search_residue("youtube", elements)
+            and not has_ad(elements)
+            and not is_paused_or_loading("youtube", elements, long_form=False)
+        ):
+            return elements
+        try:
+            ocr_els = filter_app_elements(screen.elements(force_ocr=True))
+        except TypeError:
+            return elements
+        return ocr_els if playback_identity(worker, ocr_els, long_form=False) is not None else elements
     if (
         _is_seed_or_search_residue("youtube", elements)
         or has_ad(elements)
@@ -1973,8 +1987,9 @@ def sample_probe_feed(
     feed_niche_watch_s = 0.0
     feed_off_skipped = 0
     watched_feed_ids: set[str] = set()
+    min_loop_s = 18.0 if gate.platform == "youtube" else 8.0
     for index in range(limit):
-        if deadline is not None and (deadline - now()).total_seconds() < 8.0:
+        if deadline is not None and (deadline - now()).total_seconds() < min_loop_s:
             break
         if index:
             gate.driver.check_environment()
@@ -2086,7 +2101,8 @@ def sample_probe_feed(
                 },
             }
             if watch_niche and bool(reason) and item_id not in watched_feed_ids:
-                rem_s = (deadline - now()).total_seconds() - 6.0 if deadline is not None else 60.0
+                watch_reserve_s = 28.0 if gate.platform == "youtube" else 6.0
+                rem_s = (deadline - now()).total_seconds() - watch_reserve_s if deadline is not None else 60.0
                 if rem_s >= 4.0:
                     try:
                         spent, full = gate.driver.watch_niche_item(

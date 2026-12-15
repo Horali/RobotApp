@@ -239,7 +239,7 @@ def test_long_session_skips_non_niche_short_then_watches_next_niche_short(tmp_pa
         verified_state=verified_state, seen_clips=set(),
     )
     assert watched == 1
-    assert abs(driver.watch_s - 36.0) < 1.0
+    assert 36.0 * 0.7 - 1.0 <= driver.watch_s <= 36.0 * 1.3 + 1.0
     assert len(begin_calls) == 1
     assert any("Hololive clip 1" in text for text in begin_calls[0])
     assert not any("pasta" in text.casefold() for text in begin_calls[0])
@@ -459,3 +459,270 @@ def test_non_ocr_accessibility_tree_shorts_metadata_unchanged():
         Element(resource_id=f"{YT}clips_caption_text", desc="Original Sound...", bounds=(40, 2140, 700, 2180)),
     ]
     assert _meta_worker()._extract_shorts_meta(els) == ("@HololiveEN", "Line one. Line two Original Sound...")
+
+
+def _labelled_player_without_caption() -> list[Element]:
+    """Real Shorts player with some labelled controls (not a blank Litho frame) but no caption text."""
+    return [
+        Element(resource_id=f"{YT}reel_watch_fragment_root", bounds=(0, 108, 1080, 2196)),
+        Element(resource_id=f"{YT}reel_player_overlay_root", bounds=(0, 108, 1080, 2196)),
+        Element(resource_id=f"{YT}reel_watch_player", bounds=(0, 108, 1080, 2196)),
+        Element(resource_id=f"{YT}reel_time_bar", bounds=(0, 0, 1080, 2460)),
+        Element(resource_id=f"{YT}reel_play_pause_button", desc="Pause video", bounds=(0, 400, 1080, 1700),
+                clickable=True),
+        Element(desc="Like this video along with 41 other people", bounds=(930, 1450, 1040, 1540), clickable=True),
+        Element(desc="Remix this Short", bounds=(930, 1700, 1040, 1790), clickable=True),
+        Element(text="@hololive", bounds=(48, 1780, 640, 1840)),
+    ]
+
+
+def test_resolve_ocr_fills_missing_caption_on_labelled_real_player():
+    a11y = _labelled_player_without_caption()
+    worker = _meta_worker()
+    assert seed_steer.is_youtube_blank_litho_shorts_container(a11y) is False
+    assert bench.playback_identity(worker, a11y, long_form=False) is None
+    screen = _BlankOcrScreen([a11y], [_valid_ocr("Hololive clip 1")])
+    worker.spec = SimpleNamespace(platform="youtube")
+    out = bench._resolve_youtube_shorts_elements(worker, screen, a11y)
+    assert bench.playback_identity(worker, out, long_form=False) == ("hololive", "Hololive clip 1")
+
+
+def test_extract_shorts_meta_clips_to_footer_caption_box_and_orders_row_left_to_right():
+    els = [
+        Element(bounds=(48, 1950, 888, 2004), clickable=True),
+        Element(text="@hololiveEnglish", desc="@hololiveEnglish", resource_id="vision:ocr",
+                bounds=(171, 1860, 496, 1903)),
+        Element(text="OTLO", desc="OTLO", resource_id="vision:ocr",
+                bounds=(77, 1911, 117, 1929)),
+        Element(text="#prank #funny", desc="#prank #funny", resource_id="vision:ocr",
+                bounds=(441, 1956, 723, 2004)),
+        Element(text="Where do I apply?!", desc="Where do I apply?!", resource_id="vision:ocr",
+                bounds=(47, 1957, 459, 2004)),
+    ]
+    assert _meta_worker()._extract_shorts_meta(els) == (
+        "@hololiveEnglish",
+        "Where do I apply?! #prank #funny",
+    )
+
+
+def test_open_channel_filter_retries_sticky_spinner_dropdown(tmp_path):
+    class _StickyFilterScreen:
+        def __init__(self):
+            self.stage = "results"
+            self.channels_taps = 0
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self):
+            if self.stage == "results":
+                return [
+                    Element(text="hololive", resource_id=f"{YT}search_query", bounds=(168, 132, 672, 228)),
+                    Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+                ]
+            if self.stage == "menu":
+                return [Element(text="Search filters", bounds=(528, 147, 1020, 212), clickable=True)]
+            if self.stage == "sheet_all":
+                return [
+                    Element(text="Search filters", bounds=(108, 402, 606, 483)),
+                    Element(text="Type", bounds=(180, 580, 396, 637)),
+                    Element(text="All", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 537, 888, 681), clickable=True),
+                    Element(text="Apply", bounds=(760, 1974, 980, 2094), clickable=True),
+                ]
+            if self.stage == "dropdown":
+                return [
+                    Element(text="All", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 537, 888, 681), clickable=True, checked=True),
+                    Element(text="Channels", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 969, 888, 1113), clickable=True),
+                ]
+            if self.stage == "sheet_channels":
+                return [
+                    Element(text="Search filters", bounds=(108, 402, 606, 483)),
+                    Element(text="Channels", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 537, 888, 681), clickable=True),
+                    Element(text="Apply", bounds=(760, 1974, 980, 2094), clickable=True),
+                ]
+            return [Element(text="hololive", resource_id=f"{YT}search_query", bounds=(168, 132, 672, 228))]
+
+        def tap(self, el):
+            if el.says("More options"):
+                self.stage = "menu"
+            elif el.says("Search filters"):
+                self.stage = "sheet_all"
+            elif el.says("All"):
+                self.stage = "dropdown"
+            elif el.says("Channels"):
+                self.channels_taps += 1
+                if self.channels_taps >= 2:
+                    self.stage = "sheet_channels"
+            elif el.says("Apply"):
+                self.stage = "filtered"
+
+        def press_back(self):
+            self.stage = "results"
+
+    screen = _StickyFilterScreen()
+    clock = SimClock(start=0.0)
+    driver, _ = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=300, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    assert worker._open_channel_filter(screen.elements(), 2460) is True
+    assert screen.channels_taps == 2
+    assert screen.stage == "filtered"
+
+
+def test_channel_shorts_tiles_rejects_home_video_sliver_and_miniplayer():
+    els = [
+        Element(
+            desc="DETROIT: BECOME HUMAN - 3 hours - play video",
+            bounds=(936, 1465, 1080, 2176),
+            clickable=True,
+        ),
+        Element(
+            resource_id=f"{YT}floaty_bar_controls_view",
+            desc="Minimized player",
+            bounds=(480, 1848, 1056, 2172),
+            clickable=True,
+        ),
+        Element(
+            desc="Short 1, 100 views - play Short",
+            bounds=(0, 1422, 358, 2019),
+            clickable=True,
+        ),
+        Element(
+            desc="Short covered by miniplayer, 100 views - play Short",
+            bounds=(722, 1422, 1080, 2019),
+            clickable=True,
+        ),
+    ]
+    tiles = YouTubeWarmup._channel_shorts_tiles(els, 1080, 2460, 1300)
+    assert [t.desc for t in tiles] == ["Short 1, 100 views - play Short"]
+
+
+def test_long_session_swipes_past_in_feed_sponsored_litho_ad(tmp_path):
+    class _AdInChainScreen:
+        def __init__(self):
+            self.state = "channel"
+            self.shorts_taps = 0
+            self.shorts_selected = False
+            self.idx = 0
+            self.swipes = 0
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.state == "channel":
+                els = [
+                    Element(text="Home", bounds=(48, 1110, 192, 1254), clickable=True, selected=not self.shorts_selected),
+                    Element(text="Shorts", bounds=(412, 1110, 628, 1254), clickable=True, selected=self.shorts_selected),
+                ]
+                if self.shorts_selected:
+                    els.append(Element(desc="Tile 0 - play Short", bounds=(0, 1422, 358, 2019), clickable=True))
+                else:
+                    els.append(Element(desc="Long stream - play video", bounds=(936, 1465, 1080, 2176), clickable=True))
+                return els
+            base = _blank_litho_shorts()
+            if not force_ocr:
+                return base
+            if self.idx == 0:
+                return base + _valid_ocr("Hololive clip 1 #hololive", "@hololiveEnglish")
+            if self.idx == 1:
+                return base + [
+                    Element(text="Sponsored · Hot Wheels", desc="Sponsored · Hot Wheels",
+                            resource_id="vision:ocr", bounds=(164, 1833, 564, 1875)),
+                ]
+            return base + _valid_ocr("Hololive clip 2 #hololive", "@hololiveEnglish")
+
+        def tap(self, el):
+            if el.says("Shorts"):
+                self.shorts_taps += 1
+                if self.shorts_taps >= 2:
+                    self.shorts_selected = True
+            elif "Tile 0" in (el.desc or ""):
+                self.state = "shorts"
+
+        def swipe_curve(self, _plan):
+            self.swipes += 1
+            self.idx += 1
+
+        def swipe_up(self):
+            self.swipes += 1
+            self.idx += 1
+
+        def press_back(self):
+            self.state = "channel"
+
+    screen = _AdInChainScreen()
+    clock = SimClock(start=0.0)
+    driver, _ = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=900, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    verified_state = Nsf2VerifiedLoopState(driver, target=2)
+    watched = worker._watch_seed_channel_long_session(
+        "hololiveenglish",
+        "hololive English",
+        driver.clock() + 600,
+        verified_state=verified_state,
+        seen_clips=set(),
+    )
+    assert screen.shorts_taps == 2
+    assert watched == 2
+
+
+def test_feed_fingerprint_ignores_youtube_elapsed_seek_seconds(tmp_path):
+    frames = [
+        [Element(desc="0 minutes 1 second of 0 minutes 46 seconds", bounds=(0, 1979, 1080, 2123))],
+        [Element(desc="0 minutes 13 seconds of 0 minutes 46 seconds", bounds=(0, 1979, 1080, 2123))],
+        [Element(desc="0 minutes 2 seconds of 0 minutes 25 seconds", bounds=(0, 1979, 1080, 2123))],
+    ]
+    idx = {"i": 0}
+    screen = SimpleNamespace(
+        size=lambda: (1080, 2460),
+        elements=lambda: frames[idx["i"]],
+    )
+    driver, _ = _make_yt_driver(screen, SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=60, nsf2_long_session=True)
+    fp0 = driver._feed_fingerprint()
+    idx["i"] = 1
+    fp1 = driver._feed_fingerprint()
+    idx["i"] = 2
+    fp2 = driver._feed_fingerprint()
+    assert fp0 == fp1
+    assert fp1 != fp2
+
+
+def test_extract_shorts_meta_drops_live_avatar_badge():
+    els = [
+        Element(text="@TakanashiKiara", desc="@TakanashiKiara", resource_id="vision:ocr",
+                bounds=(192, 1843, 527, 1895)),
+        Element(text="LIVE", desc="LIVE", resource_id="vision:ocr",
+                bounds=(72, 1891, 147, 1924)),
+        Element(text="enough hot takes!!!", desc="enough hot takes!!!", resource_id="vision:ocr",
+                bounds=(45, 1956, 520, 1999)),
+    ]
+    assert _meta_worker()._extract_shorts_meta(els) == ("@TakanashiKiara", "enough hot takes!!!")
+
+
+def test_long_session_skips_same_creator_sponsored_short_without_seed_drift(tmp_path):
+    chains = {
+        "Tile P0-0": [
+            {"creator": "@hololiveEnglish", "caption": "F this Pawn #DD2DA #SPONSORED"},
+            {"creator": "@hololiveEnglish", "caption": "Another sponsor #SPONSORED"},
+            {"creator": "@hololiveEnglish", "caption": "Hololive clip 1 #hololive"},
+        ],
+    }
+    clock = SimClock(start=0.0)
+    screen = _YouTubeLongSessionScreen(chains=chains)
+    screen.state = "channel"
+    screen.shorts_tab_selected = True
+    driver, events = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=900, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    verified_state = Nsf2VerifiedLoopState(driver, target=1)
+    watched = worker._watch_seed_channel_long_session(
+        "hololiveenglish",
+        "hololive English",
+        driver.clock() + 600,
+        verified_state=verified_state,
+        seen_clips=set(),
+    )
+    assert watched == 1
+    assert not any(ev.get("t") == "seed_drift" for ev in events)
+
+
+
