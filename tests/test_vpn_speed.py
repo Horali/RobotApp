@@ -9,6 +9,8 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from robotapp import cli, vpn
 from robotapp.config import Settings
 from robotapp.fake import FakePhone, FakeScreen, fake_guard
@@ -279,14 +281,13 @@ def test_setup_vpn_restores_fail_closed_lockdown_when_rebuild_crashes(monkeypatc
         raise ValueError("simulated crash during import")
 
     monkeypatch.setattr(vpn, "sfa_import", boom)
+    monkeypatch.setattr(vpn, "lan_ip", lambda phone_host="": "127.0.0.1")
     chameleon = SimpleNamespace(
         proxy=lambda pid: {"host": "65.195.107.138", "port": 1080, "username": "u", "password": None, "protocol": "socks5"}
     )
     settings = Settings(data_dir=tmp_path)
-    try:
+    with pytest.raises(ValueError, match="simulated crash during import"):
         cli.setup_vpn(phone, FakeScreen(), chameleon, settings, 12, "proxy-12", lambda e: None)
-    except ValueError:
-        pass
     assert always_on_calls == [12]
 
 
