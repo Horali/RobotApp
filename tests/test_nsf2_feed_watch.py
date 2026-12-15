@@ -137,3 +137,41 @@ def test_sample_probe_feed_fast_sampling_when_watch_niche_false() -> None:
     assert "feed_niche_watched" not in result.checkpoints
     assert not any(ev.get("t") == "feed_niche_watch" for ev in events)
     assert driver.watch_s == 0.0
+
+
+def test_sample_probe_feed_keeps_watched_niche_item_on_post_watch_window_cutoff(monkeypatch) -> None:
+    from robotapp.warmup.base import SessionCutoff
+
+    events: list[dict] = []
+    clock = SimClock(start=100.0)
+    now_t = [datetime(2026, 12, 16, 4, 10, 0, tzinfo=bench.WIB)]
+
+    def sim_sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        now_t[0] += timedelta(seconds=seconds)
+
+    frames = [_tt_frame("@hololive_official", "hololive production #vtuber live singing stream! 0:02 / 0:15")]
+    screen = _FeedWatchScreen(frames)
+    driver = WarmupSessionDriver(
+        build_vtubers_spec("tiktok", watch_time_s=300),
+        FakePhone(guard=fake_warmup_guard()),
+        screen,
+        events.append,
+        clock=clock.now,
+        sleep=sim_sleep,
+        rng=random.Random(3),
+    )
+    worker = _StubWorker(driver)
+    result = bench.CaseResult("live_cutoff", "tiktok", "seed")
+
+    def _raise_cutoff(*args, **kwargs):
+        raise SessionCutoff("window_cutoff", "done")
+
+    monkeypatch.setattr("robotapp.warmup.niche_writes.maybe_like_current_niche_item", _raise_cutoff)
+    bench.sample_probe_feed(
+        worker, result, 2, deadline=now_t[0] + timedelta(seconds=90), now=lambda: now_t[0], watch_niche=True,
+    )
+    assert result.feed_hits == 1
+    assert result.feed_total == 1
+    assert result.checkpoints["feed_niche_watched"] == 1
+

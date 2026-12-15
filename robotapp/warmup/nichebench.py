@@ -2129,6 +2129,7 @@ def sample_probe_feed(
                         "truncated": sig.truncated,
                     },
                 }
+                items.append(item_dict)
                 if watch_niche and bool(reason) and item_id not in watched_feed_ids:
                     rem_s = (deadline - now()).total_seconds() - 12.0 if deadline is not None else 60.0
                     if rem_s >= 4.0:
@@ -2196,7 +2197,6 @@ def sample_probe_feed(
                     gate.driver.videos_seen += 1
                     gate.driver.off_niche_videos += 1
                     feed_off_skipped += 1
-                items.append(item_dict)
     except SessionCutoff as cutoff:
         if cutoff.reason_code != "window_cutoff":
             raise
