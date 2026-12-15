@@ -366,7 +366,7 @@ class WarmupSessionDriver:
         self._learned_creators_path: Path | None = (
             learned_creators_path
             if learned_creators_path is not None
-            else (None if (isinstance(phone, FakePhone) or spec.test_mode) else DEFAULT_LEARNED_CREATORS_PATH)
+            else (DEFAULT_LEARNED_CREATORS_PATH if (isinstance(phone, AdbPhone) and not spec.test_mode) else None)
         )
         self._base_targets = dict(spec.targets)
         self.clock = clock

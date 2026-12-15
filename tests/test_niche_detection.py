@@ -338,3 +338,22 @@ def test_non_vtubers_brand_isolation() -> None:
     assert not creators.is_niche("gta6 rockstar trailer #gta6", "a71775cde9e44208b00c71b2be00fdce")
     assert creators.is_niche("pottery wheel glazing tutorial", "custom_brand", extra_keywords=["pottery"])
     assert not creators.is_niche("hololive vtuber clip", "custom_brand", extra_keywords=["pottery"])
+
+
+def test_default_learned_store_ignores_non_adb_mock_phones(monkeypatch, tmp_path) -> None:
+    fake_default = tmp_path / "should_not_exist.json"
+    monkeypatch.setattr("robotapp.warmup.base.DEFAULT_LEARNED_CREATORS_PATH", fake_default)
+    spec = build_vtubers_spec("tiktok", queries=["hololive"])
+    mock_phone = SimpleNamespace(serial="mock:0", guard=None)
+    driver = WarmupSessionDriver(spec, mock_phone, FakeScreen(), lambda _ev: None, clock=SimClock().now)
+    assert driver._learned_creators_path is None
+    assert (
+        driver.observe_niche_clip(
+            creator="hololive_clipper",
+            caption="Hololive clip #hololive",
+            niche_text="hololive_clipper Hololive clip #hololive",
+            clip_id="mock_1",
+        )
+        is False
+    )
+    assert not fake_default.exists()
