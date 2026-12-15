@@ -573,11 +573,19 @@ class TikTokWarmup:
                 return handles
             return sorted(handles, key=lambda handle: 0 if is_niche(handle, brand) else 1)
 
-        first = self._open_seed_profile(
-            _prefer_niche_handles([
+        if long_session:
+            first_candidates = _prefer_niche_handles([
+                handle for handle in allowed_handles if handle not in excluded and handle not in recent
+            ]) + _prefer_niche_handles([
+                handle for handle in allowed_handles if handle not in excluded and handle in recent
+            ])
+        else:
+            first_candidates = _prefer_niche_handles([
                 handle for handle in allowed_handles if handle not in excluded
                 and (handle not in recent or handle == preferred[0])
-            ]),
+            ])
+        first = self._open_seed_profile(
+            first_candidates,
             deadline=seed_deadline_t,
         )
         self.driver.emit_search(target.query, ok=bool(first), off_niche=False)
@@ -595,8 +603,9 @@ class TikTokWarmup:
             verified_state=verified_state,
             seen_videos=seen_videos,
         )
-        if watches and rotate and not verify_allowlisted_handle(first, target):
+        if watches and rotate and (long_session or not verify_allowlisted_handle(first, target)):
             self._record_seed(first, seed_ledger)
+            recent.add(first)
 
         if long_session:
             assert verified_state is not None
@@ -859,6 +868,7 @@ class TikTokWarmup:
         scrolled = False
         non_niche_skips = 0
         max_non_niche_skips = 6
+        non_niche_exhausted = False
         brand = self.driver.brand_ref()
 
         def _done_for_count() -> bool:
@@ -932,9 +942,9 @@ class TikTokWarmup:
                         if (
                             author and caption
                             and not is_niche(f"{author} {caption}", brand)
-                            and not is_niche(handle, brand)
                         ):
                             if non_niche_skips >= max_non_niche_skips:
+                                non_niche_exhausted = True
                                 break
                             seen_videos.add(video_key)
                             non_niche_skips += 1
@@ -955,6 +965,8 @@ class TikTokWarmup:
                             seen_videos.add(video_key)
                             self.driver.videos_seen += 1
                             full_watch = spent >= item["est_len_s"]
+                            if full_watch:
+                                non_niche_skips = 0
                             watched_full += int(full_watch)
                             if seed:
                                 self.driver.emit({
@@ -992,8 +1004,10 @@ class TikTokWarmup:
                 if not self._profile_still_verified(handle, after_back, scrolled=scrolled):
                     profile_lost = True
                     break
+                if non_niche_exhausted:
+                    break
 
-            if profile_lost or _done_for_count() or not long_session:
+            if profile_lost or _done_for_count() or not long_session or non_niche_exhausted:
                 break
             eff_deadline = self._effective_deadline(deadline)
             if self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:

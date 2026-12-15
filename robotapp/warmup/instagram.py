@@ -993,7 +993,6 @@ class InstagramWarmup:
                         if (
                             meta_author and meta_caption
                             and not is_niche(f"{meta_author} {meta_caption}", brand)
-                            and not is_niche(handle, brand)
                         ):
                             if non_niche_skips >= max_non_niche_skips:
                                 return full_watches
@@ -1047,6 +1046,8 @@ class InstagramWarmup:
                 spent = self.driver.watch_slice_loop(min(item["est_len_s"], limit))
                 self.driver.videos_seen += 1
                 full = spent >= item["est_len_s"]
+                if full:
+                    non_niche_skips = 0
                 full_watches += int(full)
                 if seed:
                     self.driver.emit({

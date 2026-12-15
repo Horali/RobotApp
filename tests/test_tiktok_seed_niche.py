@@ -11,7 +11,9 @@ from robotapp.warmup.replay_screen import (
     WARMUP_SEARCH_FIXTURES, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
     build_vtubers_spec, load_xml_elements,
 )
-from robotapp.warmup.seed_steer import SeedTarget, is_real_video_player, record_seeded_handle
+from robotapp.warmup.seed_steer import (
+    SeedTarget, is_real_video_player, recent_seeded_handles, record_seeded_handle,
+)
 from robotapp.warmup.tiktok import TikTokWarmup, _MAX_ITERS
 
 
@@ -510,3 +512,83 @@ def test_long_session_skips_non_niche_seed_video_then_watches_next_niche_video()
     assert driver.watch_s < 60
     seed_watches = [event for event in driver.events if event["t"] == "seed_watch"]
     assert len(seed_watches) == 1 and seed_watches[0]["full_watch"] is True
+
+
+def test_long_session_self_niche_handle_skips_display_name_non_niche_videos_and_exits_profile():
+    class CountingSeedScreen(SeedProfileScreen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.tile_taps = 0
+
+        def tap(self, element):
+            if self.screen_state == "creator_profile" and element.resource_id.endswith(":id/f_g"):
+                self.tile_taps += 1
+            super().tap(element)
+
+        def swipe_curve(self, plan):
+            super().swipe_curve(plan)
+            if self.screen_state == "seed_watch":
+                self.video_index = self.profile_video_idx
+
+    assert is_niche(PRIMARY, "vtubers") is True
+    worker, driver, screen = replay(PRIMARY, screen_type=CountingSeedScreen)
+    driver.nsf2_long_session = True
+    screen.screen_state = "users_results"
+    screen.videos = [
+        (DISPLAY_NAME, f"Premier League football highlight {i}", f"· {i + 1}d ago", f"Track {i}")
+        for i in range(10)
+    ]
+    deadline = driver.clock() + 180
+
+    handle = worker._open_seed_profile([PRIMARY], deadline=deadline)
+    assert handle == PRIMARY
+    watched = worker._watch_profile_videos(handle, deadline=deadline, count=4, seed=True)
+
+    assert watched == 0
+    assert driver.videos_seen == 0
+    assert not driver.items_log
+    assert not any(event["t"] == "seed_watch" for event in driver.events)
+    assert screen.tile_taps == 1
+    assert screen.screen_state == "creator_profile"
+
+
+def _long_session_worker(monkeypatch, ledger_path, offered=None):
+    worker, driver, _ = replay(PRIMARY, RECENT, SECOND, watch_time_s=0)
+    driver.nsf2_long_session = True
+    driver.search_ledger_path = ledger_path
+
+    def fake_open(handles, *, deadline):
+        if offered is not None:
+            offered.append(list(handles))
+        return handles[0]
+
+    monkeypatch.setattr(worker, "_open_seed_profile", fake_open)
+    monkeypatch.setattr(worker, "_watch_profile_videos", lambda *args, **kwargs: 1)
+    return worker, driver
+
+
+def test_long_session_records_primary_preferred_seed_handle_to_recent_seeds(tmp_path, monkeypatch):
+    ledger = tmp_path / "run1.json"
+    worker, driver = _long_session_worker(monkeypatch, ledger)
+
+    handle = worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=driver.clock() + 1800)
+
+    assert handle == PRIMARY
+    recent_path = tmp_path / "recent_seeds.json"
+    assert recent_path.is_file()
+    assert recent_seeded_handles("tiktok", ledger_path=recent_path) == {PRIMARY}
+
+
+def test_long_session_second_run_rotates_past_recorded_primary_to_fresh_niche_handle(tmp_path, monkeypatch):
+    first_worker, first_driver = _long_session_worker(monkeypatch, tmp_path / "run1.json")
+    first = first_worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=first_driver.clock() + 1800)
+    assert first == PRIMARY
+
+    offered = []
+    second_worker, second_driver = _long_session_worker(monkeypatch, tmp_path / "run2.json", offered=offered)
+    second = second_worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=second_driver.clock() + 1800)
+
+    assert second == RECENT
+    assert second != first
+    assert offered[0][0] == RECENT
+    assert offered[0].index(RECENT) < offered[0].index(PRIMARY)

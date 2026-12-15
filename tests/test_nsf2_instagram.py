@@ -664,6 +664,54 @@ def test_long_session_skips_non_niche_reel_then_watches_next_niche_reel(tmp_path
     assert len(seed_watches) == 1 and seed_watches[0]["full_watch"] is True
 
 
+def test_long_session_skips_non_niche_reel_on_self_niche_handle(tmp_path: Path) -> None:
+    clock = SimClock(start=0.0)
+    handle = ROBOCO
+    assert is_niche(handle, "vtubers") is True
+    frames = [
+        _reel_frame(handle, "Premier League football highlight", author_label=f"randomchef, {handle}")
+        for _ in range(8)
+    ]
+    screen = _LongSessionIgScreen(clock, account_rows=[handle], creator_reels={handle: frames})
+    screen.state = "seed_watch"
+    screen.current_profile = handle
+    driver, events = _make_driver(screen, clock, tmp_path=tmp_path, nsf2_long_session=True)
+    worker = InstagramWarmup(driver)
+
+    watched = worker._watch_creator_reels(handle, count=10, deadline=clock.now() + 120.0, seed=True)
+
+    assert watched == 0
+    assert driver.videos_seen == 0
+    assert not any(e.get("t") == "seed_watch" for e in events)
+    assert screen.reel_idx >= 6
+
+
+def test_long_session_non_niche_skip_counter_resets_after_full_niche_watch(tmp_path: Path) -> None:
+    clock = SimClock(start=0.0)
+    frames = [
+        _reel_frame(ROBOCO, f"Premier League football highlight {i}", author_label=f"randomchef, {ROBOCO}")
+        for i in range(3)
+    ] + [
+        _reel_frame(ROBOCO, "Hololive clip one #hololive"),
+    ] + [
+        _reel_frame(ROBOCO, f"Premier League football highlight {i + 3}", author_label=f"randomchef, {ROBOCO}")
+        for i in range(4)
+    ] + [
+        _reel_frame(ROBOCO, "Hololive clip two #hololive"),
+    ]
+    screen = _LongSessionIgScreen(clock, account_rows=[ROBOCO], creator_reels={ROBOCO: frames})
+    screen.state = "seed_watch"
+    screen.current_profile = ROBOCO
+    driver, events = _make_driver(screen, clock, tmp_path=tmp_path, nsf2_long_session=True)
+    worker = InstagramWarmup(driver)
+
+    watched = worker._watch_creator_reels(ROBOCO, count=2, deadline=clock.now() + 400.0, seed=True)
+
+    assert watched == 2
+    assert screen.reel_idx == 8
+    assert sum(1 for e in events if e.get("t") == "seed_watch" and e.get("full_watch")) == 2
+
+
 def test_seed_history_and_misses_stay_inside_ledger_directory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
