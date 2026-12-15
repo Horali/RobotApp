@@ -1158,7 +1158,7 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
                 print("the code file never appeared; giving up", file=sys.stderr, flush=True)
                 return ""
             if is_devloop_email(email):
-                code = DevloopCodeReader.poll_fresh_code(
+                return DevloopCodeReader.poll_fresh_code(
                     phone,
                     user=args.user,
                     email=email,
@@ -1167,11 +1167,7 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
                     wait_s=75.0,
                     emit=emit,
                 )
-                if code:
-                    return code
-                if not sys.stdin.isatty():
-                    return ""
-            if not sys.stdin.isatty():
+            elif not sys.stdin.isatty():
                 return _poll_gmail_notification_code(phone, emit)
             emit({"t": "needs", "kind": "email_code", "platform": args.platform})
             print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
@@ -1275,6 +1271,9 @@ def _cmd_account_make_alias(args: argparse.Namespace, settings: Settings) -> int
     ig_pid = (getattr(args, "instagram_profile_id", "") or "").strip()
 
     profile_ids: dict[str, str] = {}
+    if single_pid and len(platforms) > 1:
+        emit({"t": "error", "reason": "use --tiktok-profile-id and/or --instagram-profile-id with --platform both (not --profile-id)"})
+        return EXIT_ERROR
     if single_pid and len(platforms) == 1:
         profile_ids[platforms[0]] = single_pid
     if tt_pid:
@@ -1290,7 +1289,7 @@ def _cmd_account_make_alias(args: argparse.Namespace, settings: Settings) -> int
     registry = Registry(settings.db_path)
     try:
         reg_for_link = registry if (brand_id and registry.brand(brand_id) is not None) else None
-        if no_chameleon and brand_id and reg_for_link is None:
+        if brand_id and reg_for_link is None:
             emit({"t": "error", "reason": f"brand {brand_id} not found in RobotApp registry"})
             return EXIT_ERROR
         result = create_and_link_alias(

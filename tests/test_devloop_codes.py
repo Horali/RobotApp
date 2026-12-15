@@ -420,7 +420,7 @@ def test_devloop_snapshot_existing_no_shell_and_timestamp() -> None:
     assert code == "408126"
     assert phone.shell_calls == []
     qs = urllib.parse.parse_qs(urllib.parse.urlparse(server.requests[0]["path"]).query)
-    assert qs.get("since") == ["1700000118"]  # snapshot timestamp minus 5s grace
+    assert qs.get("since") == ["1700000121"]  # snapshot timestamp minus 2s grace
 
 
 def test_devloop_poll_request_shape_returns_code_and_emits_no_secrets() -> None:
@@ -1412,5 +1412,128 @@ def test_cli_rejects_youtube_and_google_add_for_devloop_email(monkeypatch, tmp_p
             e.get("t") == "error" and "not @devloop.store" in str(e.get("reason", ""))
             for e in events
         ), events
+    finally:
+        chameleon.close()
+
+
+def test_devloop_dry_run_does_not_consume_code() -> None:
+    alias = "dry.reuse@devloop.store"
+    with LocalServer(lambda req: (200, {"code": "482913"})) as server:
+        dry_code = DevloopCodeReader.poll_fresh_code(
+            None,
+            email=alias,
+            app="tiktok",
+            since=1700000000,
+            base_url=server.url,
+            token=DEVLOOP_TOKEN,
+            dry_run=True,
+            wait_s=2.0,
+            sleep=lambda s: None,
+        )
+        assert dry_code == "482913"
+        assert (alias, "482913") not in DevloopCodeReader._CONSUMED_CODES
+        live_code = DevloopCodeReader.poll_fresh_code(
+            None,
+            email=alias,
+            app="tiktok",
+            since=1700000000,
+            base_url=server.url,
+            token=DEVLOOP_TOKEN,
+            dry_run=False,
+            wait_s=2.0,
+            sleep=lambda s: None,
+        )
+        assert live_code == "482913"
+        assert (alias, "482913") in DevloopCodeReader._CONSUMED_CODES
+
+
+def test_devloop_rejects_non_6_digit_codes_for_tiktok_and_instagram() -> None:
+    for app in ("tiktok", "instagram"):
+        DevloopCodeReader._CONSUMED_CODES.clear()
+        responses = [(200, {"code": "1234"}), (200, {"code": "12345678"}), (200, {"code": "654321"})]
+        with LocalServer(lambda req: responses.pop(0)) as server:
+            code = DevloopCodeReader.poll_fresh_code(
+                None,
+                email=f"six.{app}@devloop.store",
+                app=app,
+                since=100,
+                base_url=server.url,
+                token=DEVLOOP_TOKEN,
+                wait_s=5.0,
+                poll_interval_s=0.1,
+                sleep=lambda s: None,
+            )
+            assert code == "654321"
+            assert len(server.requests) == 3
+
+
+def test_cli_make_alias_rejects_unknown_brand_and_ambiguous_profile_id(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("ROBOTAPP_DATA", str(tmp_path / "data"))
+    reg = Registry(tmp_path / "data" / "robot.db")
+    reg.add_brand("brand-known", "Known Brand", {"home": "ID"})
+    reg.close()
+    chameleon = FakeChameleon([])
+    install_cli_env(monkeypatch, chameleon.url, tmp_path=tmp_path)
+    events: list[dict] = []
+    monkeypatch.setattr(cli_mod, "emit", events.append)
+    try:
+        rc_unknown = cli_mod.main([
+            "account", "make-alias",
+            "--platform", "tiktok",
+            "--brand-id", "brand-missing",
+        ])
+        assert rc_unknown == cli_mod.EXIT_ERROR
+        assert chameleon.created == []
+        assert any(e.get("t") == "error" and "brand-missing" in str(e.get("reason", "")) for e in events)
+
+        events.clear()
+        rc_ambig = cli_mod.main([
+            "account", "make-alias",
+            "--platform", "both",
+            "--brand-id", "brand-known",
+            "--profile-id", "single-prof",
+        ])
+        assert rc_ambig == cli_mod.EXIT_ERROR
+        assert chameleon.created == []
+        assert any(e.get("t") == "error" and "--tiktok-profile-id" in str(e.get("reason", "")) for e in events)
+    finally:
+        chameleon.close()
+
+
+def test_cmd_login_devloop_non_tty_never_polls_gmail_notifications(monkeypatch, tmp_path) -> None:
+    import sys as _sys
+
+    alias = "clover.bay42@devloop.store"
+    chameleon = FakeChameleon([devloop_account(alias)])
+    install_cli_env(monkeypatch, chameleon.url, tmp_path=tmp_path)
+    events: list[dict] = []
+    monkeypatch.setattr(cli_mod, "emit", events.append)
+    monkeypatch.setattr(cli_mod, "_poll_gmail_notification_code", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Gmail notification poller must not run for @devloop.store")))
+    monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
+
+    seen: dict[str, str] = {}
+
+    class _FakeTikTokLogin:
+        def __init__(self, phone, screen, cham, *, emit=None, shots_dir=None, code_provider=None, user=0):
+            self.code_provider = code_provider
+
+        def login(self, profile_id, email, package):
+            seen["code"] = self.code_provider()
+            return type("Res", (), {"logged_in": False, "handle": None, "channel": None})()
+
+    monkeypatch.setattr("robotapp.login.tiktok.TikTokLogin", _FakeTikTokLogin)
+    monkeypatch.setattr("robotapp.login.devloop.DevloopCodeReader.poll_fresh_code", classmethod(lambda cls, *a, **kw: ""))
+    try:
+        phone = FlowPhone(fore=TIKTOK_PKG)
+        screen = ReplayScreen("empty", {"empty": []}, phone)
+        rc = run_fake_cli(
+            monkeypatch,
+            phone,
+            screen,
+            ["--fake", "login", "tiktok", "--user", "11", "--profile-id", "tt-cli-prof", "--email", alias],
+        )
+        assert rc == cli_mod.EXIT_ERROR
+        assert seen["code"] == ""
+        assert_no_dumpsys_notification_or_account(phone)
     finally:
         chameleon.close()

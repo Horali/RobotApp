@@ -119,18 +119,27 @@ class Registry:
         if brand is None:
             raise KeyError(f"brand not found in registry: {brand_id}")
         accounts = [dict(a) for a in brand.accounts]
-        matched = False
-        for item in accounts:
-            if item.get("platform") == platform and (not profile_id or not item.get("profile_id") or item.get("profile_id") == profile_id):
-                item["email_account_id"] = email_account_id
-                item["email"] = email
-                if profile_id and not item.get("profile_id"):
-                    item["profile_id"] = profile_id
-                if handle:
-                    item["handle"] = handle
-                matched = True
-                break
-        if not matched:
+        target = None
+        if profile_id:
+            target = next(
+                (item for item in accounts if item.get("platform") == platform and item.get("profile_id") == profile_id),
+                None,
+            )
+            if target is None:
+                target = next(
+                    (item for item in accounts if item.get("platform") == platform and not item.get("profile_id")),
+                    None,
+                )
+        else:
+            target = next((item for item in accounts if item.get("platform") == platform), None)
+        if target is not None:
+            target["email_account_id"] = email_account_id
+            target["email"] = email
+            if profile_id and not target.get("profile_id"):
+                target["profile_id"] = profile_id
+            if handle:
+                target["handle"] = handle
+        else:
             accounts.append({
                 "platform": platform,
                 "profile_id": profile_id,

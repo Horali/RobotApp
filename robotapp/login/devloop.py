@@ -132,9 +132,9 @@ class DevloopCodeReader:
         if since is not None:
             effective_since = max(0, int(since))
         elif (alias, app_key) in cls._SNAPSHOT_SINCE:
-            effective_since = max(0, cls._SNAPSHOT_SINCE[(alias, app_key)] - 5)
+            effective_since = max(0, cls._SNAPSHOT_SINCE[(alias, app_key)] - 2)
         elif ("", app_key) in cls._SNAPSHOT_SINCE:
-            effective_since = max(0, cls._SNAPSHOT_SINCE[("", app_key)] - 5)
+            effective_since = max(0, cls._SNAPSHOT_SINCE[("", app_key)] - 2)
         else:
             effective_since = max(0, int(time.time()) - 600)
 
@@ -169,8 +169,10 @@ class DevloopCodeReader:
                 return ""
             if status == 200:
                 digits = _CODE_DIGITS_RE.sub("", str(payload.get("code") or ""))
-                if 4 <= len(digits) <= 8 and digits not in existing and (alias, digits) not in cls._CONSUMED_CODES:
-                    cls._CONSUMED_CODES.add((alias, digits))
+                code_ok = len(digits) == 6 if app_key in ("tiktok", "instagram") else (4 <= len(digits) <= 8)
+                if code_ok and digits not in existing and (alias, digits) not in cls._CONSUMED_CODES:
+                    if not dry_run:
+                        cls._CONSUMED_CODES.add((alias, digits))
                     if emit:
                         emit({"t": "info", "name": "code", "source": "devloop", "dry_run": dry_run})
                     return digits
