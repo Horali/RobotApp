@@ -1996,6 +1996,13 @@ def sample_probe_feed(
                 and worker._is_ad_or_live(elements)
             ):
                 continue
+            if gate.platform == "instagram" and any(
+                e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                for e in elements
+            ):
+                gate.screen.press_back()
+                gate.driver.sleep(0.8)
+                elements = gate.read()
             if require_organic_surface and not _has_confirmed_organic_feed_surface(gate.platform, worker, elements):
                 continue
             if gate.platform == "instagram":
@@ -2050,6 +2057,31 @@ def sample_probe_feed(
                 now=now,
             )
             elements = enriched.elements
+            if (
+                gate.platform == "instagram"
+                and not isinstance(gate.screen, CapturedScreen)
+                and (
+                    enriched.caption_expanded
+                    or enriched.ocr_used
+                    or any(
+                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                        for e in elements
+                    )
+                )
+            ):
+                try:
+                    live_after = filter_app_elements(gate.screen.elements()) if is_live_phone else elements
+                    if any(
+                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                        for e in live_after
+                    ):
+                        gate.screen.press_back()
+                        gate.driver.sleep(0.8)
+                        live_after = filter_app_elements(gate.screen.elements())
+                        if live_after:
+                            elements = live_after
+                except Exception:  # noqa: BLE001
+                    pass
             creator = enriched.creator or creator
             caption = enriched.caption or caption
             sig = enriched.signals

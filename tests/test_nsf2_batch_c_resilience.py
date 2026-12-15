@@ -427,3 +427,134 @@ def test_check_vpn_retries_once_on_transient_adb_probe_timeout(monkeypatch: pyte
     assert calls["state"] == 2
     assert calls["recover"] == 0
 
+
+def test_instagram_vtubers_lookalike_miss_falls_back_to_next_creator(tmp_path: Path) -> None:
+    clock = _SimClock()
+    events: list[dict[str, Any]] = []
+    searched: list[str] = []
+    phone = FakePhone(guard=_guard())
+    spec = WarmupSpec(
+        job_id="j_ig_fallback",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_ig_fallback",
+        platform="instagram",
+        day_index=1,
+        targets={"watch_time_s": 300},
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(spec, phone, FakeScreen(), events.append, clock=clock.now, sleep=clock.sleep)
+    driver.nsf2_long_session = True
+    driver.is_vtubers_test_brand = lambda: True  # type: ignore[method-assign]
+    worker = InstagramWarmup(driver)
+    assert worker._lookalike_rotation_enabled() is True
+
+    def _fake_seed_creator(target: Any, *, seed_deadline_t: float) -> str | bool:
+        searched.append(target.handle)
+        worker._nsf2_search_used = True
+        if len(searched) == 1:
+            return False
+        worker._phase_seeded_handles.append(target.handle)
+        return target.handle
+
+    worker._seed_creator = _fake_seed_creator  # type: ignore[method-assign]
+    assert worker._run_seed_phase() is True
+    assert len(searched) == 2
+    assert worker._phase_seeded_handles == [searched[1]]
+
+
+def test_sample_probe_feed_backs_out_of_instagram_comments_sheet(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timedelta
+    import robotapp.warmup.nichebench as bench
+    from robotapp.warmup.feed_enrich import EnrichedFeedResult
+    from robotapp.warmup.niche_extract import extract_niche_signals
+
+    clock = _SimClock()
+    now_t = [datetime(2026, 12, 16, 3, 50, 0, tzinfo=bench.WIB)]
+
+    def sim_sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        now_t[0] += timedelta(seconds=seconds)
+
+    back_count = 0
+
+    class _IgCommentsSheetScreen(FakeScreen):
+        def __init__(self) -> None:
+            super().__init__()
+            self.comments_open = False
+            self.item_idx = 0
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr: bool = False) -> list[Element]:
+            if self.comments_open:
+                return [
+                    Element(resource_id="com.instagram.android:id/row_comment_textview", text="nice clip!", bounds=(80, 900, 900, 980)),
+                    Element(text="Reply", bounds=(80, 1000, 220, 1050), clickable=True),
+                ]
+            creator = "randomuser" if self.item_idx == 0 else "otheruser"
+            return [
+                Element(text="Reels", desc="Reels", bounds=(432, 2240, 648, 2340), clickable=True, selected=True),
+                Element(resource_id="com.instagram.android:id/clips_video_container", desc=f"Reel by {creator}. Double tap to play or pause", bounds=(0, 0, 1080, 2200)),
+                Element(resource_id="com.instagram.android:id/clips_author_username", text=creator, bounds=(40, 1800, 500, 1860)),
+                Element(resource_id="com.instagram.android:id/clips_caption_text", text="street food vlog", bounds=(40, 1900, 820, 2000)),
+            ]
+
+        def swipe_curve(self, plan: Any) -> None:
+            super().swipe_curve(plan)
+            self.item_idx += 1
+            # Simulate swipe landing with comments sheet open on item 1.
+            self.comments_open = True
+
+        def press_back(self) -> None:
+            nonlocal back_count
+            back_count += 1
+            self.comments_open = False
+
+    screen = _IgCommentsSheetScreen()
+    phone = FakePhone(guard=_guard())
+    spec = WarmupSpec(
+        job_id="j_ig_feed_sheet",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_ig_feed_sheet",
+        platform="instagram",
+        day_index=1,
+        targets={"watch_time_s": 120},
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(spec, phone, screen, lambda e: None, clock=clock.now, sleep=sim_sleep)
+    worker = InstagramWarmup(driver)
+    worker.poster._back_to_feed = lambda: None  # type: ignore[method-assign]
+    result = bench.CaseResult("live_ig_sheet", "instagram", "seed")
+
+    def _fake_enrich(*a: Any, **kw: Any) -> EnrichedFeedResult:
+        # Simulate caption expand opening the IG comments sheet on item 0.
+        if screen.item_idx == 0:
+            screen.comments_open = True
+        creator = "randomuser" if screen.item_idx == 0 else "otheruser"
+        return EnrichedFeedResult(
+            elements=screen.elements(),
+            creator=creator,
+            caption="street food vlog",
+            signals=extract_niche_signals("instagram", [], creator=creator, caption="street food vlog"),
+            reason="",
+            source="caption_expand",
+            caption_expanded=(screen.item_idx == 0),
+        )
+
+    monkeypatch.setattr("robotapp.warmup.nichebench.enrich_feed_niche", _fake_enrich)
+    bench.sample_probe_feed(
+        worker, result, 2, deadline=now_t[0] + timedelta(seconds=30), now=lambda: now_t[0], watch_niche=False,
+    )
+    assert back_count == 2  # once after caption_expand opened comments, once before organic check on item 1
+    assert screen.comments_open is False
+    assert result.feed_total == 2
+    assert [it["creator"] for it in result.checkpoints["feed_items"]] == ["randomuser", "otheruser"]
+
+
