@@ -209,7 +209,20 @@ def run_seed_phase(
     spec = driver.spec
     start = driver.clock()
     remaining_watch = float(spec.targets.get("watch_time_s") or 0) - driver.watch_s
-    deadline = start + min(max_phase_s, max(0.0, remaining_watch))
+    long_session = getattr(driver, "nsf2_long_session", False) is True
+    if remaining_watch <= 0:
+        deadline = start
+    else:
+        phase_cap_s = max(0.0, max_phase_s)
+        if long_session:
+            phase_cap_s = max(phase_cap_s, min(1800.0, remaining_watch + max_phase_s))
+        deadline = start + phase_cap_s
+        must_finish_by = getattr(spec, "must_finish_by", None)
+        if must_finish_by is not None:
+            now_dt = driver.wall_clock()
+            if now_dt is not None:
+                hard_left_s = max(0.0, (must_finish_by - now_dt).total_seconds())
+                deadline = min(deadline, start + hard_left_s)
     own_handles = spec.own_handles | {spec.account_handle}
     excluded = attempted_handles | {norm_handle_strict(handle) for handle in own_handles}
     search_ledger = driver.search_ledger_path
@@ -255,6 +268,8 @@ def run_seed_phase(
                 "seeded_handles": [chosen], "seed_phase_s": round(driver.clock() - start, 2),
             })
             return True
+        if long_session:
+            break
     driver.emit({
         "t": "seed_phase_done", "app": spec.platform, "ok": False,
         "seeded_handles": [], "seed_phase_s": round(driver.clock() - start, 2),
