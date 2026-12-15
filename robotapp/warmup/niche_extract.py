@@ -296,6 +296,10 @@ def _extract_instagram_signals(
                     audio = val
                     break
 
+    has_expanded_sheet = any(
+        e.resource_id.endswith(":id/layout_comment_thread_edittext_multiline")
+        for e in app_els
+    )
     search_topics: list[str] = []
     if author_y1:
         handle_cf = {h.casefold() for h in handles}
@@ -303,12 +307,24 @@ def _extract_instagram_signals(
         for e in app_els:
             if e.resource_id:
                 continue
+            val = _clean(e.text or e.desc)
+            if not val:
+                continue
+            if (
+                has_expanded_sheet
+                and author_y2
+                and author_y2 < e.bounds[1] <= height * 0.85
+                and re.match(r"^search\s*[·•:]\s*", val, re.I)
+            ):
+                topic_val = re.sub(r"^search\s*[·•:]\s*", "", val, flags=re.I).strip()
+                if len(topic_val) >= 3:
+                    search_topics.append(topic_val)
+                continue
             if (
                 width * 0.08 <= e.bounds[0] <= width * 0.28
                 and min_pill_y <= e.bounds[1] <= author_y1 - 4
                 and e.bounds[2] < width * 0.85
             ):
-                val = _clean(e.text or e.desc)
                 if (
                     len(val) >= 3
                     and val.casefold() not in handle_cf
@@ -320,7 +336,7 @@ def _extract_instagram_signals(
     hints: list[str] = []
     landscape = False
     for e in app_els:
-        if e.resource_id.endswith(":id/clips_video_container"):
+        if not has_expanded_sheet and e.resource_id.endswith(":id/clips_video_container"):
             box_h = e.bounds[3] - e.bounds[1]
             if 0 < box_h < height * 0.58:
                 landscape = True
@@ -347,16 +363,21 @@ def _extract_instagram_signals(
                 raw_caption_nodes.append(val)
 
     resolved_caption = _clean(caption)
-    if not resolved_caption and handles:
-        resolved_caption = _clean(_reel_caption(app_els, handles[0]))
+    if (not resolved_caption or has_expanded_sheet) and handles:
+        sheet_cap = _clean(_reel_caption(app_els, handles[0]))
+        if len(sheet_cap) > len(resolved_caption):
+            resolved_caption = sheet_cap
 
     truncated = (
-        not resolved_caption
-        or any(
-            raw.endswith(("\u2026", "...")) or raw.casefold() in {"see more", "more"}
-            for raw in raw_caption_nodes
+        not has_expanded_sheet
+        and (
+            not resolved_caption
+            or any(
+                raw.endswith(("\u2026", "...")) or raw.casefold() in {"see more", "more"}
+                for raw in raw_caption_nodes
+            )
+            or resolved_caption.endswith(("\u2026", "..."))
         )
-        or resolved_caption.endswith(("\u2026", "..."))
     )
     ocr_text = _extract_ocr_canvas_text(app_els, width=width, height=height)
 

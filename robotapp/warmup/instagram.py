@@ -153,6 +153,24 @@ def _reel_caption(elements: list[Element], creator: str) -> str:
                 and el.bounds[3] <= box[3] + 4
             ):
                 candidates.append(val)
+    # Instagram's expanded Reel caption sheet drops clips_caption_component and exposes "<creator> said <full caption>".
+    if not caption_boxes and creator:
+        author_box = next(
+            (el.bounds for el in elements if el.resource_id.endswith(":id/clips_author_username") and el.area > 0),
+            None,
+        )
+        prefix = f"{creator.casefold()} said "
+        for el in elements:
+            val = el.text or el.desc
+            if not val or el.area <= 0:
+                continue
+            if author_box is not None and not (author_box[3] - 10 <= el.bounds[1] <= author_box[3] + 220):
+                continue
+            norm_val = " ".join(strip_bidi(val).split())
+            if norm_val.casefold().startswith(prefix):
+                body = norm_val[len(prefix):].strip()
+                if body:
+                    candidates.append(body)
     parts: list[str] = []
     creator_cf = creator.casefold()
     for value in candidates:

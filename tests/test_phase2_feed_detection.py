@@ -1662,3 +1662,38 @@ def test_tt_tako_more_skip_expanded_cqd_hide_and_caption_puzzle_guard() -> None:
     real_captcha = [Element(text="Drag the slider to fit the puzzle", bounds=(40, 400, 900, 500))]
     hit = detect_non_recoverable(phone, real_captcha, "tiktok")
     assert hit is not None and hit[:2] == ("brand", "captcha")
+
+
+def test_ig_expanded_caption_sheet_extracts_full_text_search_pill_and_closes_via_back() -> None:
+    """Real nd2_ig_1/screen-0036 layout: XML caption + 'Search · ...' pill extracted, sheet closed via press_back."""
+    before_els = [
+        _ig_el("clips_video_container", desc="Reel by kitsuiakira. Double tap to play or pause.", bounds=(0, 108, 1080, 2196)),
+        _ig_el("clips_author_username", text="kitsuiakira", desc="kitsuiakira", bounds=(156, 1947, 424, 2001)),
+        _ig_el("inline_follow_button", text="Follow", desc="Follow Kiichan .... 狐井アキラ", bounds=(442, 1934, 645, 2020)),
+        _ig_el("clips_caption_component", bounds=(48, 2037, 924, 2124)),
+        Element(desc="i love u ♡ …", bounds=(48, 2053, 924, 2124), clickable=True),
+    ]
+    sheet_els = [
+        _ig_el("clips_media_component", desc="Reel by kitsuiakira. Double tap to play or pause.", bounds=(0, 108, 1080, 2196)),
+        _ig_el("clips_video_container", desc="Reel by kitsuiakira. Double tap to play or pause.", bounds=(218, 108, 862, 1171)),
+        _ig_el("clips_author_username", text="kitsuiakira", desc="kitsuiakira", bounds=(171, 1147, 424, 1201)),
+        _ig_el("inline_follow_button", text="Follow", desc="Follow Kiichan .... 狐井アキラ", bounds=(442, 1134, 645, 1220)),
+        Element(text="kitsuiakira said i love u ♡\n\n(original by tubby nugget)", bounds=(75, 1274, 581, 1426), clickable=True),
+        Element(text="Search · Kiichan original VTuber songs", desc="Search · Kiichan original VTuber songs", bounds=(120, 1617, 833, 1674)),
+        _ig_el("layout_comment_thread_edittext_multiline", text="What do you think of this?", bounds=(168, 2220, 918, 2328), clickable=True),
+    ]
+
+    sig = extract_niche_signals("instagram", sheet_els, creator="kitsuiakira", caption="i love u ♡ …")
+    assert "(original by tubby nugget)" in sig.caption
+    assert sig.search_topic == "Kiichan original VTuber songs"
+    assert sig.landscape is False
+    assert sig.truncated is False
+    assert creators.niche_reason(sig.text, "vtubers", creator_handle=sig.primary_handle) in ("kw:vtuber", "compound:vtuber")
+
+    # Closing the sheet must press Back (not tap upper scrim) and stop once clips_caption_component returns
+    screen = _ScriptedFeedScreen([before_els])
+    _collapse_expanded_caption(
+        "instagram", screen, before_els, sheet_els, sheet_els, (1080, 2460), lambda _s: None, expanded=True,
+    )
+    assert screen.back_calls == 1
+    assert screen.tap_xys == []
