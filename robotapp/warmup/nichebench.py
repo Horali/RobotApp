@@ -1766,6 +1766,8 @@ def _is_recoverable_infra_exc(exc: BaseException) -> bool:
     """True for infrastructure/transport/UI-binding exceptions that should stop cleanly and write a report."""
     import xml.etree.ElementTree as ET
 
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, OutsideWindow)):
+        return False
     if isinstance(exc, (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman, ET.ParseError)):
         return True
     mod = (getattr(type(exc), "__module__", "") or "").lower()
@@ -2444,6 +2446,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 else:
                     cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
         finally:
+            if phone is not None:
+                closer = getattr(phone, "close", None)
+                if callable(closer):
+                    try:
+                        closer()
+                    except Exception:  # noqa: BLE001
+                        pass
             held_fn = getattr(lock, "held_by_me", None)
             if locked or (callable(held_fn) and held_fn()):
                 try:

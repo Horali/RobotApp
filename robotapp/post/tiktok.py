@@ -158,7 +158,7 @@ POST_SCREEN = Signature("tiktok post screen", any_of=("Add description", "Who ca
 UPLOADED = Signature("tiktok uploaded", any_of=("Video uploaded", "Your video is being uploaded", "Uploading", "Posting"))
 PROFILE = Signature(
     "tiktok profile",
-    any_of=("Edit profile", "Edit", "Followers", "Follower", "Profile menu", "Profile views"),
+    any_of=("Edit profile", "Followers", "Follower", "Profile menu", "Profile views"),
     none_of=("For You",),
 )
 SHARE_SHEET = Signature("tiktok share sheet", any_of=("Copy link", "Share to", "Save video", "Duet"))
@@ -781,12 +781,20 @@ class TikTokPoster(PosterFlowMixin):
             return False
         if find_exact(elements, "For You") is not None:
             return False
+        if any("continue editing" in (e.text or e.desc or "").lower() for e in elements):
+            return False
+        if EDITOR.matches(elements):
+            return False
         for e in elements:
             if e.resource_id.endswith((":id/ta5", ":id/t_3")):
                 raw = (e.text or "").strip()
                 if raw.startswith("@") and " " not in raw and not cls._is_android_res_id_handle(raw):
                     return True
-        return PROFILE.matches(elements)
+        if PROFILE.matches(elements):
+            return True
+        has_exact_edit = any(e.says("Edit") for e in elements)
+        has_profile_ctx = any(e.says(lbl) for e in elements for lbl in ("Share profile", "Add bio", "Likes", "Profile"))
+        return has_exact_edit and has_profile_ctx
 
     @classmethod
     def _extract_profile_handle(cls, elements: list[Element]) -> str | None:
@@ -1358,7 +1366,8 @@ class TikTokPoster(PosterFlowMixin):
             after = self.screen.elements()
             if not POST_SCREEN.matches(after):
                 is_active, is_done, why = self._detect_existing_or_resumed_upload(after)
-                if is_active or is_done or HOME.matches(after) or PROFILE.matches(after) or UPLOADED.matches(after):
+                in_editor = EDITOR.matches(after)
+                if is_active or is_done or HOME.matches(after) or (not in_editor and PROFILE.matches(after)) or UPLOADED.matches(after):
                     self._latch_publish()
                     detail = why or "left post screen for feed/profile after keyboard Back"
                     raise PossiblePublish(f"{detail}; refusing to tap Post again")

@@ -961,7 +961,7 @@ _OCR_AT_HANDLE_RE = re.compile(r"@\s?([A-Za-z0-9._|-]{3,35})")
 _OCR_LOOKALIKE_TRANS = str.maketrans({"0": "o", "1": "l", "i": "l", "|": "l", "5": "s", "8": "b"})
 _TT_PROBE_PROFILE_SIG = Signature(
     "tiktok probe profile",
-    any_of=("Edit profile", "Edit", "Followers", "Follower", "Profile menu", "Profile views", "Profile photo", "Share profile"),
+    any_of=("Edit profile", "Followers", "Follower", "Profile menu", "Profile views", "Profile photo", "Share profile"),
     none_of=("For You",),
 )
 
@@ -1071,8 +1071,11 @@ def _read_instagram_identity_only(worker, *, expected_handle: str = "") -> tuple
                 if attempt == 0 and callable(getattr(screen, "tap", None)):
                     try:
                         clear_blockers(screen, fallback_els, ("Profile", "Home"), platform="instagram", allow_unknown_dismiss=False)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        from ..ui import _is_fatal_guard_error
+
+                        if _is_fatal_guard_error(exc):
+                            raise
                     sleep_fn(0.4)
                     continue
                 return None, None, True
@@ -1087,8 +1090,11 @@ def _read_instagram_identity_only(worker, *, expected_handle: str = "") -> tuple
             if attempt == 0 and callable(getattr(screen, "tap", None)):
                 try:
                     clear_blockers(screen, fallback_els, ("Profile", "Edit profile"), platform="instagram", allow_unknown_dismiss=False)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    from ..ui import _is_fatal_guard_error
+
+                    if _is_fatal_guard_error(exc):
+                        raise
                 sleep_fn(0.4)
                 continue
             return None, None, True
@@ -1120,12 +1126,18 @@ def _is_tiktok_profile_tree(elements: list[Element]) -> bool:
         return False
     if find_exact(elements, "For You") is not None:
         return False
+    if any("continue editing" in (e.text or e.desc or "").lower() for e in elements):
+        return False
     for e in elements:
         if e.resource_id.endswith((":id/ta5", ":id/t_3")):
             raw = strip_bidi(e.text or "").strip()
             if raw.startswith("@") and " " not in raw and not _ANDROID_RES_ID_HANDLE_RE.fullmatch(raw):
                 return True
-    return _TT_PROBE_PROFILE_SIG.matches(elements)
+    if _TT_PROBE_PROFILE_SIG.matches(elements):
+        return True
+    has_exact_edit = any(e.says("Edit") for e in elements)
+    has_profile_ctx = any(e.says(lbl) for e in elements for lbl in ("Share profile", "Add bio", "Likes", "Profile"))
+    return has_exact_edit and has_profile_ctx
 
 
 def _extract_tiktok_profile_handle(elements: list[Element], height: int) -> str | None:
@@ -1195,8 +1207,11 @@ def _read_tiktok_identity_only(worker, *, expected_handle: str = "") -> tuple[st
             if callable(getattr(screen, "tap", None)):
                 try:
                     clear_blockers(screen, elements, ("Profile", "Home"), platform="tiktok", allow_unknown_dismiss=False)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    from ..ui import _is_fatal_guard_error
+
+                    if _is_fatal_guard_error(exc):
+                        raise
             if attempt == 1 and callable(getattr(getattr(screen, "raw", screen), "press_back", None)):
                 screen.press_back()
             sleep_fn(0.5)
@@ -1316,8 +1331,11 @@ def _read_youtube_identity_only(
         if attempt in (1, 3):
             try:
                 poster._open_you()
-            except RuntimeError:
-                pass
+            except RuntimeError as exc:
+                from ..ui import _is_fatal_guard_error
+
+                if _is_fatal_guard_error(exc):
+                    raise
 
     if yt_handle is None and (channel is not None or view_channel is not None):
         if view_channel is not None and driver is not None and driver.safe_tap(view_channel):
@@ -1325,6 +1343,7 @@ def _read_youtube_identity_only(
             current = filter_app_elements(screen.elements())
             _check_worker_environment(worker, current)
             if not any(e.says("View channel") for e in current):
+                fatal_abort = False
                 try:
                     if hasattr(worker, "_with_optional_ocr"):
                         yt_handle, _, _ = worker._with_optional_ocr(
@@ -1334,9 +1353,16 @@ def _read_youtube_identity_only(
                         )
                     elif any(e.says("Edit channel") for e in current):
                         yt_handle = _extract_youtube_handle_robust(current, height, expected_handle=want)
+                except BaseException as exc:
+                    from ..ui import _is_fatal_guard_error
+
+                    if _is_fatal_guard_error(exc):
+                        fatal_abort = True
+                    raise
                 finally:
-                    screen.press_back()
-                    driver.sleep(1.0)
+                    if not fatal_abort:
+                        screen.press_back()
+                        driver.sleep(1.0)
                 elements = screen.elements()
                 if any(e.says("Edit channel") for e in filter_app_elements(elements)):
                     screen.press_back()
@@ -1358,7 +1384,7 @@ def _read_youtube_identity_only(
             ):
                 yt_handle = you_handle
         if yt_handle is None and driver is not None and hasattr(driver, "safe_tap"):
-            # Read-only last fallback: inspect active channel handle in the Accounts sheet, then close with Back.
+            # Read-only last fallback: inspect ONLY the active channel handle in Accounts sheet, then close with Back.
             accounts_btn = next(
                 (
                     e
@@ -1372,22 +1398,41 @@ def _read_youtube_identity_only(
             )
             if accounts_btn is not None and driver.safe_tap(accounts_btn):
                 driver.sleep(1.2)
+                fatal_abort = False
                 try:
                     sheet_els = filter_app_elements(screen.elements())
                     _check_worker_environment(worker, sheet_els)
-                    sheet_handles = [
-                        strip_bidi(e.text or e.desc).strip()
+                    other_y = min(
+                        (
+                            e.bounds[1]
+                            for e in sheet_els
+                            if "other account" in (e.text or e.desc or "").lower()
+                        ),
+                        default=None,
+                    )
+                    handle_els = [
+                        e
                         for e in sheet_els
                         if e.resource_id.endswith(":id/channel_handle")
                         and strip_bidi(e.text or e.desc).strip().startswith("@")
+                        and (other_y is None or e.bounds[1] < other_y)
                     ]
-                    if want:
-                        yt_handle = next((h for h in sheet_handles if norm_handle_strict(h) == want), None)
-                    elif len(sheet_handles) == 1:
-                        yt_handle = sheet_handles[0]
+                    if len(handle_els) == 1:
+                        yt_handle = strip_bidi(handle_els[0].text or handle_els[0].desc).strip()
+                    elif len(handle_els) > 1:
+                        marked = [e for e in handle_els if e.selected or e.checked]
+                        if len(marked) == 1:
+                            yt_handle = strip_bidi(marked[0].text or marked[0].desc).strip()
+                except BaseException as exc:
+                    from ..ui import _is_fatal_guard_error
+
+                    if _is_fatal_guard_error(exc):
+                        fatal_abort = True
+                    raise
                 finally:
-                    screen.press_back()
-                    driver.sleep(0.8)
+                    if not fatal_abort:
+                        screen.press_back()
+                        driver.sleep(0.8)
                 elements = screen.elements()
                 _check_worker_environment(worker, elements)
 

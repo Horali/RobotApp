@@ -273,3 +273,41 @@ def test_run_live_lock_held_does_not_emit_bogus_search_guard_and_u2_error_still_
     events = json.loads((out_dir / "events.json").read_text(encoding="utf-8"))
     assert not any(ev.get("reason") == "search_guard" for ev in events)
     assert (out_dir / "report.json").is_file()
+
+
+def test_run_live_propagates_outside_window_after_lock_acquire(tmp_path, monkeypatch):
+    """Regression for M6: OutsideWindow after waiting on PhoneLock must propagate, never be swallowed."""
+    from robotapp.window import OutsideWindow
+
+    times = iter([
+        datetime(2026, 12, 16, 5, 29, 50, tzinfo=WIB),
+        datetime(2026, 12, 16, 5, 29, 50, tzinfo=WIB),
+        datetime(2026, 12, 16, 5, 31, 0, tzinfo=WIB),
+    ])
+    released: list[bool] = []
+    wt = tmp_path / "wt"
+    (wt / "nichebench").mkdir(parents=True)
+    monkeypatch.setattr(bench, "WORKTREE_DATA", wt)
+    monkeypatch.setattr(bench, "SHARED_DATA", tmp_path / "shared")
+    monkeypatch.setattr(
+        bench,
+        "PhoneLock",
+        lambda **_kw: SimpleNamespace(
+            acquire=lambda **_kw: None,
+            held_by_me=lambda: not released,
+            release=lambda: (released.append(True), True)[1],
+        ),
+    )
+    with pytest.raises(OutsideWindow):
+        bench.run_live(
+            "tiktok",
+            minutes=5.0,
+            sample_feed=0,
+            label="window_cutoff_after_lock",
+            out_dir=wt / "nichebench",
+            allow_writes=False,
+            vtubers_build_probe=True,
+            now=lambda: next(times),
+            sleep=lambda _s: None,
+        )
+    assert released == [True]

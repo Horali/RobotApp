@@ -131,7 +131,12 @@ def _verify_exact_transport_and_hardware(
                 phone.verify_hardware_identity(timeout=timeout)
         except OutsideWindow:
             raise
-        except (SessionCutoff, subprocess.SubprocessError, OSError, RuntimeError):
+        except SessionCutoff as exc:
+            msg = str(exc).lower()
+            if "does not match" in msg or "forbidden" in msg or "invariant violated" in msg:
+                raise
+            return False
+        except (subprocess.SubprocessError, OSError, RuntimeError):
             return False
     # Exact same transport and fresh hardware identity confirmed; clear stale link-dead timer.
     phone._mark_link_ok()
@@ -171,6 +176,10 @@ def _stop_user11_verified(
 
 
 def _is_retryable_cleanup_exc(exc: BaseException) -> bool:
+    from ..ui import _is_fatal_guard_error
+
+    if _is_fatal_guard_error(exc):
+        return False
     if isinstance(exc, (RuntimeError, OSError, subprocess.SubprocessError)):
         return True
     mod = (getattr(type(exc), "__module__", "") or "").lower()

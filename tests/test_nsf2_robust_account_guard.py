@@ -310,3 +310,69 @@ def test_verify_probe_account_tiktok_uses_ocr_fallback_only_for_exact_match(monk
                 verify_probe_account(worker)
             assert exc.value.reason_code == "account_guard"
             assert returned == []
+
+
+def test_tiktok_profile_signature_never_matches_editor_or_continue_editing_dialog():
+    """Regression for H3: bare 'Edit' must never match EDITOR or trigger false PossiblePublish latch."""
+    editor_screen = [
+        Element(text="Next", bounds=(700, 2200, 1020, 2320), clickable=True),
+        Element(text="Edit", bounds=(900, 300, 1040, 420), clickable=True),
+        Element(text="Add sound", bounds=(300, 120, 780, 200), clickable=True),
+    ]
+    draft_dialog = [
+        Element(text="Continue editing this post?", bounds=(100, 900, 980, 1020)),
+        Element(text="Save draft", bounds=(100, 1100, 500, 1200), clickable=True),
+        Element(text="Edit", bounds=(540, 1100, 980, 1200), clickable=True),
+    ]
+    assert PROFILE.matches(editor_screen) is False
+    assert PROFILE.matches(draft_dialog) is False
+    assert TikTokPoster._is_profile_tree(editor_screen) is False
+    assert TikTokPoster._is_profile_tree(draft_dialog) is False
+
+
+def test_youtube_accounts_sheet_rejects_inactive_second_account():
+    """Regression for H5: Accounts switcher must never pass when expected handle is an inactive account."""
+    nav = {"page": "you", "backs": 0}
+    you_with_accounts = [
+        Element(text="Wrong Channel", bounds=(40, 200, 400, 260)),
+        Element(text="Accounts", desc="Accounts", bounds=(40, 460, 320, 520), clickable=True),
+        Element(desc="Home", bounds=(20, 2220, 200, 2380), clickable=True),
+    ]
+    accounts_sheet = [
+        Element(text="@wrongactive", resource_id="com.google.android.youtube:id/channel_handle", bounds=(200, 320, 600, 380)),
+        Element(text="Other accounts", bounds=(40, 480, 500, 540)),
+        Element(text="@vtubersclips90", resource_id="com.google.android.youtube:id/channel_handle", bounds=(200, 600, 600, 660)),
+    ]
+
+    class YTMultiScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self):
+            return accounts_sheet if nav["page"] == "accounts" else you_with_accounts
+
+        def press_back(self):
+            nav["backs"] += 1
+            nav["page"] = "you"
+
+    screen = YTMultiScreen()
+    phone = SimpleNamespace(shell=lambda cmd: str(PINNED_USER) if cmd == "am get-current-user" else "")
+
+    def safe_tap(el):
+        if el.says("Accounts"):
+            nav["page"] = "accounts"
+            return True
+        return True
+
+    driver = SimpleNamespace(phone=phone, screen=screen, check_environment=lambda _e=None: None, safe_tap=safe_tap, sleep=lambda _s: None)
+    worker = SimpleNamespace(
+        spec=SimpleNamespace(platform="youtube", user=PINNED_USER, account_handle=PINNED_HANDLES["youtube"]),
+        driver=driver,
+        phone=phone,
+        screen=screen,
+        poster=SimpleNamespace(_open_you=lambda: None, _channel_in=lambda _e, _h: "Wrong Channel", _clear_dialog=lambda _e: False, _back_to_feed=lambda: None),
+    )
+    with pytest.raises(SessionCutoff) as exc:
+        verify_probe_account(worker)
+    assert exc.value.reason_code == "account_guard"
+    assert nav["backs"] == 1
