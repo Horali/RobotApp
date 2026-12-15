@@ -9,6 +9,7 @@ from datetime import datetime
 
 from ..ui import Element
 from .base import WarmupSessionDriver, filter_app_elements, is_already_liked
+from .niche_extract import extract_niche_signals
 from .plan import AVG_FEED_ITEM_S, action_probability, is_own_account, norm_handle, stable_target_id
 from .seed_steer import is_real_video_player, reserve_live_search
 
@@ -101,7 +102,15 @@ def _watch_item(
     metadata: Callable[[list[Element]], tuple[str, str]],
     like_button: Callable[[list[Element]], Element | None],
 ) -> tuple[str, bool] | None:
-    kind = driver.clip_kind(f"{creator} {caption}".strip())
+    sig = extract_niche_signals(
+        driver.spec.platform,
+        elements,
+        creator=creator,
+        caption=caption,
+        screen_size=driver.screen.size(),
+    )
+    match_creator = sig.primary_handle or creator
+    kind = driver.clip_kind(sig.text or f"{creator} {caption}".strip(), creator=match_creator)
     item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
     try:
         niche = kind == "niche"
@@ -114,6 +123,13 @@ def _watch_item(
         driver.off_niche_videos += int(kind == "off")
         full = niche and spent >= dwell
         tid = stable_target_id(driver.spec.platform, creator, caption)
+        if niche and match_creator:
+            driver.observe_niche_clip(
+                creator=match_creator,
+                caption=caption,
+                niche_text=sig.text,
+                clip_id=tid,
+            )
         likes_left = driver.remaining("likes") if full else 0
         if (
             likes_left and tid and driver.watch_s >= driver.spec.engage_after_s

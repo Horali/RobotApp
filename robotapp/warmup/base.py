@@ -24,7 +24,8 @@ from ..ui import Element, Screen, is_system_nav
 from ..window import WIB, build_mode, warmup_active_allowed
 from . import rules
 from .creators import is_niche as brand_is_niche
-from .creators import known_brand, niche_terms
+from .creators import known_brand, niche_reason, niche_terms
+from .learned_creators import DEFAULT_LEARNED_CREATORS_PATH, load_learned_handles, observe_matched_clip
 from .plan import G2G_BRAND_ID, OFF_LIMITS_BRANDS, READ_COMMENTS_S, estimate_clip_len_s, niche_keywords, norm_handle
 
 log = logging.getLogger("robotapp")
@@ -351,6 +352,7 @@ class WarmupSessionDriver:
         wall_clock: Callable[[], datetime] | None = None,
         rng: random.Random | None = None,
         recovery_flag_path: Path | None = None,
+        learned_creators_path: Path | None = None,
     ) -> None:
         self.spec = spec
         self.phone = phone
@@ -361,6 +363,11 @@ class WarmupSessionDriver:
         self.shots_dir = shots_dir
         self.search_ledger_path = search_ledger_path
         self._recovery_flag_path = recovery_flag_path or spec.recovery_flag_path
+        self._learned_creators_path: Path | None = (
+            learned_creators_path
+            if learned_creators_path is not None
+            else (None if (isinstance(phone, FakePhone) or spec.test_mode) else DEFAULT_LEARNED_CREATORS_PATH)
+        )
         self._base_targets = dict(spec.targets)
         self.clock = clock
         self.sleep = sleep
@@ -403,6 +410,15 @@ class WarmupSessionDriver:
         self.app_package: str = ""
         self._last_play_check = -10.0
         self._play_closed: list[float] = []
+        self._learned_handles: set[str] = (
+            load_learned_handles(
+                self.brand_ref(),
+                platform=spec.platform,
+                path=self._learned_creators_path,
+            )
+            if self._learned_creators_path is not None
+            else set()
+        )
 
     def recovery_flag(self) -> RecoveryFlag:
         return read_recovery_flag(self.spec.profile_id, path=self._recovery_flag_path)
@@ -443,15 +459,65 @@ class WarmupSessionDriver:
     def brand_ref(self) -> str:
         return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
 
-    def is_niche_text(self, text: str) -> bool:
-        """Brand creator list + persona keywords (``creators.is_niche``)."""
-        return brand_is_niche(text, self.brand_ref(), self.spec.niche_keywords)
+    def is_niche_text(self, text: str, *, creator: str = "") -> bool:
+        """Brand creator list + persona keywords + learned creators (``creators.is_niche``)."""
+        return brand_is_niche(
+            text,
+            self.brand_ref(),
+            self.spec.niche_keywords,
+            creator_handle=creator,
+            learned_handles=self._learned_handles,
+        )
 
-    def clip_kind(self, text: str, *, off_owed: int = 0) -> str:
+    def observe_niche_clip(
+        self,
+        *,
+        creator: str,
+        caption: str,
+        niche_text: str,
+        clip_id: str = "",
+    ) -> bool:
+        """Record a statically matched clip so repeat creators promote after 3+ distinct clips."""
+        if self._learned_creators_path is None:
+            return False
+        clean_creator = norm_handle(creator)
+        if not clean_creator:
+            return False
+        static_reason = niche_reason(
+            niche_text,
+            self.brand_ref(),
+            self.spec.niche_keywords,
+            creator_handle=creator,
+        )
+        if not static_reason:
+            return False
+        cid = clip_id or f"{self.spec.platform}:{clean_creator}:{' '.join((caption or '').lower().split())[:80]}"
+        own = set(self.spec.own_handles)
+        if self.spec.account_handle:
+            own.add(norm_handle(self.spec.account_handle))
+        promoted = observe_matched_clip(
+            self.brand_ref(),
+            self.spec.platform,
+            clean_creator,
+            cid,
+            caption=caption,
+            own_handles=own,
+            source=static_reason,
+            path=self._learned_creators_path,
+        )
+        if promoted:
+            self._learned_handles = load_learned_handles(
+                self.brand_ref(),
+                platform=self.spec.platform,
+                path=self._learned_creators_path,
+            )
+        return promoted
+
+    def clip_kind(self, text: str, *, off_owed: int = 0, creator: str = "") -> str:
         """``niche`` | ``owed`` | ``off`` | ``unknown`` for one clip's caption + creator text."""
-        if not (text or "").strip():
+        if not (text or "").strip() and not (creator or "").strip():
             return "unknown"
-        if self.is_niche_text(text):
+        if self.is_niche_text(text, creator=creator):
             return "niche"
         if not self.spec.niche_keywords and not known_brand(self.brand_ref()):
             return "unknown"

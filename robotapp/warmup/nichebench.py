@@ -34,6 +34,7 @@ from . import creators
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
 from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health
 from .instagram import InstagramWarmup, reel_authors, reel_metadata
+from .niche_extract import extract_niche_signals
 from .plan import stable_target_id
 from .playback_proof import (
     PlaybackProofObserver,
@@ -195,13 +196,15 @@ def has_ad(elements: list[Element]) -> bool:
 def score_feed(result: CaseResult, items: list[dict], limit: int) -> None:
     seen = set()
     for item in items[:limit]:
-        text = str(item.get("text") or "").strip()
+        niche_text = str(item.get("niche_text") or item.get("text") or "").strip()
+        raw_text = str(item.get("text") or niche_text).strip()
+        creator = str(item.get("creator") or "").strip()
         key = item.get("id")
-        if not key or key in seen or item.get("ad") or not real_feed_text(text):
+        if not key or key in seen or item.get("ad") or not real_feed_text(raw_text):
             continue
         seen.add(key)
         result.feed_total += 1
-        result.feed_hits += creators.is_niche(text, "vtubers")
+        result.feed_hits += creators.is_niche(niche_text, "vtubers", creator_handle=creator)
 
 
 def playback_identity(worker, elements: list[Element], *, long_form: bool) -> tuple[str, str] | None:
@@ -398,6 +401,7 @@ class WatchEvidence:
             if isinstance(screen, CapturedScreen) and not screen.last_saved_read:
                 return {
                     "identity": None,
+                    "niche_text": "",
                     "extra_authors": set(),
                     "post_time": "",
                     "music_text": "",
@@ -420,8 +424,19 @@ class WatchEvidence:
                 )
             else:
                 post_time, music_text = "", ""
+            niche_text = ""
+            if identity is not None:
+                sig = extract_niche_signals(
+                    worker.spec.platform,
+                    elements,
+                    creator=identity[0],
+                    caption=identity[1],
+                    screen_size=screen.size(),
+                )
+                niche_text = sig.text or " ".join(identity)
             return {
                 "identity": identity,
+                "niche_text": niche_text,
                 "extra_authors": extra_authors,
                 "post_time": post_time,
                 "music_text": music_text,
@@ -497,7 +512,17 @@ class WatchEvidence:
                     if identity is not None
                     else ""
                 )
-                niche_hit = bool(creators.is_niche(" ".join(identity), "vtubers")) if identity is not None else False
+                niche_hit = (
+                    bool(
+                        creators.is_niche(
+                            start_state.get("niche_text") or " ".join(identity),
+                            "vtubers",
+                            creator_handle=identity[0],
+                        )
+                    )
+                    if identity is not None
+                    else False
+                )
                 self.playback_evidence.append({
                     "t": "playback_proof",
                     "video_id": video_id,
@@ -534,15 +559,25 @@ class WatchEvidence:
             def read_frame():
                 state = read_player_state(long_form)
                 if state["identity"] is None:
-                    return None
-                return state["identity"], state["extra_authors"], state["post_time"], state["music_text"]
+                    return None, ""
+                frame_tuple = (
+                    state["identity"],
+                    state["extra_authors"],
+                    state["post_time"],
+                    state["music_text"],
+                )
+                return frame_tuple, str(state.get("niche_text") or "")
 
-            frame = read_frame()
+            frame, frame_niche_text = read_frame()
             spent = watch(seconds)
             # The legacy simulator advances its video index as the watch returns.
             if (frame is not None and seconds > 0 and spent >= seconds
-                    and (isinstance(driver, ReplayWarmupDriver) or ((after := read_frame()) is not None and after[0] == frame[0]))):
-                niche_hit = creators.is_niche(" ".join(frame[0]), "vtubers")
+                    and (isinstance(driver, ReplayWarmupDriver) or ((after := read_frame())[0] is not None and after[0][0] == frame[0]))):
+                niche_hit = creators.is_niche(
+                    frame_niche_text or " ".join(frame[0]),
+                    "vtubers",
+                    creator_handle=frame[0][0],
+                )
                 if niche_hit:
                     self.niche_watch_s += spent
                 self.pending = (*frame, spent, niche_hit)
@@ -1648,6 +1683,7 @@ class ProbeDriver(WarmupSessionDriver):
         self.nsf2_long_session = False
         self.nsf2_verified_count = None
         kwargs["shots_dir"] = None
+        kwargs.setdefault("learned_creators_path", None)
         super().__init__(*args, **kwargs)
 
     def shot(self, *_args, **_kwargs):
@@ -1943,9 +1979,37 @@ def sample_probe_feed(
             item_id = stable_watch_id(gate.platform, clean_creator, caption, post_time=post_time, music_text=music_text)
         else:
             item_id = stable_watch_id(gate.platform, clean_creator, caption)
+        sig = extract_niche_signals(
+            gate.platform,
+            elements,
+            creator=creator,
+            caption=caption,
+            screen_size=gate.screen.size(),
+        )
+        niche_text = sig.text or f"{creator} {caption}".strip()
+        creator_ref = creator or sig.primary_handle
+        reason = creators.niche_reason(niche_text, "vtubers", creator_handle=creator_ref)
         if item_id:
-            items.append({"id": item_id, "text": f"{creator} {caption}"})
+            items.append(
+                {
+                    "id": item_id,
+                    "text": f"{creator} {caption}",
+                    "creator": creator_ref,
+                    "caption": caption,
+                    "niche_text": niche_text,
+                    "niche": bool(reason),
+                    "reason": reason,
+                    "extra": {
+                        "handles": list(sig.handles),
+                        "display_name": sig.display_name,
+                        "audio": sig.audio,
+                        "search_topic": sig.search_topic,
+                        "extra": list(sig.extra),
+                    },
+                }
+            )
     score_feed(result, items, limit)
+    result.checkpoints["feed_items"] = [dict(item) for item in items[:limit]]
     result.checkpoints["feed_positions_read"] = positions_read
     if require_organic_surface:
         result.checkpoints["organic_feed_confirmed"] = bool(items)

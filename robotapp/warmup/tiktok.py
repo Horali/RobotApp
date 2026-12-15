@@ -23,6 +23,7 @@ from .base import (
     load_liked_hints,
 )
 from .creators import is_niche, platform_seed_allowlist
+from .niche_extract import extract_niche_signals
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -939,9 +940,21 @@ class TikTokWarmup:
                         break
                     if seed and long_session:
                         author, caption = self._extract_meta(cur)
+                        sig = extract_niche_signals(
+                            "tiktok",
+                            cur,
+                            creator=author,
+                            caption=caption,
+                            screen_size=self.screen.size(),
+                        )
+                        match_author = sig.primary_handle or author
                         if (
                             author and caption
-                            and not is_niche(f"{author} {caption}", brand)
+                            and not is_niche(
+                                sig.text or f"{author} {caption}",
+                                brand,
+                                creator_handle=match_author,
+                            )
                         ):
                             if non_niche_skips >= max_non_niche_skips:
                                 non_niche_exhausted = True
@@ -1116,8 +1129,16 @@ class TikTokWarmup:
                 else:
                     after_els = filter_app_elements(self.screen.elements())
                     creator, caption = self._extract_meta(after_els)
-                    combined = f"{creator} {caption}".strip()
-                    matched = bool(niche_match(combined, self.spec.niche_keywords))
+                    sig = extract_niche_signals(
+                        "tiktok",
+                        after_els,
+                        creator=creator,
+                        caption=caption,
+                        screen_size=self.screen.size(),
+                    )
+                    niche_creator = sig.primary_handle or creator
+                    niche_text = sig.text or f"{creator} {caption}".strip()
+                    matched = self.driver.is_niche_text(niche_text, creator=niche_creator)
                     if (
                         not is_own_account(creator, self.spec.own_handles)
                         and (matched or not self.spec.niche_keywords)
@@ -1125,6 +1146,13 @@ class TikTokWarmup:
                     ):
                         tid = stable_target_id("tiktok", creator, caption or query)
                         if tid:
+                            if matched and niche_creator:
+                                self.driver.observe_niche_clip(
+                                    creator=niche_creator,
+                                    caption=caption or query,
+                                    niche_text=niche_text,
+                                    clip_id=tid,
+                                )
                             rem_s = max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if target_watch_s > self.driver.watch_s else max(1.0, float(count - idx))
                             self._maybe_engage(after_els, tid, creator, caption or query, rem_s)
             finally:
@@ -1238,8 +1266,17 @@ class TikTokWarmup:
             app_els = filter_app_elements(els)
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
-            if combined:
-                seen_fyp_texts.append(combined)
+            sig = extract_niche_signals(
+                "tiktok",
+                app_els,
+                creator=creator,
+                caption=caption,
+                screen_size=self.screen.size(),
+            )
+            niche_text = sig.text or combined
+            niche_creator = sig.primary_handle or creator
+            if niche_text:
+                seen_fyp_texts.append(niche_text)
 
             live_kind = self._tiktok_live_kind(app_els)
             if live_kind == "live_room":
@@ -1266,7 +1303,7 @@ class TikTokWarmup:
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-            kind = self.driver.clip_kind(combined, off_owed=off_owed)
+            kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator)
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
             item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
@@ -1297,6 +1334,15 @@ class TikTokWarmup:
             creator = f_creator or creator
             caption = f_caption or caption
             combined = f"{creator} {caption}".strip()
+            f_sig = extract_niche_signals(
+                "tiktok",
+                fresh_els,
+                creator=creator,
+                caption=caption,
+                screen_size=self.screen.size(),
+            )
+            f_niche_text = f_sig.text or combined
+            f_niche_creator = f_sig.primary_handle or creator
             feed_key = f"{norm_handle(creator)}|{' '.join(caption.lower().split())}"
             if combined and feed_key not in seen_feed_keys:
                 seen_feed_keys.add(feed_key)
@@ -1319,7 +1365,14 @@ class TikTokWarmup:
                 caption=f_caption,
                 screen_size=self.screen.size(),
             )
-            matched = self.driver.is_niche_text(combined)
+            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator)
+            if matched and f_niche_creator:
+                self.driver.observe_niche_clip(
+                    creator=f_niche_creator,
+                    caption=caption,
+                    niche_text=f_niche_text,
+                    clip_id=stable_target_id("tiktok", creator, caption),
+                )
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("tiktok", creator, caption)
                 if tid:
@@ -1370,7 +1423,12 @@ class TikTokWarmup:
                 if self.spec.seed_and_steer or not self.driver.maybe_scroll_back():
                     self.driver.swipe_next_feed_item()
 
-        fyp_eval = evaluate_fyp_niche_ratio(seen_fyp_texts, self.spec.niche_keywords, min_ratio=0.60)
+        fyp_eval = evaluate_fyp_niche_ratio(
+            seen_fyp_texts,
+            self.spec.niche_keywords,
+            min_ratio=0.60,
+            matcher=self.driver.is_niche_text,
+        )
         self.driver.fyp_niche_ratio = float(fyp_eval["ratio"])
         self.driver.fyp_gate_passed = bool(fyp_eval["ok"])
         if "fyp_niche_min_60pct" in (self.spec.gates or ()) or seen_fyp_texts:

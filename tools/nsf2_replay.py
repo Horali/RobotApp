@@ -35,6 +35,7 @@ from robotapp.ui import Element
 from robotapp.warmup import creators
 from robotapp.warmup.base import SessionCutoff, WarmupSessionDriver, filter_app_elements
 from robotapp.warmup.instagram import reel_authors, reel_metadata
+from robotapp.warmup.niche_extract import extract_niche_signals
 from robotapp.warmup.nichebench import (
     ALIASES,
     BRAND,
@@ -1461,7 +1462,20 @@ class SessionMetricCollector:
             if before_id is not None:
                 author, caption = before_id
                 vid = stable_target_id(worker.spec.platform, author, f"{caption}|{post_time}|{music}")
-                niche_text = bool(creators.is_niche(f"{author} {caption}", "vtubers"))
+                sig = extract_niche_signals(
+                    worker.spec.platform,
+                    before_els,
+                    creator=author,
+                    caption=caption,
+                    screen_size=worker.screen.size(),
+                )
+                niche_text = bool(
+                    creators.is_niche(
+                        sig.text or f"{author} {caption}",
+                        "vtubers",
+                        creator_handle=author,
+                    )
+                )
 
             self._last_watch_snapshot = {
                 "video_id": vid,

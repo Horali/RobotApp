@@ -19,6 +19,7 @@ from . import creators
 from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked, is_safe_warmup_target
 from .creators import platform_seed_allowlist
 from .first_post import S11_GATE_REPAIRS_ENV
+from .niche_extract import extract_niche_signals
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -753,13 +754,22 @@ class YouTubeWarmup:
                 break
             creator, caption = self._extract_shorts_meta_with_ocr(cur)
             combined = f"{creator} {caption}".strip()
+            sig = extract_niche_signals(
+                "youtube",
+                cur,
+                creator=creator,
+                caption=caption,
+                screen_size=self.screen.size(),
+            )
+            niche_text = sig.text or combined
+            creator_ref = creator or sig.primary_handle
             is_ad = bool(_LITHO_AD_RE.search(combined))
             is_creator = bool(creator) and self._matches_seed_creator(handle, title, creator, cur)
-            kind = "off" if is_ad else self.driver.clip_kind(combined)
+            kind = "off" if is_ad else self.driver.clip_kind(niche_text, creator=creator_ref)
             if (
                 long_session
                 and creator and caption
-                and not creators.is_niche(combined, self.driver.brand_ref())
+                and not creators.is_niche(niche_text, self.driver.brand_ref(), creator_handle=creator_ref)
             ):
                 non_niche_skips += 1
                 if non_niche_skips >= max_non_niche_skips:
@@ -807,6 +817,12 @@ class YouTubeWarmup:
                     drift.record("niche")
                     consec_non_creator = 0
                     non_niche_skips = 0
+                    self.driver.observe_niche_clip(
+                        creator=creator_ref,
+                        caption=caption,
+                        niche_text=niche_text,
+                        clip_id=clip_id,
+                    )
                     if not search_credited:
                         self.driver.emit_search(query, ok=True)
                         search_credited = True
@@ -976,11 +992,26 @@ class YouTubeWarmup:
             title = title or card_label
             if not is_own_account(creator, self.spec.own_handles):
                 combined = f"{title} {creator}".strip()
-                if (niche_match(combined, self.spec.niche_keywords) or not self.spec.niche_keywords) and (
+                sig = extract_niche_signals(
+                    "youtube",
+                    watch_els,
+                    creator=creator,
+                    caption=title,
+                    screen_size=self.screen.size(),
+                )
+                niche_text = sig.text or combined
+                creator_ref = creator or sig.primary_handle
+                if (self.driver.is_niche_text(niche_text, creator=creator_ref) or not self.spec.niche_keywords) and (
                     self.driver.watch_s >= self.spec.engage_after_s
                 ):
                     tid = stable_target_id("youtube", creator, title)
                     if tid:
+                        self.driver.observe_niche_clip(
+                            creator=creator_ref,
+                            caption=title,
+                            niche_text=niche_text,
+                            clip_id=tid,
+                        )
                         est_left = max(1.0, (total_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if total_watch_s > self.driver.watch_s else 2.0
                         self._maybe_engage_watch(watch_els, tid, creator, title, est_left=est_left)
             self.poster._back_to_feed()
@@ -1640,12 +1671,21 @@ class YouTubeWarmup:
                     break
                 creator, caption = self._extract_shorts_meta_with_ocr(cur)
                 combined = f"{creator} {caption}".strip()
+                sig = extract_niche_signals(
+                    "youtube",
+                    cur,
+                    creator=creator,
+                    caption=caption,
+                    screen_size=self.screen.size(),
+                )
+                niche_text = sig.text or combined
+                creator_ref = creator or sig.primary_handle
                 is_ad = "sponsored" in combined.casefold()
                 is_creator = bool(creator) and self._matches_seed_creator(handle, title, creator, cur)
-                kind = "off" if is_ad else self.driver.clip_kind(combined)
+                kind = "off" if is_ad else self.driver.clip_kind(niche_text, creator=creator_ref)
                 if (
                     creator and caption
-                    and not creators.is_niche(combined, self.driver.brand_ref())
+                    and not creators.is_niche(niche_text, self.driver.brand_ref(), creator_handle=creator_ref)
                 ):
                     non_niche_skips += 1
                     if non_niche_skips >= max_non_niche_skips:
@@ -1694,6 +1734,12 @@ class YouTubeWarmup:
                         drift.record("niche")
                         consec_non_creator = 0
                         non_niche_skips = 0
+                        self.driver.observe_niche_clip(
+                            creator=creator_ref,
+                            caption=caption,
+                            niche_text=niche_text,
+                            clip_id=clip_id,
+                        )
                         self.driver.emit({
                             "t": "seed_watch",
                             "app": "youtube",
@@ -1782,11 +1828,20 @@ class YouTubeWarmup:
                 )
                 key = creator, caption
                 combined = f"{creator} {caption}".strip()
+                sig = extract_niche_signals(
+                    "youtube",
+                    cur,
+                    creator=creator,
+                    caption=caption,
+                    screen_size=self.screen.size(),
+                )
+                niche_text = sig.text or combined
+                creator_ref = creator or sig.primary_handle
                 guarded_ok = not self._uses_guarded_screen() or (
                     bool(creator)
                     and not _LITHO_AD_RE.search(combined)
                     and self._matches_seed_creator(handle, title, creator, cur)
-                    and self.driver.clip_kind(combined) == "niche"
+                    and self.driver.clip_kind(niche_text, creator=creator_ref) == "niche"
                 )
                 if caption and key not in seen and guarded_ok and self._seed_playing(cur, shorts=True):
                     seen.add(key)
@@ -1795,6 +1850,12 @@ class YouTubeWarmup:
                     if dwell > 0:
                         can_subscribe |= self._watch_seed_item(handle, dwell, short=True, allow_subscribe=not can_subscribe)
                         watched += 1
+                        self.driver.observe_niche_clip(
+                            creator=creator_ref,
+                            caption=caption,
+                            niche_text=niche_text,
+                            clip_id=stable_target_id("youtube", creator, caption),
+                        )
                     else:
                         self.driver.end_item()
                 self._back_to_channel(handle)
@@ -1954,7 +2015,7 @@ class YouTubeWarmup:
                 break
             app_els = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
             self.driver.check_environment(app_els)
-            creator, title = self._extract_shorts_meta(app_els)
+            creator, title = self._extract_shorts_meta_with_ocr(app_els)
             if "sponsored" in f"{creator} {title}".lower():
                 self.driver.begin_item("ad", mode="ad")
                 ad_dwell = 1.2 if self.spec.test_mode else 3.0
@@ -1967,7 +2028,16 @@ class YouTubeWarmup:
                 continue
 
             combined = f"{creator} {title}".strip()
-            kind = self.driver.clip_kind(combined)
+            sig = extract_niche_signals(
+                "youtube",
+                app_els,
+                creator=creator,
+                caption=title,
+                screen_size=self.screen.size(),
+            )
+            niche_text = sig.text or combined
+            creator_ref = creator or sig.primary_handle
+            kind = self.driver.clip_kind(niche_text, creator=creator_ref)
             matched = kind == "niche"
             off_item = kind == "off"
             item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
@@ -1997,7 +2067,7 @@ class YouTubeWarmup:
             skip_streak = skip_streak + 1 if is_skip else 0
 
             fresh_els = filter_app_elements(self.screen.elements())
-            f_creator, f_title = self._extract_shorts_meta(fresh_els)
+            f_creator, f_title = self._extract_shorts_meta_with_ocr(fresh_els)
             creator = f_creator or creator
             title = f_title or title
             combined = f"{creator} {title}".strip()
@@ -2023,14 +2093,30 @@ class YouTubeWarmup:
                 caption=f_title,
                 screen_size=self.screen.size(),
             )
-            matched = self.driver.is_niche_text(combined)
+            fresh_sig = extract_niche_signals(
+                "youtube",
+                fresh_els,
+                creator=creator,
+                caption=title,
+                screen_size=self.screen.size(),
+            )
+            fresh_niche_text = fresh_sig.text or combined
+            fresh_creator_ref = creator or fresh_sig.primary_handle
+            matched = self.driver.is_niche_text(fresh_niche_text, creator=fresh_creator_ref)
+            tid = stable_target_id("youtube", creator, title)
+            if matched and tid:
+                self.driver.observe_niche_clip(
+                    creator=fresh_creator_ref,
+                    caption=title,
+                    niche_text=fresh_niche_text,
+                    clip_id=tid,
+                )
             if (
                 not self._is_nsf2_long_session()
                 and not is_skip
                 and (matched or not self.spec.niche_keywords)
                 and self.driver.watch_s >= self.spec.engage_after_s
             ):
-                tid = stable_target_id("youtube", creator, title)
                 if tid:
                     self._maybe_engage_shorts(
                         fresh_els, tid, creator, title, max(1.0, (total_target_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
@@ -2505,27 +2591,43 @@ class YouTubeWarmup:
         width, height = self.screen.size()
         creator = ""
         creator_y2: int | None = None
+        fallback_creator = ""
+        fallback_y2: int | None = None
         display_name = ""
         title_candidates: list[tuple[Element, str]] = []
+        # Pre-pass: prefer @handle in the bottom Shorts channel strip (y >= 0.60h) so
+        # upper/in-video watermarks cannot hijack the channel handle before title filtering.
         for e in els:
             if e.resource_id.endswith(":id/reel_playback_loading_spinner"):
                 continue
             t = _EMAIL_RE.sub("", strip_bidi(e.text or "")).strip()
             d = _EMAIL_RE.sub("", strip_bidi(e.desc or "")).strip()
-            if not creator and height * 0.08 <= e.bounds[1] and e.bounds[3] <= height * 0.90:
+            if height * 0.08 <= e.bounds[1] and e.bounds[3] <= height * 0.90:
                 for raw_val in (t, d):
                     m = re.search(r"(?:^|\s)(@[A-Za-z0-9._-]+)", raw_val)
                     if m:
                         handle_tok = m.group(1).rstrip(".,")
                         if len(handle_tok) > 1:
-                            creator = handle_tok
-                            creator_y2 = e.bounds[3]
+                            if not creator and e.bounds[0] < width * 0.85 and e.bounds[1] >= height * 0.60:
+                                creator = handle_tok
+                                creator_y2 = e.bounds[3]
+                            elif not fallback_creator:
+                                fallback_creator = handle_tok
+                                fallback_y2 = e.bounds[3]
                             break
                     if not display_name:
                         for prefix in ("go to channel ", "subscribe to "):
                             if raw_val.casefold().startswith(prefix):
                                 display_name = raw_val[len(prefix):].rstrip(".").strip()
                                 break
+        if not creator:
+            creator = fallback_creator
+            creator_y2 = fallback_y2
+        for e in els:
+            if e.resource_id.endswith(":id/reel_playback_loading_spinner"):
+                continue
+            t = _EMAIL_RE.sub("", strip_bidi(e.text or "")).strip()
+            d = _EMAIL_RE.sub("", strip_bidi(e.desc or "")).strip()
             val = t or d
             if creator and val.startswith(creator):
                 val = val[len(creator):].strip(" -|·")

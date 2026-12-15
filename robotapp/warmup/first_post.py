@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from ..errors import NeedsHuman
 from .base import SessionCutoff, filter_app_elements
 from .instagram import reel_metadata
+from .niche_extract import extract_niche_signals
 from .plan import norm_handle, stable_target_id
 
 log = logging.getLogger("robotapp")
@@ -194,9 +195,29 @@ class PhoneGateReader:
                 if not creator or not caption:
                     return None
                 key = stable_target_id(self.platform, creator, caption)
-                return {"id": key, "text": f"{creator} {caption}"}
+                sig = extract_niche_signals(
+                    self.platform,
+                    elements,
+                    creator=creator,
+                    caption=caption,
+                    screen_size=self.screen.size(),
+                )
+                return {
+                    "id": key,
+                    "text": f"{creator} {caption}",
+                    "creator": sig.primary_handle or creator,
+                    "niche_text": sig.text or f"{creator} {caption}",
+                }
             key, text = self.metadata(elements)
-            return {"id": key, "text": text} if key else None
+            if not key:
+                return None
+            sig = extract_niche_signals(self.platform, elements, screen_size=self.screen.size())
+            return {
+                "id": key,
+                "text": text,
+                "creator": sig.primary_handle or text.split(" ", 1)[0],
+                "niche_text": sig.text or text,
+            }
 
         def advance():
             self.driver.check_environment()

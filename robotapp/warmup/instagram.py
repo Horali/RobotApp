@@ -24,6 +24,7 @@ from .base import (
     is_safe_warmup_target,
 )
 from .creators import is_niche, platform_seed_allowlist
+from .niche_extract import extract_niche_signals
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -990,9 +991,21 @@ class InstagramWarmup:
                     candidate_key = (norm_handle_strict(authors[0]), norm_cap)
                     if seed and long_session and caption and candidate_key not in seen_reels:
                         meta_author, meta_caption = reel_metadata(elements)
+                        sig = extract_niche_signals(
+                            "instagram",
+                            elements,
+                            creator=meta_author,
+                            caption=meta_caption,
+                            screen_size=self.screen.size(),
+                        )
+                        match_author = sig.primary_handle or meta_author
                         if (
                             meta_author and meta_caption
-                            and not is_niche(f"{meta_author} {meta_caption}", brand)
+                            and not is_niche(
+                                sig.text or f"{meta_author} {meta_caption}",
+                                brand,
+                                creator_handle=match_author,
+                            )
                         ):
                             if non_niche_skips >= max_non_niche_skips:
                                 return full_watches
@@ -1000,11 +1013,20 @@ class InstagramWarmup:
                             skipped_non_niche = True
                             self.driver.swipe_next_feed_item()
                             break
-                    if caption and candidate_key not in seen_reels and (
-                        seed or self.driver.is_niche_text(f"{authors[0]} {caption}")
-                    ):
-                        reel_key = candidate_key
-                        break
+                    if caption and candidate_key not in seen_reels:
+                        sig = extract_niche_signals(
+                            "instagram",
+                            elements,
+                            creator=authors[0],
+                            caption=caption,
+                            screen_size=self.screen.size(),
+                        )
+                        if seed or self.driver.is_niche_text(
+                            sig.text or f"{authors[0]} {caption}",
+                            creator=sig.primary_handle or authors[0],
+                        ):
+                            reel_key = candidate_key
+                            break
                 if poll < 2:
                     self.driver.sleep(1.0)
             if skipped_non_niche:
@@ -1217,7 +1239,14 @@ class InstagramWarmup:
         own = self.spec.own_handles | {self.spec.account_handle}
         if not handle or not caption or handle in self._chained_creators or is_own_account(handle, own):
             return False
-        if not self.driver.is_niche_text(f"{handle} {caption}"):
+        sig = extract_niche_signals(
+            "instagram",
+            elements,
+            creator=handle,
+            caption=caption,
+            screen_size=self.screen.size(),
+        )
+        if not self.driver.is_niche_text(sig.text or f"{handle} {caption}", creator=sig.primary_handle or handle):
             return False
         author = next(
             (e for e in elements if e.enabled and e.clickable and e.resource_id.endswith(":id/clips_author_username")
@@ -1264,6 +1293,15 @@ class InstagramWarmup:
 
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
+            sig = extract_niche_signals(
+                "instagram",
+                app_els,
+                creator=creator,
+                caption=caption,
+                screen_size=self.screen.size(),
+            )
+            niche_text = sig.text or combined
+            niche_creator = sig.primary_handle or creator
 
             if "sponsored" in combined.lower():
                 self.driver.begin_item("ad", mode="ad")
@@ -1279,7 +1317,7 @@ class InstagramWarmup:
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-            kind = self.driver.clip_kind(combined, off_owed=off_owed)
+            kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator)
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
             item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
@@ -1321,6 +1359,15 @@ class InstagramWarmup:
             creator = f_creator or creator
             caption = f_caption or caption
             combined = f"{creator} {caption}".strip()
+            f_sig = extract_niche_signals(
+                "instagram",
+                fresh_els,
+                creator=creator,
+                caption=caption,
+                screen_size=self.screen.size(),
+            )
+            f_niche_text = f_sig.text or combined
+            f_niche_creator = f_sig.primary_handle or creator
             feed_key = f"{norm_handle(creator)}|{' '.join(caption.lower().split())}"
             if combined and feed_key not in seen_reel_keys:
                 seen_reel_keys.add(feed_key)
@@ -1343,7 +1390,14 @@ class InstagramWarmup:
                 caption=f_caption,
                 screen_size=self.screen.size(),
             )
-            matched = self.driver.is_niche_text(combined)
+            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator)
+            if matched and f_niche_creator:
+                self.driver.observe_niche_clip(
+                    creator=f_niche_creator,
+                    caption=caption,
+                    niche_text=f_niche_text,
+                    clip_id=stable_target_id("instagram", creator, caption),
+                )
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)
                 if tid:

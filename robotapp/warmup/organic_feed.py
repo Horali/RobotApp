@@ -18,6 +18,7 @@ from ..ui import Element
 from ..window import WIB, build_mode
 from . import creators
 from .base import filter_app_elements
+from .niche_extract import extract_niche_signals
 from .plan import is_own_account, norm_handle, stable_target_id
 from .seed_steer import is_real_video_player, strip_bidi
 
@@ -426,8 +427,22 @@ class OrganicFeedCollector:
             return False
 
         self._seen_ids.add(item_id)
-        combined = f"{resolved_creator} {resolved_caption}"
-        niche = bool(creators.is_niche(combined, self.brand_ref, getattr(self.spec, "niche_keywords", set())))
+        sig = extract_niche_signals(
+            self.platform,
+            app_els,
+            creator=resolved_creator,
+            caption=resolved_caption,
+            screen_size=screen_size,
+        )
+        niche_text = sig.text or f"{resolved_creator} {resolved_caption}"
+        niche = bool(
+            creators.is_niche(
+                niche_text,
+                self.brand_ref,
+                getattr(self.spec, "niche_keywords", set()),
+                creator_handle=sig.primary_handle or resolved_creator,
+            )
+        )
         self.items.append(
             OrganicFeedItem(
                 item_id=item_id,
