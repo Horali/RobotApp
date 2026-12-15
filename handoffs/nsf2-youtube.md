@@ -1,23 +1,24 @@
 # NSF2 YouTube: seed passes live
 
-Status: active
-Needs user: no
-Updated: 2026-12-16 01:02
+Status: waiting
+Needs user: Plug in the Infinix phone until battery >= 30% (currently 23% unplugged; startup requires >= 26%) so live YouTube probes yt_fx_7..9 can run.
+Updated: 2026-12-16 01:22
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
-## Cause found (2026-12-15 21:55 + 2026-12-16 01:00, from saved screens, events and playback_evidence)
-1. Run `pm_yt_seed_1840`: old niche check rejected Shorts from `@hololiveEnglish` (fixed by `33a39d3`).
-2. Run `pm_yt_seed_1803`: middle/end reads skipped OCR on partly labelled Shorts (`d11536f`), and OCR could include watermarks (`OTLO`) or swap row halves (`c2c311f`).
-3. Run `yt_fx_4` (00:12, `search_ok=false`): Transsion USB charging chooser popped over startup, and `Search filters -> Type -> Channels` Spinner needed a retry (`c2c311f`).
-4. Run `yt_fx_5` (00:38, FIRST LIVE VERIFIED WATCHES: 2/3 seed verified on `kosekibijou` with real UI lengths `28s`/`20s`/`28s` + 1 verified feed watch on `@PebbleSonaa`, 100% niche share): failed `window_cutoff` and stopped at 2/3 because (a) `_watch_seed_channel_long_session` did not verify `Shorts` tab stayed selected and `_channel_shorts_tiles` tapped 3h/4h Home-tab video cards (`115s` wasted + minimized player), (b) one in-feed Sponsored Shorts ad (`Hot Wheels`) aborted the whole Shorts chain, (c) 1-char Korean OCR jitter at middle (`#OlO|2IAI` vs `#OlO|2II`) dropped watch 2, and (d) `sample_probe_feed` started a slow YouTube OCR watch with <30s left and hit `window_cutoff`. Fixed (a), (b), (d) in `591acc2`.
+## Cause found (2026-12-15 21:55 + 2026-12-16 01:20, from saved screens, events and playback_evidence)
+1. `pm_yt_seed_1840`: old niche check rejected `@hololiveEnglish` Shorts (fixed in `33a39d3`).
+2. `pm_yt_seed_1803`: middle/end reads skipped OCR on partly labelled Shorts (`d11536f`), and OCR included watermarks (`OTLO`) or swapped row halves (`c2c311f`).
+3. `yt_fx_4`: Transsion USB chooser popped over startup, and `Search filters -> Type -> Channels` Spinner needed a retry (`c2c311f`).
+4. `yt_fx_5` (2/3 seed verified on `kosekibijou` + 1 feed watch, 100% niche share, real UI lengths `28s`/`20s`/`28s`): tapped Home-tab videos, aborted chain on Hot Wheels ad, and hit `window_cutoff` on slow feed OCR (fixed in `591acc2`).
+5. `yt_fx_6` (2/3 seed verified on `takanashikiara`, 4/4 full Shorts watched with real UI lengths `43s`/`29s`/`25s`/`16s`, 100% niche share, swiped cleanly past Sharpie ad, 10/10 swipes): stopped early because (a) same-creator `#SPONSORED` Short (`F this Pawn!!!! #DD2DA #SPONSORED`) triggered `seed_drift` and YouTube's ticking seekbar fooled `_feed_fingerprint` on a missed swipe, (b) `watch-002` had space-only OCR diff (`IlearnedSPEARFISHINGinBALI` vs `I learned SPEARFISHING in BALI`) and `watch-004` hit a 1-frame black cut at middle, and (c) battery dropped to 24% unplugged (`thermal_pause`). Fixed (a) + `"LIVE"` avatar badge ignore in `d57542e` after merging `origin/explore/niche-seed-feed-2` (`312c46b`) and `origin/explore/nsf2-fixes` (`3a54146`).
 
-## Current state (2026-12-16 01:02)
-- Pushed `591acc2` on `explore/nsf2-youtube` (51 targeted tests pass).
-- Queuing live probe `yt_fx_6` (yields to higher-priority fixes thread probe `fx_b5_tt_10_4`; phone unplugged at 34% battery / 41.0 C).
+## Current state (2026-12-16 01:22)
+- Pushed `d57542e` on `explore/nsf2-youtube` (57 targeted tests pass).
+- Phone is at 23% battery (unplugged, 37.9 C), below the 26% hard start limit. `yt_fx_7` is queued locally to run automatically once battery >= 30%, temp < 42.5 C, and no higher-priority probe runs.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
