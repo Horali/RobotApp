@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -14,6 +13,7 @@ TOOLS_DIR = ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import nichebench
 import nsf2_metrics
 import nsf2_replay as nr
 from robotapp.ui import Element
@@ -201,10 +201,8 @@ def test_nsf2_metrics_integration_rejects_partial_watch_credit():
     assert scored["niche_watch_share"] == 1.0
 
 
-def test_cli_json_and_strict_exit_codes(tmp_path):
+def test_cli_json_and_strict_exit_codes(tmp_path, capsys):
     cmd = [
-        sys.executable,
-        str(ROOT / "tools" / "nichebench.py"),
         "--app",
         "yt",
         "--niche-dir",
@@ -219,9 +217,10 @@ def test_cli_json_and_strict_exit_codes(tmp_path):
         "--json",
         "--strict",
     ]
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, encoding="utf-8", timeout=45)
-    assert proc.returncode == 1, proc.stderr
-    data = json.loads(proc.stdout)
+    returncode = nichebench.main(cmd)
+    captured = capsys.readouterr()
+    assert returncode == 1, captured.err
+    data = json.loads(captured.out)
     assert data["mode"] == "offline"
     assert data["modeled"]["total_cases"] == 0
     assert data["s11_selected"] == 8
