@@ -48,6 +48,13 @@ def test_wifi_lost_with_usb_up_switches_within_10s_and_logs(monkeypatch, caplog)
             clock.advance(0.1)
             out = "List of devices attached\n0953925324001286\tdevice\n"
             return SimpleNamespace(returncode=0, stdout=out if text else out.encode(), stderr="" if text else b"")
+        if args == ["devices", "-l"]:
+            clock.advance(0.1)
+            out = (
+                "List of devices attached\n"
+                "0953925324001286 device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D\n"
+            )
+            return SimpleNamespace(returncode=0, stdout=out if text else out.encode(), stderr="" if text else b"")
         if args[:2] == ["-s", "192.168.1.52:5555"]:
             clock.advance(0.2)
             err = "adb.exe: device '192.168.1.52:5555' not found"
@@ -90,6 +97,13 @@ def test_usb_lost_with_wifi_up_switches_within_10s_and_logs(monkeypatch, caplog)
             clock.advance(0.1)
             out = "List of devices attached\n192.168.1.8:5555\tdevice\n"
             return SimpleNamespace(returncode=0, stdout=out if text else out.encode(), stderr="" if text else b"")
+        if args == ["devices", "-l"]:
+            clock.advance(0.1)
+            out = (
+                "List of devices attached\n"
+                "192.168.1.8:5555 device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D\n"
+            )
+            return SimpleNamespace(returncode=0, stdout=out if text else out.encode(), stderr="" if text else b"")
         if args[:2] == ["-s", "0953925324001286"]:
             clock.advance(0.2)
             err = "error: closed"
@@ -131,6 +145,12 @@ def test_mdns_dead_tls_port_derives_new_dhcp_ip_5555(monkeypatch) -> None:
         args = cmd[1:]
         if args == ["devices"]:
             lines = ["List of devices attached"] + [f"{s}\tdevice" for s in sorted(connected)]
+            return SimpleNamespace(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
+        if args == ["devices", "-l"]:
+            lines = ["List of devices attached"] + [
+                f"{s} device product:X6815D-GL model:Infinix_X6815D device:Infinix-X6815D"
+                for s in sorted(connected)
+            ]
             return SimpleNamespace(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
         if args == ["start-server"]:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -255,6 +275,9 @@ def test_both_transports_lost_for_2_minutes_stops_sitting_cleanly_without_force_
     def always_dead(cmd, capture_output=True, text=False, timeout=None, **kw):
         args = cmd[1:]
         if args == ["devices"]:
+            out = "List of devices attached\n"
+            return SimpleNamespace(returncode=0, stdout=out if text else out.encode(), stderr="" if text else b"")
+        if args == ["devices", "-l"]:
             out = "List of devices attached\n"
             return SimpleNamespace(returncode=0, stdout=out if text else out.encode(), stderr="" if text else b"")
         if args == ["mdns", "services"]:

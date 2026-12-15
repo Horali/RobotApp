@@ -87,6 +87,12 @@ def _is_forbidden_model(model: str) -> bool:
     return low.startswith(("sm_", "sm-")) or "samsung" in low or "galaxy" in low
 
 
+def _is_infinix_model(model: str) -> bool:
+    """True when `model` identifies the robot phone (Infinix X6815D)."""
+    low = (model or "").strip().lower()
+    return "infinix" in low or "x6815" in low
+
+
 def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
     """Read `(cached_transports, cached_device_model)` from `data/transports.json`."""
     if path is None or not path.is_file():
@@ -274,56 +280,68 @@ class Reconnector:
         *,
         long_map: dict[str, dict[str, str]] | None = None,
     ) -> tuple[bool, str]:
-        """Verify an ADB transport belongs to THIS robot phone, never Samsung or another model."""
+        """Verify an ADB transport belongs to THIS robot phone, never Samsung or another model.
+
+        Fails closed unless `adb devices -l` metadata identifies the expected model or an
+        identified Infinix X6815D, or `allow_shell_verify` proves the pinned USB serial.
+        Missing model metadata never counts as a match.
+        """
+        if not serial:
+            return False, ""
         long_devs = self.devices_long() if long_map is None else long_map
         meta = long_devs.get(serial) or {}
-        _, cached_model = load_transport_cache(self.cache_path)
-        exp = (expected_model or self.expected_model or cached_model).strip()
         if meta:
             if meta.get("state") != "device":
                 return False, ""
-        elif not long_devs and self.devices().get(serial) == "device":
-            # Fake/test adb stubs often omit `devices -l`: allow only when no model/usb pin is set.
-            return (not exp and not usb_serial), ""
         else:
-            return False, ""
+            # Missing `devices -l` row or metadata: fail closed.
+            if long_devs:
+                return False, ""
+            if not (self.allow_shell_verify and usb_serial) or self.devices().get(serial) != "device":
+                return False, ""
         model = str(meta.get("model") or "").strip()
         low = model.lower()
         if _is_forbidden_model(model):
             return False, model
-        if exp:
-            if model:
-                return (low == exp.lower()), model
-        if self.allow_shell_verify and usb_serial:
+        _, cached_model = load_transport_cache(self.cache_path)
+        exp = (expected_model or self.expected_model or cached_model).strip()
+        if exp and model:
+            return (low == exp.lower()), model
+        if self.allow_shell_verify and usb_serial and (not model or not exp):
             code, out = self._adb("-s", serial, "shell", "getprop", "ro.serialno", timeout=4.0)
             if code == 0 and out.strip():
                 return out.strip() == usb_serial, model
-        if usb_serial and model:
-            if "infinix" in low or "x6815" in low:
+        if model:
+            if _is_infinix_model(model):
                 return True, model
             return False, model
-        if not model and (exp or usb_serial):
-            return False, model
-        return True, model
+        return False, ""
 
     def remember(self, serials: Iterable[str], *, device_model: str = "") -> None:
         """Persist verified working transport(s) and model to `cache_path`."""
         if self.cache_path is None or _is_forbidden_model(device_model):
             return
         long_map = self.devices_long()
-        valid_wifi = [
-            s for s in serials
-            if is_wifi_serial(s) and not _is_forbidden_model((long_map.get(s) or {}).get("model", ""))
-        ]
+        valid_wifi: list[str] = []
+        model = ""
+        for serial in serials:
+            if not is_wifi_serial(serial):
+                continue
+            ok, matched_model = self._matches_this_phone(serial, long_map=long_map)
+            if not ok:
+                continue
+            if serial not in valid_wifi:
+                valid_wifi.append(serial)
+            clean = matched_model.strip()
+            if clean and not _is_forbidden_model(clean) and not model:
+                model = clean
         if not valid_wifi:
             return
-        model = (device_model or "").strip()
+        clean_device = (device_model or "").strip()
+        if not model and clean_device and not _is_forbidden_model(clean_device):
+            model = clean_device
         if not model:
-            for s in valid_wifi:
-                m = (long_map.get(s) or {}).get("model", "")
-                if m and not _is_forbidden_model(m):
-                    model = m
-                    break
+            return
         save_transport_cache(self.cache_path, valid_wifi, device_model=model)
 
     def find_on_lan_5555(
@@ -455,7 +473,7 @@ class Reconnector:
                 continue
             if usb_serial and serial != usb_serial:
                 continue
-            if long_devs and not self._matches_this_phone(
+            if not self._matches_this_phone(
                 serial, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs
             )[0]:
                 log.warning("adb tcpip_from_cable refused non-matching USB device %s", serial)
@@ -509,7 +527,7 @@ class Reconnector:
         for serial, meta in long_devs.items():
             if serial in online or meta.get("state") != "device":
                 continue
-            if (exp or meta.get("model")) and self._matches_this_phone(
+            if self._matches_this_phone(
                 serial, usb_serial=usb_serial, expected_model=exp, long_map=long_devs
             )[0]:
                 online.append(serial)
@@ -554,8 +572,6 @@ class Reconnector:
         )
         def _allowed_connected(cand: str, *, newly_connected: bool = False) -> bool:
             long_devs = self.devices_long()
-            if not long_devs:
-                return True
             if self._matches_this_phone(cand, usb_serial=usb_serial, long_map=long_devs)[0]:
                 return True
             if newly_connected and is_wifi_serial(cand):
@@ -635,8 +651,6 @@ class Reconnector:
             long_map: dict[str, dict[str, str]] | None = None,
         ) -> bool:
             long_devs = self.devices_long() if long_map is None else long_map
-            if not long_devs:
-                return True
             ok, model = self._matches_this_phone(
                 cand,
                 usb_serial=usb_serial,
@@ -665,19 +679,17 @@ class Reconnector:
 
         # 1b. [NFP] 2026-12-14: Wireless debugging came back on a NEW ip:port that no pool, cache or mDNS list held,
         # while `adb devices -l` already showed it as "device". Take an online Wi-Fi transport that is THIS model.
-        want_model = exp_model.lower()
-        if want_model:
-            for serial, meta in long_devs.items():
-                model_str = str(meta.get("model") or "").strip()
-                if (
-                    serial != failed_serial
-                    and is_wifi_serial(serial)
-                    and meta.get("state") == "device"
-                    and not _is_forbidden_model(model_str)
-                    and model_str.lower() == want_model
-                ):
-                    self.remember([serial])
-                    return serial, _dedupe([serial, *ordered_pool])
+        for serial, meta in long_devs.items():
+            if (
+                serial != failed_serial
+                and is_wifi_serial(serial)
+                and meta.get("state") == "device"
+                and self._matches_this_phone(
+                    serial, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs
+                )[0]
+            ):
+                self.remember([serial])
+                return serial, _dedupe([serial, *ordered_pool])
 
         # 2. If any known transport (or failed_serial) is "offline", poke adb once and re-check.
         if any(devs.get(c) == "offline" for c in ordered_pool) and self._clock() < deadline:
@@ -788,7 +800,7 @@ class Reconnector:
         """
         if usb_serial and self.state_of(usb_serial) == "device":
             long_devs = self.devices_long()
-            if not long_devs or self._matches_this_phone(
+            if self._matches_this_phone(
                 usb_serial, usb_serial=usb_serial, long_map=long_devs
             )[0]:
                 return usb_serial
@@ -807,7 +819,7 @@ class Reconnector:
             ):
                 if candidate and self.connect(candidate):
                     long_devs = self.devices_long()
-                    if not long_devs or self._matches_this_phone(candidate, usb_serial=usb_serial, long_map=long_devs)[0]:
+                    if self._matches_this_phone(candidate, usb_serial=usb_serial, long_map=long_devs)[0]:
                         return candidate
                     self.disconnect(candidate)
         return ""
