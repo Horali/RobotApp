@@ -806,6 +806,7 @@ class YouTubeWarmup:
                     watched += 1
                     drift.record("niche")
                     consec_non_creator = 0
+                    non_niche_skips = 0
                     if not search_credited:
                         self.driver.emit_search(query, ok=True)
                         search_credited = True
@@ -1648,7 +1649,8 @@ class YouTubeWarmup:
                 ):
                     non_niche_skips += 1
                     if non_niche_skips >= max_non_niche_skips:
-                        return watched
+                        budget_exhausted = True
+                        break
                     if self._seed_watch_left(deadline) <= 0:
                         break
                     self.driver.swipe_next_feed_item()
@@ -1691,6 +1693,7 @@ class YouTubeWarmup:
                         watched += 1
                         drift.record("niche")
                         consec_non_creator = 0
+                        non_niche_skips = 0
                         self.driver.emit({
                             "t": "seed_watch",
                             "app": "youtube",
@@ -2501,8 +2504,9 @@ class YouTubeWarmup:
     def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()
         creator = ""
+        creator_y2: int | None = None
         display_name = ""
-        title_parts: list[str] = []
+        title_candidates: list[tuple[Element, str]] = []
         for e in els:
             if e.resource_id.endswith(":id/reel_playback_loading_spinner"):
                 continue
@@ -2515,6 +2519,7 @@ class YouTubeWarmup:
                         handle_tok = m.group(1).rstrip(".,")
                         if len(handle_tok) > 1:
                             creator = handle_tok
+                            creator_y2 = e.bounds[3]
                             break
                     if not display_name:
                         for prefix in ("go to channel ", "subscribe to "):
@@ -2529,14 +2534,40 @@ class YouTubeWarmup:
                 val
                 and val != creator
                 and low not in self._SHORTS_META_IGNORE
-                and not low.startswith(("go to channel ", "subscribe to ", 'search "', "search '"))
+                and not low.startswith(("go to channel ", "subscribe to "))
+                and not re.match(r"^search\s*[\"']", low)
                 and not re.match(r"^\d+\s+minutes?\s+\d+\s+seconds?\s+of\s+\d+\s+minutes?", low)
                 and e.bounds[0] < width * 0.78
                 and height * 0.55 <= e.bounds[1] <= height * 0.92
-                and val not in title_parts
+                and not any(v == val for _, v in title_candidates)
             ):
-                title_parts.append(val)
-        return creator or display_name, " ".join(title_parts).strip()
+                title_candidates.append((e, val))
+        non_ocr = [(e, v) for e, v in title_candidates if e.resource_id != "vision:ocr"]
+        if non_ocr:
+            return creator or display_name, " ".join(v for _, v in non_ocr).strip()
+        ocr_candidates = [(e, v) for e, v in title_candidates if e.resource_id == "vision:ocr"]
+        if not ocr_candidates:
+            return creator or display_name, ""
+        if creator_y2 is not None:
+            below = [(e, v) for e, v in ocr_candidates if e.bounds[1] >= creator_y2 - 4]
+            if below:
+                ocr_candidates = below
+        ocr_candidates.sort(key=lambda item: (item[0].bounds[1], item[0].bounds[0]))
+        wrap_gap = max(24, int(height * 0.015))
+        kept: list[str] = []
+        prev_y1, prev_y2 = ocr_candidates[0][0].bounds[1], ocr_candidates[0][0].bounds[3]
+        for idx, (e, v) in enumerate(ocr_candidates):
+            if idx > 0:
+                if abs(e.bounds[1] - prev_y1) <= 18:
+                    prev_y2 = max(prev_y2, e.bounds[3])
+                elif e.bounds[1] - prev_y2 <= wrap_gap:
+                    prev_y1, prev_y2 = e.bounds[1], e.bounds[3]
+                else:
+                    break
+            cleaned = re.sub(r"[\s.…]+$", "", v)
+            if cleaned:
+                kept.append(cleaned)
+        return creator or display_name, " ".join(kept).strip()
 
     def _extract_shorts_meta_with_ocr(self, els: list[Element]) -> tuple[str, str]:
         """Extract Shorts creator/caption with safe OCR fallback when player accessibility metadata is blank."""

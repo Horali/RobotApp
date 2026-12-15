@@ -244,3 +244,218 @@ def test_long_session_skips_non_niche_short_then_watches_next_niche_short(tmp_pa
     assert any("Hololive clip 1" in text for text in begin_calls[0])
     assert not any("pasta" in text.casefold() for text in begin_calls[0])
     assert len([ev for ev in events if ev.get("t") == "seed_watch"]) == 1
+
+
+def test_long_session_non_niche_skip_limit_backs_out_to_channel(tmp_path):
+    chains = {
+        "Tile P0-0": [
+            {"creator": "@randomchef", "caption": f"Homemade pasta recipe {i} #cooking"}
+            for i in range(10)
+        ],
+    }
+    clock = SimClock(start=0.0)
+    screen = _YouTubeLongSessionScreen(chains=chains)
+    screen.state = "channel"
+    screen.shorts_tab_selected = True
+    driver, events = _make_yt_driver(
+        screen, clock, tmp_path=tmp_path, watch_time_s=900, nsf2_long_session=True,
+    )
+    worker = YouTubeWarmup(driver)
+    verified_state = Nsf2VerifiedLoopState(driver, target=10)
+
+    watched = worker._watch_seed_channel_long_session(
+        "hololiveenglish", "hololive English", driver.clock() + 600,
+        verified_state=verified_state, seen_clips=set(),
+    )
+
+    assert watched == 0
+    assert screen.state == "channel"
+    assert ("back_to_channel", 0) in screen.trace
+    assert not any(ev.get("t") == "seed_watch" for ev in events)
+
+
+# Exact vision:ocr element rows copied from real pre6 blank-Litho YouTube Shorts captures
+# (data/nichebench/20261215-164027-009848-youtube-nsf2_yt_pre6). Inline so tests never
+# depend on gitignored capture files.
+_PRE6_OCR_ROWS: dict[str, list[tuple[str, tuple[int, int, int, int]]]] = {
+    "0018": [
+        ("4:41AMMA", (60, 39, 296, 73)),
+        ("GhastlyYokai", (215, 403, 501, 448)),
+        ("$50.00", (576, 401, 731, 447)),
+        ("HeyMerryChristmasIna.TomorrowIplan", (79, 501, 944, 549)),
+        ("onpopping thebigquestiontomyspecial", (76, 552, 933, 603)),
+        ("someone.CanIgetyourblessing?Now", (77, 609, 885, 653)),
+        ("whattimeisyournextstreamsoican", (77, 663, 860, 708)),
+        ("mentallypreparemyself?", (76, 727, 585, 777)),
+        ("HEY MERRY", (233, 889, 812, 996)),
+        ("CHRISTMASINA", (160, 1007, 927, 1108)),
+        ("someu", (32, 1176, 160, 1221)),
+        ("blessing", (32, 1219, 212, 1273)),
+        ("52K", (951, 1219, 1021, 1257)),
+        ("yournext", (35, 1276, 227, 1316)),
+        ("mentally", (33, 1317, 217, 1363)),
+        ("218", (951, 1400, 1020, 1439)),
+        ("Save", (941, 1577, 1031, 1620)),
+        ("Share", (935, 1756, 1037, 1803)),
+        ('Search"ina funny moments"', (145, 1775, 605, 1817)),
+        ("@SimpostingCh", (167, 1896, 473, 1939)),
+        ("Subscribe", (531, 1897, 695, 1932)),
+        ("Remix", (932, 1941, 1040, 1979)),
+        ("This Superchat Is Slick It Caught Ina Off", (40, 1991, 793, 2040)),
+        ("Ina Is Back! And Nerissa And Kiara.", (68, 2091, 712, 2128)),
+    ],
+    "0021": [
+        ("4:42AMMA", (60, 39, 299, 75)),
+        ("O  : 器", (721, 28, 924, 83)),
+        ("69", (936, 43, 973, 68)),
+        ("osJreo", (16, 112, 227, 151)),
+        ("kin@", (0, 184, 188, 281)),
+        ("52K", (952, 1217, 1017, 1257)),
+        ("W", (957, 1320, 992, 1379)),
+        ("218", (951, 1397, 1017, 1437)),
+        ("Save", (944, 1580, 1029, 1619)),
+        ("Share", (933, 1756, 1040, 1800)),
+        ('Search "ina funny moments"', (149, 1775, 608, 1816)),
+        ("@SimpostingCh", (167, 1893, 473, 1941)),
+        ("Subscribe", (529, 1895, 697, 1933)),
+        ("Remix", (931, 1940, 1040, 1977)),
+        ("This Superchat Is Slick It Caught Ina Off ..", (48, 1993, 819, 2037)),
+        ("InaIsBack!AndNerissaAndKiara...", (119, 2091, 729, 2128)),
+    ],
+    "0024": [
+        ("4:42AMMGA", (57, 35, 389, 75)),
+        ("You shouldn't go Finland in the winter.", (3, 473, 1043, 535)),
+        ("It's just dark", (355, 553, 689, 615)),
+        ("Ranua, Finland", (336, 707, 761, 764)),
+        ("437K", (947, 1221, 1013, 1253)),
+        ("3,066", (933, 1392, 1032, 1443)),
+        ("Save", (945, 1585, 1028, 1617)),
+        ("Share", (932, 1756, 1039, 1800)),
+        ("@jarcce", (167, 1895, 329, 1944)),
+        ("Subscribe", (380, 1895, 549, 1933)),
+        ("1M", (956, 1937, 1017, 1979)),
+        ("If you understand the conditions, you can ...", (47, 1991, 853, 2043)),
+        ("My nordic year - ..", (116, 2083, 421, 2136)),
+        ("Original Sound...", (499, 2087, 805, 2129)),
+    ],
+    "0026": [
+        ("4:42AMMGA", (57, 35, 389, 75)),
+        ("69", (920, 41, 985, 69)),
+        ("&CapCui", (863, 637, 1079, 692)),
+        ("It took me by", (441, 1129, 659, 1181)),
+        ("145", (951, 1219, 1020, 1257)),
+        ("2", (973, 1404, 997, 1436)),
+        ("Save", (944, 1580, 1031, 1619)),
+        ("Share", (932, 1756, 1039, 1800)),
+        ("@Animelove...ukibakugo", (165, 1891, 635, 1943)),
+        ("Subscribe", (688, 1895, 857, 1933)),
+        ("4.1K", (943, 1936, 1029, 1979)),
+        ("Dabihawks angst? #mha #dabi #hawks", (48, 1995, 780, 2039)),
+        ("It Took Me By Surprise · Maria Mena", (79, 2088, 708, 2129)),
+        ("三", (249, 2380, 291, 2423)),
+    ],
+    "0028": [
+        ("4:42AMMGA", (57, 35, 389, 75)),
+        ("0》》 器", (723, 31, 925, 80)),
+        ("69", (920, 41, 977, 69)),
+        ("Explain this Dutch", (157, 545, 927, 640)),
+        ("371K", (941, 1195, 1032, 1232)),
+        ("5,026", (937, 1373, 1037, 1416)),
+        ("Save", (940, 1553, 1032, 1595)),
+        ("Share", (932, 1731, 1040, 1779)),
+        ("@wntdxx", (164, 1865, 349, 1920)),
+        ("Subscribe", (396, 1869, 565, 1908)),
+        ("666K", (940, 1915, 1032, 1953)),
+        ("Where are youDutch", (47, 1968, 439, 2016)),
+        ("Who's Lovin' You (neverbadagain Hoodtrap...", (77, 2060, 823, 2109)),
+    ],
+}
+
+
+def _ocr_rows(rows: list[tuple[str, tuple[int, int, int, int]]]) -> list[Element]:
+    return [
+        Element(text=text, desc=text, resource_id="vision:ocr", bounds=bounds)
+        for text, bounds in rows
+    ]
+
+
+def _pre6_els(screen: str) -> list[Element]:
+    return _blank_litho_shorts() + _ocr_rows(_PRE6_OCR_ROWS[screen])
+
+
+def test_pre6_screen_0018_and_0021_share_exact_stable_playback_identity():
+    from robotapp.warmup.playback_proof import evaluate_playback_proof
+
+    worker = _meta_worker()
+    ids = []
+    for screen in ("0018", "0021"):
+        els = _pre6_els(screen)
+        assert seed_steer.is_real_video_player("youtube", els, long_form=False) is True
+        identity = bench.playback_identity(worker, els, long_form=False)
+        assert identity == ("simpostingch", "This Superchat Is Slick It Caught Ina Off")
+        ids.append(identity)
+    assert ids[0] == ids[1]
+    verdict = evaluate_playback_proof(
+        app="youtube",
+        long_form=False,
+        start_identity=ids[0],
+        middle_identity=ids[0],
+        end_identity=ids[1],
+        frames=[],
+    )
+    assert verdict.identity_stable is True
+
+
+@pytest.mark.parametrize(
+    "screen,creator,caption,forbidden",
+    [
+        ("0024", "@jarcce", "If you understand the conditions, you can", [
+            "Finland", "My nordic year", "Original Sound",
+        ]),
+        ("0026", "@Animelove...ukibakugo", "Dabihawks angst? #mha #dabi #hawks", [
+            "It took me by", "Maria Mena",
+        ]),
+        ("0028", "@wntdxx", "Where are youDutch", ["Who's Lovin' You"]),
+    ],
+)
+def test_pre6_later_screens_exclude_in_video_text_and_bottom_marquee(screen, creator, caption, forbidden):
+    els = _pre6_els(screen)
+    got_creator, got_caption = _meta_worker()._extract_shorts_meta(els)
+    assert got_creator == creator
+    assert got_caption == caption
+    assert all(bad.casefold() not in got_caption.casefold() for bad in forbidden)
+
+
+def test_ocr_title_keeps_wrapped_second_line_and_drops_marquee_after_large_gap():
+    els = [
+        Element(text="@creator", desc="@creator", resource_id="vision:ocr", bounds=(167, 1893, 473, 1941)),
+        Element(text="Wrapped title first line", desc="Wrapped title first line", resource_id="vision:ocr",
+                bounds=(40, 1991, 793, 2040)),
+        Element(text="continues here", desc="continues here", resource_id="vision:ocr",
+                bounds=(40, 2046, 520, 2090)),
+        Element(text="Original Sound...", desc="Original Sound...", resource_id="vision:ocr",
+                bounds=(116, 2140, 805, 2180)),
+    ]
+    assert _meta_worker()._extract_shorts_meta(els) == (
+        "@creator",
+        "Wrapped title first line continues here",
+    )
+
+
+def test_ocr_single_title_row_below_creator_is_kept():
+    els = [
+        Element(text="@creator", desc="@creator", resource_id="vision:ocr", bounds=(167, 1893, 473, 1941)),
+        Element(text="Only title row", desc="Only title row", resource_id="vision:ocr",
+                bounds=(40, 1991, 793, 2040)),
+    ]
+    assert _meta_worker()._extract_shorts_meta(els) == ("@creator", "Only title row")
+
+
+def test_non_ocr_accessibility_tree_shorts_metadata_unchanged():
+    els = [
+        Element(desc="@HololiveEN", bounds=(100, 1800, 500, 1860)),
+        Element(resource_id=f"{YT}clips_caption_text", desc="Line one.", bounds=(40, 1991, 700, 2040)),
+        Element(resource_id=f"{YT}clips_caption_text", desc="Line two", bounds=(40, 2050, 700, 2090)),
+        Element(resource_id=f"{YT}clips_caption_text", desc="Original Sound...", bounds=(40, 2140, 700, 2180)),
+    ]
+    assert _meta_worker()._extract_shorts_meta(els) == ("@HololiveEN", "Line one. Line two Original Sound...")
