@@ -485,3 +485,85 @@ def test_resolve_ocr_fills_missing_caption_on_labelled_real_player():
     worker.spec = SimpleNamespace(platform="youtube")
     out = bench._resolve_youtube_shorts_elements(worker, screen, a11y)
     assert bench.playback_identity(worker, out, long_form=False) == ("hololive", "Hololive clip 1")
+
+
+def test_extract_shorts_meta_clips_to_footer_caption_box_and_orders_row_left_to_right():
+    els = [
+        Element(bounds=(48, 1950, 888, 2004), clickable=True),
+        Element(text="@hololiveEnglish", desc="@hololiveEnglish", resource_id="vision:ocr",
+                bounds=(171, 1860, 496, 1903)),
+        Element(text="OTLO", desc="OTLO", resource_id="vision:ocr",
+                bounds=(77, 1911, 117, 1929)),
+        Element(text="#prank #funny", desc="#prank #funny", resource_id="vision:ocr",
+                bounds=(441, 1956, 723, 2004)),
+        Element(text="Where do I apply?!", desc="Where do I apply?!", resource_id="vision:ocr",
+                bounds=(47, 1957, 459, 2004)),
+    ]
+    assert _meta_worker()._extract_shorts_meta(els) == (
+        "@hololiveEnglish",
+        "Where do I apply?! #prank #funny",
+    )
+
+
+def test_open_channel_filter_retries_sticky_spinner_dropdown(tmp_path):
+    class _StickyFilterScreen:
+        def __init__(self):
+            self.stage = "results"
+            self.channels_taps = 0
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self):
+            if self.stage == "results":
+                return [
+                    Element(text="hololive", resource_id=f"{YT}search_query", bounds=(168, 132, 672, 228)),
+                    Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+                ]
+            if self.stage == "menu":
+                return [Element(text="Search filters", bounds=(528, 147, 1020, 212), clickable=True)]
+            if self.stage == "sheet_all":
+                return [
+                    Element(text="Search filters", bounds=(108, 402, 606, 483)),
+                    Element(text="Type", bounds=(180, 580, 396, 637)),
+                    Element(text="All", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 537, 888, 681), clickable=True),
+                    Element(text="Apply", bounds=(760, 1974, 980, 2094), clickable=True),
+                ]
+            if self.stage == "dropdown":
+                return [
+                    Element(text="All", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 537, 888, 681), clickable=True, checked=True),
+                    Element(text="Channels", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 969, 888, 1113), clickable=True),
+                ]
+            if self.stage == "sheet_channels":
+                return [
+                    Element(text="Search filters", bounds=(108, 402, 606, 483)),
+                    Element(text="Channels", resource_id=f"{YT}spinner_dropdown_item", bounds=(420, 537, 888, 681), clickable=True),
+                    Element(text="Apply", bounds=(760, 1974, 980, 2094), clickable=True),
+                ]
+            return [Element(text="hololive", resource_id=f"{YT}search_query", bounds=(168, 132, 672, 228))]
+
+        def tap(self, el):
+            if el.says("More options"):
+                self.stage = "menu"
+            elif el.says("Search filters"):
+                self.stage = "sheet_all"
+            elif el.says("All"):
+                self.stage = "dropdown"
+            elif el.says("Channels"):
+                self.channels_taps += 1
+                if self.channels_taps >= 2:
+                    self.stage = "sheet_channels"
+            elif el.says("Apply"):
+                self.stage = "filtered"
+
+        def press_back(self):
+            self.stage = "results"
+
+    screen = _StickyFilterScreen()
+    clock = SimClock(start=0.0)
+    driver, _ = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=300, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    assert worker._open_channel_filter(screen.elements(), 2460) is True
+    assert screen.channels_taps == 2
+    assert screen.stage == "filtered"
+

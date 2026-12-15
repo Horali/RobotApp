@@ -1222,6 +1222,13 @@ class YouTubeWarmup:
                     filtered = self._open_channel_filter(current, height)
             matches = self._find_channel_results(identities, filtered, seed_deadline_t)
             if not matches:
+                if not filtered and not retried_filter and self._seed_watch_left(seed_deadline_t):
+                    current = filter_app_elements(self.screen.elements())
+                    if self._is_seed_search_results(current, target.query, height):
+                        retried_filter = True
+                        filtered = self._open_channel_filter(current, height)
+                        if filtered:
+                            continue
                 if seeded_count == 0 and self._recover_blank_shorts_grid_and_watch(
                     target.query,
                     seed_deadline_t=seed_deadline_t,
@@ -1668,6 +1675,7 @@ class YouTubeWarmup:
                 off_threshold=_NSF2_LONG_SESSION_DRIFT_OFF,
             )
             consec_non_creator = 0
+            consec_seen = 0
             budget_exhausted = False
             for _ in range(max(25, verified_state.max_raw_attempts + 6)):
                 if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
@@ -1688,7 +1696,7 @@ class YouTubeWarmup:
                 )
                 niche_text = sig.text or combined
                 creator_ref = creator or sig.primary_handle
-                is_ad = "sponsored" in combined.casefold()
+                is_ad = bool(_LITHO_AD_RE.search(combined))
                 is_creator = bool(creator) and self._matches_seed_creator(handle, title, creator, cur)
                 kind = "off" if is_ad else self.driver.clip_kind(niche_text, creator=creator_ref)
                 if (
@@ -1722,8 +1730,15 @@ class YouTubeWarmup:
                     continue
 
                 clip_id = stable_target_id("youtube", creator, caption)
-                if not clip_id or clip_id in seen_clips:
+                if not clip_id:
                     break
+                if clip_id in seen_clips:
+                    consec_seen += 1
+                    if consec_seen >= 2 or self._seed_watch_left(deadline) <= 0:
+                        break
+                    self.driver.swipe_next_feed_item()
+                    continue
+                consec_seen = 0
 
                 min_s = 1.0 if self.spec.test_mode else 3.0
                 avail = self._seed_watch_left(deadline)
@@ -2513,29 +2528,55 @@ class YouTubeWarmup:
                     continue
                 break
             channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
-            if channel_opt is None:
-                type_btn = (
-                    next((e for e in sheet_els if e.enabled and e.clickable and e.says("All")), None)
-                    or next((e for e in sheet_els if e.enabled and e.says("All")), None)
-                    or next((e for e in sheet_els if e.enabled and e.clickable and e.says("Type")), None)
-                    or next((e for e in sheet_els if e.enabled and e.says("Type")), None)
-                )
-                if type_btn is not None and self.driver.safe_tap(type_btn):
-                    self.driver.sleep(0.8)
-                    sheet_els = filter_app_elements(self.screen.elements())
-                    channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
-            if channel_opt is not None and self.driver.safe_tap(channel_opt):
-                self.driver.sleep(0.8)
-                apply_els = filter_app_elements(self.screen.elements())
-                apply_btn = next((e for e in apply_els if e.enabled and e.says("Apply")), None)
-                if apply_btn is not None and self.driver.safe_tap(apply_btn):
-                    self.driver.sleep(2.0)
-                    after_apply = filter_app_elements(self.screen.elements())
-                    if any(e.resource_id.endswith(":id/filter_dialog_content") or e.says("Apply") for e in after_apply):
-                        apply_retry = next((e for e in after_apply if e.enabled and e.says("Apply")), None)
-                        if apply_retry is not None and self.driver.safe_tap(apply_retry):
-                            self.driver.sleep(2.0)
-                    return True
+            for _open_try in range(2):
+                if channel_opt is None:
+                    type_btn = (
+                        next((e for e in sheet_els if e.enabled and e.clickable and e.says("All")), None)
+                        or next((e for e in sheet_els if e.enabled and e.says("All")), None)
+                        or next((e for e in sheet_els if e.enabled and e.clickable and e.says("Type")), None)
+                        or next((e for e in sheet_els if e.enabled and e.says("Type")), None)
+                    )
+                    if type_btn is not None and self.driver.safe_tap(type_btn):
+                        self.driver.sleep(0.8)
+                        sheet_els = filter_app_elements(self.screen.elements())
+                        channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
+                apply_els: list[Element] = []
+                apply_btn: Element | None = None
+                if channel_opt is not None:
+                    for _pick_try in range(3):
+                        if not self.driver.safe_tap(channel_opt):
+                            break
+                        self.driver.sleep(0.8)
+                        apply_els = filter_app_elements(self.screen.elements())
+                        apply_btn = next((e for e in apply_els if e.enabled and e.says("Apply")), None)
+                        if apply_btn is not None:
+                            break
+                        # Android Spinner PopupWindow can stay open after one tap; re-locate and retry.
+                        still_opt = next(
+                            (e for e in apply_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))),
+                            None,
+                        )
+                        if still_opt is None:
+                            break
+                        channel_opt = still_opt
+                if apply_btn is not None:
+                    type_selected = any(
+                        e.enabled and (e.says(label.removesuffix("s")) or e.says(label))
+                        for e in apply_els
+                    )
+                    if not type_selected and _open_try == 0 and any(e.enabled and e.says("All") for e in apply_els):
+                        sheet_els = apply_els
+                        channel_opt = None
+                        continue
+                    if self.driver.safe_tap(apply_btn):
+                        self.driver.sleep(2.0)
+                        after_apply = filter_app_elements(self.screen.elements())
+                        if any(e.resource_id.endswith(":id/filter_dialog_content") or e.says("Apply") for e in after_apply):
+                            apply_retry = next((e for e in after_apply if e.enabled and e.says("Apply")), None)
+                            if apply_retry is not None and self.driver.safe_tap(apply_retry):
+                                self.driver.sleep(2.0)
+                        return True
+                break
             for _ in range(2):
                 cur = filter_app_elements(self.screen.elements())
                 if any(
@@ -2692,21 +2733,49 @@ class YouTubeWarmup:
             below = [(e, v) for e, v in ocr_candidates if e.bounds[1] >= creator_y2 - 4]
             if below:
                 ocr_candidates = below
+            caption_boxes = [
+                e for e in els
+                if not e.resource_id
+                and e.clickable
+                and not (e.text or "").strip()
+                and not (e.desc or "").strip()
+                and 0 < e.bounds[0] <= width * 0.12
+                and width * 0.65 <= e.bounds[2] <= width * 0.90
+                and creator_y2 - 12 <= e.bounds[1] <= height * 0.92
+                and 30 <= (e.bounds[3] - e.bounds[1]) <= 240
+            ]
+            if caption_boxes:
+                box = min(caption_boxes, key=lambda b: b.bounds[1])
+                boxed = [
+                    (e, v) for e, v in ocr_candidates
+                    if box.bounds[1] - 12 <= (e.bounds[1] + e.bounds[3]) / 2 <= box.bounds[3] + 12
+                ]
+                if boxed:
+                    ocr_candidates = boxed
+        # Group same-row OCR fragments (within 18px vertically) and order left-to-right within each row
+        # so 1px vertical jitter cannot swap halves of the same caption line.
         ocr_candidates.sort(key=lambda item: (item[0].bounds[1], item[0].bounds[0]))
+        rows: list[list[tuple[Element, str]]] = []
+        for item in ocr_candidates:
+            e = item[0]
+            if rows and abs(e.bounds[1] - rows[-1][0][0].bounds[1]) <= 18:
+                rows[-1].append(item)
+            else:
+                rows.append([item])
         wrap_gap = max(24, int(height * 0.015))
         kept: list[str] = []
-        prev_y1, prev_y2 = ocr_candidates[0][0].bounds[1], ocr_candidates[0][0].bounds[3]
-        for idx, (e, v) in enumerate(ocr_candidates):
-            if idx > 0:
-                if abs(e.bounds[1] - prev_y1) <= 18:
-                    prev_y2 = max(prev_y2, e.bounds[3])
-                elif e.bounds[1] - prev_y2 <= wrap_gap:
-                    prev_y1, prev_y2 = e.bounds[1], e.bounds[3]
-                else:
-                    break
-            cleaned = re.sub(r"[\s.…]+$", "", v)
-            if cleaned:
-                kept.append(cleaned)
+        prev_y2: int | None = None
+        for row in rows:
+            row.sort(key=lambda item: item[0].bounds[0])
+            row_y1 = min(e.bounds[1] for e, _ in row)
+            row_y2 = max(e.bounds[3] for e, _ in row)
+            if prev_y2 is not None and row_y1 - prev_y2 > wrap_gap:
+                break
+            prev_y2 = row_y2
+            for _, v in row:
+                cleaned = re.sub(r"[\s.…]+$", "", v)
+                if cleaned:
+                    kept.append(cleaned)
         return creator or display_name, " ".join(kept).strip()
 
     def _extract_shorts_meta_with_ocr(self, els: list[Element]) -> tuple[str, str]:

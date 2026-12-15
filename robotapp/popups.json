@@ -51,7 +51,12 @@
     {
       "id": "android_usb_chooser",
       "platforms": ["*"],
-      "match_any": ["use usb for", "usb preferences"],
+      "match_any": [
+        "use usb for",
+        "usb preferences",
+        "your phone is charging",
+        "before enabling pc connection"
+      ],
       "action": "back",
       "sleep_s": 1.5
     },
