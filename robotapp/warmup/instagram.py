@@ -153,12 +153,19 @@ def _reel_caption(elements: list[Element], creator: str) -> str:
                 and el.bounds[3] <= box[3] + 4
             ):
                 candidates.append(val)
+    parts: list[str] = []
+    creator_cf = creator.casefold()
     for value in candidates:
         caption = " ".join(strip_bidi(value).split())
         caption = re.sub(r"(?:\s*[.\u2026]+)?\s*\bsee more$", "", caption, flags=re.I).strip()
-        if caption and caption.casefold() not in {"more", "see more", "see less", creator}:
-            return caption
-    return ""
+        cf = caption.casefold()
+        if not caption or cf in {"more", "see more", "see less", creator_cf}:
+            continue
+        if any(cf in existing.casefold() for existing in parts):
+            continue
+        parts = [existing for existing in parts if existing.casefold() not in cf]
+        parts.append(caption)
+    return " ".join(parts).strip()
 
 
 class InstagramWarmup:
@@ -1931,15 +1938,15 @@ class InstagramWarmup:
                 and not t.isdigit()
                 and e.bounds[0] < width * 0.72
                 and height * 0.60 <= e.bounds[1] <= height * 0.90
-                and t.lower() not in self._META_NOISE_EXACT
+                and t.lower() not in InstagramWarmup._META_NOISE_EXACT
             ):
                 creator = t
             elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.90:
                 val = t or d
                 low = val.casefold()
                 if (
-                    low not in self._META_NOISE_EXACT
-                    and not low.startswith(self._META_NOISE_PREFIXES)
+                    low not in InstagramWarmup._META_NOISE_EXACT
+                    and not low.startswith(InstagramWarmup._META_NOISE_PREFIXES)
                     and not re.fullmatch(r"\d+(?:\.\d+)?", val)
                     and val != creator
                 ):

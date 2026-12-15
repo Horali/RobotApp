@@ -61,6 +61,8 @@ log = logging.getLogger("robotapp")
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
+_YT_SHORTS_HANDLE_RE = re.compile(r"(?:^|\s)(@(?=[\w.-]*[^\W_])[\w.-]+)")
+_YT_CTA_WATERMARK_RE = re.compile(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[\w.-]+\b", re.I)
 _YT_STAT_COUNT_RE = re.compile(
     r"^(\d+(?:\.\d+)?[kmb]?)\s+(?:videos?|subscribers?|shorts?)\b",
     re.IGNORECASE,
@@ -2164,6 +2166,9 @@ class YouTubeWarmup:
             app_els = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
             self.driver.check_environment(app_els)
             creator, title = self._extract_shorts_meta_with_ocr(app_els)
+            ocr_cached = getattr(self, "_last_shorts_ocr_els", None)
+            if ocr_cached:
+                app_els = ocr_cached
             if "sponsored" in f"{creator} {title}".lower():
                 self.driver.begin_item("ad", mode="ad")
                 ad_dwell = 1.2 if self.spec.test_mode else 3.0
@@ -2834,16 +2839,20 @@ class YouTubeWarmup:
             d = _EMAIL_RE.sub("", strip_bidi(e.desc or "")).strip()
             if height * 0.08 <= e.bounds[1] and e.bounds[3] <= height * 0.90:
                 for raw_val in (t, d):
-                    m = re.search(r"(?:^|\s)(@[A-Za-z0-9._-]+)", raw_val)
+                    m = _YT_SHORTS_HANDLE_RE.search(raw_val)
                     if m:
-                        handle_tok = m.group(1).rstrip(".,")
-                        if len(handle_tok) > 1:
+                        handle_tok = m.group(1).rstrip(".,;:!?…·")
+                        if len(handle_tok) > 1 and any(ch.isalnum() for ch in handle_tok[1:]):
                             if not creator and e.bounds[0] < width * 0.85 and e.bounds[1] >= height * 0.60:
                                 creator = handle_tok
                                 creator_y2 = e.bounds[3]
                             elif (
                                 not fallback_creator
-                                and not re.search(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[a-z0-9._-]+\b", raw_val, re.I)
+                                and not _YT_CTA_WATERMARK_RE.search(raw_val)
+                                and (
+                                    e.resource_id != "vision:ocr"
+                                    or (e.bounds[0] < width * 0.78 and e.bounds[1] >= height * 0.55)
+                                )
                             ):
                                 fallback_creator = handle_tok
                                 fallback_y2 = e.bounds[3]
@@ -2868,10 +2877,11 @@ class YouTubeWarmup:
             if (
                 val
                 and val != creator
-                and low not in self._SHORTS_META_IGNORE
+                and low not in YouTubeWarmup._SHORTS_META_IGNORE
                 and not low.startswith(("go to channel ", "subscribe to "))
                 and not re.match(r"^search\s*[\"']", low)
                 and not re.match(r"^\d+\s+minutes?\s+\d+\s+seconds?\s+of\s+\d+\s+minutes?", low)
+                and not val.endswith(", ,")
                 and e.bounds[0] < width * 0.78
                 and height * 0.55 <= e.bounds[1] <= height * 0.92
                 and not any(v == val for _, v in title_candidates)
@@ -2934,6 +2944,7 @@ class YouTubeWarmup:
 
     def _extract_shorts_meta_with_ocr(self, els: list[Element]) -> tuple[str, str]:
         """Extract Shorts creator/caption with safe OCR fallback when player accessibility metadata is blank."""
+        self._last_shorts_ocr_els = None
         creator, caption = self._extract_shorts_meta(els)
         if creator and caption:
             return creator, caption
@@ -2958,5 +2969,6 @@ class YouTubeWarmup:
             return creator, caption
         if not self._seed_playing(ocr_els, shorts=True):
             return creator, caption
+        self._last_shorts_ocr_els = ocr_els
         ocr_creator, ocr_caption = self._extract_shorts_meta(ocr_els)
         return creator or ocr_creator, caption or ocr_caption

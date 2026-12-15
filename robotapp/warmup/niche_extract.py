@@ -31,13 +31,13 @@ _TT_TRUNCATED_RE = re.compile(
 )
 _TT_NOISE_AUDIO = frozenset({"original sound", "promoted music"})
 _YT_SEARCH_PILL_RE = re.compile(r'^search\s*["\'](.+?)["\']?\.{0,3}$', re.I)
-_YT_HANDLE_RE = re.compile(r"(?:^|\s)(@[A-Za-z0-9._-]+)")
+_YT_HANDLE_RE = re.compile(r"(?:^|\s)(@(?=[\w.-]*[^\W_])[\w.-]+)")
 _YT_DURATION_RE = re.compile(r"^\d+\s+minutes?\s+\d+\s+seconds?\s+of\s+\d+\s+minutes?", re.I)
 _OCR_COUNT_OR_TIME_RE = re.compile(
     r"^(?:[\d.,]+\s*[kmb%]?|\d{1,2}:\d{2}(?:\s*(?:am|pm|/\s*\d{1,2}:\d{2}))?)$",
     re.I,
 )
-_OCR_CTA_WATERMARK_RE = re.compile(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[a-z0-9._-]+\b", re.I)
+_OCR_CTA_WATERMARK_RE = re.compile(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[\w.-]+\b", re.I)
 _OCR_CHROME_IGNORE = frozenset(
     {
         "subscribe",
@@ -269,7 +269,9 @@ def _extract_instagram_signals(
         if e.resource_id.endswith(":id/inline_follow_button"):
             desc = _clean(e.desc or e.text)
             if desc and _FOLLOW_PREFIX_RE.match(desc):
-                display_name = _FOLLOW_PREFIX_RE.sub("", desc).strip()
+                cand_disp = _FOLLOW_PREFIX_RE.sub("", desc).strip()
+                if any(ch.isalnum() for ch in cand_disp):
+                    display_name = cand_disp
                 break
 
     author_box = next(
@@ -384,8 +386,8 @@ def _extract_tiktok_signals(
         (_clean(e.text) for e in app_els if e.resource_id.endswith(":id/title") and _clean(e.text)),
         "",
     )
-    clean_creator = _clean(creator)
-    display_name = title_txt or clean_creator
+    clean_creator = _clean(creator).replace("\ufff4", "").strip()
+    display_name = (title_txt or clean_creator).replace("\ufff4", "").strip()
 
     psc_raw = next(
         (_clean(e.desc) for e in app_els if e.resource_id.endswith(":id/psc") and _clean(e.desc)),
@@ -438,8 +440,10 @@ def _extract_tiktok_signals(
             psc_owned = _tt_sound_owned_by_creator("", display_name, sound_handle)
             if psc_owned:
                 handle_candidates.append(sound_handle)
-    if clean_creator and (
-        clean_creator.startswith("@") or re.fullmatch(r"[a-z0-9_.]{2,32}", clean_creator, re.I)
+    if (
+        clean_creator
+        and any(ch.isalnum() for ch in clean_creator)
+        and (clean_creator.startswith("@") or re.fullmatch(r"[a-z0-9_.]{2,32}", clean_creator, re.I))
     ):
         handle_candidates.append(clean_creator)
 
@@ -522,8 +526,8 @@ def _extract_youtube_signals(
                 if not raw:
                     continue
                 if (mh := _YT_HANDLE_RE.search(raw)) and not _OCR_CTA_WATERMARK_RE.search(raw):
-                    tok = mh.group(1).rstrip(".,")
-                    if len(tok) > 1:
+                    tok = mh.group(1).rstrip(".,;:!?…·")
+                    if len(tok) > 1 and any(ch.isalnum() for ch in tok[1:]):
                         handle_candidates.append(tok)
                 for prefix in ("go to channel ", "subscribe to "):
                     if raw.casefold().startswith(prefix):
@@ -540,6 +544,7 @@ def _extract_youtube_signals(
             and not low.startswith(("go to channel ", "subscribe to "))
             and not _YT_SEARCH_PILL_RE.match(val)
             and not _YT_DURATION_RE.match(val)
+            and not val.endswith(", ,")
             and val.casefold() not in {clean_creator.casefold(), clean_caption.casefold()}
         ):
             extra_lines.append(val)
