@@ -1057,7 +1057,13 @@ class AdbPhone:
             raise
         except AdbError:
             return ""
-        return out.strip().splitlines()[0] if out.strip() else ""
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if not lines:
+            return ""
+        for ln in lines:
+            if not ln.lower().endswith("=null"):
+                return ln
+        return lines[0]
 
     def close_system_dialogs(self) -> str:
         """Close system pop-ups (USB chooser, ANR box, notification shade) with adb only.

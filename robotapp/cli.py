@@ -1140,10 +1140,8 @@ def cmd_setup_next(args: argparse.Namespace, settings: Settings) -> int:
             return EXIT_OK
         emit({"t": "step", "name": "setup-next", "brand": brand.brand_id})
         phone, _ = build(args, settings)
-        free = [u for u in phone.users() if u.id not in {s["user_id"] for s in registry.spaces()} and not u.owner]
-        busy = {s["brand_id"] for s in registry.spaces() if s["brand_id"]}
-        taken = {u.id for u in phone.users() if not u.owner}
-        spare = [u for u in phone.users() if not u.owner and u.id not in busy]
+        busy_users = {s["user_id"] for s in registry.spaces() if s.get("brand_id")}
+        spare = [u for u in phone.users() if not u.owner and u.id not in busy_users]
         if spare:
             space_user = spare[0].id
             registry.assign(brand.brand_id, space_user, spare[0].name)
