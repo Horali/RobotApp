@@ -92,6 +92,99 @@ SEARCH_EDIT_IDS = {
 }
 
 
+def unavailable_recorded_summary() -> dict[str, Any]:
+    """Return an empty recorded-events summary for cases with no events.json capture."""
+    return {
+        "available": False,
+        "source": "events.json",
+        "event_count": 0,
+        "searches": 0,
+        "search_attempts": 0,
+        "step_search_events": 0,
+        "search_replies": 0,
+        "reported_seed_watches": 0,
+        "reported_full": 0,
+        "reported_partial": 0,
+        "seed_watch_full": 0,
+        "seed_watch_partial": 0,
+        "reported_watch_s": 0.0,
+        "verified_watches": 0,
+        "verified_credit": 0,
+        "playback_corroborated": False,
+    }
+
+
+def summarize_recorded_events(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count raw recorded events without confusing them with replayed verification.
+
+    Each search attempt counts once: a ``t=step name=search`` event starts an
+    attempt, and its following ``t=search`` reply does not count again. A step
+    with no reply still counts, and a reply with no step counts once.
+    ``seed_watch`` full/partial counts stay raw event reports and never grant
+    verified playback credit.
+    """
+    if not isinstance(events, list):
+        events = []
+    searches = 0
+    step_searches = 0
+    search_replies = 0
+    pending_step_searches = 0
+    reported_full = 0
+    reported_partial = 0
+    reported_watch_s = 0.0
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        t = ev.get("t")
+        if t == "step" and ev.get("name") == "search":
+            searches += 1
+            step_searches += 1
+            pending_step_searches += 1
+        elif t == "search":
+            search_replies += 1
+            if pending_step_searches > 0:
+                pending_step_searches -= 1
+            else:
+                searches += 1
+        elif t == "seed_watch":
+            if ev.get("full_watch") is True:
+                reported_full += 1
+            else:
+                reported_partial += 1
+            watch_s = ev.get("watch_s")
+            if isinstance(watch_s, (int, float)) and not isinstance(watch_s, bool):
+                reported_watch_s += float(watch_s)
+    summary = unavailable_recorded_summary()
+    summary.update({
+        "available": True,
+        "event_count": len(events),
+        "searches": searches,
+        "search_attempts": searches,
+        "step_search_events": step_searches,
+        "search_replies": search_replies,
+        "reported_seed_watches": reported_full + reported_partial,
+        "reported_full": reported_full,
+        "reported_partial": reported_partial,
+        "seed_watch_full": reported_full,
+        "seed_watch_partial": reported_partial,
+        "reported_watch_s": round(reported_watch_s, 3),
+    })
+    return summary
+
+
+def _s11_has_modeled_prefix(checkpoints: dict[str, Any]) -> bool:
+    """Return True when an S11 replay used a modeled prefix or synthetic frame."""
+    if checkpoints.get("modeled_search_to_profile") or "modeled_you_recovered" in checkpoints:
+        return True
+    route = checkpoints.get("frame_route")
+    if not isinstance(route, list):
+        return False
+    return any(
+        isinstance(step, str) and (step.startswith("modeled:") or step == "cold-start")
+        for step in route
+    )
+
+
 def _rid_suffix(el: Element) -> str:
     return el.resource_id.rsplit("/", 1)[-1] if el.resource_id else ""
 
@@ -188,6 +281,7 @@ class CapturedSessionIndex:
     recorded_vpn_drops: int = 0
     recorded_seed_phase_s: float | None = None
     recorded_watch_s: float = 0.0
+    recorded: dict[str, Any] = field(default_factory=unavailable_recorded_summary)
     per_read_s: float = 0.0
     surfaces: dict[str, list[FrameEntry]] = field(default_factory=dict)
     surface_ocr: dict[str, list[Element]] = field(default_factory=dict)
@@ -316,11 +410,15 @@ def index_probe_capture(folder: Path, source: str) -> CapturedSessionIndex:
         missing.append("report.json")
 
     events_path = folder / "events.json"
+    events_ok = False
     if events_path.is_file():
         try:
             raw_ev = json.loads(events_path.read_text(encoding="utf-8"))
             if isinstance(raw_ev, list):
                 events_data = raw_ev
+                events_ok = True
+            else:
+                missing.append("events.json:not_a_list")
         except (OSError, ValueError):
             missing.append("events.json:unreadable")
     else:
@@ -342,6 +440,7 @@ def index_probe_capture(folder: Path, source: str) -> CapturedSessionIndex:
         label=label,
         case_name=f"{source}_{app}_{label}",
         recorded_kind=recorded_kind,
+        recorded=summarize_recorded_events(events_data) if events_ok else unavailable_recorded_summary(),
         missing_evidence=missing,
     )
 
@@ -1006,7 +1105,8 @@ def replay_probe_capture(folder: Path, source: str, *, sample_feed: int = 20) ->
             **asdict(result),
             "source": source,
             "evidence_kind": "observed",
-            "metrics": nsf2_metrics.score([]),
+            "metrics": {**nsf2_metrics.score([]), "available": True},
+            "recorded": dict(session.recorded),
         }
 
     if session.frames_total == 0:
@@ -1015,7 +1115,8 @@ def replay_probe_capture(folder: Path, source: str, *, sample_feed: int = 20) ->
             **asdict(result),
             "source": source,
             "evidence_kind": "observed",
-            "metrics": nsf2_metrics.score([]),
+            "metrics": {**nsf2_metrics.score([]), "available": True},
+            "recorded": dict(session.recorded),
         }
 
     clock = SimClock()
@@ -1103,7 +1204,7 @@ def replay_probe_capture(folder: Path, source: str, *, sample_feed: int = 20) ->
             except (RuntimeError, NeedsHuman, NonRecoverableStop) as exc:
                 result.checkpoints["feed_error"] = getattr(exc, "reason_code", "") or str(exc)
 
-    metrics = nsf2_metrics.score(collector.metric_events)
+    metrics = {**nsf2_metrics.score(collector.metric_events), "available": True}
 
     # Strict pass/fail verdict: never hide recorded fatal stops, invalid dumps, or missing playback.
     if is_stream:
@@ -1155,43 +1256,70 @@ def replay_probe_capture(folder: Path, source: str, *, sample_feed: int = 20) ->
         "source": source,
         "evidence_kind": "observed",
         "metrics": metrics,
+        "recorded": dict(session.recorded),
     }
 
 
 def _metrics_from_legacy_or_s11(case: dict[str, Any]) -> dict[str, Any]:
-    """Build conservative nsf2_metrics.score() events from an S11/legacy CaseResult."""
-    events: list[dict[str, Any]] = []
-    if case.get("kind") == "seed":
-        if case.get("search_ok") or case.get("checkpoints", {}).get("runner_search_ok"):
-            events.append({"kind": "search", "phase": "seed"})
-        verified = int(case.get("verified_seeds") or 0)
-        niche_s = float(case.get("niche_watch_s") or 0.0)
-        all_s = float(case.get("all_watch_s") or 0.0)
-        per_s = round(niche_s / verified, 3) if verified > 0 else 0.0
-        for i in range(verified):
-            events.append({
-                "kind": "watch",
-                "video_id": f"{case['name']}:seed:{i + 1}",
-                "verified_playback": True,
-                "full_watch": True,
-                "is_niche": True,
-                "eligible": True,
-                "seconds": per_s if per_s > 0 else 1.0,
-                "phase": "seed",
-            })
-        rem_non_niche = max(0.0, all_s - niche_s)
-        if rem_non_niche > 0.0:
-            events.append({
-                "kind": "watch",
-                "video_id": f"{case['name']}:other",
-                "verified_playback": True,
-                "full_watch": False,
-                "is_niche": False,
-                "eligible": True,
-                "seconds": round(rem_non_niche, 3),
-                "phase": "feed",
-            })
-    return nsf2_metrics.score(events)
+    """Return unavailable metrics when no per-item watch evidence exists.
+
+    S11 and legacy CaseResults keep only totals (counts and summed seconds).
+    Never invent video IDs, watch events, or fallback durations from totals.
+    Modeled legacy outcome checks stay in the case fields outside metrics.
+    """
+    checkpoints = case.get("checkpoints") or {}
+    per_item = case.get("metric_events") or checkpoints.get("metric_events")
+    if per_item is None:
+        per_item = case.get("watch_events") or checkpoints.get("watch_events")
+    if isinstance(per_item, list) and per_item:
+        try:
+            metrics = nsf2_metrics.score(per_item)
+        except (TypeError, ValueError):
+            pass
+        else:
+            return {**metrics, "available": True}
+    metrics = nsf2_metrics.score([])
+    metrics["available"] = False
+    metrics["unavailable_reason"] = "no_per_item_evidence"
+    return metrics
+
+
+def _aggregate_recorded(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sum raw recorded-event counters for a group of cases; never verified credit."""
+    available_rows = [
+        c for c in rows
+        if isinstance(c.get("recorded"), dict) and c["recorded"].get("available")
+    ]
+    totals = unavailable_recorded_summary()
+    totals["available"] = bool(available_rows)
+    totals["cases_with_events"] = len(available_rows)
+    totals["cases_without_events"] = len(rows) - len(available_rows)
+    for key in (
+        "searches",
+        "search_attempts",
+        "step_search_events",
+        "search_replies",
+        "reported_seed_watches",
+        "reported_full",
+        "reported_partial",
+        "seed_watch_full",
+        "seed_watch_partial",
+    ):
+        totals[key] = sum(int(c["recorded"].get(key, 0)) for c in available_rows)
+    totals["reported_watch_s"] = round(
+        sum(float(c["recorded"].get("reported_watch_s", 0.0)) for c in available_rows), 3
+    )
+    totals["verified_watches"] = 0
+    totals["verified_credit"] = 0
+    totals["playback_corroborated"] = False
+    return totals
+
+
+def _aggregate_recorded_by_app(cases: list[dict[str, Any]], apps: list[str]) -> dict[str, dict[str, Any]]:
+    return {
+        app: _aggregate_recorded([c for c in cases if c["app"] == app])
+        for app in apps
+    }
 
 
 def _aggregate_group(cases: list[dict[str, Any]], apps: list[str]) -> dict[str, dict[str, Any]]:
@@ -1224,6 +1352,7 @@ def _aggregate_group(cases: list[dict[str, Any]], apps: list[str]) -> dict[str, 
             "vpn_drops": sum(int(c.get("vpn_drops", 0)) for c in rows),
             "gate_guard_pass": sum(bool(c["passed"]) for c in guards),
             "gate_guard_total": len(guards),
+            "recorded": _aggregate_recorded(rows),
         }
     return totals
 
@@ -1272,8 +1401,8 @@ def run_nsf2_offline(
             legacy_selected += 1
         else:
             src = "s11"
-            has_modeled = bool(ck.get("modeled_search_to_profile") or ck.get("modeled_you_recovered"))
-            ev_kind = "observed" if not has_modeled else "observed"
+            has_modeled = _s11_has_modeled_prefix(ck)
+            ev_kind = "hybrid" if has_modeled else "observed"
             ck["has_modeled_prefix"] = has_modeled
             s11_selected += 1
         all_cases.append({
@@ -1281,6 +1410,7 @@ def run_nsf2_offline(
             "source": src,
             "evidence_kind": ev_kind,
             "metrics": _metrics_from_legacy_or_s11(case),
+            "recorded": unavailable_recorded_summary(),
         })
 
     source_counts["s11"] = {
@@ -1304,6 +1434,7 @@ def run_nsf2_offline(
         + [c for c in all_cases if c["source"] == "legacy"]
     )
     observed_cases = [c for c in ordered_cases if c["evidence_kind"] == "observed"]
+    hybrid_cases = [c for c in ordered_cases if c["evidence_kind"] == "hybrid"]
     modeled_cases = [c for c in ordered_cases if c["evidence_kind"] == "modeled"]
 
     by_source = {
@@ -1311,6 +1442,10 @@ def run_nsf2_offline(
         for src in ("niche", "main_nichebench", "s11", "legacy")
     }
     observed_apps = _aggregate_group(observed_cases, apps)
+    recorded_cases = [
+        c for c in ordered_cases
+        if isinstance(c.get("recorded"), dict) and c["recorded"].get("available")
+    ]
 
     return {
         "mode": "offline",
@@ -1325,9 +1460,18 @@ def run_nsf2_offline(
             "total_cases": len(observed_cases),
             "apps": observed_apps,
         },
+        "hybrid": {
+            "total_cases": len(hybrid_cases),
+            "apps": _aggregate_group(hybrid_cases, apps),
+        },
         "modeled": {
             "total_cases": len(modeled_cases),
             "apps": _aggregate_group(modeled_cases, apps),
+        },
+        "recorded": {
+            "source": "events.json raw live probe reports (no verified credit)",
+            "total_cases": len(recorded_cases),
+            "apps": _aggregate_recorded_by_app(recorded_cases, apps),
         },
         "by_source": by_source,
         "cases": ordered_cases,
@@ -1357,29 +1501,68 @@ def _format_table(title: str, app_totals: dict[str, dict[str, Any]]) -> list[str
     return lines
 
 
+def _format_recorded_table(title: str, recorded_apps: dict[str, dict[str, Any]]) -> list[str]:
+    lines = [
+        title,
+        "app       | searches | step_search | replies | reported_full | reported_partial | reported_watch_s | verified_credit",
+        "----------+----------+-------------+---------+---------------+------------------+------------------+----------------",
+    ]
+    for app, row in recorded_apps.items():
+        lines.append(
+            f"{app:9} | {row['searches']:8} | {row['step_search_events']:11} | {row['search_replies']:7} | "
+            f"{row['reported_full']:13} | {row['reported_partial']:16} | {row['reported_watch_s']:16.2f} | "
+            f"{row['verified_credit']:15}"
+        )
+    return lines
+
+
 def format_nsf2_report(report: dict[str, Any]) -> str:
     src = report["sources"]
+    recorded_report = report.get("recorded", {})
     header = (
         f"nsf2 offline | niche {src['niche']['selected']}/{src['niche']['found_dirs']}"
         f" | main_nichebench {src['main_nichebench']['selected']}/{src['main_nichebench']['found_dirs']}"
         f" | s11 {src['s11']['selected']}/{src['s11']['found_dirs']}"
         f" | legacy(modeled) {src['legacy']['selected']}/{src['legacy']['found_dirs']}"
+        f" | recorded(events) {recorded_report.get('total_cases', 0)}"
     )
     lines = [header, f"frozen_niche_sha256: {report['frozen_niche_sha256']}", ""]
     lines.extend(_format_table(f"=== OBSERVED TOTALS ({report['observed']['total_cases']} captures) ===", report["observed"]["apps"]))
     lines.append("")
+    hybrid = report.get("hybrid") or {"total_cases": 0, "apps": {}}
+    lines.extend(_format_table(f"=== HYBRID TOTALS ({hybrid['total_cases']} s11 modeled-prefix captures) ===", hybrid["apps"]))
+    lines.append("")
     lines.extend(_format_table(f"=== MODELED TOTALS ({report['modeled']['total_cases']} legacy scenarios) ===", report["modeled"]["apps"]))
     lines.append("")
+    if recorded_report:
+        lines.extend(_format_recorded_table(
+            f"=== RECORDED EVENTS ({recorded_report.get('total_cases', 0)} live probe runs; raw reports, no verified credit) ===",
+            recorded_report.get("apps", {}),
+        ))
+        lines.append("")
     for name in ("niche", "main_nichebench", "s11", "legacy"):
-        kind = "MODELED" if name == "legacy" else "OBSERVED"
+        kind = "MODELED" if name == "legacy" else ("OBSERVED+HYBRID" if name == "s11" else "OBSERVED")
         lines.extend(_format_table(f"--- source: {name} [{kind}] ({src[name]['selected']} cases) ---", report["by_source"][name]))
         lines.append("")
     for c in report["cases"]:
         verdict = "PASS" if c["passed"] else "FAIL"
         m = c["metrics"]
+        rec = c.get("recorded") or {}
+        sim_bit = f"sim nw/s={m['niche_watches_per_search']:.2f} ({m['niche_watches']}/{m['searches']})"
+        if m.get("available") is False:
+            sim_bit += " [metrics unavailable: no per-item evidence]"
+        if rec.get("available"):
+            recorded_bit = (
+                f"recorded searches={rec.get('searches', 0)} "
+                f"reported_full={rec.get('reported_full', 0)} "
+                f"reported_partial={rec.get('reported_partial', 0)} "
+                f"verified={rec.get('verified_watches', 0)}"
+            )
+        else:
+            recorded_bit = "recorded=n/a"
         lines.append(
             f"{verdict} [{c['source']}:{c['evidence_kind']}] {c['name']} ({c['kind']}) "
-            f"nw/s={m['niche_watches_per_search']:.2f} ({m['niche_watches']}/{m['searches']}) "
+            f"{sim_bit} {recorded_bit} "
             f"feed={c['feed_hits']}/{c['feed_total']}: {c['reason']}"
         )
     return "\n".join(lines)
