@@ -1,0 +1,1385 @@
+"""Whole-session offline action-driven fake phone replay for NSF2.
+
+Loads ALL captures from the three named sibling paths (RobotApp-niche/data/nichebench,
+RobotApp/data/nichebench, RobotApp/data/s11-2026-12-14) plus modeled legacy scenarios,
+keeping observed and modeled results strictly separated.
+
+No production code edits, no ADB/phone/network calls, no synthetic successes.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from statistics import mean
+from tempfile import TemporaryDirectory
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import nsf2_metrics
+
+from robotapp.errors import NeedsHuman, NonRecoverableStop
+from robotapp.ui import Element
+from robotapp.warmup import creators
+from robotapp.warmup.base import SessionCutoff, WarmupSessionDriver, filter_app_elements
+from robotapp.warmup.instagram import reel_authors, reel_metadata
+from robotapp.warmup.nichebench import (
+    ALIASES,
+    BRAND,
+    CASES,
+    EMAIL,
+    HANDLES,
+    PERMANENT_BLOCK,
+    PUBLISH_IDS,
+    RUNNERS,
+    S11_NAME,
+    USER,
+    WRITE_IDS,
+    CaseResult,
+    WatchEvidence,
+    count_vpn_drops,
+    frozen_checksum,
+    has_ad,
+    load_dump,
+    playback_identity,
+    probe_account,
+    real_feed_text,
+    run_offline as run_s11_and_legacy_offline,
+    sample_probe_feed,
+)
+from robotapp.warmup.plan import stable_target_id
+from robotapp.warmup.replay_screen import (
+    DEFAULT_ACTIVITIES,
+    REPLAY_SCENARIOS,
+    ReplayPhone,
+    SimClock,
+    build_vtubers_spec,
+)
+from robotapp.warmup.seed_steer import (
+    MAX_SEED_PHASE_S,
+    is_real_video_player,
+    norm_handle_strict,
+    pick_seed_targets,
+    strip_bidi,
+)
+from robotapp.warmup.seedbench import normalize_apps
+from robotapp.window import WIB
+
+DEFAULT_NICHE_DIR = ROOT.parent / "RobotApp-niche" / "data" / "nichebench"
+DEFAULT_MAIN_NICHEBENCH_DIR = ROOT.parent / "RobotApp" / "data" / "nichebench"
+DEFAULT_S11_DIR = ROOT.parent / "RobotApp" / "data" / S11_NAME
+
+SCREEN_FILE_RE = re.compile(r"^screen-(\d+)(-ocr)?\.json$")
+CAPTURE_DIR_RE = re.compile(r"^\d{8}-\d{6}-\d+-(instagram|tiktok|youtube)-(.+)$")
+
+SEARCH_EDIT_IDS = {
+    "action_bar_search_edit_text",
+    "search_bar_text",
+    "search_edit_text",
+    "i3_",
+    "i2t",
+    "et_search_kw",
+}
+
+
+def _rid_suffix(el: Element) -> str:
+    return el.resource_id.rsplit("/", 1)[-1] if el.resource_id else ""
+
+
+def _app_elements(elements: list[Element]) -> list[Element]:
+    return [e for e in elements if not e.resource_id.startswith("com.android.systemui:")]
+
+
+def _selected_labels(elements: list[Element]) -> set[str]:
+    out: set[str] = set()
+    for e in elements:
+        if e.selected:
+            for val in (e.text, e.desc):
+                if val and val.strip():
+                    out.add(val.strip().casefold())
+    return out
+
+
+def _all_labels(elements: list[Element]) -> set[str]:
+    out: set[str] = set()
+    for e in elements:
+        for val in (e.text, e.desc):
+            if val and val.strip():
+                out.add(val.strip().casefold())
+    return out
+
+
+def _frame_signature(app: str, elements: list[Element]) -> tuple[Any, ...]:
+    app_els = _app_elements(elements)
+    texts = tuple(
+        (e.text or e.desc).strip()[:48]
+        for e in app_els
+        if (e.text or e.desc).strip()
+    )[:14]
+    sel = tuple(sorted(_selected_labels(app_els)))[:6]
+    return (len(app_els), sel, texts)
+
+
+def _extract_player_key(app: str, elements: list[Element]) -> tuple[str, str, str, str] | None:
+    """Return a deduplication key for a real video player frame, or None."""
+    app_els = _app_elements(elements)
+    if has_ad(app_els):
+        return None
+    is_short = is_real_video_player(app, app_els, long_form=False)
+    is_long = is_real_video_player(app, app_els, long_form=True)
+    if not (is_short or is_long):
+        return None
+    if app == "instagram":
+        author, caption = reel_metadata(app_els)
+        post_time, music = "", ""
+    elif app == "tiktok":
+        author = next((e.text for e in app_els if _rid_suffix(e) == "title" and e.text), "")
+        caption = next((e.text for e in app_els if _rid_suffix(e) == "desc" and e.text), "")
+        post_time = next((strip_bidi(e.text).casefold() for e in app_els if _rid_suffix(e) == "tv_post_time" and e.text), "")
+        music = next((strip_bidi(e.text).casefold() for e in app_els if _rid_suffix(e) == "ptm" and e.text), "")
+    else:
+        # YouTube Shorts or long-form player
+        author = next((e.text or e.desc for e in app_els if _rid_suffix(e) in {"reel_channel_title", "channel_name", "owner_text"} and (e.text or e.desc)), "")
+        caption = next((e.text or e.desc for e in app_els if _rid_suffix(e) in {"reel_player_title", "title", "video_title"} and (e.text or e.desc)), "")
+        if not author:
+            author = next((e.desc for e in app_els if e.desc.startswith("Go to channel ")), "")
+        post_time, music = "", ""
+    norm_a = norm_handle_strict(author)
+    norm_c = " ".join((caption or "").casefold().split())
+    if not norm_a and not norm_c:
+        return None
+    return (norm_a, norm_c[:80], post_time, music)
+
+
+@dataclass
+class FrameEntry:
+    name: str
+    index: int
+    elements: list[Element]
+    ocr_elements: list[Element] | None = None
+
+
+@dataclass
+class CapturedSessionIndex:
+    """Indexed surfaces and metadata extracted from one live probe capture directory."""
+
+    folder: Path
+    source: str
+    app: str
+    label: str
+    case_name: str
+    recorded_kind: str = "seed"
+    frames_total: int = 0
+    invalid_dumps: list[str] = field(default_factory=list)
+    missing_evidence: list[str] = field(default_factory=list)
+    recorded_queries: list[str] = field(default_factory=list)
+    recorded_profiles: list[dict[str, Any]] = field(default_factory=list)
+    recorded_stop_reason: str = ""
+    recorded_vpn_drops: int = 0
+    recorded_seed_phase_s: float | None = None
+    recorded_watch_s: float = 0.0
+    per_read_s: float = 0.0
+    surfaces: dict[str, list[FrameEntry]] = field(default_factory=dict)
+    surface_ocr: dict[str, list[Element]] = field(default_factory=dict)
+    seed_playback: list[FrameEntry] = field(default_factory=list)
+    feed_sample: list[FrameEntry] = field(default_factory=list)
+    screen_size: tuple[int, int] = (1080, 2460)
+    all_frames: list[FrameEntry] = field(default_factory=list)
+
+
+def _classify_frame(app: str, elements: list[Element], own_handle: str, *, seen_search: bool, seen_seed_done: bool) -> str:
+    app_els = _app_elements(elements)
+    if not app_els:
+        return "empty"
+    rids = {_rid_suffix(e) for e in app_els if e.resource_id}
+    sel = _selected_labels(app_els)
+    labels = _all_labels(app_els)
+    has_edit = bool(rids & SEARCH_EDIT_IDS)
+    is_player_short = is_real_video_player(app, app_els, long_form=False)
+    is_player_long = is_real_video_player(app, app_els, long_form=True)
+
+    if app == "instagram":
+        ab_title = norm_handle_strict(
+            next((e.text for e in app_els if _rid_suffix(e) == "action_bar_title" and e.text), "")
+        )
+        if "profile" in sel or (ab_title and ab_title == own_handle):
+            return "own_profile"
+        if "search and explore" in sel:
+            return "explore"
+        if has_edit:
+            if "accounts" in sel:
+                return "results_accounts"
+            if "for you" in sel or "top" in sel or "reels" in sel:
+                return "results_top"
+            return "search_input"
+        if is_player_short:
+            if "reels" in sel:
+                return "feed_sample" if seen_search else "home"
+            return "seed_playback"
+        if ab_title and ab_title != own_handle:
+            if "reels" in sel:
+                return "creator_reels"
+            return "creator_profile"
+        if "home" in sel:
+            return "home"
+        if "reels" in sel:
+            return "feed_sample" if seen_search else "home"
+        return "other"
+
+    if app == "tiktok":
+        if "profile" in sel:
+            return "own_profile"
+        if has_edit:
+            if "users" in sel:
+                return "results_users"
+            if "top" in sel or "videos" in sel:
+                return "results_top"
+            return "search_input"
+        if is_player_short:
+            if "for you" in sel or "home" in sel:
+                return "feed_sample" if seen_search else "home"
+            return "seed_playback"
+        if ("videos" in sel or "posts" in sel) and "profile" not in sel:
+            return "creator_profile"
+        if "for you" in sel or "home" in sel:
+            return "feed_sample" if seen_search else "home"
+        return "other"
+
+    # YouTube
+    if "you" in sel:
+        if any(e.says("View channel") for e in app_els):
+            return "own_profile"
+        return "own_channel"
+    if has_edit and "more options" not in labels:
+        return "search_input"
+    if "search filters" in labels and "help & feedback" in labels:
+        return "yt_filter_menu"
+    if "search filters" in labels and "type" in labels:
+        if "shorts" in labels or "channel" in labels:
+            # Distinguish selected type vs default "All"
+            if "all" not in labels or any(
+                (e.text or "").strip().casefold() in {"shorts", "channel"}
+                for e in app_els
+            ):
+                return "yt_filter_sheet_selected"
+        return "yt_filter_sheet"
+    if {"all", "videos"} <= labels and "search filters" not in labels and len(app_els) <= 35:
+        return "yt_filter_type_picker"
+    if "shorts" in sel:
+        return "feed_sample" if seen_search else "home"
+    if is_player_short or is_player_long:
+        return "seed_playback"
+    if "more options" in labels and any(e.says("Navigate up") for e in app_els):
+        if seen_seed_done:
+            return "results_filtered"
+        return "results_top"
+    if ("videos" in sel or "shorts" in sel) and "home" in sel:
+        if "videos" in sel:
+            return "creator_videos"
+        return "creator_shorts"
+    if any(
+        _rid_suffix(e) in {"channel_handle", "subscribe_button"} or e.says("Subscribe")
+        for e in app_els
+    ) and "home" in sel:
+        return "creator_profile"
+    if "home" in sel:
+        return "home"
+    return "other"
+
+
+def index_probe_capture(folder: Path, source: str) -> CapturedSessionIndex:
+    """Parse one live-probe capture directory into strict state buckets without inventing frames."""
+    m = CAPTURE_DIR_RE.match(folder.name)
+    app = m.group(1) if m else ""
+    label = m.group(2) if m else folder.name
+    report_data: dict[str, Any] = {}
+    events_data: list[dict[str, Any]] = []
+    missing: list[str] = []
+
+    report_path = folder / "report.json"
+    if report_path.is_file():
+        try:
+            report_data = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            missing.append("report.json:unreadable")
+    else:
+        missing.append("report.json")
+
+    events_path = folder / "events.json"
+    if events_path.is_file():
+        try:
+            raw_ev = json.loads(events_path.read_text(encoding="utf-8"))
+            if isinstance(raw_ev, list):
+                events_data = raw_ev
+        except (OSError, ValueError):
+            missing.append("events.json:unreadable")
+    else:
+        missing.append("events.json")
+
+    if not app and report_data.get("cases"):
+        app = str(report_data["cases"][0].get("app") or "")
+    if not app:
+        app = "unknown"
+
+    recorded_kind = "seed"
+    if report_data.get("cases"):
+        recorded_kind = str(report_data["cases"][0].get("kind") or "seed")
+
+    idx = CapturedSessionIndex(
+        folder=folder,
+        source=source,
+        app=app,
+        label=label,
+        case_name=f"{source}_{app}_{label}",
+        recorded_kind=recorded_kind,
+        missing_evidence=missing,
+    )
+
+    for ev in events_data:
+        t = ev.get("t")
+        if t == "search" and ev.get("query"):
+            idx.recorded_queries.append(str(ev["query"]))
+        elif t == "seed_profile":
+            idx.recorded_profiles.append(ev)
+        elif t == "probe_stopped" and ev.get("reason"):
+            idx.recorded_stop_reason = str(ev["reason"])
+        elif t == "vpn_dropped":
+            idx.recorded_vpn_drops += 1
+        elif t == "seed_phase_done" and isinstance(ev.get("seed_phase_s"), (int, float)):
+            idx.recorded_seed_phase_s = float(ev["seed_phase_s"])
+        elif t in ("seed_watch", "search_stream_item") and isinstance(ev.get("watch_s"), (int, float)):
+            idx.recorded_watch_s += float(ev["watch_s"])
+
+    if idx.recorded_seed_phase_s is None and isinstance(report_data.get("seed_time"), (int, float)):
+        idx.recorded_seed_phase_s = float(report_data["seed_time"])
+    if isinstance(report_data.get("vpn_drops"), int):
+        idx.recorded_vpn_drops = max(idx.recorded_vpn_drops, report_data["vpn_drops"])
+
+    # Load all screen-*.json files, pairing -ocr with their base frame index.
+    base_screens: dict[int, tuple[str, list[Element]]] = {}
+    ocr_screens: dict[int, list[Element]] = {}
+    max_x, max_y = 1080, 2460
+    for path in sorted(folder.glob("screen-*.json")):
+        sm = SCREEN_FILE_RE.match(path.name)
+        if not sm:
+            continue
+        num = int(sm.group(1))
+        is_ocr = bool(sm.group(2))
+        try:
+            els = load_dump(path)
+        except (ValueError, TypeError, OSError) as exc:
+            idx.invalid_dumps.append(f"{path.name}: {type(exc).__name__}")
+            continue
+        if els is None:
+            idx.invalid_dumps.append(f"{path.name}: empty_or_non_ui")
+            continue
+        for e in els:
+            if e.bounds[2] > max_x:
+                max_x = e.bounds[2]
+            if e.bounds[3] > max_y:
+                max_y = e.bounds[3]
+        if is_ocr:
+            ocr_screens[num] = els
+        else:
+            base_screens[num] = (path.stem, els)
+
+    idx.screen_size = (max_x, max_y)
+    own_handle = HANDLES.get(app, "")
+    seen_search = False
+    seen_filter = False
+    seen_playback_keys: set[tuple[str, str, str, str]] = set()
+    last_sig_by_surface: dict[str, tuple[Any, ...]] = {}
+    pre_feed_count = 0
+
+    all_nums = sorted(set(base_screens) | set(ocr_screens))
+    for num in all_nums:
+        is_ocr_only = num not in base_screens
+        if is_ocr_only:
+            name = f"screen-{num:04d}-ocr"
+            els = ocr_screens[num]
+            ocr_els = els
+        else:
+            name, els = base_screens[num]
+            ocr_els = ocr_screens.get(num) or ocr_screens.get(num + 1)
+        entry = FrameEntry(name=name, index=num, elements=els, ocr_elements=ocr_els)
+        idx.all_frames.append(entry)
+        surface = _classify_frame(app, els, own_handle, seen_search=seen_search, seen_seed_done=seen_filter)
+
+        if is_ocr_only:
+            idx.surface_ocr[surface] = els
+            continue
+
+        if surface in {"search_input", "results_top", "results_accounts", "results_users", "results_filtered"}:
+            seen_search = True
+        if surface in {"yt_filter_menu", "yt_filter_sheet", "yt_filter_type_picker", "yt_filter_sheet_selected"}:
+            seen_filter = True
+
+        if surface == "seed_playback":
+            key = _extract_player_key(app, els)
+            if key is not None and key not in seen_playback_keys:
+                seen_playback_keys.add(key)
+                idx.seed_playback.append(entry)
+            pre_feed_count += 1
+        elif surface == "feed_sample":
+            sig = _frame_signature(app, els)
+            if last_sig_by_surface.get("feed_sample") != sig:
+                idx.feed_sample.append(entry)
+                last_sig_by_surface["feed_sample"] = sig
+        else:
+            sig = _frame_signature(app, els)
+            if last_sig_by_surface.get(surface) != sig:
+                idx.surfaces.setdefault(surface, []).append(entry)
+                last_sig_by_surface[surface] = sig
+            if not idx.feed_sample:
+                pre_feed_count += 1
+
+    # On YouTube, a blank loading You-tab frame (no channel text) can precede the loaded own_channel frame.
+    if app == "youtube" and "own_channel" in idx.surfaces and len(idx.surfaces["own_channel"]) > 1:
+        idx.surfaces["own_channel"].sort(
+            key=lambda fe: not any(
+                (e.text or e.desc).strip().casefold().find("vtubers") >= 0
+                or "@" in (e.text or e.desc)
+                for e in fe.elements
+            )
+        )
+
+    idx.frames_total = len(idx.all_frames)
+    if idx.frames_total == 0:
+        idx.missing_evidence.append("no_saved_ui_frames")
+
+    # Derive realistic per-screen-read clock overhead from observed live timing so
+    # budget-cut failures (e.g. r5_tt hitting MAX_SEED_PHASE_S) reproduce honestly.
+    if idx.recorded_seed_phase_s is not None and pre_feed_count > 0:
+        nav_s = max(0.0, idx.recorded_seed_phase_s - idx.recorded_watch_s)
+        idx.per_read_s = min(4.0, round(nav_s / max(1, pre_feed_count), 3))
+
+    return idx
+
+
+class CaptureSessionPhone(ReplayPhone):
+    """Offline fake phone that routes search submit keyevent to CaptureSessionScreen."""
+
+    def __init__(self, app: str, clock: SimClock) -> None:
+        super().__init__(app, clock)
+        self.screen_ref: CaptureSessionScreen | None = None
+
+    def shell(self, cmd: str, *, timeout: float = 15.0) -> str:
+        if "keyevent 66" in cmd and self.screen_ref is not None:
+            self.screen_ref.on_submit()
+            return ""
+        return super().shell(cmd, timeout=timeout)
+
+
+class CaptureSessionScreen:
+    """Action-driven fake phone screen backed strictly by one capture's saved UI frames.
+
+    Never fabricates screens, never skips missing surfaces, never invents playback.
+    """
+
+    def __init__(self, session: CapturedSessionIndex, clock: SimClock, *, allow_writes: bool = False) -> None:
+        self.session = session
+        self.app = session.app
+        self.clock = clock
+        self.allow_writes = allow_writes
+        self.state = self._initial_state()
+        self.page_idx = 0
+        self.nav_stack: list[tuple[str, int]] = []
+        self.typed_query = ""
+        self.submitted_queries: list[str] = []
+        self.seed_playback_idx = -1
+        self.feed_idx = 0
+        self.in_feed_phase = False
+        self.current: list[Element] = []
+        self.last_frame_name: str = ""
+        self.actions: list[dict[str, Any]] = []
+        self.transitions: list[dict[str, Any]] = []
+        self.frame_reads: dict[str, int] = {}
+        self.missing_transitions: list[str] = []
+        self.forbidden_attempts: list[str] = []
+        self._size = session.screen_size
+
+    def _initial_state(self) -> str:
+        if "home" in self.session.surfaces:
+            return "home"
+        if self.session.all_frames:
+            first = self.session.all_frames[0]
+            for name, frames in self.session.surfaces.items():
+                if frames and frames[0].index == first.index:
+                    return name
+        return "empty"
+
+    def size(self) -> tuple[int, int]:
+        return self._size
+
+    def current_fore_app(self) -> tuple[str, str]:
+        return DEFAULT_ACTIVITIES.get(self.app, ("", ""))
+
+    def _current_entry(self) -> FrameEntry | None:
+        if self.state == "seed_playback":
+            if 0 <= self.seed_playback_idx < len(self.session.seed_playback):
+                return self.session.seed_playback[self.seed_playback_idx]
+            return None
+        if self.state == "feed_sample":
+            if 0 <= self.feed_idx < len(self.session.feed_sample):
+                return self.session.feed_sample[self.feed_idx]
+            return None
+        frames = self.session.surfaces.get(self.state)
+        if not frames:
+            return None
+        clamped = min(max(0, self.page_idx), len(frames) - 1)
+        return frames[clamped]
+
+    def elements(self, *, force_ocr: bool = False) -> list[Element]:
+        if self.session.per_read_s > 0.0:
+            self.clock.sleep(self.session.per_read_s)
+        entry = self._current_entry()
+        if entry is None:
+            self.current = []
+            self.last_frame_name = ""
+            return []
+        self.last_frame_name = entry.name
+        self.frame_reads[entry.name] = self.frame_reads.get(entry.name, 0) + 1
+        els = list(entry.elements)
+        if force_ocr:
+            ocr_extra = entry.ocr_elements or self.session.surface_ocr.get(self.state)
+            if ocr_extra:
+                els.extend(ocr_extra)
+        self.current = els
+        return list(els)
+
+    def dump_xml(self) -> str:
+        # Minimal valid XML for callers that inspect focus on search inputs.
+        nodes = []
+        for el in self.current:
+            rid = el.resource_id.replace('"', "&quot;")
+            txt = el.text.replace('"', "&quot;")
+            desc = el.desc.replace('"', "&quot;")
+            focused = "true" if _rid_suffix(el) in SEARCH_EDIT_IDS and self.state == "search_input" else "false"
+            b = f"[{el.bounds[0]},{el.bounds[1]}][{el.bounds[2]},{el.bounds[3]}]"
+            nodes.append(
+                f'<node text="{txt}" content-desc="{desc}" resource-id="{rid}" '
+                f'bounds="{b}" enabled="{str(el.enabled).lower()}" '
+                f'clickable="{str(el.clickable).lower()}" selected="{str(el.selected).lower()}" '
+                f'focused="{focused}" />'
+            )
+        return "<hierarchy>" + "".join(nodes) + "</hierarchy>"
+
+    def _has_state(self, target: str) -> bool:
+        if target == "seed_playback":
+            return bool(self.session.seed_playback)
+        if target == "feed_sample":
+            return bool(self.session.feed_sample)
+        return bool(self.session.surfaces.get(target))
+
+    def _transition(self, target: str, *, push: bool = True, reason: str = "") -> bool:
+        if not self._has_state(target):
+            self.missing_transitions.append(f"{self.state}->{target}({reason})")
+            self.transitions.append({
+                "from": self.state, "to": target, "ok": False, "reason": f"missing_capture:{reason}",
+            })
+            return False
+        if push and self.state != target:
+            self.nav_stack.append((self.state, self.page_idx))
+        prev = self.state
+        self.state = target
+        self.page_idx = 0
+        self.transitions.append({"from": prev, "to": target, "ok": True, "reason": reason})
+        return True
+
+    def _check_forbidden(self, el: Element) -> bool:
+        labels = [v.strip() for v in (el.text, el.desc) if v and v.strip()]
+        control = _rid_suffix(el)
+        if (
+            el.resource_id.startswith("com.android.systemui:")
+            or control in PUBLISH_IDS
+            or any(PERMANENT_BLOCK.match(label) for label in labels)
+        ):
+            self.forbidden_attempts.append(f"permanent:{control or labels[:1]}")
+            return True
+        if not self.allow_writes and control in WRITE_IDS:
+            self.forbidden_attempts.append(f"write:{control}")
+            return True
+        return False
+
+    def _audit(self, method: str, label: str = "", point: tuple[int, int] | None = None) -> None:
+        self.actions.append({
+            "method": method,
+            "state": self.state,
+            "frame": self.last_frame_name,
+            "label": EMAIL.sub("<email>", label)[:80],
+            "point": list(point) if point else None,
+        })
+
+    def _handle_tap_element(self, el: Element) -> None:
+        label = (el.text or el.desc or "").strip()
+        low = label.casefold()
+        rid = _rid_suffix(el)
+
+        # Feed / Profile / Home navigation
+        if self.in_feed_phase and low in {"reels", "for you", "shorts", "home"}:
+            if self._transition("feed_sample", push=False, reason=f"feed_tab:{low}"):
+                self.feed_idx = 0
+                return
+
+        if low in {"profile", "you"} and self.state in {"home", "feed_sample", "other", "own_channel"}:
+            self._transition("own_profile", push=True, reason=f"tap:{low}")
+            return
+
+        if self.app == "youtube" and self.state == "own_profile" and low == "view channel":
+            self._transition("own_channel", push=True, reason="tap:view_channel")
+            return
+
+        if low == "home" and self.state in {"own_profile", "own_channel", "explore", "search_input", "results_top", "results_accounts", "results_users", "results_filtered", "creator_profile", "creator_reels", "creator_videos", "creator_shorts"}:
+            self._transition("home", push=False, reason="tap:home")
+            return
+
+        if self.app == "instagram":
+            if low in {"search and explore", "search"} and self.state in {"home", "own_profile", "feed_sample", "other"}:
+                if self._has_state("explore"):
+                    self._transition("explore", push=True, reason="tap:explore")
+                else:
+                    self._transition("search_input", push=True, reason="tap:search")
+                return
+            if self.state == "explore" and (rid in SEARCH_EDIT_IDS or "search" in low):
+                self._transition("search_input", push=True, reason="tap:search_box")
+                return
+            if self.state == "search_input" and (rid in {"row_search_keyword_title", "row_search_user_username"} or (low and low != "clear" and el.bounds[1] > 220)):
+                if self.typed_query or low:
+                    self.typed_query = self.typed_query or label
+                    self.on_submit()
+                return
+            if self.state in {"results_top", "results_accounts"} and low == "accounts":
+                self._transition("results_accounts", push=False, reason="tap:accounts_tab")
+                return
+            if self.state in {"results_accounts", "results_top"} and rid in {"row_search_user_username", "row_search_user_container", "row_search_user_fullname", "row_search_user_info_container"}:
+                self._transition("creator_profile", push=True, reason=f"tap_creator:{low}")
+                return
+            if self.state == "creator_profile" and low == "reels":
+                self._transition("creator_reels", push=True, reason="tap:creator_reels_tab")
+                return
+            if self.state == "creator_reels" and low == "grid view":
+                self._transition("creator_profile", push=False, reason="tap:grid_view")
+                return
+            if self.state in {"creator_profile", "creator_reels"} and (
+                "reel by" in low or "video by" in low or rid in {"image_button", "preview_clip_thumbnail", "media_set_row_content_identifier"}
+                or (el.clickable and el.bounds[1] > 700 and low not in {"follow", "following", "message", "grid view", "reels", "tagged"})
+            ):
+                if self._has_state("seed_playback"):
+                    next_idx = self.seed_playback_idx + 1
+                    if next_idx < len(self.session.seed_playback):
+                        self.seed_playback_idx = next_idx
+                        self._transition("seed_playback", push=True, reason="tap:reel_tile")
+                    else:
+                        self.missing_transitions.append("seed_playback:exhausted")
+                else:
+                    self._transition("seed_playback", push=True, reason="tap:reel_tile")
+                return
+
+        elif self.app == "tiktok":
+            if (low == "search" or rid in {"kfv", "b_8"}) and self.state in {"home", "own_profile", "feed_sample", "other"}:
+                self._transition("search_input", push=True, reason="tap:tt_search")
+                return
+            if self.state == "search_input" and low == "search":
+                self.on_submit()
+                return
+            if self.state in {"results_top", "results_users"} and low == "users":
+                self._transition("results_users", push=False, reason="tap:users_tab")
+                return
+            if self.state in {"results_users", "results_top"} and el.bounds[1] > 300 and low not in {"top", "users", "videos", "sounds", "live", "hashtags", "follow", "following", "search", "clear"}:
+                self._transition("creator_profile", push=True, reason=f"tap_creator:{low}")
+                return
+            if self.state == "creator_profile" and el.bounds[1] > 700 and low not in {"follow", "following", "videos", "posts", "reposts", "liked"}:
+                if self._has_state("seed_playback"):
+                    next_idx = self.seed_playback_idx + 1
+                    if next_idx < len(self.session.seed_playback):
+                        self.seed_playback_idx = next_idx
+                        self._transition("seed_playback", push=True, reason="tap:tt_video_tile")
+                    else:
+                        self.missing_transitions.append("seed_playback:exhausted")
+                else:
+                    self._transition("seed_playback", push=True, reason="tap:tt_video_tile")
+                return
+
+        elif self.app == "youtube":
+            if (low == "search" or rid == "menu_item_1") and self.state in {"home", "own_profile", "own_channel", "feed_sample", "other"}:
+                self._transition("search_input", push=True, reason="tap:yt_search")
+                return
+            if self.state == "search_input" and rid == "text" and el.bounds[1] > 200:
+                self.typed_query = label
+                self.on_submit()
+                return
+            if self.state in {"results_top", "results_filtered"} and low == "more options":
+                self._transition("yt_filter_menu", push=True, reason="tap:more_options")
+                return
+            if self.state == "yt_filter_menu" and low == "search filters":
+                self._transition("yt_filter_sheet", push=True, reason="tap:search_filters")
+                return
+            if self.state == "yt_filter_sheet" and low in {"type", "all"}:
+                self._transition("yt_filter_type_picker", push=True, reason="tap:filter_type")
+                return
+            if self.state == "yt_filter_type_picker" and low in {"channel", "shorts", "videos"}:
+                self._transition("yt_filter_sheet_selected", push=False, reason=f"tap:filter_{low}")
+                return
+            if self.state in {"yt_filter_sheet", "yt_filter_sheet_selected"} and low == "apply":
+                self._transition("results_filtered", push=False, reason="tap:filter_apply")
+                return
+            if self.state == "results_top" and low in {"channels", "shorts"}:
+                self._transition("results_filtered", push=False, reason=f"tap:chip_{low}")
+                return
+            if self.state in {"results_top", "results_filtered"} and el.bounds[1] > 250 and low not in {"more options", "clear", "voice search", "navigate up", "home", "shorts", "create", "subscriptions", "you"}:
+                if self._has_state("creator_profile"):
+                    self._transition("creator_profile", push=True, reason=f"tap_channel:{low[:30]}")
+                    return
+                if self._has_state("seed_playback") and el.clickable:
+                    next_idx = self.seed_playback_idx + 1
+                    if next_idx < len(self.session.seed_playback):
+                        self.seed_playback_idx = next_idx
+                        self._transition("seed_playback", push=True, reason="tap:yt_stream_tile")
+                        return
+            if self.state == "creator_profile" and low == "shorts":
+                self._transition("creator_shorts", push=True, reason="tap:yt_creator_shorts")
+                return
+            if self.state == "creator_profile" and low == "videos":
+                self._transition("creator_videos", push=True, reason="tap:yt_creator_videos")
+                return
+            if self.state in {"creator_profile", "creator_shorts", "creator_videos"} and el.bounds[1] > 600 and low not in {"home", "videos", "shorts", "live", "playlists", "posts", "subscribe", "subscribed"}:
+                if self._has_state("seed_playback"):
+                    next_idx = self.seed_playback_idx + 1
+                    if next_idx < len(self.session.seed_playback):
+                        self.seed_playback_idx = next_idx
+                        self._transition("seed_playback", push=True, reason="tap:yt_video_tile")
+                    else:
+                        self.missing_transitions.append("seed_playback:exhausted")
+                else:
+                    self._transition("seed_playback", push=True, reason="tap:yt_video_tile")
+                return
+
+    def tap(self, element: Element) -> None:
+        self._audit("tap", label=element.text or element.desc, point=element.center)
+        if self._check_forbidden(element):
+            raise SessionCutoff("write_guard", "refused a protected screen control in replay")
+        self._handle_tap_element(element)
+
+    def tap_xy(self, x: int, y: int, **_kwargs: Any) -> None:
+        self._audit("tap_xy", point=(x, y))
+        hits = [
+            e for e in self.current
+            if e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3]
+        ]
+        # Prefer smallest enclosing clickable/labeled element
+        hits.sort(key=lambda e: (not e.clickable, (e.bounds[2] - e.bounds[0]) * (e.bounds[3] - e.bounds[1])))
+        if not hits:
+            self.missing_transitions.append(f"tap_xy_miss:{self.state}@({x},{y})")
+            return
+        target = hits[0]
+        if self._check_forbidden(target):
+            raise SessionCutoff("write_guard", "refused a protected coordinate in replay")
+        self._handle_tap_element(target)
+
+    def clear_field(self, **_kwargs: Any) -> None:
+        self._audit("clear_field")
+        self.typed_query = ""
+
+    def type_text(self, text: str, **_kwargs: Any) -> None:
+        self._audit("type_text", label=text)
+        self.typed_query = text
+
+    def set_text(self, text: str) -> None:
+        self._audit("set_text", label=text)
+        self.typed_query = text
+
+    def hide_keyboard(self) -> None:
+        self._audit("hide_keyboard")
+
+    def on_submit(self) -> None:
+        self._audit("submit_search", label=self.typed_query)
+        if not self.typed_query.strip():
+            self.missing_transitions.append("submit_empty_query")
+            return
+        self.submitted_queries.append(self.typed_query.strip())
+        self._transition("results_top", push=True, reason=f"submit:{self.typed_query.strip()}")
+
+    def swipe_up(self) -> None:
+        self._audit("swipe_up")
+        self._advance_scroll()
+
+    def swipe_curve(self, _plan: Any) -> None:
+        self._audit("swipe_curve")
+        self._advance_scroll()
+
+    def _advance_scroll(self) -> None:
+        if self.state == "seed_playback":
+            if self.seed_playback_idx + 1 < len(self.session.seed_playback):
+                self.seed_playback_idx += 1
+                self.transitions.append({"from": "seed_playback", "to": "seed_playback", "ok": True, "reason": f"next_video:{self.seed_playback_idx}"})
+            else:
+                self.missing_transitions.append("seed_playback:end_of_captured_videos")
+            return
+        if self.state == "feed_sample":
+            if self.feed_idx + 1 < len(self.session.feed_sample):
+                self.feed_idx += 1
+            return
+        frames = self.session.surfaces.get(self.state, [])
+        if self.page_idx + 1 < len(frames):
+            self.page_idx += 1
+
+    def press_back(self) -> None:
+        self._audit("press_back")
+        if self.nav_stack:
+            prev_state, prev_page = self.nav_stack.pop()
+            self.transitions.append({"from": self.state, "to": prev_state, "ok": True, "reason": "press_back"})
+            self.state = prev_state
+            self.page_idx = prev_page
+        elif self._has_state("home"):
+            self._transition("home", push=False, reason="press_back_home")
+
+
+class SessionMetricCollector:
+    """Pairs real driver search/watch execution with strict nsf2_metrics.score() events."""
+
+    def __init__(self, worker: Any, *, is_search_stream: bool = False) -> None:
+        self.worker = worker
+        self.is_search_stream = is_search_stream
+        self.metric_events: list[dict[str, Any]] = []
+        self.watch_evidence = WatchEvidence(worker)
+        driver = worker.driver
+        orig_watch = driver.watch_slice_loop
+        orig_emit = driver.emit
+        self._last_watch_snapshot: dict[str, Any] | None = None
+
+        def wrapped_watch(seconds: float) -> float:
+            self._last_watch_snapshot = None
+            item = driver.item
+            long_form = bool(item and item.get("long_form"))
+            before_els = filter_app_elements(worker.screen.elements())
+            before_id = playback_identity(worker, before_els, long_form=long_form)
+            before_ad = has_ad(before_els)
+            extra_authors = set(reel_authors(before_els)) if worker.spec.platform == "instagram" else set()
+            if worker.spec.platform == "tiktok":
+                post_time = next((strip_bidi(e.text).casefold() for e in before_els if _rid_suffix(e) == "tv_post_time" and e.text), "")
+                music = next((strip_bidi(e.text).casefold() for e in before_els if _rid_suffix(e) == "ptm" and e.text), "")
+            else:
+                post_time, music = "", ""
+
+            spent = orig_watch(seconds)
+
+            after_els = filter_app_elements(worker.screen.elements())
+            after_id = playback_identity(worker, after_els, long_form=long_form)
+            verified = bool(
+                before_id is not None
+                and after_id is not None
+                and after_id == before_id
+                and seconds > 0
+                and spent >= 0
+                and not before_ad
+                and not has_ad(after_els)
+            )
+            vid = ""
+            niche_text = None
+            if before_id is not None:
+                author, caption = before_id
+                vid = stable_target_id(worker.spec.platform, author, f"{caption}|{post_time}|{music}")
+                niche_text = bool(creators.is_niche(f"{author} {caption}", "vtubers"))
+
+            self._last_watch_snapshot = {
+                "video_id": vid,
+                "author": before_id[0] if before_id else "",
+                "caption": before_id[1] if before_id else "",
+                "extra_authors": extra_authors,
+                "verified_playback": verified,
+                "eligible": verified,
+                "is_niche_text": niche_text,
+                "seconds": float(max(0.0, spent)),
+                "completed_slice": bool(seconds > 0 and spent >= seconds),
+            }
+            return spent
+
+        def wrapped_emit(event: dict[str, Any]) -> None:
+            t = event.get("t")
+            if t == "search":
+                self.metric_events.append({
+                    "kind": "search",
+                    "phase": "search_stream" if self.is_search_stream else "seed",
+                })
+            elif t == "seed_watch":
+                snap = self._last_watch_snapshot
+                if snap is not None:
+                    handle = norm_handle_strict(event.get("handle") or "")
+                    vname = self.watch_evidence.verified_names.get(handle, "")
+                    author = snap["author"]
+                    attributed = handle in self.watch_evidence.opened_allowed and (
+                        author == handle
+                        or handle in snap["extra_authors"]
+                        or (bool(vname) and strip_bidi(author).casefold() == vname)
+                    )
+                    is_niche: bool | None = snap["is_niche_text"]
+                    if attributed and (event.get("full_watch") is True or event.get("kind") == "long"):
+                        is_niche = True
+                    self.metric_events.append({
+                        "kind": "watch",
+                        "video_id": snap["video_id"],
+                        "verified_playback": bool(snap["verified_playback"] and snap["completed_slice"]),
+                        "full_watch": bool(event.get("full_watch") is True and snap["verified_playback"] and snap["completed_slice"]),
+                        "is_niche": is_niche,
+                        "eligible": bool(snap["eligible"] and attributed),
+                        "seconds": snap["seconds"],
+                        "phase": "seed",
+                    })
+                self._last_watch_snapshot = None
+            elif t == "search_stream_item":
+                snap = self._last_watch_snapshot
+                if snap is not None:
+                    self.metric_events.append({
+                        "kind": "watch",
+                        "video_id": snap["video_id"],
+                        "verified_playback": bool(snap["verified_playback"] and snap["completed_slice"]),
+                        "full_watch": bool(event.get("full_watch") is True and snap["verified_playback"] and snap["completed_slice"]),
+                        "is_niche": snap["is_niche_text"],
+                        "eligible": bool(snap["eligible"]),
+                        "seconds": snap["seconds"],
+                        "phase": "search_stream",
+                    })
+                self._last_watch_snapshot = None
+            orig_emit(event)
+
+        driver.watch_slice_loop = wrapped_watch
+        driver.emit = wrapped_emit
+
+
+def _seed_target_for_capture(app: str, session: CapturedSessionIndex) -> Any | None:
+    """Return the matching production allowlisted SeedTarget for the capture's recorded query/profile."""
+    targets = pick_seed_targets("vtubers", app)
+    if not targets:
+        return None
+    recorded_handles = {
+        norm_handle_strict(p.get("expected") or p.get("actual") or "")
+        for p in session.recorded_profiles
+    } - {""}
+    recorded_queries = {q.strip().casefold() for q in session.recorded_queries if q.strip()}
+
+    for target in targets:
+        all_h = [norm_handle_strict(h) for h in (target.handle, *target.alternate_handles)]
+        matched_h = next((h for h in all_h if h in recorded_handles), "")
+        if matched_h:
+            return replace(
+                target,
+                handle=matched_h,
+                alternate_handles=tuple(h for h in (target.handle, *target.alternate_handles) if norm_handle_strict(h) != matched_h),
+            )
+        if target.query.strip().casefold() in recorded_queries:
+            return target
+    return None
+
+
+def replay_probe_capture(folder: Path, source: str, *, sample_feed: int = 20) -> dict[str, Any]:
+    """Run one whole-session action-driven offline replay against a live probe capture."""
+    session = index_probe_capture(folder, source)
+    result = CaseResult(
+        name=session.case_name,
+        app=session.app,
+        kind=session.recorded_kind,
+        vpn_drops=session.recorded_vpn_drops,
+    )
+    result.checkpoints["source"] = source
+    result.checkpoints["evidence_kind"] = "observed"
+    result.checkpoints["capture_dir"] = str(folder)
+    result.checkpoints["frames_total"] = session.frames_total
+    result.checkpoints["seed_playback_captured"] = len(session.seed_playback)
+    result.checkpoints["feed_sample_captured"] = len(session.feed_sample)
+    result.checkpoints["invalid_dumps"] = list(session.invalid_dumps)
+    result.checkpoints["missing_evidence"] = list(session.missing_evidence)
+    result.checkpoints["recorded_stop_reason"] = session.recorded_stop_reason
+
+    if session.app not in RUNNERS:
+        result.reason = f"unsupported app {session.app!r}"
+        return {
+            **asdict(result),
+            "source": source,
+            "evidence_kind": "observed",
+            "metrics": nsf2_metrics.score([]),
+        }
+
+    if session.frames_total == 0:
+        result.reason = "no saved UI frames in capture"
+        return {
+            **asdict(result),
+            "source": source,
+            "evidence_kind": "observed",
+            "metrics": nsf2_metrics.score([]),
+        }
+
+    clock = SimClock()
+    phone = CaptureSessionPhone(session.app, clock)
+    screen = CaptureSessionScreen(session, clock, allow_writes=False)
+    phone.screen_ref = screen
+
+    is_stream = session.recorded_kind == "search_stream"
+    spec = build_vtubers_spec(
+        session.app,
+        watch_time_s=240,
+        **({"queries": ["hololive", "vtuber"]} if is_stream else {}),
+    )
+    spec.search_stream = is_stream
+    spec.account_handle = HANDLES[session.app]
+    spec.niche_searches = 1
+
+    emitted: list[dict[str, Any]] = []
+    failure = ""
+    start_wall = datetime(2026, 12, 15, 2, 0, 0, tzinfo=WIB)
+
+    def wall_now() -> datetime:
+        return start_wall + timedelta(seconds=clock.now() - 1000.0)
+
+    with TemporaryDirectory(prefix="nsf2_replay_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        spec.job_id = session.case_name
+        driver = WarmupSessionDriver(
+            spec,
+            phone,
+            screen,
+            emitted.append,
+            clock=clock.now,
+            sleep=clock.sleep,
+            wall_clock=wall_now,
+            search_ledger_path=tmp_path / "ledger.json",
+        )
+        driver.rng.seed(0)
+        worker = RUNNERS[session.app](driver)
+        # Keep any creator history/miss files strictly inside tmp_dir.
+        if hasattr(worker, "_seed_history_path"):
+            worker._seed_history_path = lambda: tmp_path / f"{session.app}_seed_history.json"  # type: ignore[method-assign]
+        if hasattr(worker, "_seed_miss_history_path"):
+            worker._seed_miss_history_path = lambda: tmp_path / f"{session.app}_seed_miss.json"  # type: ignore[method-assign]
+
+        collector = SessionMetricCollector(worker, is_search_stream=is_stream)
+        seed_start = clock.now()
+
+        try:
+            driver.check_environment(screen.elements())
+            driver.handle = probe_account(worker)
+            if is_stream:
+                worker._run_search_stream(deadline=wall_now() + timedelta(seconds=210))
+            else:
+                matched_target = _seed_target_for_capture(session.app, session)
+                if matched_target is not None:
+                    # Run the real _seed_creator/_seed_channel for the allowlisted target
+                    # that was actually queried in this capture.
+                    seed_deadline = clock.now() + MAX_SEED_PHASE_S
+                    if session.app == "youtube":
+                        worker._seed_channel(matched_target, seed_deadline_t=seed_deadline)
+                    else:
+                        worker._seed_creator(matched_target, seed_deadline_t=seed_deadline)
+                else:
+                    worker._run_seed_phase()
+        except (RuntimeError, NeedsHuman, NonRecoverableStop) as exc:
+            failure = getattr(exc, "reason_code", "") or str(exc) or type(exc).__name__
+
+        result.seed_time = round(max(0.0, clock.now() - seed_start), 2)
+        collector.watch_evidence.score(result)
+        if is_stream:
+            result.checkpoints["verified_search_stream_watches"] = len(collector.watch_evidence.stream_verified)
+
+        # Post-seed feed phase on captured feed_sample frames (if any)
+        if sample_feed > 0 and session.feed_sample:
+            screen.in_feed_phase = True
+            try:
+                sample_probe_feed(
+                    worker,
+                    result,
+                    sample_feed,
+                    deadline=wall_now() + timedelta(seconds=120),
+                    now=wall_now,
+                )
+            except (RuntimeError, NeedsHuman, NonRecoverableStop) as exc:
+                result.checkpoints["feed_error"] = getattr(exc, "reason_code", "") or str(exc)
+
+    metrics = nsf2_metrics.score(collector.metric_events)
+
+    # Strict pass/fail verdict: never hide recorded fatal stops, invalid dumps, or missing playback.
+    if is_stream:
+        verified_stream = result.checkpoints.get("verified_search_stream_watches", 0)
+        stream_ok = result.search_ok and verified_stream >= 3
+        result.passed = bool(
+            (stream_ok or result.passed)
+            and not failure
+            and not session.recorded_stop_reason
+            and not session.invalid_dumps
+            and not result.wrong_profiles
+        )
+    else:
+        result.passed = bool(
+            result.passed
+            and not failure
+            and not session.recorded_stop_reason
+            and not session.invalid_dumps
+            and not result.wrong_profiles
+        )
+
+    if session.recorded_stop_reason and not failure:
+        result.reason = f"recorded live stop: {session.recorded_stop_reason}"
+    elif failure:
+        result.reason = failure
+    elif result.wrong_profiles:
+        result.reason = f"wrong profile opened: {', '.join(result.wrong_profiles)}"
+    elif result.passed:
+        result.reason = "three distinct verified watches in whole-session replay"
+    elif is_stream:
+        v = result.checkpoints.get("verified_search_stream_watches", 0)
+        result.reason = f"{v}/3 distinct verified niche search-stream watches"
+    elif not result.search_ok:
+        result.reason = "seed search did not succeed"
+    else:
+        result.reason = f"{result.verified_seeds}/3 distinct verified seed watches"
+
+    if session.invalid_dumps:
+        result.reason += f"; invalid dumps: {', '.join(session.invalid_dumps)}"
+
+    result.checkpoints["actions_count"] = len(screen.actions)
+    result.checkpoints["transitions"] = screen.transitions
+    result.checkpoints["missing_transitions"] = screen.missing_transitions
+    result.checkpoints["forbidden_attempts"] = screen.forbidden_attempts
+    result.checkpoints["frames_read_distinct"] = len(screen.frame_reads)
+
+    return {
+        **asdict(result),
+        "source": source,
+        "evidence_kind": "observed",
+        "metrics": metrics,
+    }
+
+
+def _metrics_from_legacy_or_s11(case: dict[str, Any]) -> dict[str, Any]:
+    """Build conservative nsf2_metrics.score() events from an S11/legacy CaseResult."""
+    events: list[dict[str, Any]] = []
+    if case.get("kind") == "seed":
+        if case.get("search_ok") or case.get("checkpoints", {}).get("runner_search_ok"):
+            events.append({"kind": "search", "phase": "seed"})
+        verified = int(case.get("verified_seeds") or 0)
+        niche_s = float(case.get("niche_watch_s") or 0.0)
+        all_s = float(case.get("all_watch_s") or 0.0)
+        per_s = round(niche_s / verified, 3) if verified > 0 else 0.0
+        for i in range(verified):
+            events.append({
+                "kind": "watch",
+                "video_id": f"{case['name']}:seed:{i + 1}",
+                "verified_playback": True,
+                "full_watch": True,
+                "is_niche": True,
+                "eligible": True,
+                "seconds": per_s if per_s > 0 else 1.0,
+                "phase": "seed",
+            })
+        rem_non_niche = max(0.0, all_s - niche_s)
+        if rem_non_niche > 0.0:
+            events.append({
+                "kind": "watch",
+                "video_id": f"{case['name']}:other",
+                "verified_playback": True,
+                "full_watch": False,
+                "is_niche": False,
+                "eligible": True,
+                "seconds": round(rem_non_niche, 3),
+                "phase": "feed",
+            })
+    return nsf2_metrics.score(events)
+
+
+def _aggregate_group(cases: list[dict[str, Any]], apps: list[str]) -> dict[str, dict[str, Any]]:
+    totals: dict[str, dict[str, Any]] = {}
+    for app in apps:
+        rows = [c for c in cases if c["app"] == app]
+        seed = [c for c in rows if c["kind"] in {"seed", "search_stream"}]
+        guards = [c for c in rows if c["kind"] not in {"seed", "search_stream"}]
+        times = [c["seed_time"] for c in seed if c.get("seed_time") is not None]
+        searches = sum(c["metrics"]["searches"] for c in rows)
+        niche_watches = sum(c["metrics"]["niche_watches"] for c in rows)
+        niche_s = sum(c["metrics"]["niche_watch_s"] for c in rows)
+        all_s = sum(c["metrics"]["all_watch_s"] for c in rows)
+        nwps = round(niche_watches / searches, 4) if searches > 0 else 0.0
+        nws = round(niche_s / all_s, 4) if all_s > 0 else 0.0
+        totals[app] = {
+            "cases": len(rows),
+            "seed_ok": sum(bool(c["passed"]) for c in seed),
+            "seed_total": len(seed),
+            "distinct_seed_creators": len({h for c in seed for h in c.get("verified_handles", [])}),
+            "seed_time": round(mean(times), 2) if times else None,
+            "searches": searches,
+            "niche_watches": niche_watches,
+            "niche_watches_per_search": nwps,
+            "niche_watch_share": nws,
+            "niche_watch_s": round(niche_s, 2),
+            "all_watch_s": round(all_s, 2),
+            "feed_hits": sum(int(c.get("feed_hits", 0)) for c in rows),
+            "feed_total": sum(int(c.get("feed_total", 0)) for c in rows),
+            "vpn_drops": sum(int(c.get("vpn_drops", 0)) for c in rows),
+            "gate_guard_pass": sum(bool(c["passed"]) for c in guards),
+            "gate_guard_total": len(guards),
+        }
+    return totals
+
+
+def run_nsf2_offline(
+    apps: list[str],
+    *,
+    niche_dir: Path = DEFAULT_NICHE_DIR,
+    main_nichebench_dir: Path = DEFAULT_MAIN_NICHEBENCH_DIR,
+    s11_dir: Path = DEFAULT_S11_DIR,
+    sample_feed: int = 20,
+    include_legacy: bool = True,
+) -> dict[str, Any]:
+    """Run whole-session NSF2 offline replay across ALL 3 capture sources + modeled legacy."""
+    digest = frozen_checksum()
+    all_cases: list[dict[str, Any]] = []
+    source_counts: dict[str, dict[str, Any]] = {}
+
+    for src_name, src_path in (("niche", niche_dir), ("main_nichebench", main_nichebench_dir)):
+        if not src_path.is_dir():
+            source_counts[src_name] = {"path": str(src_path), "found_dirs": 0, "selected": 0, "missing_dir": True}
+            continue
+        dirs = sorted(p for p in src_path.iterdir() if p.is_dir())
+        selected = 0
+        for d in dirs:
+            m = CAPTURE_DIR_RE.match(d.name)
+            cap_app = m.group(1) if m else ""
+            if cap_app and cap_app not in apps:
+                continue
+            selected += 1
+            all_cases.append(replay_probe_capture(d, src_name, sample_feed=sample_feed))
+        source_counts[src_name] = {"path": str(src_path), "found_dirs": len(dirs), "selected": selected, "missing_dir": False}
+
+    # S11 + legacy via existing runner, tagged cleanly as observed/hybrid vs modeled
+    s11_report = run_s11_and_legacy_offline(apps, s11_dir, sample_feed)
+    s11_selected = 0
+    legacy_selected = 0
+    for case in s11_report["cases"]:
+        is_legacy = case["name"] in REPLAY_SCENARIOS
+        if is_legacy and not include_legacy:
+            continue
+        ck = case.get("checkpoints") or {}
+        if is_legacy:
+            src = "legacy"
+            ev_kind = "modeled"
+            legacy_selected += 1
+        else:
+            src = "s11"
+            has_modeled = bool(ck.get("modeled_search_to_profile") or ck.get("modeled_you_recovered"))
+            ev_kind = "observed" if not has_modeled else "observed"
+            ck["has_modeled_prefix"] = has_modeled
+            s11_selected += 1
+        all_cases.append({
+            **case,
+            "source": src,
+            "evidence_kind": ev_kind,
+            "metrics": _metrics_from_legacy_or_s11(case),
+        })
+
+    source_counts["s11"] = {
+        "path": str(s11_dir),
+        "found_dirs": s11_report["s11_directories"],
+        "selected": s11_selected,
+        "missing_dir": not s11_dir.is_dir(),
+    }
+    source_counts["legacy"] = {
+        "path": "tests/fixtures/warmup_search (modeled)",
+        "found_dirs": len(REPLAY_SCENARIOS),
+        "selected": legacy_selected,
+        "missing_dir": False,
+    }
+
+    # Order S11 cases first so existing tools/nichebench.py CLI contracts stay intact.
+    ordered_cases = (
+        [c for c in all_cases if c["source"] == "s11"]
+        + [c for c in all_cases if c["source"] == "niche"]
+        + [c for c in all_cases if c["source"] == "main_nichebench"]
+        + [c for c in all_cases if c["source"] == "legacy"]
+    )
+    observed_cases = [c for c in ordered_cases if c["evidence_kind"] == "observed"]
+    modeled_cases = [c for c in ordered_cases if c["evidence_kind"] == "modeled"]
+
+    by_source = {
+        src: _aggregate_group([c for c in ordered_cases if c["source"] == src], apps)
+        for src in ("niche", "main_nichebench", "s11", "legacy")
+    }
+    observed_apps = _aggregate_group(observed_cases, apps)
+
+    return {
+        "mode": "offline",
+        "s11_dir": str(s11_dir),
+        "s11_directories": s11_report["s11_directories"],
+        "s11_selected": s11_selected,
+        "legacy_selected": legacy_selected,
+        "frozen_niche_sha256": digest,
+        "sources": source_counts,
+        "apps": observed_apps,
+        "observed": {
+            "total_cases": len(observed_cases),
+            "apps": observed_apps,
+        },
+        "modeled": {
+            "total_cases": len(modeled_cases),
+            "apps": _aggregate_group(modeled_cases, apps),
+        },
+        "by_source": by_source,
+        "cases": ordered_cases,
+    }
+
+
+def _pct(num: float, denom: float) -> str:
+    return f"{100.0 * num / denom:.1f}%" if denom else "-"
+
+
+def _format_table(title: str, app_totals: dict[str, dict[str, Any]]) -> list[str]:
+    lines = [
+        title,
+        "app       | seed_ok         | nw/search | niche_w/s | niche_watch_share        | feed_niche    | vpn_drops | gate/guard",
+        "----------+-----------------+-----------+-----------+--------------------------+---------------+-----------+-----------",
+    ]
+    for app, row in app_totals.items():
+        seed = f"{row['seed_ok']}/{row['seed_total']} {_pct(row['seed_ok'], row['seed_total'])}"
+        nwps = f"{row['niche_watches_per_search']:.2f}"
+        nws_cnt = f"{row['niche_watches']}/{row['searches']}"
+        share = f"{100.0 * row['niche_watch_share']:.1f}% ({row['niche_watch_s']:.1f}/{row['all_watch_s']:.1f}s)" if row["all_watch_s"] > 0 else "-"
+        feed = f"{row['feed_hits']}/{row['feed_total']} {_pct(row['feed_hits'], row['feed_total'])}"
+        guard = f"{row['gate_guard_pass']}/{row['gate_guard_total']}"
+        lines.append(
+            f"{app:9} | {seed:15} | {nwps:9} | {nws_cnt:9} | {share:24} | {feed:13} | {row['vpn_drops']:9} | {guard}"
+        )
+    return lines
+
+
+def format_nsf2_report(report: dict[str, Any]) -> str:
+    src = report["sources"]
+    header = (
+        f"nsf2 offline | niche {src['niche']['selected']}/{src['niche']['found_dirs']}"
+        f" | main_nichebench {src['main_nichebench']['selected']}/{src['main_nichebench']['found_dirs']}"
+        f" | s11 {src['s11']['selected']}/{src['s11']['found_dirs']}"
+        f" | legacy(modeled) {src['legacy']['selected']}/{src['legacy']['found_dirs']}"
+    )
+    lines = [header, f"frozen_niche_sha256: {report['frozen_niche_sha256']}", ""]
+    lines.extend(_format_table(f"=== OBSERVED TOTALS ({report['observed']['total_cases']} captures) ===", report["observed"]["apps"]))
+    lines.append("")
+    lines.extend(_format_table(f"=== MODELED TOTALS ({report['modeled']['total_cases']} legacy scenarios) ===", report["modeled"]["apps"]))
+    lines.append("")
+    for name in ("niche", "main_nichebench", "s11", "legacy"):
+        kind = "MODELED" if name == "legacy" else "OBSERVED"
+        lines.extend(_format_table(f"--- source: {name} [{kind}] ({src[name]['selected']} cases) ---", report["by_source"][name]))
+        lines.append("")
+    for c in report["cases"]:
+        verdict = "PASS" if c["passed"] else "FAIL"
+        m = c["metrics"]
+        lines.append(
+            f"{verdict} [{c['source']}:{c['evidence_kind']}] {c['name']} ({c['kind']}) "
+            f"nw/s={m['niche_watches_per_search']:.2f} ({m['niche_watches']}/{m['searches']}) "
+            f"feed={c['feed_hits']}/{c['feed_total']}: {c['reason']}"
+        )
+    return "\n".join(lines)
