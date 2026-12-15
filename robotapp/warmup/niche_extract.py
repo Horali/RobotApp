@@ -31,13 +31,13 @@ _TT_TRUNCATED_RE = re.compile(
 )
 _TT_NOISE_AUDIO = frozenset({"original sound", "promoted music"})
 _YT_SEARCH_PILL_RE = re.compile(r'^search\s*["\'](.+?)["\']?\.{0,3}$', re.I)
-_YT_HANDLE_RE = re.compile(r"(?:^|\s)(@[A-Za-z0-9._-]+)")
+_YT_HANDLE_RE = re.compile(r"(?:^|\s)(@(?=[\w.-]*[^\W_])[\w.-]+)")
 _YT_DURATION_RE = re.compile(r"^\d+\s+minutes?\s+\d+\s+seconds?\s+of\s+\d+\s+minutes?", re.I)
 _OCR_COUNT_OR_TIME_RE = re.compile(
     r"^(?:[\d.,]+\s*[kmb%]?|\d{1,2}:\d{2}(?:\s*(?:am|pm|/\s*\d{1,2}:\d{2}))?)$",
     re.I,
 )
-_OCR_CTA_WATERMARK_RE = re.compile(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[a-z0-9._-]+\b", re.I)
+_OCR_CTA_WATERMARK_RE = re.compile(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[\w.-]+\b", re.I)
 _OCR_CHROME_IGNORE = frozenset(
     {
         "subscribe",
@@ -522,8 +522,8 @@ def _extract_youtube_signals(
                 if not raw:
                     continue
                 if (mh := _YT_HANDLE_RE.search(raw)) and not _OCR_CTA_WATERMARK_RE.search(raw):
-                    tok = mh.group(1).rstrip(".,")
-                    if len(tok) > 1:
+                    tok = mh.group(1).rstrip(".,;:!?…·")
+                    if len(tok) > 1 and any(ch.isalnum() for ch in tok[1:]):
                         handle_candidates.append(tok)
                 for prefix in ("go to channel ", "subscribe to "):
                     if raw.casefold().startswith(prefix):

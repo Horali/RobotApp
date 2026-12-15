@@ -1257,6 +1257,28 @@ def test_ocr_confusable_roots_exclusions_and_yt_shorts_biboo_at_y1960() -> None:
     assert res.reason == "ocr:fuzzy:biboo"
 
 
+def test_ocr_skeleton_ligature_and_one_edit_catches_yt_fx7_and_rejects_traps() -> None:
+    # Real live RapidOCR misreads from yt_fx_7:
+    # 1. @lsakiRiona (I -> l) + 踊#holoive (dropped l)
+    assert creators.niche_reason("", "vtubers", ocr_text="@lsakiRiona") == "ocr:fuzzy:isakiriona"
+    assert creators.niche_reason("", "vtubers", ocr_text="踊#holoive") == "ocr:fuzzy:hololive"
+    # 2. @hdoliveEnglish (ol -> d ligature)
+    assert creators.niche_reason("", "vtubers", ocr_text="@hdoliveEnglish").startswith("ocr:fuzzy:hololive")
+    # 3. Non-OCR text does NOT trigger fuzzy OCR matching
+    assert not creators.niche_reason("@lsakiRiona 踊#holoive @hdoliveEnglish", "vtubers")
+    # 4. False-hit traps stay strictly off-niche even in OCR text
+    for trap in (
+        "tuber potato recipe",
+        "holiday family vlog",
+        "hollow knight boss",
+        "hologram display",
+        "holofoil pokemon card",
+        "olive oil salad",
+        "deliveries arriving soon",
+    ):
+        assert not creators.niche_reason("", "vtubers", ocr_text=trap), trap
+
+
 def test_auto_compound_roots_does_not_generate_g2g_compounds() -> None:
     g2g_entry = creators._brand_entry("g2g")
     assert g2g_entry is not None
@@ -1421,3 +1443,67 @@ def test_start_app_rejects_hidden_system_packages_sh_error_and_broken_cache(monk
         cmd == f"am start --user 11 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {IG_PKG}"
         for cmd in fb_phone.commands
     )
+
+
+def test_youtube_unicode_shorts_handle_and_top_right_watermark_guard() -> None:
+    """Real yt_fx_8 screen-0114-ocr case: @寝落の達人 + Gigi Murin title + @sleeping_zs corner watermark."""
+    from types import SimpleNamespace
+    from robotapp.warmup.seed_steer import is_real_video_player
+
+    els = [
+        Element(resource_id="com.google.android.youtube:id/reel_watch_player", bounds=(0, 0, 1080, 2196)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_overlay_root", bounds=(0, 0, 1080, 2196)),
+        Element(resource_id="com.google.android.youtube:id/reel_time_bar", bounds=(0, 2123, 1080, 2267)),
+        Element(resource_id="vision:ocr", text="@sleeping_zs", desc="@sleeping_zs", bounds=(813, 220, 1079, 271)),
+        Element(resource_id="vision:ocr", text="416", desc="416", bounds=(951, 1220, 1020, 1257)),
+        Element(resource_id="vision:ocr", text="Share", desc="Share", bounds=(935, 1757, 1037, 1801)),
+        Element(resource_id="vision:ocr", text="@寝落の達人", desc="@寝落の達人", bounds=(167, 1887, 456, 1943)),
+        Element(
+            resource_id="vision:ocr",
+            text="You're Under Arrest 【Gigi Murin]",
+            desc="You're Under Arrest 【Gigi Murin]",
+            bounds=(49, 1993, 655, 2037),
+        ),
+        Element(resource_id="vision:ocr", text="【MMD", desc="【MMD", bounds=(683, 1993, 803, 2036)),
+    ]
+    stub = SimpleNamespace(screen=SimpleNamespace(size=lambda: (1080, 2460)))
+    creator, caption = YouTubeWarmup._extract_shorts_meta(stub, els)
+    assert creator == "@寝落の達人"
+    assert "Gigi Murin" in caption
+    assert is_real_video_player("youtube", els, long_form=False) is True
+
+    sig = extract_niche_signals("youtube", els, creator=creator, caption=caption, screen_size=(1080, 2460))
+    assert "@寝落の達人" in sig.handles
+    assert creators.niche_reason(sig.text, "vtubers", creator_handle=sig.primary_handle, ocr_text=sig.ocr_text) == "kw:gigi murin"
+
+    # Without bottom handle, top-right OCR watermark must NOT hijack fallback_creator
+    watermark_only = [e for e in els if e.text != "@寝落の達人"]
+    wm_creator, _ = YouTubeWarmup._extract_shorts_meta(stub, watermark_only)
+    assert wm_creator == ""
+
+
+def test_extract_meta_methods_work_on_simple_namespace_stubs() -> None:
+    """All three platform extractors tolerate SimpleNamespace stubs used in unit tests."""
+    from types import SimpleNamespace
+
+    stub = SimpleNamespace(screen=SimpleNamespace(size=lambda: (1080, 2460)))
+    tt_els = [
+        _tt_el("title", text="creator_one", bounds=(40, 1720, 380, 1770)),
+        _tt_el("tv_upvote", text="Reposted", bounds=(40, 1780, 320, 1830)),
+        Element(resource_id="com.zhiliaoapp.musically:id/body", text="Actual caption text", bounds=(40, 1850, 700, 1910)),
+    ]
+    assert TikTokWarmup._extract_meta(stub, tt_els) == ("creator_one", "Actual caption text")
+
+    ig_els = [
+        Element(resource_id=f"{IG_PKG}:id/other", text="plainuser", bounds=(40, 1700, 320, 1750)),
+        Element(resource_id=f"{IG_PKG}:id/other", text="Followed by hololive_en", bounds=(40, 1760, 500, 1800)),
+        Element(resource_id=f"{IG_PKG}:id/other", text="Morning coffee routine", bounds=(40, 1810, 620, 1860)),
+    ]
+    assert InstagramWarmup._extract_meta(stub, ig_els) == ("plainuser", "Morning coffee routine")
+
+    yt_els = [
+        Element(resource_id="vision:ocr", text="@PlainChannel", desc="@PlainChannel", bounds=(160, 1890, 460, 1940)),
+        Element(resource_id="vision:ocr", text="Subscribe", desc="Subscribe", bounds=(500, 1895, 680, 1935)),
+        Element(resource_id="vision:ocr", text="Nice short title", desc="Nice short title", bounds=(50, 1995, 500, 2040)),
+    ]
+    assert YouTubeWarmup._extract_shorts_meta(stub, yt_els) == ("@PlainChannel", "Nice short title")

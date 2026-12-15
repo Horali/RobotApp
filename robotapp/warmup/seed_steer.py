@@ -451,7 +451,9 @@ _YT_SHORTS_BLANK_REJECT_LABELS = frozenset({
 })
 _YT_SHORTS_OCR_ACTION_LABELS = frozenset({"like", "dislike", "comment", "comments", "share", "remix"})
 _YT_SHORTS_OCR_COUNTER_RE = re.compile(r"^\d+(?:\.\d+)?[kmb]?$", re.IGNORECASE)
-_YT_SHORTS_OCR_HANDLE_RE = re.compile(r"@[A-Za-z0-9._-]{3,}")
+_YT_SHORTS_OCR_HANDLE_RE = re.compile(
+    r"@[A-Za-z0-9._-]{3,}|@(?=[\w.-]*[^\W_])[^\x00-\x7f][\w.-]+"
+)
 _YT_SHORTS_BLANK_FORBIDDEN_IDS = frozenset({
     "immersive_live_preview_player",
     "reel_playback_loading_spinner",
