@@ -431,7 +431,7 @@ class WatchEvidence:
                     elements,
                     creator=identity[0],
                     caption=identity[1],
-                    screen_size=screen.size(),
+                    screen_size=screen.size() if hasattr(screen, "size") else (1080, 2460),
                 )
                 niche_text = sig.text or " ".join(identity)
             return {
@@ -1984,7 +1984,7 @@ def sample_probe_feed(
             elements,
             creator=creator,
             caption=caption,
-            screen_size=gate.screen.size(),
+            screen_size=gate.screen.size() if hasattr(gate.screen, "size") else (1080, 2460),
         )
         niche_text = sig.text or f"{creator} {caption}".strip()
         creator_ref = creator or sig.primary_handle

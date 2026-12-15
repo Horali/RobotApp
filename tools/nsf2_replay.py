@@ -1467,7 +1467,7 @@ class SessionMetricCollector:
                     before_els,
                     creator=author,
                     caption=caption,
-                    screen_size=worker.screen.size(),
+                    screen_size=worker.screen.size() if hasattr(worker.screen, "size") else (1080, 2460),
                 )
                 niche_text = bool(
                     creators.is_niche(
