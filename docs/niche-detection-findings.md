@@ -1,0 +1,116 @@
+# Niche Detection Findings (VTubers Brand)
+
+## 1. Scope and Corpus Audited
+We audited four saved capture roots on 2026-12-15 to find why `creators.is_niche` missed real VTuber clips:
+- `RobotApp-nsf2/data/nichebench` (27 directories, 2026-12-15 afternoon/evening probes)
+- `RobotApp/data/nichebench` (2 directories)
+- `RobotApp-niche/data/nichebench` (17 directories, 2026-12-15 early probes)
+- `RobotApp/data/s11-2026-12-14` (27 directories, S11 captures)
+
+Across these four roots, deduplicating per directory on player frames (excluding ads and own account `vtubersclips70`) gave:
+- **Instagram:** 156 organic feed Reels (baseline hits: `3/156`) and 39 seed/stream Reels (baseline hits: `11/39`).
+- **TikTok:** 108 organic For You videos (baseline hits: `3/108`) and 88 seed/stream videos (baseline hits: `35/88`).
+- **YouTube:** 47 organic Shorts feed items (baseline hits: `0/47`) and 20 seed/stream items (baseline hits: `6/20`).
+
+---
+
+## 2. Per-App Screen Text Inventory
+
+### Instagram Reels
+- **Available on screen:**
+  - `:id/clips_author_username`: primary handle and collaborators (`"braceyourselfgames and hololiveproduction_en"`).
+  - `:id/clips_media_component`: `"Reel by <handle>. Double tap to play or pause."`
+  - `:id/inline_follow_button` (`desc`): `"Follow <display name>"` (e.g. `"Follow Random Vtuber Clip"`, `"Follow 鈴鳴つづり.... Fan account"`).
+  - Unlabeled audio row below `:id/clips_author_username`: `"<artist> · <track>"` (or `"Template from <user>"`).
+  - `:id/clips_caption_text` / caption container: caption and hashtags (often truncated with `…`).
+- **Currently read by robot:** `reel_metadata()` returns only `authors[0]` and caption. It drops collaborator handles (`authors[1:]`), display name, and audio text.
+
+### TikTok
+- **Available on screen:**
+  - `:id/title`: creator display name (often Japanese or English, e.g. `"星街すいせい(本物)"`, `"白上フブキ@ホロライブ"`).
+  - `:id/user_avatar` (`desc`): `"<display name> profile"`.
+  - `:id/desc`: caption and hashtags (often truncated with `…more` or `"See original"`).
+  - `:id/psc` (`desc`): sound label (`"Sound: original sound - <handle> by <artist>"` or `"Sound: <track> by <artist>"`).
+  - `:id/ptm`: music label (`"Contains: <track> - <artist>"` or `"<track> - <artist>"`).
+  - `:id/vp6`: related search bar (`"Search · <topic>"`, e.g. `"Search · nerissa and calli"`, `"Search · hololive justice"`).
+  - `:id/be2`: anchor tag (e.g. `"Anime · The Apothecary Diaries"`, `"Explore NFL 2026"`).
+  - `:id/tv_upvote`: repost badge (`"<creator> reposted"`).
+- **Currently read by robot:** `_extract_meta()` reads only `:id/title` and `:id/desc`. It ignores `:id/psc`, `:id/ptm`, `:id/vp6`, and `:id/be2`.
+- **Trap to exclude:** Never read `:id/tv_upvote` for niche detection. In `r1_tt` and `r2_tt`, `"Doron’s World reposted"` appeared on Roblox, Jujutsu Kaisen, and Zelda clips that are off-niche.
+
+### YouTube Shorts
+- **Available on screen:**
+  - Channel `@handle` and `"Go to channel <name>"` / `"Subscribe to <name>"` (via a11y nodes or `vision:ocr` in Litho frames).
+  - Video title / caption lines in lower-left (`y = 0.78..0.88` of height).
+  - Lower linked-video or sound line (`y = 0.84..0.90` of height, e.g. `"Ina Is Back! And Nerissa And Kiara."`).
+  - Related search pill (`y = 0.70..0.77` of height, `"Search \"ina funny moments\""`).
+- **Currently read by robot & bugs found:**
+  1. `_extract_shorts_meta()` cuts off the lower linked-video/audio line with `wrap_gap` (so `"Ina Is Back! And Nerissa And Kiara."` in `nsf2_yt_pre6/screen-0018-ocr.json` is dropped).
+  2. `_extract_shorts_meta()` scans `@handle` across `0.08 * height .. 0.90 * height`. In `pm_yt_seed_1803/screen-0148-ocr.json`, an in-video watermark `"subscribe to @itsredeofficial :)"` at `y=355` replaced the real channel `@kyrosmellz` at `y=1892`.
+  3. `_shorts_loop()` in `youtube.py` calls `_extract_shorts_meta()` without OCR fallback on blank Litho Shorts containers.
+
+---
+
+## 3. Audit of `20261215-190111-554524-instagram-pm_ig_seed_1901` (Feed Reels)
+
+The robot seeded `@robocosan_hololive` (10 verified watches) and then sampled 8 unique Reels in the Reels tab (`screen-0092` through `screen-0102`), scoring `0/8` niche:
+
+| Screen | Screen texts (handle, display name, audio, caption) | Robot verdict | Human verdict | Why missed / notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `screen-0092` | `mariahgreen_` / `Mariah McKinley Green` / `José Maeh · Todo estará bien` / `The sweetest and best year yet!!!! They just …` | Off-niche | Off-niche | Correct reject |
+| `screen-0093` | `kimberllimac` / `Kimberlli Mac` / `Lana Del Rey · Cinnamon Girl` / `long luscious hair in every lifetime …` | Off-niche | Off-niche | Correct reject |
+| `screen-0094` | `lifewith.lindss` / `Lindsey Storm` / `Twenty One Pilots · Oh Ms Believer` / `Your reminder of what Christmas is all abou …` | Off-niche | Off-niche | Correct reject |
+| `screen-0095` | `darlynvanesaa` collab `darlyn.vanessaa` / `Darlyn Vanesa` / `Mariah Carey · Obsessed` / `I can and will. …` | Off-niche | Off-niche | Correct reject |
+| `screen-0096..0097` | **`randomvtubersclip`** / **`Random Vtuber Clip`** / `''` / **`Miko Only Wanted to Sing! …`** | **Off-niche** | **NICHE** | `vtubers` is glued inside `randomvtubersclip` so word-boundary regex fails; `fan_pages` is empty for `vtubers`; `inline_follow_button` display name is not read; `Miko` alone is ambiguous |
+| `screen-0098` | `the.christmas.nook` / `The Christmas Nook ..✨..` / `Wham! · Last Christmas` / `10 days until Christmas! ..✨.. #christm …` | Off-niche | Off-niche | Correct reject |
+| `screen-0099..0101` | `wanisa_photography` / `Wanisa Photography` / `Piero Piccioni · Arizona Dreaming (Remastered)` / `Turning my expensive hobby into images …` | Off-niche | Off-niche | Correct reject |
+| `screen-0102` | `yourcozycottage` / `lyndsey estes \| home, recipes & family` / `Lindsey Stirling · Carol Of The Bells` / `Not a minimalist Christmas. Give me the …` | Off-niche | Off-niche | Correct reject |
+
+---
+
+## 4. Missed VTuber Clips and Intentional Non-Matches Across Saved Runs
+
+### Missed Organic Feed Items (IG and YT)
+| App / Run / Screen | Screen texts | Robot | Human | Why missed |
+| :--- | :--- | :--- | :--- | :--- |
+| IG `pm_ig_seed_1749/screen-0049` | `hololiveid_official` / `hololive (Bahasa Indonesia)` / `[Anime] Galaksi Robo Sakti …` | Off | **NICHE** | `hololive` glued in `hololiveid` (`_` turns to space, leaving `hololiveid`) |
+| IG `pm_ig_stream_1835/screen-0082` | `momenzuvt` / `Momenzu (モメンズ)` / `She asked for the map. The chest handed h …` | Off | **NICHE** | Known VTuber clipper not in `fan_pages` or keywords |
+| IG `pm_ig_seed_1901/screen-0096` | `randomvtubersclip` / `Random Vtuber Clip` / `Miko Only Wanted to Sing! …` | Off | **NICHE** | Glued `vtubers` in handle + unread display name `"Random Vtuber Clip"` |
+| IG `r1_ig_b/screen-0063` | `momenzuvt` / `Momenzu (モメンズ)` / `Where did Kyoko's money go? Internal serve …` | Off | **NICHE** | Known VTuber clipper not in `fan_pages` or keywords |
+| IG `r5_ig/screen-0041` | `wang_peanuts` / `wang` / `Anime Ringtones...` / `Can i get trial zeta for 2 days kobo;v …` | Off | **NICHE** | Co-mention of two hololive ID members (`zeta` + `kobo`) without `hololive` |
+| IG `r5_ig/screen-0045` | `randomvtubersclip` / `Random Vtuber Clip` / `Let's Count from 1 to 100 with Zeta! …` | Off | **NICHE** | Glued `vtubers` in handle + unread display name |
+| IG `ig-feed-s11d/read-014` | `hololiveproduction_en` / `hololive (English)` / `Kronies, never give up... feat. #OuroKronii …` | Off | **NICHE** | Glued `hololiveproduction`, `ouro`+`kronii`, `kronies` missing |
+| IG `ig-feed-s11d/read-022` | `suzunatsuzuri` / `鈴鳴つづり.... Fan account` / `the .. …` | Off | **NICHE** | Hololive member JP name in unread display name + glued handle `suzunatsuzuri` |
+| YT `nsf2_yt_pre6/screen-0018-ocr` | `@SimpostingCh` / `This Superchat Is Slick It Caught Ina Off` / `Search "ina funny moments"` / `Ina Is Back! And Nerissa And Kiara.` | Off | **NICHE** | Lower line `"Ina Is Back! And Nerissa And Kiara."` and search pill dropped; member names missing |
+| YT `pm_yt_seed_1803/screen-0146-ocr` | `@HoloShortClips` / `Biboo Shows Men's Worst Nightmare!!` | Off | **NICHE** | `holo` glued in `@HoloShortClips`; `biboo` missing |
+| YT `r1_yt/screen-0046` | `@PebbleSonaa` / `I Challenged Biboo to Edit Her Own Clips...` | Off | **NICHE** | Known clipper handle `@PebbleSonaa` and `biboo` missing |
+| YT `r2b_yt/screen-0038` | `@Vadur` / `Raora's Gaming Side Chick` | Off | **NICHE** | Hololive EN member `raora` missing |
+
+### Key Missed Seed and Stream Items (IG, TT, YT)
+- **IG (`25` missed across `pm_ig_seed_1730`, `pm_ig_stream_1757`, `pm_ig_stream_1835`, `r1_ig_b`, `r2_ig`, `r3_ig`, `r4_ig`):** `hololiveproduction_en` (glued), `braceyourselfgames and hololiveproduction_en` (collaborator dropped by `reel_metadata`), `kureijiollie` (glued handle + display name `Kureiji Ollie クレイジー・オリー` unread), `kobokanaeru` (`こぼ @ホロライブ` display name unread + audio `Mori Calliope`), `moonahoshinova` (glued handle + display name unread).
+- **TT (`52` missed across `nsf2_tt_seed3`, `pm_tt_seed_1722/1738/1849`, `pm_tt_stream_1824/1912`, `r1_tt`, `r2_tt`):** `星街すいせい(本物)`, `猫又おかゆ(本物)` (`#猫又おかゆ`), `沙花叉クロヱ` (`Sakamata Chloe`, `Takane Lui`, `Murasaki Shion`), `AZKi`, `白上フブキ@ホロライブ` (truncated caption, JP handle `#鷹嶺ルイ`), `博衣こより..ホロライブ`, `ハンギョドン` (`戌神ころね` / `Korone Inugami`), `ぺぽる(Peporu)` (`Hakos Baelz`), `キツネ好き〜` (`#ホロライブ #輪堂千速`), `hololiveclips26` (glued + `nerissa` + `Search · nerissa and calli`), `via_clip>~<` (`Moco-chan` + `Fuwawa`), `Pebblesonaa` (`Biboo`).
+- **YT (`14` missed across `pm_yt_seed_1803`, `pm_yt_seed_1840`):** `@hololiveEnglish` (`hololive` glued before `English` in camelCase handle) and `@KosekiBijou` (`kosekibijou` glued, `音乃瀬奏`, `biboo`).
+
+### Intentional Non-Matches (False-Hit Traps Checked)
+- IG `hellobeacon` (`SOMETIMES YOU HAVE TO MAKE SOME …` / `Beacon`): Critical Role beacon account that surfaced via an unrelated search. Must stay **off-niche**.
+- TT `taotan cos (*´꒳`*)` (`YOLO IS MY NINJA WAY`): Naruto cosplayer from search stream. Must stay **off-niche**.
+- IG `r5_ig/screen-0037` `2kd_zeta` / `ZetaNova` (`Thankyou ItashaDomei Day 1`): Car itasha account mentioning `zeta` alone (without `vestia` or `hololive`). Single-word `"zeta"` must stay excluded.
+- TT `r1_tt` / `r2_tt` `Doron's World reposted` on Roblox (`UncleAndrewRants`), Jujutsu Kaisen (`manganimist`), and Zelda (`•°Bunnzy°•`): Repost badge `:id/tv_upvote` must be ignored.
+- Ambiguous standalone words/names: bare `切り抜き` (used by non-VTuber clippers like `ひろゆき`), single words `miko`, `ina`, `kiara`, `luna`, `subaru`, `sora`, `marine`, `aqua`, `mio`, `okayu`, `korone`, `kobo`, `zeta`, `moco`, `gigi`, `irys`, `advent`, `justice`, `myth`, `promise`, `regloss`, `flow glow`, and `*vt` (Vermont handles). All stay **excluded** unless paired or qualified.
+
+---
+
+## 5. Ranked Fixes (Zero Runtime AI Cost)
+
+1. **Rank 1 — Expand `vtubers` brand data, text normalization, compound handle rules, and co-occurrence groups (`plan.py`, `creators.py`, `seedbench.py`):**
+   - Normalize `NFKC` and strip zero-width/bidi characters in `niche_match()`.
+   - Add Japanese and English VTuber terms (`ホロライブ`, `にじさんじ`, `ホロライブ切り抜き`, etc.), all Hololive JP/ID/EN/DEV_IS full member names in EN and JP, verified fan clippers (`momenzuvt`, `pebblesonaa`, `simpostingch`, etc.), and unambiguous nicknames (`robocosan`, `pekora`, `biboo`, `kronii`, `baelz`, `fuwamoco`, `raora`, `chibidoki`, etc.).
+   - Add `compound_roots` (for glued handles/hashtags like `randomvtubersclip`, `hololiveid`, `kosekibijou`, `hololiveEnglish`), `fan_handle_patterns` (`holo*` and `niji*` clip/fan/branch tokens), `platform_seeds` exact creator handle matching, and `cooccur_groups` (`>= 2` distinct member short names from the same branch, catching `Zeta + Kobo` and `Ina + Nerissa + Kiara`).
+   - Keep `GAMING_WORDS` excluded for `vtubers`.
+2. **Rank 2 — Multi-field per-app screen extraction (`niche_extract.py`) + YouTube Shorts fixes (`youtube.py`):**
+   - Extract IG collaborators, `inline_follow_button` display names, and Reel audio (`Artist · Track`, excluding `Template from ...`).
+   - Extract TT `:id/psc` sound handles/artists, `:id/ptm` music, `:id/vp6` search topic, and `:id/be2` anchors while excluding `:id/tv_upvote` reposts.
+   - Extract YT Shorts lower linked-video/audio lines and `Search "..."` pills. Fix `_extract_shorts_meta` to prefer `@handle` in the bottom metadata band (`y >= 0.60 * height`) over in-video watermarks, and use OCR fallback in `_shorts_loop`.
+   - Wire `extract_niche_signals` across `instagram.py`, `tiktok.py`, `youtube.py`, `search_stream.py`, `organic_feed.py`, `first_post.py`, `nichebench.py`, and `tools/nsf2_replay.py`.
+3. **Rank 3 — Reviewable auto-learned creators (`learned_creators.py`):**
+   - Store candidates in `data/learned_creators.json`. Promote a creator handle to `approved` only after `3+` distinct clips match via static rules (never self-reinforced from learned handles), recording `promoted_at`, `source`, `matched_count`, and sample captions, with a `rejected` override list.
