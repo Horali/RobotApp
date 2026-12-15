@@ -623,6 +623,7 @@ def test_run_live_vtubers_build_probe_integrates_nsf2_metrics_and_evidence_file(
             self.driver.emit_search("hololive", ok=True)
 
     monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    monkeypatch.setattr(bench, "WORKTREE_DATA", tmp_path)
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")
@@ -779,6 +780,7 @@ def test_non_opt_in_run_live_preserves_stock_report_shape(tmp_path, monkeypatch)
             return None
 
     monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    monkeypatch.setattr(bench, "WORKTREE_DATA", tmp_path)
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")

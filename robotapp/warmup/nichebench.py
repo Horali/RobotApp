@@ -53,10 +53,12 @@ from .youtube import YouTubeWarmup, extract_youtube_handle
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARED_DATA = ROOT.with_name("RobotApp") / "data"
+WORKTREE_DATA = ROOT / "data"
 S11_NAME = "s11-2026-12-14"
 BRAND = "a3fbbea9b9fb493bb1473577aa94ad95"
 USER = 11
 MODEL = "Infinix_X6815D"
+VTUBERS_USB_SERIAL = "0953925324001286"
 HANDLES = {"instagram": "horalixscripts8", "tiktok": "vtubersclips70", "youtube": "vtubersclips90"}
 RUNNERS = {"instagram": InstagramWarmup, "tiktok": TikTokWarmup, "youtube": YouTubeWarmup}
 ALIASES = {"ig": "instagram", "tt": "tiktok", "yt": "youtube"}
@@ -249,7 +251,7 @@ class WatchEvidence:
             if proof_observer is not None
             else (
                 PlaybackProofObserver(
-                    worker.phone,
+                    getattr(worker, "phone", None) or driver.phone,
                     worker.spec.platform,
                     clock=driver.clock,
                     crop_dir=(evidence_dir / "playback_crops") if evidence_dir is not None else None,
@@ -289,8 +291,9 @@ class WatchEvidence:
         self._sync_search_reservations = sync_search_reservations
 
         def read_player_state(long_form: bool) -> dict:
-            elements = filter_app_elements(worker.screen.elements())
-            if isinstance(worker.screen, CapturedScreen) and not worker.screen.last_saved_read:
+            screen = getattr(worker, "screen", None) or driver.screen
+            elements = filter_app_elements(screen.elements())
+            if isinstance(screen, CapturedScreen) and not screen.last_saved_read:
                 return {
                     "identity": None,
                     "extra_authors": set(),
@@ -1188,7 +1191,7 @@ def format_report(report: dict) -> str:
     return "\n".join(lines)
 
 
-CLEANUP_BUFFER_S = 30
+CLEANUP_BUFFER_S = 300
 
 
 def check_probe_window(now: datetime) -> None:
@@ -1212,9 +1215,10 @@ def check_main_status_idle(status_path: Path | None = None) -> None:
 
 
 class ProbeWindow(WindowGuard):
-    def __init__(self, now):
+    def __init__(self, now, *, on_check=None):
         super().__init__(clock=now, mode="warmup", allow_outside=True)
         self.deadline = None
+        self._on_check = on_check
 
     def check(self, action="touch the phone"):
         if self._cleanup_depth == 0:
@@ -1222,6 +1226,8 @@ class ProbeWindow(WindowGuard):
             check_probe_window(now)
             if self.deadline is not None and now >= self.deadline:
                 raise SessionCutoff("window_cutoff", "probe deadline reached")
+            if self._on_check is not None:
+                self._on_check(action)
 
 
 def discover_serial(adb: Path) -> str:
@@ -1371,6 +1377,7 @@ class ProbeDriver(WarmupSessionDriver):
     def __init__(self, *args, verify, allow_writes=False, **kwargs):
         self.verify = verify
         self.allow_writes = allow_writes
+        self.nsf2_long_session = False
         super().__init__(*args, **kwargs)
 
     def can_write(self, action):
@@ -1530,16 +1537,32 @@ def sample_probe_feed(
 
 def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir: Path,
              allow_writes: bool, search_stream: bool = False, vtubers_build_probe: bool = False,
+             feed_only: bool = False,
              now=lambda: datetime.now(WIB), sleep=time.sleep) -> dict:
     digest = frozen_checksum()
+    if not isinstance(vtubers_build_probe, bool):
+        raise ValueError("vtubers_build_probe must be a strict boolean")
+    if not isinstance(feed_only, bool):
+        raise ValueError("feed_only must be a strict boolean")
+    is_build_probe = vtubers_build_probe is True
+    is_feed_only = feed_only is True
     if (app not in RUNNERS or not DUMP_NAME.fullmatch(label) or not math.isfinite(minutes)
-            or minutes <= 0 or (not vtubers_build_probe and minutes > 6) or not 0 <= sample_feed <= 20):
+            or minutes <= 0 or (not is_build_probe and minutes > 6) or not 0 <= sample_feed <= 20):
         raise ValueError("invalid live app, label, or duration (maximum six minutes unless --vtubers-build-probe)")
+    if is_feed_only:
+        if not is_build_probe:
+            raise ValueError("--feed-only requires --vtubers-build-probe")
+        if allow_writes:
+            raise ValueError("--feed-only requires allow_writes=False")
+        if search_stream:
+            raise ValueError("--feed-only cannot be combined with --search-stream")
+        if not 1 <= sample_feed <= 20:
+            raise ValueError("--feed-only requires sample_feed between 1 and 20")
     check_probe_window(now())
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
-    result = CaseResult(f"live_{label}", app, "search_stream" if search_stream else "seed")
+    result = CaseResult(f"live_{label}", app, "feed" if is_feed_only else ("search_stream" if search_stream else "seed"))
     out = out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}"
     out.mkdir(parents=True, exist_ok=False)
     lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
@@ -1563,56 +1586,81 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         locked = True
         start = now()
         check_probe_window(start)
-        check_main_status_idle()
-        deadline = min(start + timedelta(minutes=minutes), room_until(start) - timedelta(seconds=CLEANUP_BUFFER_S))
-        guard = ProbeWindow(now)
-        guard.deadline = deadline
+        posting_cutoff = room_until(start) - timedelta(seconds=CLEANUP_BUFFER_S)
+        initial_deadline = min(start + timedelta(minutes=min(minutes, 6.0)), posting_cutoff)
+        verified_deadline = min(start + timedelta(minutes=minutes), posting_cutoff)
+        deadline = initial_deadline
+        guard = ProbeWindow(now, on_check=lambda _action: check_main_status_idle())
+        guard.deadline = initial_deadline
         guard.check("start probe")
-        ledger = default_ledger_path(SHARED_DATA)
-        try:
-            allowed, why = can_live_search(app, ledger_path=ledger, now=start)
-        except (OSError, ValueError) as exc:
-            raise SessionCutoff("search_budget", "search ledger unavailable") from exc
-        if not allowed and not vtubers_build_probe:
-            raise SessionCutoff("search_budget", why)
+        data_root = WORKTREE_DATA if is_build_probe else SHARED_DATA
+        ledger = default_ledger_path(data_root)
+        if not is_feed_only:
+            try:
+                allowed, why = can_live_search(app, ledger_path=ledger, now=start)
+            except (OSError, ValueError) as exc:
+                raise SessionCutoff("search_budget", "search ledger unavailable") from exc
+            if not allowed and not is_build_probe:
+                raise SessionCutoff("search_budget", why)
         serial = discover_serial(adb)
-        cache_path = SHARED_DATA / "transports.json"
+        cache_path = data_root / "transports.json"
+        usb_serial = _extract_usb_serial(serial, cache_path)
+        if is_build_probe:
+            if (
+                str(serial or "").upper().startswith(("SM_", "SM-"))
+                or usb_serial != VTUBERS_USB_SERIAL
+            ):
+                raise SessionCutoff("device_guard", f"vtubers build probe requires pinned USB {VTUBERS_USB_SERIAL}")
         phone = AdbPhone(
             adb,
             serial,
             guard,
-            usb_serial=_extract_usb_serial(serial, cache_path),
+            usb_serial=VTUBERS_USB_SERIAL if is_build_probe else usb_serial,
             expected_model=MODEL,
             transport_cache=cache_path,
         )
+        if is_build_probe:
+            phone_serial = str(getattr(phone, "serial", "") or "")
+            if (
+                phone_serial.upper().startswith(("SM_", "SM-"))
+                or getattr(phone, "expected_model", "") != MODEL
+                or (not is_wifi_serial(phone_serial) and phone_serial != VTUBERS_USB_SERIAL)
+            ):
+                raise SessionCutoff("device_guard", f"vtubers build probe requires {MODEL} USB {VTUBERS_USB_SERIAL}")
+        guard.check("after discovery")
         battery = phone.battery()
         if battery.temperature_c >= 42.0 or battery.level < 26:
             raise SessionCutoff("startup_limits", "requires under 42 C and at least 26% battery")
+        guard.check("after battery")
         active = current_user(phone)
         if active not in {0, USER}:
             raise SessionCutoff("user_guard", "another Android user is active")
 
+        guard.check("before user switch")
         switched = True
         if active != USER:
             phone.switch_user(USER)
         for _ in range(30):
-            guard.check()
+            guard.check("wait for user 11")
             if current_user(phone) == USER:
                 break
             sleep(0.5)
+            guard.check("wait for user 11 after sleep")
         else:
             raise SessionCutoff("user_guard", "could not verify User 11")
+        guard.check("before timezone")
         zone_changed = True
         timezone.set_zone(phone, timezone.NEW_YORK)
+        guard.check("before screen timeout")
         previous_timeout = phone.shell(f"settings --user {USER} get system screen_off_timeout").strip()
         if not previous_timeout.isdigit():
             raise SessionCutoff("screen_timeout", "could not read the original screen timeout")
-        wake_screen_stealth(phone, USER, extend_timeout_ms=max(int(minutes * 60000) + 30000,
+        guard.check("before wake screen")
+        wake_screen_stealth(phone, USER, extend_timeout_ms=max(int(min(minutes, 6.0) * 60000) + 30000,
                                                                int(previous_timeout)))
 
         def verify():
-            guard.check()
-            check_main_status_idle()
+            guard.check("verify")
             if current_user(phone) != USER:
                 raise SessionCutoff("user_guard", "User 11 is no longer in front")
             battery = phone.battery()
@@ -1628,8 +1676,9 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
 
         def guarded_sleep(seconds):
             verify()
-            sleep(min(seconds, max(0, (deadline - now()).total_seconds())))
-            guard.check()
+            active_deadline = guard.deadline if guard.deadline is not None else deadline
+            sleep(min(seconds, max(0, (active_deadline - now()).total_seconds())))
+            guard.check("after sleep")
 
         verify()
         ensure_standby_active(phone, USER)
@@ -1653,53 +1702,77 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                               in_run=True, sleep=guarded_sleep)
 
         spec = build_vtubers_spec(
-            app, watch_time_s=max(1, int(minutes * 60) - (45 if sample_feed else 20)),
+            app, watch_time_s=max(1, int(min(minutes, 6.0) * 60) - (45 if sample_feed else 20)),
             **({"queries": ["hololive", "vtuber"]} if search_stream else {}),
         )
         spec.search_stream = bool(search_stream)
         spec.account_handle = HANDLES[app]
         spec.job_id = out.name
-        spec.must_finish_by = deadline
-        spec.niche_searches = 1
+        spec.must_finish_by = initial_deadline
+        spec.niche_searches = 0 if is_feed_only else 1
         if (spec.brand_id, spec.user) != (BRAND, USER):
             raise SessionCutoff("brand_guard", "invalid probe brand or Android user")
         driver = ProbeDriver(spec, phone, screen, events.append, verify=verify, allow_writes=allow_writes,
                              search_ledger_path=ledger, wall_clock=now, sleep=guarded_sleep,
                              ensure_vpn=recover_vpn, vpn_check_interval_s=5.0)
+        driver.nsf2_long_session = False
         screen.permit_write = driver.can_write
         worker = RUNNERS[app](driver)
         driver.app_package = worker.package
         with daytime_probe():
+            verify()
             worker.poster._open()
             driver.check_environment(screen.elements())
             driver.handle = probe_account(worker)
-            if (vtubers_build_probe and (spec.brand_id, spec.user) == (BRAND, USER)
-                    and norm_handle_strict(driver.handle) == HANDLES[app]):
-                phone._vtubers_build_probe = {
-                    "build_probe": True,
-                    "brand_id": BRAND,
-                    "user": USER,
-                    "app": app,
-                    "handle": driver.handle,
-                }
-            spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (65 if sample_feed else 20))
-            watch = WatchEvidence(
-                worker,
-                require_playback_proof=bool(vtubers_build_probe),
-                evidence_dir=out if vtubers_build_probe else None,
-            )
-            seed_start = now()
-            try:
-                if spec.search_stream:
-                    worker._run_search_stream(deadline=deadline - timedelta(seconds=65 if sample_feed else 5))
-                else:
-                    worker._run_seed_phase()
-            finally:
-                result.seed_time = max(0.0, (now() - seed_start).total_seconds())
-                watch.score(result)
-                if spec.search_stream:
-                    result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
-            sample_probe_feed(worker, result, sample_feed, deadline=deadline, now=now)
+            if is_build_probe:
+                if (
+                    (spec.brand_id, spec.user) != (BRAND, USER)
+                    or app not in HANDLES
+                    or norm_handle_strict(driver.handle) != HANDLES[app]
+                    or getattr(phone, "expected_model", "") != MODEL
+                ):
+                    raise SessionCutoff("account_guard", "vtubers build probe prerequisites mismatch")
+                deadline = verified_deadline
+                guard.deadline = deadline
+                spec.must_finish_by = deadline
+                guard.check("after account verify")
+                if minutes > 6.0:
+                    wake_screen_stealth(phone, USER, extend_timeout_ms=max(int(minutes * 60000) + 30000,
+                                                                           int(previous_timeout)))
+                if not is_feed_only:
+                    phone._vtubers_build_probe = {
+                        "build_probe": True,
+                        "brand_id": BRAND,
+                        "user": USER,
+                        "app": app,
+                        "handle": driver.handle,
+                    }
+                    driver.nsf2_long_session = (deadline - now()).total_seconds() > 360.0
+            if is_feed_only:
+                sample_probe_feed(worker, result, sample_feed, deadline=deadline, now=now)
+            else:
+                spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (65 if sample_feed else 20))
+                feed_reserve_s = 65 if sample_feed else 0
+                seed_wall_deadline = max(now(), deadline - timedelta(seconds=feed_reserve_s))
+                watch = WatchEvidence(
+                    worker,
+                    require_playback_proof=is_build_probe,
+                    evidence_dir=out if is_build_probe else None,
+                )
+                seed_start = now()
+                spec.must_finish_by = seed_wall_deadline
+                try:
+                    if spec.search_stream:
+                        worker._run_search_stream(deadline=deadline - timedelta(seconds=65 if sample_feed else 5))
+                    else:
+                        worker._run_seed_phase()
+                finally:
+                    spec.must_finish_by = deadline
+                    result.seed_time = max(0.0, (now() - seed_start).total_seconds())
+                    watch.score(result)
+                    if spec.search_stream:
+                        result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
+                sample_probe_feed(worker, result, sample_feed, deadline=deadline, now=now)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
         events.append({"t": "probe_stopped", "reason": reason})
@@ -1727,23 +1800,32 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     result.checkpoints["swipes_retry_recovered"] = sum(bool(ev.get("moved")) for ev in retry_swipes)
 
     cleanup_failed = any(ev["t"] == "cleanup_error" for ev in events)
-    result.passed = result.passed and not cleanup_failed and not reason
-    seed_ok = result.passed
-    result.reason = reason or ("three distinct verified seed watches" if result.passed else
-                               "fewer than three distinct verified seed watches")
-    if search_stream:
-        verified = result.checkpoints.get("verified_search_stream_watches", 0)
-        stream_ok = result.search_ok and verified >= 3
-        result.passed = (stream_ok or seed_ok) and not cleanup_failed and not reason and not result.wrong_profiles
+    if is_feed_only:
+        result.passed = result.feed_total > 0 and not cleanup_failed and not reason
+        seed_ok = False
         result.reason = reason or (
-            "three distinct verified niche search-stream watches" if stream_ok else
-            "three distinct verified creator fallback watches" if seed_ok else
-            f"{verified}/3 distinct verified niche search-stream watches"
+            f"sampled {result.feed_hits}/{result.feed_total} feed items"
+            if result.passed
+            else "no readable feed items sampled"
         )
+    else:
+        result.passed = result.passed and not cleanup_failed and not reason
+        seed_ok = result.passed
+        result.reason = reason or ("three distinct verified seed watches" if result.passed else
+                                   "fewer than three distinct verified seed watches")
+        if search_stream:
+            verified = result.checkpoints.get("verified_search_stream_watches", 0)
+            stream_ok = result.search_ok and verified >= 3
+            result.passed = (stream_ok or seed_ok) and not cleanup_failed and not reason and not result.wrong_profiles
+            result.reason = reason or (
+                "three distinct verified niche search-stream watches" if stream_ok else
+                "three distinct verified creator fallback watches" if seed_ok else
+                f"{verified}/3 distinct verified niche search-stream watches"
+            )
     if cleanup_failed:
         result.reason += "; cleanup error"
     report = {
-        "mode": "live", "vtubers_build_probe": bool(vtubers_build_probe),
+        "mode": "live", "vtubers_build_probe": is_build_probe,
         "frozen_niche_sha256": digest, "output_dir": str(out),
         "seed_ok": seed_ok, "seed_time": result.seed_time, "seeded_handles": result.seeded_handles,
         "feed_niche": {"hits": result.feed_hits, "total": result.feed_total},
@@ -1751,9 +1833,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         "vpn_drops": result.vpn_drops,
         "apps": summarize([result], [app]), "cases": [asdict(result)],
     }
+    if is_feed_only:
+        report["feed_only"] = True
     if search_stream:
         report["search_stream_ok"] = result.passed and stream_ok
-    if vtubers_build_probe:
+    if is_build_probe:
         nsf2_metrics = (
             watch.nsf2_metrics
             if watch is not None and watch.nsf2_metrics is not None
@@ -1763,6 +1847,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         evidence_payload = {
             "app": app,
             "vtubers_build_probe": True,
+            "feed_only": is_feed_only,
             "metric_events": watch.metric_events if watch is not None else [],
             "evidence": watch.playback_evidence if watch is not None else [],
             "nsf2_metrics": nsf2_metrics,
@@ -1790,10 +1875,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--search-stream", action="store_true", help="watch videos in keyword search results during a live probe")
     parser.add_argument("--vtubers-build-probe", action="store_true",
                         help="explicit opt-in for vtubers User 11 build probes (>6m duration and repeated logged searches)")
+    parser.add_argument("--feed-only", action="store_true",
+                        help="search-free live feed sample (requires --live, --vtubers-build-probe, --sample-feed 1..20, no --allow-writes)")
     parser.add_argument("--strict", action="store_true", help="exit 1 if any replay or probe fails")
     args = parser.parse_args(argv)
     if args.vtubers_build_probe and not args.live:
         parser.error("--vtubers-build-probe requires --live")
+    if args.feed_only:
+        if not args.live or not args.vtubers_build_probe:
+            parser.error("--feed-only requires --live and --vtubers-build-probe")
+        if args.allow_writes:
+            parser.error("--feed-only cannot be combined with --allow-writes")
+        if args.search_stream:
+            parser.error("--feed-only cannot be combined with --search-stream")
+        if not 1 <= args.sample_feed <= 20:
+            parser.error("--feed-only requires --sample-feed between 1 and 20")
     if not 0 <= args.sample_feed <= 20:
         parser.error("--sample-feed must be between 0 and 20")
     if not math.isfinite(args.minutes) or args.minutes <= 0 or (not args.vtubers_build_probe and args.minutes > 6):
@@ -1804,7 +1900,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.live:
             report = run_live(ALIASES[args.live], minutes=args.minutes, sample_feed=args.sample_feed,
                               label=args.label, out_dir=args.out_dir, allow_writes=args.allow_writes,
-                              search_stream=args.search_stream, vtubers_build_probe=args.vtubers_build_probe)
+                              search_stream=args.search_stream, vtubers_build_probe=args.vtubers_build_probe,
+                              feed_only=args.feed_only)
         else:
             report = run_offline(normalize_apps(args.app), args.s11_dir, args.sample_feed)
     except (ValueError, OSError, OutsideWindow) as exc:
