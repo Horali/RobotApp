@@ -1108,7 +1108,7 @@ class YouTubeWarmup:
             wall_left = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds()
             if wall_left <= 0:
                 return start
-            tail_s = min(60.0, max(20.0, wall_left * 0.12)) if wall_left > 60.0 else min(15.0, wall_left * 0.20)
+            tail_s = min(15.0, max(5.0, wall_left * 0.04)) if wall_left > 30.0 else min(8.0, wall_left * 0.15)
             deadline = min(deadline, start + max(0.0, wall_left - tail_s))
         return deadline
 
@@ -1122,7 +1122,7 @@ class YouTubeWarmup:
             left = min(remaining, deadline - self.driver.clock())
             if self.spec.must_finish_by is not None:
                 wall_left = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds()
-                tail_s = min(60.0, max(20.0, wall_left * 0.12)) if wall_left > 60.0 else min(15.0, wall_left * 0.20)
+                tail_s = min(15.0, max(5.0, wall_left * 0.04)) if wall_left > 30.0 else min(8.0, wall_left * 0.15)
                 left = min(left, wall_left - tail_s)
             return max(0.0, left)
         remaining = seed_watch_budget_s(

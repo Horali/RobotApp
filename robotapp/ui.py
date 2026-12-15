@@ -510,7 +510,25 @@ class U2Screen:
         except ET.ParseError:
             return []
 
-    def _ocr_elements(self) -> list[Element]:
+    @staticmethod
+    def _shorts_ocr_y_range(els: list[Element]) -> tuple[float, float] | None:
+        """Crop OCR to the Shorts metadata/rail band (40-94% height) on fullscreen YouTube Shorts."""
+        if not els:
+            return None
+        ids = {e.resource_id.rsplit("/", 1)[-1] for e in els if e.resource_id}
+        if not ({"reel_recycler", "reel_player_page_container"} <= ids):
+            return None
+        if ids & {"search_query", "search_edit_text", "tabs_bar_text_tab_view"}:
+            return None
+        reel_boxes = [
+            e for e in els
+            if e.area > 0 and e.resource_id.endswith((":id/reel_recycler", ":id/reel_player_page_container"))
+        ]
+        if reel_boxes and all(e.bounds[0] >= 250 and (e.bounds[2] - e.bounds[0]) <= 520 for e in reel_boxes):
+            return None
+        return (0.40, 0.94)
+
+    def _ocr_elements(self, *, y_range: tuple[float, float] | None = None) -> list[Element]:
         """Run local RapidOCR on the current screen when accessibility omits text."""
         import logging
         import tempfile
@@ -531,6 +549,24 @@ class U2Screen:
                     frame = cv2.imread(str(shot))
             if frame is None:
                 return []
+            if y_range is not None:
+                fh = int(frame.shape[0])
+                y0 = max(0, min(fh - 1, int(round(fh * y_range[0]))))
+                y1 = max(y0 + 1, min(fh, int(round(fh * y_range[1]))))
+                ocr_els, _ = ocr_frame(frame[y0:y1, :], scale=0.65, min_score=0.40)
+                return [
+                    Element(
+                        text=e.text,
+                        desc=e.desc,
+                        resource_id=e.resource_id,
+                        bounds=(e.bounds[0], e.bounds[1] + y0, e.bounds[2], e.bounds[3] + y0),
+                        enabled=e.enabled,
+                        clickable=e.clickable,
+                        selected=e.selected,
+                        checked=e.checked,
+                    )
+                    for e in ocr_els
+                ]
             ocr_els, _ = ocr_frame(frame, scale=0.75, min_score=0.40)
             return ocr_els
         except Exception as exc:  # noqa: BLE001 - OCR fallback must never crash a session
@@ -552,7 +588,7 @@ class U2Screen:
             finally:
                 self._in_anr_heal = False
         if force_ocr:
-            return [*els, *self._ocr_elements()]
+            return [*els, *self._ocr_elements(y_range=self._shorts_ocr_y_range(els))]
         return els
 
     def dump_xml(self) -> str:
