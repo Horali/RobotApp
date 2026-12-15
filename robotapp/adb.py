@@ -224,6 +224,16 @@ def _is_fatal_adb_guard(exc: BaseException) -> bool:
     return bool(getattr(exc, "reason_code", ""))
 
 
+_MUTATING_ADB_SHELL_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:input|am|pm|wm|svc|rm|mv|cp|mkdir|chmod|chown|monkey|reboot|cmd\s+(?:statusbar|overlay|package\s+install)|settings\s+(?:--user\s+\d+\s+)?put)\b",
+    re.I,
+)
+
+
+def _is_mutating_shell_cmd(command: str) -> bool:
+    return bool(_MUTATING_ADB_SHELL_RE.search((command or "").strip()))
+
+
 class _AdbCommandDispatchedError(OSError):
     """Raised when a persistent ADB socket breaks AFTER shell command bytes were sent."""
 
@@ -471,7 +481,7 @@ class AdbPhone:
                 elif pkt_id == 3:
                     raise EOFError("persistent adb shell exited")
         except (OSError, EOFError) as exc:
-            if sent and not isinstance(exc, (TimeoutError, socket.timeout)):
+            if sent and _is_mutating_shell_cmd(command) and not isinstance(exc, (TimeoutError, socket.timeout)):
                 raise _AdbCommandDispatchedError(f"persistent adb shell dropped after command dispatch: {exc}") from exc
             raise
 
@@ -516,7 +526,7 @@ class AdbPhone:
                     raise EOFError("persistent adb shell closed by peer")
                 self._persistent_buf.extend(chunk)
         except (OSError, EOFError) as exc:
-            if sent and not isinstance(exc, (TimeoutError, socket.timeout)):
+            if sent and _is_mutating_shell_cmd(command) and not isinstance(exc, (TimeoutError, socket.timeout)):
                 raise _AdbCommandDispatchedError(f"persistent adb shell dropped after command dispatch: {exc}") from exc
             raise
 

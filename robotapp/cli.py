@@ -1706,8 +1706,14 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
     if state.get("up"):
         return
     configured_app = str(state.get("always_on_app") or "").strip()
-    if configured_app not in ("", "null", SFA_PACKAGE):
-        return
+    if configured_app != SFA_PACKAGE:
+        unreadable_on_live = (
+            not isinstance(phone, FakePhone)
+            and user != 0
+            and configured_app in ("", "null")
+        )
+        if not (unreadable_on_live or state.get("lockdown") or "unreadable" in str(state.get("detail") or "").lower()):
+            return
     emit({"t": "info", "name": "vpn wake", "user": user})
     phone.start_app(SFA_PACKAGE, user)
     deadline = time.monotonic() + wait_s

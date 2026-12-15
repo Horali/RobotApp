@@ -1766,7 +1766,7 @@ def _is_recoverable_infra_exc(exc: BaseException) -> bool:
     """True for infrastructure/transport/UI-binding exceptions that should stop cleanly and write a report."""
     import xml.etree.ElementTree as ET
 
-    if isinstance(exc, (KeyboardInterrupt, SystemExit, OutsideWindow)):
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
         return False
     if isinstance(exc, (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman, ET.ParseError)):
         return True
@@ -2424,6 +2424,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     worker, result, sample_feed, deadline=deadline, now=now, require_organic_surface=is_build_probe,
                 )
     except Exception as exc:  # noqa: BLE001 - also catch u2/adbutils/http exceptions so reports still write
+        if isinstance(exc, OutsideWindow) and not switched:
+            raise
         if not _is_recoverable_infra_exc(exc):
             raise
         reason = getattr(exc, "reason_code", "") or type(exc).__name__

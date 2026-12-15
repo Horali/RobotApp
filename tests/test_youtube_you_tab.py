@@ -157,9 +157,15 @@ def test_u2_screen_elements_force_ocr_appends_ocr_elements(monkeypatch) -> None:
     import numpy as np
     from types import SimpleNamespace
     import robotapp.vision_screen as vs
+    from robotapp.fake import fake_guard
     from robotapp.ui import U2Screen
 
-    screen = U2Screen(device=None, serial="192.168.1.8:43661", phone=SimpleNamespace(serial="192.168.1.8:43661", adb="adb.exe"))
+    screen = U2Screen(
+        device=None,
+        guard=fake_guard(),
+        serial="192.168.1.8:43661",
+        phone=SimpleNamespace(serial="192.168.1.8:43661", adb="adb.exe"),
+    )
     screen._read_elements_once = lambda: [Element(text="VTubers Clips", bounds=(10, 10, 100, 50))]  # type: ignore[method-assign]
     ocr_calls = {"n": 0}
 
