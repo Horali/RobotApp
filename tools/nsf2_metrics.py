@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import math
 from typing import Any
 
@@ -65,6 +66,7 @@ def score(events: list[dict[str, Any]]) -> dict[str, Any]:
         raise ValueError(f"events must be a list of dicts, got {type(events).__name__}")
 
     per_search_buckets: list[dict[str, Any]] = []
+    parsed_watches: list[dict[str, Any]] = []
     ratio_seen_ids: set[str] = set()
     pre_search_seen_ids: set[str] = set()
     dwell_by_id: dict[str, dict[str, Any]] = {}
@@ -110,24 +112,46 @@ def score(events: list[dict[str, Any]]) -> dict[str, Any]:
             unidentified_watch_s += seconds
             continue
 
+        parsed_watches.append({
+            "video_id": video_id,
+            "full_watch": full_watch,
+            "is_niche": is_niche,
+            "seconds": seconds,
+            "bucket_index": len(per_search_buckets) - 1 if per_search_buckets else None,
+        })
+
         existing = dwell_by_id.get(video_id)
         if existing is None:
-            dwell_by_id[video_id] = {"seconds": seconds, "is_niche": is_niche}
+            dwell_by_id[video_id] = {
+                "seconds": seconds,
+                "is_niche": is_niche,
+                "niche_true": is_niche is True,
+                "niche_nontrue": is_niche is not True,
+            }
         else:
             existing["seconds"] = max(existing["seconds"], seconds)
-            if is_niche is not True:
+            if is_niche is True:
+                existing["niche_true"] = True
+            else:
+                existing["niche_nontrue"] = True
                 existing["is_niche"] = is_niche
 
-        if full_watch and is_niche is True:
-            if not per_search_buckets:
-                pre_search_seen_ids.add(video_id)
-            elif video_id in ratio_seen_ids:
-                duplicate_watches_ignored += 1
-            else:
-                ratio_seen_ids.add(video_id)
-                bucket = per_search_buckets[-1]
-                bucket["niche_watches"] += 1
-                bucket["video_ids"].append(video_id)
+    for watch in parsed_watches:
+        video_id = watch["video_id"]
+        entry = dwell_by_id[video_id]
+        # Conflicting true and false/unknown labels for the same ID get no niche credit anywhere.
+        if not entry["niche_true"] or entry["niche_nontrue"] or not watch["full_watch"]:
+            continue
+        if watch["bucket_index"] is None:
+            pre_search_seen_ids.add(video_id)
+            continue
+        if video_id in pre_search_seen_ids or video_id in ratio_seen_ids:
+            duplicate_watches_ignored += 1
+            continue
+        ratio_seen_ids.add(video_id)
+        bucket = per_search_buckets[watch["bucket_index"]]
+        bucket["niche_watches"] += 1
+        bucket["video_ids"].append(video_id)
 
     searches = len(per_search_buckets)
     niche_watches = len(ratio_seen_ids)
@@ -136,12 +160,17 @@ def score(events: list[dict[str, Any]]) -> dict[str, Any]:
     niche_watch_s = sum(entry["seconds"] for entry in dwell_by_id.values() if entry["is_niche"] is True)
     all_watch_s = sum(entry["seconds"] for entry in dwell_by_id.values()) + unidentified_watch_s
     niche_watch_share = round(niche_watch_s / all_watch_s, 4) if all_watch_s > 0.0 else 0.0
+    niche_watch_share_ge_90 = (
+        all_watch_s > 0.0
+        and Fraction(niche_watch_s) * 10 >= Fraction(all_watch_s) * 9
+    )
 
     return {
         "searches": searches,
         "niche_watches": niche_watches,
         "niche_watches_per_search": niche_watches_per_search,
         "niche_watch_share": niche_watch_share,
+        "niche_watch_share_ge_90": niche_watch_share_ge_90,
         "niche_watch_s": round(niche_watch_s, 3),
         "all_watch_s": round(all_watch_s, 3),
         "per_search_buckets": per_search_buckets,

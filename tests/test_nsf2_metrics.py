@@ -84,6 +84,87 @@ def test_pre_search_excluded_from_ratio_post_search_included():
     assert res["pre_search_niche_watches"] == 1
 
 
+def test_pre_search_full_niche_id_gets_zero_search_credit_after_search():
+    events = [
+        _watch("pre_full", phase="feed"),
+        {"kind": "search", "phase": "seed"},
+        _watch("pre_full", phase="seed"),
+    ]
+    res = score(events)
+    assert res["searches"] == 1
+    assert res["niche_watches"] == 0
+    assert res["niche_watches_per_search"] == 0.0
+    assert res["per_search_buckets"][0]["niche_watches"] == 0
+    assert res["per_search_buckets"][0]["video_ids"] == []
+    assert res["pre_search_niche_watches"] == 1
+
+
+@pytest.mark.parametrize(
+    "first_niche,second_niche",
+    [(True, False), (False, True), (True, None), (None, True)],
+)
+def test_conflicting_niche_labels_same_id_same_bucket_gets_zero_credit(first_niche, second_niche):
+    events = [
+        {"kind": "search", "phase": "seed"},
+        _watch("conflict", is_niche=first_niche, seconds=20.0),
+        _watch("conflict", is_niche=second_niche, seconds=20.0),
+    ]
+    res = score(events)
+    assert res["niche_watches"] == 0
+    assert res["niche_watches_per_search"] == 0.0
+    for bucket in res["per_search_buckets"]:
+        assert bucket["niche_watches"] == 0
+        assert bucket["video_ids"] == []
+    assert res["niche_watch_s"] == 0.0
+    assert res["all_watch_s"] == 20.0
+    assert res["niche_watch_share"] == 0.0
+    assert res["niche_watch_share_ge_90"] is False
+
+
+@pytest.mark.parametrize(
+    "first_niche,second_niche",
+    [(True, False), (False, True), (True, None), (None, True)],
+)
+def test_conflicting_niche_labels_same_id_all_buckets_gets_zero_credit(first_niche, second_niche):
+    events = [
+        {"kind": "search", "phase": "seed"},
+        _watch("conflict", is_niche=first_niche, seconds=20.0),
+        {"kind": "search", "phase": "feed"},
+        _watch("conflict", is_niche=second_niche, seconds=15.0),
+        _watch("other", is_niche=True, seconds=10.0),
+    ]
+    res = score(events)
+    assert res["searches"] == 2
+    assert res["niche_watches"] == 1
+    assert res["niche_watches_per_search"] == 0.5
+    assert [b["niche_watches"] for b in res["per_search_buckets"]] == [0, 1]
+    assert [b["video_ids"] for b in res["per_search_buckets"]] == [[], ["other"]]
+    assert res["niche_watch_s"] == 10.0
+    assert res["all_watch_s"] == 30.0
+
+
+def test_near_threshold_share_does_not_round_into_90_percent_decision():
+    events = [
+        {"kind": "search", "phase": "seed"},
+        _watch("niche", is_niche=True, seconds=89.999),
+        _watch("off", is_niche=False, seconds=10.001),
+    ]
+    res = score(events)
+    assert res["niche_watch_share"] == 0.9
+    assert res["niche_watch_share_ge_90"] is False
+
+
+def test_exact_90_percent_share_meets_decision_threshold():
+    events = [
+        {"kind": "search", "phase": "seed"},
+        _watch("niche", is_niche=True, seconds=90.0),
+        _watch("off", is_niche=False, seconds=10.0),
+    ]
+    res = score(events)
+    assert res["niche_watch_share"] == 0.9
+    assert res["niche_watch_share_ge_90"] is True
+
+
 def test_duplicates_and_missing_ids_not_counted():
     events = [
         {"kind": "search", "phase": "seed"},
