@@ -185,3 +185,33 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 5. **Surviving Cycle 1 reload pollution & TikTok `>= 38.0` asserts (5 surviving):**
    - `3` tests in `tests/test_nsf2_route_integration.py` (`test_nsf2_cleanup_integration.py:57` `importlib.reload(bench)` breaks `youtube.py:681` `_uses_guarded_screen`; `explore/niche-seed-feed-2`).
    - `2` TikTok `>= 38.0` asserts (`tests/test_nsf2_tiktok.py:400, 426`; `explore/nsf2-fixes`).
+
+---
+
+## Cycle 4 — 2026-12-16 06:27–06:34 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 4 Tip SHA | Status in Cycle 4 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `ee7abe5` | `0348b9f` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `5e66dc3` | `fddd6a7` | Merged cleanly (1 docs-only commit: `docs/niche-detection-findings.md`) |
+| `origin/explore/nsf2-fixes` | `d2343f9` | `d2343f9` | Already up to date (paused for `05:30-10:00 WIB` posting window) |
+| `origin/explore/nsf2-youtube` | `5274f17` | `5274f17` | Already up to date (paused for `05:30-10:00 WIB` posting window) |
+| `origin/explore/nsf2-robustness` | `3ee2cec` | `3ee2cec` | Already up to date (paused for `05:30-10:00 WIB` posting window) |
+| `origin/explore/niche-image-check` | `0fe1784` | `0fe1784` | Already up to date |
+
+### 2. Conflicts and resolutions
+- **0 conflicts** (only `docs/niche-detection-findings.md` changed, `+29 / -1` lines).
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree origin/main HEAD`.
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only.
+
+### 4. Test suite status
+- Verified `git diff f1754c7..HEAD -- robotapp/ tools/ tests/` is empty (`0` code or test lines changed since Cycle 3).
+- Skipped duplicate 26-minute pytest re-run during the `06:00-10:00 WIB` morning posting window on byte-identical code; Cycle 3 full-suite result remains exact: **`2116 passed, 18 failed, 0 skipped, 0 errors`** (`2134` total).
+
+### 5. Notes from `fddd6a7` review
+- `docs/niche-detection-findings.md:256` states the `42b701d` change excludes user captions from `recovery.py` `CAPTCHA_WORDS`, confirming that the actual implementation (`robotapp/recovery.py:66-76, 156-165`, stripping `:id/title` and `:id/desc` across all four Guard 0 wordlists) is broader than intended (**C-N1**).
+- Taxonomy note for Queen Hora / PM: `docs/niche-detection-findings.md:264` counts `taotan_cos` (Hakos Baelz cosplay Reel) as a VTuber hit via text tags, while `docs/niche-image-check-findings.md:82, 110` vetoes `taotan_cos` as cosplay (`cosplay >= 0.40`).
+- Added a **Per-Branch PM Action Matrix** to `docs/nsf2-review.md` so each thread can fix its open blockers and failing tests cleanly during the `06:00-10:00 WIB` no-phone window.
