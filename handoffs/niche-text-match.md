@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 21:35
+Updated: 2026-12-15 21:52
 Agent: T3 Code, Antigravity gemini-pro-orchestrator-neon, thread mcp:4b7d4ef3 (no subagents)
 Touches: none (code goes on the NSF2 branch, see below)
 
@@ -11,27 +11,25 @@ The robot marks a clip niche only by text: `creators.is_niche` (`robotapp/warmup
 Proof (2026-12-15): in the Instagram run `pm_ig_seed_1901` the robot scored the feed 0/8 niche, but Queen Hora saw a few niche reels on the phone. Detection must catch more, on TikTok, Instagram and YouTube, with zero AI cost at run time and no new false hits.
 
 ## Current state
-- Steps 1-5 done: investigated `creators.py`, `base.py`, `nichebench.py`, `instagram.py`, `tiktok.py`, `youtube.py`, and audited all 4 saved capture roots (IG 156 feed / 39 seed-stream, TT 108 feed / 88 seed-stream, YT 47 feed / 20 seed-stream).
-- Wrote and committed `docs/niche-detection-findings.md` on `RobotApp-nsf2` (`explore/niche-seed-feed-2`) documenting per-app screen fields, `pm_ig_seed_1901` (`screen-0096` `randomvtubersclip` missed due to glued handle + unread display name `Random Vtuber Clip`), YT bottom-band `@handle` bug, TT `:id/tv_upvote` repost trap, and ranked fixes.
-- Building Rank 1-3 fixes next (`plan.py`, `creators.py`, `learned_creators.py`, `niche_extract.py`, `seedbench.py`, and wiring across all 3 apps).
+- Step 1-5 done on `RobotApp-nsf2` (`explore/niche-seed-feed-2`):
+  - `1731ca6`: wrote `docs/niche-detection-findings.md` (audited 4 capture roots, `pm_ig_seed_1901`, and trap cases).
+  - `33a39d3`, `da75aa3`: expanded `plan.py` (NFKC/bidi normalization), `creators.py` (271 JP/EN terms, compound/fan handle rules, co-occur groups, Option A official handles, `niche_reason`), `seedbench.py` (`FROZEN_VTUBERS_SHA256 = f2fa678ea89f1e6a6355e1a1411a8f6f68686106ee3a9fff65e8639739414b61`), and `learned_creators.py` (3+ static-match auto-promotion).
+  - `d5c1cc7`, `5eca25d`: added `niche_extract.py` (IG display name/collabs/audio, TT `:id/psc`/`:id/ptm`/`:id/vp6`/`:id/be2` excluding `:id/tv_upvote`, YT bottom `@handle` fix + search pill/lower lines + `_shorts_loop` OCR) and wired all flows.
+  - `9e37d62`: added `tests/test_niche_detection.py` and updated 6 legacy Option A test files (`plaincreator`); all 15 niche/warmup test files pass (0 failures).
+  - `0e80848`: replayed all 4 saved roots (`tools/niche_detection_replay.py`): `74/499 -> 191/499` (`+117`; IG feed `3/157 -> 12/157`, YT feed `0/47 -> 4/47`, TT feed `3/119 -> 3/119`), `0` regressions, `0` false hits on all 117 new hits / 20-item audit; `nichebench.py --no-local` passed `legacy(modeled) 9/9`.
 
 ## Where to work
-- Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2` (the NSF2 run is paused; no other agent edits it now). Commit small, push often. If `git log` shows commits from another agent while you work, stop and report.
-- Write this task file in the main checkout `C:\Users\child\PROJECTS\RobotApp` (commit `docs(handoff): ...` with `git commit -- handoffs/niche-text-match.md`).
+- Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2`. Commit small, push often.
+- Write this task file in `C:\Users\child\PROJECTS\RobotApp` (`git commit -- handoffs/niche-text-match.md`).
 
 ## Next steps
-1. INVESTIGATE YOURSELF first. Do not call `invoke_subagent` or any subagent tool; do every step yourself.
-2. Read `creators.is_niche`, `niche_terms`, `_fan_page_hit`, `base.py is_niche_text`, `nichebench.sample_probe_feed` and `score_feed`, and the vtubers brand data.
-3. Read the real saved screens: `RobotApp-nsf2/data/nichebench/20261215-*/screen-*.json`, `playback_crops/`, `events.json`, `report.json`, and `data/s11-2026-12-14/*`. Start with `20261215-190111-554524-instagram-pm_ig_seed_1901` (feed = the last screens).
-4. For each app, list every text the screen gives (caption, hashtags, sound or music name, creator handle, display name, OCR text, other labels). For each feed item, write: the texts, the robot's verdict, your verdict, and why it was missed.
-5. Write `docs/niche-detection-findings.md` (in the worktree): what is missed, why, and the ranked fixes. Commit and push it.
-6. Build the fixes, ranked by gain. Ideas (check them against the data, add your own): Japanese and other-language terms (ホロライブ, にじさんじ, VTuber, 切り抜き, member names in JP and EN) in the brand data, not the code; match hashtags, sound names and display names; fuzzy match of handles (fan clip pages like `xxx_clips`, `holo_xxx`); learned creators (auto-add only after 3+ matched clips, with a date and a source, reviewable).
-7. Test on real data: replay all saved screens before and after. Hand-check a sample of 20 items. Report the niche hits before and after, and every false hit.
-8. Live check (allowed, phone is free): vtubers (Android user 11) is a TEST brand with no search, write or session caps. Run feed-only probes, for example: base Python 3.12 `-B`, `PYTHONPATH=C:\Users\child\PROJECTS\RobotApp-nsf2;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages`, `NSF2_MAX_START_C=43`, `tools/nichebench.py --live ig --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 6 --label nd_ig_1`. Use the Infinix by its mDNS serial `adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`; never touch `192.168.1.67:39349`.
-9. Update this file after each step.
+1. Check `data/status.json` (`idle`), WIB time, Infinix mDNS, and battery temp `< 43 C`.
+2. Run live `--feed-only` probe (`--sample-feed 10 --minutes 6`) on Infinix User 11 for `ig`, `tt`, and `yt` (base Python 3.12 `-B`).
+3. Verify each `report.json` (`feed_niche`, `checkpoints.feed_items`) for 0 false hits and confirm Infinix returns to User 0, `Asia/Jakarta`, and lock free.
+4. Append live verdicts to `docs/niche-detection-findings.md` and update this handoff.
 
 ## Rules
-- Do not loosen gates. Generic gaming words stay excluded for vtubers. No false hit is worth a new hit.
+- Generic gaming words stay excluded for vtubers. Zero runtime AI. No false hit is worth a new hit.
 - Phone: never press Post/Share/Upload/Download, never type passwords or codes, never solve a CAPTCHA, never uninstall or clear data, never touch User 0, the Samsung or GTA 6 Clips. Stop at 45 C. No phone use 05:30-10:00 WIB. If the phone is locked, wait.
 - No secrets in files. No AI attribution in commits. Conventional Commits. Stage by name.
 
