@@ -522,16 +522,48 @@ def _collapse_expanded_caption(
                 except Exception:  # noqa: BLE001 - best-effort collapse
                     return
 
-    # 3. On Instagram, only tap upper video scrim when caption actually grew (never mute unexpanded Reels).
+    # 3. On Instagram, dismiss expanded caption/comment sheet via Back, or inline growth via upper scrim.
     if plat == "instagram":
-        before_y1 = min(
-            (e.bounds[1] for e in before_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0),
-            default=height,
+        before_cap_ys = [
+            e.bounds[1] for e in before_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0
+        ]
+        after_cap_ys = [
+            e.bounds[1] for e in after_app_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0
+        ]
+        before_author_y = min(
+            (e.bounds[1] for e in before_els if e.resource_id.endswith(":id/clips_author_username") and e.area > 0),
+            default=0,
         )
-        after_y1 = min(
-            (e.bounds[1] for e in after_app_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0),
-            default=height,
+        after_author_y = min(
+            (e.bounds[1] for e in after_app_els if e.resource_id.endswith(":id/clips_author_username") and e.area > 0),
+            default=0,
         )
+        opened_sheet = (
+            any(e.resource_id.endswith(":id/layout_comment_thread_edittext_multiline") for e in after_app_els)
+            or (bool(before_cap_ys) and not after_cap_ys)
+            or (before_author_y > 0 and 0 < after_author_y < before_author_y - 200)
+        )
+        if opened_sheet:
+            try:
+                for _ in range(2):
+                    screen.press_back()
+                    sleep(0.35)
+                    check_els = filter_app_elements(screen.elements())
+                    still_sheet = any(
+                        e.resource_id.endswith(":id/layout_comment_thread_edittext_multiline") for e in check_els
+                    ) or (
+                        bool(before_cap_ys)
+                        and not any(e.resource_id.endswith(":id/clips_caption_component") for e in check_els)
+                    )
+                    if not still_sheet:
+                        break
+            except _FATAL_STOP:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort sheet close
+                pass
+            return
+        before_y1 = min(before_cap_ys, default=height)
+        after_y1 = min(after_cap_ys, default=height)
         if after_y1 < before_y1 - 30 or (expanded and after_y1 < before_y1):
             tx, ty = int(width * 0.50), int(height * 0.24)
             try:
