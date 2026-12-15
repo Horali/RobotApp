@@ -2369,7 +2369,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 )
             else:
                 feed_reserve_s = (
-                    max(90, min(180, sample_feed * 15))
+                    max(80, min(105, sample_feed * 10))
                     if (sample_feed > 5 and minutes >= 8.0)
                     else (65 if sample_feed else 0)
                 )

@@ -90,9 +90,17 @@ def find_seekbar_info(
                 if ms_val >= 0.0:
                     scrubber_ms = ms_val
         elif platform == "tiktok":
-            if rid.endswith(":id/video_seek_bar") and wide:
+            if rid.endswith(":id/video_seek_bar") and wide and bar_bounds is None:
                 bar_bounds = el.bounds
-                break
+            if rid.endswith((":id/vxb", ":id/video_player_progress")):
+                raw_val = (el.text or "").strip()
+                if raw_val:
+                    try:
+                        val = float(raw_val)
+                    except ValueError:
+                        val = -1.0
+                    if 0.0 <= val <= 10000.0:
+                        scrubber_ms = val
         elif platform == "youtube":
             desc_low = (el.desc or el.text or "").lower()
             is_yt_bar = (rid.endswith(":id/reel_time_bar") and wide) or (
@@ -102,6 +110,22 @@ def find_seekbar_info(
                 bar_bounds = el.bounds
                 if " of " in desc_low:
                     break
+    if platform == "tiktok" and bar_bounds is not None and scrubber_ms is None:
+        bx1, by1, bx2, by2 = bar_bounds
+        for el in elements:
+            x1, y1, x2, y2 = el.bounds
+            if (x2 - x1) < 400 or x1 < bx1 - 4 or x2 > bx2 + 4 or y1 < by1 - 4 or y2 > by2 + 4:
+                continue
+            raw_val = (el.text or "").strip()
+            if not raw_val:
+                continue
+            try:
+                val = float(raw_val)
+            except ValueError:
+                continue
+            if 0.0 <= val <= 10000.0:
+                scrubber_ms = val
+                break
     return scrubber_ms, bar_bounds
 
 
@@ -128,9 +152,9 @@ def measure_bar_fraction(img: Image.Image, bar_bounds: tuple[int, int, int, int]
 
     for y in range(y_start, y_end):
         x_start: int | None = None
-        for x in range(min(7, sw)):
+        for x in range(min(60, sw)):
             r, g, b = px[x, y]
-            if min(r, g, b) >= 180 and (max(r, g, b) - min(r, g, b)) <= 45:
+            if min(r, g, b) >= 155 and (max(r, g, b) - min(r, g, b)) <= 50:
                 x_start = x
                 break
         if x_start is None:
@@ -140,7 +164,7 @@ def measure_bar_fraction(img: Image.Image, bar_bounds: tuple[int, int, int, int]
         gap = 0
         for x in range(x_start + 1, sw):
             r, g, b = px[x, y]
-            if min(r, g, b) >= 180 and (max(r, g, b) - min(r, g, b)) <= 45:
+            if min(r, g, b) >= 155 and (max(r, g, b) - min(r, g, b)) <= 50:
                 last_bright = x
                 gap = 0
             else:
@@ -167,7 +191,7 @@ def measure_bar_fraction(img: Image.Image, bar_bounds: tuple[int, int, int, int]
         avg_right = right_sum / float(right_end - x_end)
 
         drop = avg_left - avg_right
-        if drop >= 30.0 and drop > best_score:
+        if drop >= 24.0 and drop > best_score:
             best_score = drop
             best_result = (y, frac)
 
@@ -205,8 +229,17 @@ class LiveClipLengthTracker:
         self.bar_bounds: tuple[int, int, int, int] | None = init_bounds
         self.first_bar: tuple[float, int, float] | None = None
         start_t = float(clock()) if clock is not None else 0.0
-        self.last_scrubber: tuple[float, float] | None = (start_t, init_ms) if init_ms is not None else None
+        self.last_scrubber: tuple[float, float] | None = (
+            (start_t, init_ms) if (platform == "instagram" and init_ms is not None) else None
+        )
+        self.first_tt_progress: tuple[float, float] | None = (
+            (start_t, init_ms) if (platform == "tiktok" and init_ms is not None and init_ms > 0.0) else None
+        )
+        self.last_tt_progress: tuple[float, float] | None = (
+            (start_t, init_ms) if (platform == "tiktok" and init_ms is not None) else None
+        )
         self.ref_crop: tuple[float, Image.Image] | None = None
+        self._crop_history: list[list[Any]] = []
         self.max_ref_mad: float = 0.0
         self._bar_misses: int = 0
         self.resolved_len_s: float | None = None
@@ -228,14 +261,17 @@ class LiveClipLengthTracker:
             return None
         now_t = float(self.clock()) if self.clock is not None else float(elapsed_s)
 
-        skip_ig_screencap = (
-            self.platform == "instagram"
-            and self.last_scrubber is not None
-            and self.first_bar is None
-            and self._bar_misses >= 2
+        skip_screencap = (
+            (
+                self.platform == "instagram"
+                and self.last_scrubber is not None
+                and self.first_bar is None
+                and self._bar_misses >= 2
+            )
+            or (self.platform == "tiktok" and self.last_tt_progress is not None)
         )
         screencap_bytes = getattr(self.phone, "screencap_bytes", None)
-        if callable(screencap_bytes) and not skip_ig_screencap:
+        if callable(screencap_bytes) and not skip_screencap:
             try:
                 raw = screencap_bytes()
                 if raw:
@@ -267,24 +303,63 @@ class LiveClipLengthTracker:
                             max(2, min(h, int(round(h * _SHORT_CROP_BOX[3])))),
                         )
                         gray = full_img.crop(box).convert("L").resize((64, 64), Image.Resampling.BILINEAR)
-                        if self.ref_crop is None:
-                            stat = ImageStat.Stat(gray)
-                            stddev = float(stat.stddev[0]) if stat.stddev else 0.0
-                            if stddev >= 6.0:
+                        stat = ImageStat.Stat(gray)
+                        stddev = float(stat.stddev[0]) if stat.stddev else 0.0
+                        if stddev >= 6.0:
+                            if self.ref_crop is None:
                                 self.ref_crop = (now_t, gray)
-                        else:
-                            ref_t, ref_img = self.ref_crop
-                            mad = float(ImageStat.Stat(ImageChops.difference(ref_img, gray)).mean[0])
-                            if mad > self.max_ref_mad:
-                                self.max_ref_mad = mad
-                            dt_ref = now_t - ref_t
+                            for entry in self._crop_history:
+                                ref_t, ref_img, peak_mad = entry[0], entry[1], float(entry[2])
+                                mad = float(ImageStat.Stat(ImageChops.difference(ref_img, gray)).mean[0])
+                                if mad > peak_mad:
+                                    peak_mad = mad
+                                    entry[2] = peak_mad
+                                if mad > self.max_ref_mad:
+                                    self.max_ref_mad = mad
+                                dt_ref = now_t - ref_t
+                                if (
+                                    peak_mad >= 12.0
+                                    and dt_ref >= 4.0
+                                    and mad <= 5.0
+                                    and mad <= peak_mad * 0.35
+                                ):
+                                    return self._resolve(dt_ref, "loop")
                             if (
-                                self.max_ref_mad >= 12.0
-                                and dt_ref >= 4.0
-                                and mad <= 5.0
-                                and mad <= self.max_ref_mad * 0.35
+                                len(self._crop_history) < 24
+                                and (not self._crop_history or (now_t - float(self._crop_history[-1][0])) >= 1.5)
                             ):
-                                return self._resolve(dt_ref, "loop")
+                                self._crop_history.append([now_t, gray, 0.0])
+            except Exception as exc:  # noqa: BLE001
+                if _is_control_stop(exc):
+                    raise
+
+        if self.platform == "tiktok" and allow_screen_read and elapsed_s > 0 and self.resolved_len_s is None:
+            try:
+                els = self.screen.elements()
+                cur_val, cur_bounds = find_seekbar_info(els, "tiktok", self._screen_h)
+                if self.bar_bounds is None and cur_bounds is not None:
+                    self.bar_bounds = cur_bounds
+                if cur_val is not None:
+                    if self.last_tt_progress is not None:
+                        prev_t, prev_val = self.last_tt_progress
+                        dt_prev = now_t - prev_t
+                        if cur_val + 800.0 < prev_val and 0.5 <= dt_prev <= 15.0:
+                            wrapped_dv = (10000.0 - prev_val) + cur_val
+                            if 200.0 <= wrapped_dv <= 9500.0:
+                                est = dt_prev / (wrapped_dv / 10000.0)
+                                if 3.5 <= est <= 240.0:
+                                    return self._resolve(est, "loop")
+                    if self.first_tt_progress is not None:
+                        first_t, first_val = self.first_tt_progress
+                        dt_first = now_t - first_t
+                        dv_first = cur_val - first_val
+                        if dt_first >= 2.0 and 200.0 <= dv_first <= 8500.0:
+                            est = dt_first / (dv_first / 10000.0)
+                            if 3.5 <= est <= 240.0:
+                                return self._resolve(est, "progress_bar")
+                    elif cur_val > 0.0:
+                        self.first_tt_progress = (now_t, cur_val)
+                    self.last_tt_progress = (now_t, cur_val)
             except Exception as exc:  # noqa: BLE001
                 if _is_control_stop(exc):
                     raise
