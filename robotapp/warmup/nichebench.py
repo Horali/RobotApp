@@ -2440,18 +2440,23 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         try:
             if phone is not None and (switched or zone_changed or screen is not None):
                 if isinstance(phone, _PinnedTransportAdbPhone):
-                    recover_probe_cleanup(
-                        phone,
-                        screen=screen,
-                        switched=switched,
-                        previous_timeout=previous_timeout,
-                        zone_changed=zone_changed,
-                        events=events,
-                        lock_held=locked,
-                        now=now,
-                        clock=getattr(phone, "_clock", time.monotonic),
-                        sleep=sleep,
-                    )
+                    try:
+                        recover_probe_cleanup(
+                            phone,
+                            screen=screen,
+                            switched=switched,
+                            previous_timeout=previous_timeout,
+                            zone_changed=zone_changed,
+                            events=events,
+                            lock_held=locked,
+                            now=now,
+                            clock=getattr(phone, "_clock", time.monotonic),
+                            sleep=sleep,
+                        )
+                    except (OutsideWindow, KeyboardInterrupt):
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - still write events.json/report.json
+                        events.append({"t": "cleanup_error", "action": "cleanup recovery", "error": type(exc).__name__})
                 else:
                     cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
         finally:

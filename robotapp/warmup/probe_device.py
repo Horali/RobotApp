@@ -1482,7 +1482,10 @@ def verify_probe_account(
     phone = getattr(worker, "phone", None) or getattr(getattr(worker, "driver", None), "phone", None)
     if phone is not None and hasattr(phone, "shell"):
         active_raw = str(phone.shell("am get-current-user") or "").strip()
-        if active_raw.isdigit() and int(active_raw) != expected_user:
+        if not active_raw.isdigit():
+            if isinstance(phone, adb_mod.AdbPhone):
+                raise SessionCutoff("user_guard", "Android user is unreadable")
+        elif int(active_raw) != expected_user:
             raise SessionCutoff(
                 "user_guard",
                 f"expected Android User {expected_user}, active user is {active_raw}",

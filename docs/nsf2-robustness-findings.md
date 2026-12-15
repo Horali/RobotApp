@@ -190,3 +190,6 @@ Branch `explore/nsf2-robustness` (strictly infrastructure/doc/test scope — zer
 - `U2Screen.tap_xy()` and `InputDriver.execute_stroke()` never re-dispatch a touch after bytes/RPC have been sent (protects `Post`/`Share`/`Upload` and `publish_latch`).
 - In-run VPN recovery never calls `force_stop`, `pm clear`, or clears always-on lockdown (`test_vpn_user11_recovery.py`).
 - `OutsideWindow`, `LockHeld`, `NeedsHuman`, `NonRecoverableStop`, `AdbLinkLostError`, `SessionCutoff`, and `KeyboardInterrupt` propagate without being swallowed by retry loops.
+
+### Integration Review (`docs/nsf2-review.md`) Items Addressed
+- `C1`, `C10`, `H3` (`444fdee`), `H4`, `H12`, `H14`, `H26` (`483c4d6`), `M19` (`probe_device.py` fail-closed `am get-current-user` on `AdbPhone`, `nichebench.py` cleanup exception report-preservation), and pre-existing Section 5 `#2`, `#3`, `#5` (`_tap_start_if_present`), `#7` (`_cleanup_space`).
