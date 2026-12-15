@@ -1,6 +1,6 @@
 # Niche seed feed 2 — interim report (2026-12-15)
 
-Status: interim (updated 2026-12-15 15:40 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `733ae6a`. Local HEAD is `4c6e5da` (nightly organic feed, unpushed). Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
+Status: interim (updated 2026-12-15 15:12 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `ebbbcd5`. Local HEAD is `710c932` (ahead 5 commits, unpushed). Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
 
 ## Goal
 Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Offline `seed_ok` must be 100% on every capture. Live proof needs 3/3 seed passes per app, 2+ seed creators, `niche_watches_per_search` >= 10 at >= 90% niche watch share, and nightly feed_niche rising toward >= 70% by Day 4.
@@ -59,10 +59,21 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 | `r3_yt` `hololiveenglish` | `write_guard` only | No watch evidence |
 | `r3b_yt` `ahoyvtuber` | Profile only | No watches logged |
 
+- Passive organic sample `4c6e5da` (Gemini Neon ultra): 129 pass. Nightly passive organic sample is not deployed.
+- Live entry integration `ebbbcd5` (Gemini Neon _2): USB and identity integration 18 red, then 4 failures left on old two-frame fixtures. DeepSeek fixture correction `c019bc8` corrected fixtures: 130 pass.
+- Independent review `Neon _3` at `ebbbcd5`: allowed both diagnostics at hashes `722b166` and `0b9384d`.
+- TikTok probe `nsf2_tt_pre1` at 15:08 WIB (Gemini Hydrogen _2): WinError5 on output folder before lock. No phone use and no searches. New operator assigned. Never claim success before evidence.
+- Two preexisting orphan IG ledger entries at 14:00 and 14:20 in `data/sst-tmp/live_search_ledger.json` remain unresolved. Preserve them.
+- Transition tests `98f45ef` (OpenCode DeepSeek): 10 transition tests red, 1 positive. Fixes pending.
+- Verified continuation `0b71fdf` (OpenCode DeepSeek): 3 failed, 9 pass, 8 credits from 10. Fixes pending.
+- Evidence auditor `710c932` (Sonnet 5.5 high ultra): 59 passed after 15 failures. Run `python tools/nsf2_evidence.py --strict`. VPN drops need a separate check.
+- Independent selection experiment (Sonnet high _2, fresh history): confirmed no verified count calls in 18 simulations.
+- Orchestrator switched to Pro2. Use Sonnet high via Antigravity for moderate work, Neon for safety reviews, and a single final Astra review only.
 - No live baseline numbers yet. No final live proof yet. No live NSF2 claims.
 
-## Unit table
+## Agent setup
 Agent quota is unavailable; T3 `task_status` has no quota field. Every row records `unavailable (no telemetry)`.
+Routing: Pro2 orchestrator; Sonnet high via Antigravity for moderate work; Neon for safety reviews; single final Astra review only.
 
 | Unit / task | Model / account | Rework rounds | Quota used |
 | --- | --- | --- | --- |
@@ -94,19 +105,29 @@ Agent quota is unavailable; T3 `task_status` has no quota field. Every row recor
 | Guarded playback proof `733ae6a` | Gemini Neon _3 | 12 failed + 93 passed -> 106 pass; 3-point checks incl midpoint; local data only; no USB-drop recapture retry; User 11 + package guards | unavailable (no telemetry) |
 | Plan dates + routes audit (read-only SQLite) | OpenCode DeepSeek high | 0; first pending IG Day 2, TT Day 1, YT Day 2; all Day 4 pending unscheduled; no WAL guarantee | unavailable (no telemetry) |
 | Interim full suite on mixed revision | local test run | 9 failed, 1389 passed, 0 skipped, 1026 s; log `data/nsf2-suite-first.txt`; focused suites passed later; stable rerun required | unavailable (no telemetry) |
+| Passive organic feed sample `4c6e5da` | Gemini Neon ultra | 0; 129 pass; not deployed | unavailable (no telemetry) |
+| Live entry USB/identity integration `ebbbcd5` + fixture fix `c019bc8` | Gemini Neon _2; OpenCode DeepSeek | 18 red -> 4 old two-frame fixture failures left; `c019bc8` corrected fixtures -> 130 pass | unavailable (no telemetry) |
+| Independent review at `ebbbcd5` | Gemini Neon _3 | 0; allowed both diagnostics at hashes `722b166`, `0b9384d` | unavailable (no telemetry) |
+| Transition tests `98f45ef` + verified continuation `0b71fdf` | OpenCode DeepSeek | 10 transition tests red + 1 positive; continuation 3 failed, 9 pass, 8 credits from 10; fixes pending | unavailable (no telemetry) |
+| Evidence auditor `710c932` | Sonnet 5.5 high ultra | 15 failures -> 59 passed; `python tools/nsf2_evidence.py --strict`; VPN drops need separate check | unavailable (no telemetry) |
+| Independent selection experiment | Sonnet high _2 (fresh history) | 0; no verified count calls in 18 simulations | unavailable (no telemetry) |
+| TikTok probe `nsf2_tt_pre1` (15:08 WIB) | Gemini Hydrogen _2 | failed before lock: WinError5 on output folder; no phone or searches; new operator assigned | unavailable (no telemetry) |
 | Old doc revision `7a249a1` | prior revision | superseded by this refresh; baseline data unchanged | unavailable (no telemetry) |
 
 ## Target status
 | Target | Status | Evidence |
 | --- | --- | --- |
-| 1. Offline seed_ok 100% on all captures | pending | Guarded proof `733ae6a` 12 failed + 93 passed -> 106 pass; related focused suites passed later. Interim full suite on mixed revision still has 9 failures. No all-green stable rerun yet. |
-| 2. Live 3/3 per app, 0 wasted searches | pending | Preflight only. No live probe ran. Old routes are candidates only. No live NSF2 claim. |
+| 1. Offline seed_ok 100% on all captures | pending | `ebbbcd5` integration 18 red -> 130 pass after `c019bc8`; passive organic sample `4c6e5da` 129 pass. Transition `98f45ef` 10 red + 1 positive and continuation `0b71fdf` 3 failed / 9 pass (8 credits from 10) need fixes. Interim full suite on mixed revision has 9 failures; no all-green stable rerun yet. |
+| 2. Live 3/3 per app, 0 wasted searches | pending | TT `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder); no phone or searches; new operator assigned. No live probe ran. Old routes are candidates only. No live NSF2 claim. |
 | 3. niche_watches_per_search >= 10 live, >= 90% share | pending | Replay shows 19 runs with recorded searches 6 each and zero motion-verifiable watches. Simulated routes are not live. |
-| 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | Plan first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. No live data. |
+| 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | Plan first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. Passive organic sample `4c6e5da` 129 pass but not deployed. VPN drops need a separate check. No live data. |
 | Measure first (`nichebench.py` whole session + baseline) | done (baseline `7e4d9a3`, corrected `c5e4b59`) | Original baseline preserved with correction: 23 observed + 23 hybrid + 9 modeled = 55; simulator estimates, never live. |
 
 ## Unresolved evidence gaps
-- No motion evidence yet. Playback proof is not proven live.
+- No motion evidence yet. Playback proof is not proven live. TT `nsf2_tt_pre1` failed before lock (WinError5 output folder; no phone or searches); new operator assigned.
+- Transition/continuation fixes pending: `98f45ef` 10 transition tests red + 1 positive; `0b71fdf` 3 failed, 9 pass (8 credits from 10).
+- Two preexisting orphan IG ledger entries at 14:00 and 14:20 are unresolved; preserve them.
+- Passive organic sample `4c6e5da` is not deployed. VPN drops need a separate check from `python tools/nsf2_evidence.py --strict`.
 - Full suite on a stable revision is not rerun yet. The 9 failures in `data/nsf2-suite-first.txt` need a stable rerun.
 - Two S11 dirs are empty (`tt-health-baseline`, `tt-health-ocr-s11d`).
 - No screenshots in either nichebench root. Only 3 PNG exist in s11, so OCR and geometry replay is thin for empty Litho trees.
@@ -145,13 +166,13 @@ HARD GUARDS from `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`:
 | App | Search-free diagnostics | Scored attempts (consecutive) | Best result | Live acceptance |
 | --- | --- | --- | --- | --- |
 | Instagram | none | none | none | pending |
-| TikTok | none | none | none | pending |
+| TikTok | `nsf2_tt_pre1` at 15:08 WIB failed before lock (WinError5 output folder; no phone or searches) | none | none | pending |
 | YouTube | none | none | none | pending |
 
-No attempt has run on the phone yet. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
+No attempt has run on the phone yet; the TikTok preflight failed before lock with no phone use. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
 
 ## PRs and failed work
-- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `733ae6a`. Local HEAD is `4c6e5da` (nightly organic feed, unpushed). Never merge or push to main.
+- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `ebbbcd5`. Local HEAD is `710c932` (ahead 5 commits, unpushed). Never merge or push to main.
 - Old doc revision `7a249a1` is superseded by this refresh; actual baseline `7e4d9a3` data is preserved. Correction `c5e4b59` changes labels and totals to 23 observed + 23 hybrid + 9 modeled = 55. Original baseline tables stay unchanged.
 - Metric rework: 11 failed before fixes (pre-search duplicates, conflicting labels, exact threshold); 37 green now.
 - Guard controls: 4 integration failures in `8af1a55` were fixed by `7bd8dd4` + `510bf2c`; 38 green now. Later `f93d637` went 4 failed -> 71 passed.
@@ -166,5 +187,13 @@ No attempt has run on the phone yet. Every failed or stopped attempt must be kep
 - Guarded proof `733ae6a`: 12 failed + 93 passed -> 106 pass. 3-point player checks incl midpoint; local data/nichebench only; no recapture retry after USB drop; User 11 and package guards.
 - Interim full suite on mixed revision: 9 failed, 1389 passed, 0 skipped in 1026 s. Exact log: `C:\Users\child\PROJECTS\RobotApp-nsf2\data\nsf2-suite-first.txt`. Failures are 2 original YT, 3 old watch screen fakes, 4 old probe fixtures. Related focused suites passed later. Full stable rerun still required.
 - Plan-date audit: first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. Read-only immutable SQLite; no WAL guarantee.
+- Passive organic sample `4c6e5da`: 129 pass; not deployed.
+- Live entry integration `ebbbcd5`: 18 red -> 4 old two-frame fixture failures left; DeepSeek fixture fix `c019bc8` 130 pass. Neon _3 independent review at `ebbbcd5` allowed both diagnostics at hashes `722b166` and `0b9384d`.
+- Transition tests `98f45ef`: 10 transition tests red, 1 positive. Verified continuation `0b71fdf`: 3 failed, 9 pass, 8 credits from 10. Fixes pending.
+- Evidence auditor `710c932` (Sonnet 5.5 high ultra): 59 passed after 15 failures; run `python tools/nsf2_evidence.py --strict`; VPN drops need a separate check.
+- Independent selection experiment (Sonnet high _2, fresh history): no verified count calls in 18 simulations.
+- TikTok probe `nsf2_tt_pre1` at 15:08 WIB (Gemini Hydrogen _2): WinError5 on output folder before lock; no phone or searches; new operator assigned.
+- Two preexisting orphan IG ledger entries at 14:00/14:20 remain unresolved; preserve them in `data/sst-tmp/live_search_ledger.json`.
+- Orchestrator switched to Pro2. Moderate work uses Sonnet high via Antigravity; Neon does safety reviews; one final Astra review only.
 - Agent quota unavailable for every unit; no telemetry exists.
-- No live probe has run. No live proof yet. No live NSF2 claim. Plan Day 4 pending.
+- No live probe has run. No live proof yet. No live NSF2 claim. Plan Day 4 pending. Never claim success before evidence.
