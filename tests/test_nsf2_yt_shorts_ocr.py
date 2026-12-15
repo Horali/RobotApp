@@ -666,3 +666,63 @@ def test_long_session_swipes_past_in_feed_sponsored_litho_ad(tmp_path):
     assert watched == 2
 
 
+def test_feed_fingerprint_ignores_youtube_elapsed_seek_seconds(tmp_path):
+    frames = [
+        [Element(desc="0 minutes 1 second of 0 minutes 46 seconds", bounds=(0, 1979, 1080, 2123))],
+        [Element(desc="0 minutes 13 seconds of 0 minutes 46 seconds", bounds=(0, 1979, 1080, 2123))],
+        [Element(desc="0 minutes 2 seconds of 0 minutes 25 seconds", bounds=(0, 1979, 1080, 2123))],
+    ]
+    idx = {"i": 0}
+    screen = SimpleNamespace(
+        size=lambda: (1080, 2460),
+        elements=lambda: frames[idx["i"]],
+    )
+    driver, _ = _make_yt_driver(screen, SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=60, nsf2_long_session=True)
+    fp0 = driver._feed_fingerprint()
+    idx["i"] = 1
+    fp1 = driver._feed_fingerprint()
+    idx["i"] = 2
+    fp2 = driver._feed_fingerprint()
+    assert fp0 == fp1
+    assert fp1 != fp2
+
+
+def test_extract_shorts_meta_drops_live_avatar_badge():
+    els = [
+        Element(text="@TakanashiKiara", desc="@TakanashiKiara", resource_id="vision:ocr",
+                bounds=(192, 1843, 527, 1895)),
+        Element(text="LIVE", desc="LIVE", resource_id="vision:ocr",
+                bounds=(72, 1891, 147, 1924)),
+        Element(text="enough hot takes!!!", desc="enough hot takes!!!", resource_id="vision:ocr",
+                bounds=(45, 1956, 520, 1999)),
+    ]
+    assert _meta_worker()._extract_shorts_meta(els) == ("@TakanashiKiara", "enough hot takes!!!")
+
+
+def test_long_session_skips_same_creator_sponsored_short_without_seed_drift(tmp_path):
+    chains = {
+        "Tile P0-0": [
+            {"creator": "@hololiveEnglish", "caption": "F this Pawn #DD2DA #SPONSORED"},
+            {"creator": "@hololiveEnglish", "caption": "Another sponsor #SPONSORED"},
+            {"creator": "@hololiveEnglish", "caption": "Hololive clip 1 #hololive"},
+        ],
+    }
+    clock = SimClock(start=0.0)
+    screen = _YouTubeLongSessionScreen(chains=chains)
+    screen.state = "channel"
+    screen.shorts_tab_selected = True
+    driver, events = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=900, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    verified_state = Nsf2VerifiedLoopState(driver, target=1)
+    watched = worker._watch_seed_channel_long_session(
+        "hololiveenglish",
+        "hololive English",
+        driver.clock() + 600,
+        verified_state=verified_state,
+        seen_clips=set(),
+    )
+    assert watched == 1
+    assert not any(ev.get("t") == "seed_drift" for ev in events)
+
+
+

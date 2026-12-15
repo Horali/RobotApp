@@ -791,6 +791,12 @@ class YouTubeWarmup:
                     break
                 self.driver.swipe_next_feed_item()
                 continue
+            if is_ad and is_creator:
+                if consec_ads < 4 and watch_left() >= 1.5:
+                    consec_ads += 1
+                    self.driver.swipe_next_feed_item()
+                    continue
+                break
             if is_ad or not is_creator or not caption or kind != "niche":
                 drift.record("off")
                 consec_non_creator += 1
@@ -1807,6 +1813,12 @@ class YouTubeWarmup:
                         break
                     self.driver.swipe_next_feed_item()
                     continue
+                if is_ad and is_creator:
+                    if consec_ads < 4 and self._seed_watch_left(deadline) > 0:
+                        consec_ads += 1
+                        self.driver.swipe_next_feed_item()
+                        continue
+                    break
                 if is_ad or not is_creator or not caption or kind != "niche":
                     drift.record("off")
                     consec_non_creator += 1
@@ -2495,6 +2507,8 @@ class YouTubeWarmup:
         "tap to watch live",
         "vpn on.",
         "ringer silent.",
+        "live",
+        "comment...",
         "subscribe",
         "subscribed",
         "like",

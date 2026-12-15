@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import random
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -1107,6 +1108,10 @@ class WarmupSessionDriver:
     FEED_STUCK_RECOVERIES = 2
 
     _VOLATILE_FP_IDS = (":id/scrubber", ":id/dvc", ":id/tv_upvote", ":id/vxb", ":id/video_player_progress")
+    _YT_ELAPSED_SEEK_RE = re.compile(
+        r"^\d+\s+minutes?\s+\d+\s+seconds?\s+(of\s+\d+\s+minutes?\s+\d+\s+seconds?)$",
+        re.IGNORECASE,
+    )
 
     def _feed_fingerprint(self) -> tuple[str, ...] | None:
         try:
@@ -1114,7 +1119,7 @@ class WarmupSessionDriver:
         except Exception:  # noqa: BLE001 - a missed read never counts as stuck
             return None
         words = sorted(
-            f"{e.text}|{e.desc}"
+            f"{e.text}|{self._YT_ELAPSED_SEEK_RE.sub(r'\1', (e.desc or '').strip())}"
             for e in els
             if (e.text or e.desc)
             and not (e.resource_id or "").startswith("com.android.systemui:")
