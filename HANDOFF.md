@@ -60,9 +60,11 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 ## Active tasks
 - Niche seed feed round 2 ([NSF2], branch `explore/niche-seed-feed-2`, worktree `RobotApp-nsf2`, Status: `active`; Astra orchestrator + Gemini workers, replaces the agent setup pilot): `docs/niche-seed-feed-2-goal-prompt.md`, task file `handoffs/niche-seed-feed-2.md` on the branch.
 - Niche detection (Status: `active`, Neon thread mcp:4b7d4ef3, code on the NSF2 branch): `handoffs/niche-text-match.md`.
-- NSF2 fixes (Status: `active`, Neon on Sub3, worktree `RobotApp-nsf2-fix`): `handoffs/nsf2-fixes.md`.
-- NSF2 YouTube (Status: `active`, Sonnet on Antigravity Main, worktree `RobotApp-nsf2-yt`): `handoffs/nsf2-youtube.md`.
-- Niche miss rate and image checks, Option 2 (Status: `waiting` on Option 1): `handoffs/niche-image-check.md`.
+- NSF2 fixes (Status: `active`, ULTRA Neon, worktree `RobotApp-nsf2-fix`): `handoffs/nsf2-fixes.md`.
+- NSF2 YouTube (Status: `active`, ULTRA Neon, worktree `RobotApp-nsf2-yt`): `handoffs/nsf2-youtube.md`.
+- Niche image check, Option 2 (Status: `active`, ULTRA Neon, worktree `RobotApp-imgcheck`): `handoffs/niche-image-check.md`.
+- NSF2 integration and review (Status: `active`, ULTRA Neon, worktree `RobotApp-integ`): `handoffs/nsf2-integration.md`.
+- NSF2 robustness (Status: `active`, ULTRA Neon, worktree `RobotApp-robust`): `handoffs/nsf2-robustness.md`.
 - S11 warmup search and gate repairs (Status: `active`; vtubers only): `handoffs/warmup-s11.md`.
 - Warmup fix S7 final proof (Status: `waiting`; daytime 2026-12-14 sessions done, seed search and gate strictness open; touches ClipMaker): `handoffs/warmup-fix-s7-proof.md`.
 - Warmup seed-and-steer exploration, branch `explore/warmup-seed-steer` ([SST], Status: `active`; touches ClipMaker read-only so far): `handoffs/warmup-seed-steer.md`.

@@ -1,24 +1,28 @@
-# Niche detection: measure the gap, then maybe image checks (Option 2)
+# Niche detection: free local image check (Option 2)
 
-Status: waiting
-Needs user: yes (start only after `handoffs/niche-text-match.md` is done; any paid API needs Queen Hora's yes)
-Updated: 2026-12-15 03:10
-Agent: T3 Code, not started (made by the Claude Opus PM thread "WARMUPPP FIXX")
+Status: active
+Needs user: no (local only; any PAID API needs Queen Hora's yes first)
+Updated: 2026-12-16 02:15
+Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh
 Touches: none
 
 ## Goal and why
-Text matching cannot see a clip with no useful text. Find out how many real vtuber clips the robot still misses after Option 1, and add image checks only if that number is large. Queen Hora is careful about cost.
+Option 1 (text niche detection, `handoffs/niche-text-match.md`) is done and its phase 2 (feed text and OCR) runs now. Text cannot see a clip with no useful text. Measure how many real vtuber clips are still missed, and test a FREE local image check (runs on this laptop: Intel Ultra 7 255H, 32 GB RAM, no NVIDIA GPU) on saved video frames. Zero paid AI, zero new false hits.
+
+## Where to work
+Worktree `C:\Users\child\PROJECTS\RobotApp-imgcheck`, branch `explore/niche-image-check` (from `explore/niche-seed-feed-2`). Put the image code in new files (for example `robotapp/warmup/niche_image.py`); touch `creators.py`, `niche_extract.py` and runners only with a tiny hook, because the niche thread owns them. Task file in the main checkout `C:\Users\child\PROJECTS\RobotApp`.
 
 ## Next steps
-1. Measure first: take a sample (about 50) of clips that the robot marked `off` or `unknown` after Option 1, from saved screen dumps or screenshots. Check them once (by hand or with one vision pass) and count the real vtuber clips. Report the miss rate.
-2. If the miss rate is small (under about 10%), stop: write the result in `docs/decisions.md` and close the task.
-3. If it is large, compare 2 options and give Queen Hora the numbers before you build:
-   - A local vision model on the laptop (CPU only, Intel Ultra 7 255H, no NVIDIA GPU): seconds per clip, laptop heat, no money per clip.
-   - A cloud vision model (for example Gemini Flash): check the real current price per image, multiply by the clips per day on 3 apps, and note that it needs an API key with billing.
-4. Whichever is chosen: run it only on `unknown` clips (no text), never on every clip, and keep it behind an off switch.
+1. Build a labelled set from saved frames: `RobotApp-nsf2*/data/nichebench/*/playback_crops/` and screens, plus `data/s11-2026-12-14/*`. Label niche / not niche by hand (vtuber avatar, anime model, hololive/nijisanji overlays). Count the text misses.
+2. Research and test local options: CLIP/SigLIP-class zero-shot via ONNX on CPU, small image embeddings plus a nearest-neighbour set of known vtuber frames, perceptual hash of known creators' avatars. Measure speed per frame on this CPU and accuracy on the set.
+3. If one option gives real gain with 0 false hits on a hand-checked 20, wire it behind an off switch (default off) and write `docs/niche-image-check-findings.md`. If not, write why and stop.
+4. Live check only with the phone lock and lowest priority.
+
+## Rules (owner)
+- You run on Antigravity ULTRA (no quota limit) as Gemini 4 Neon xhigh. Subagents are allowed (Neon/Hydrogen workers) if you have the tool.
+- No secrets in files. No AI attribution in commits. Conventional Commits. Stage by name, `git commit -- <paths>`. Commit small, push often.
+- Update this task file after each step (Status, Updated, Current state, Next steps). Write it in the MAIN checkout named below.
+- PHONE: only with the shared phone lock (`C:\Users\child\PROJECTS\RobotApp\data\phone.lock`; probes take it themselves). Priority: NSF2 fixes > NSF2 YouTube > niche detection > robustness > image check. If the lock is held (for example by `owner-hora`), do not touch the phone; do code work and try later. vtubers (user 11) is a TEST brand with no caps. Hard rules: never Post/Share/Upload/Download, never type passwords or codes, never solve a CAPTCHA, never uninstall or clear data, never touch User 0, the Samsung or GTA 6 Clips, heat start under 43 C and stop at 45 C, no phone use 05:30-10:00 WIB. Infinix serial `adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`; never touch `192.168.1.67:39349`.
 
 ## Done when
-The miss rate is measured and written down, and Queen Hora has decided yes or no on image checks with the cost numbers in front of her.
-
-## Where to look
-`handoffs/niche-text-match.md`, `robotapp/warmup/base.py:449 clip_kind`, `data/nichebench/*`.
+The findings doc shows misses before/after and speed; the best option is behind an off switch with tests, or a clear "not worth it" result. Report to Queen Hora.
