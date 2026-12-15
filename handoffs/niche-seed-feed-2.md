@@ -2,41 +2,47 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 14:22 WIB
+Updated: 2026-12-15 14:30 WIB
 Agent: T3 Code Astra NSF2
 Touches: RobotApp main `50fb3ab` (read-only), ClipMaker (read-only)
 
 ## Goal and why
-Make the vtubers warmup niche on IG, TT and YT with almost no live searches: `seed_ok` 100% offline on every capture, live 3/3 passes per app (2+ creators), `niche_watches_per_search` >= 10 live at >= 90% niche watch share, feed_niche printed nightly toward >= 70% by Day 4. Measure first, fixes later.
+Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Offline `seed_ok` must be 100% on every capture. Live proof needs 3/3 seed passes per app, 2+ creators, and `niche_watches_per_search` >= 10 at >= 90% niche watch share. Feed_niche prints nightly toward >= 70% by Day 4. Measure first.
 
 ## Current state
-- Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2` at base `48338a2` (`48338a2fd892c4d9a5d01ee11b93d509a0240084`). Prompt: `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`.
-- Assignment: Gemini Ultra Neon builds first whole-session replay and baseline; Gemini _2 Hydrogen works on scoring. No fixes before the measure; no live probes before the full replay passes.
-- Read-only inventory (safe names/schema only, values not read):
-  - `RobotApp-niche\data\nichebench`: 17 runs, 1,144 files = 1,110 screen JSON (IG 6 runs/321 screens, TT 6/506, YT 5/283) + 17 `events.json` + 17 `report.json`. Node keys: bounds, checked, clickable, desc, enabled, resource_id, selected, text. Screens numbered screen-0001..N, no gaps.
-  - `RobotApp\data\nichebench`: 2 runs, 118 files = 114 screen JSON (IG postland_ig_rot 58, YT postland_yt_stream 56, TT 0) + 2 `events.json` + 2 `report.json`; same 8-key node schema.
-  - `RobotApp\data\s11-2026-12-14`: 27 dirs, 2 empty (`tt-health-baseline`, `tt-health-ocr-s11d`), 25 with `probe.db`; 184 in-dir files = 156 JSON (152 UI-node lists in a11y 8-key and OCR 6-key schemas, 3 bare-string JSON, 1 `entries` ledger dict) + 25 `probe.db` + 3 PNG; plus 26 loose `.log`. All 25 `probe.db` have jobs/journal/sqlite_sequence tables with 0 rows.
+- Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2`. Prompt: `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md` at `8d37d0a`.
+- Owner directive: vtubers only build probes are allowed now. Any number and any duration. No daily search caps and no cooldown. Log every search in `data/sst-tmp/live_search_ledger.json`. Keep all other guards.
+- Build measurement first. No fixes before baseline replay. Live diagnostics are not final 3/3 proof.
+- Inventory `a39f69d` (OpenCode DeepSeek high) recorded all 3 capture roots and schemas. No report yet. No live results yet. No PR.
+- Metric `2044cde` (Hydrogen _2) added `tools/nsf2_metrics.py` and 26 passing tests in 0.13 s. Metric edge rework is pending OpenCode DeepSeek high.
+- Phone preflight at 14:22 WIB (OpenCode Luna): USB, Infinix User 0, normal initial state, idle battery 55%, 36.4 C, lock released, no app used. No live probe has run.
+- Static audit (Luna) found a shared ledger and a 6-minute code cap. It used obsolete round 1 scope. Discard its policy conclusion.
+- Interim report: `docs/niche-seed-feed-2-report.md`.
 
 ## Next steps
-1. Extend `tools/nichebench.py` / `robotapp/warmup/nichebench.py` into a whole-session fake phone (search -> results -> seed -> watches -> feed) from all 3 capture roots; add `niche_watches_per_search`.
-2. Run baseline and save to `docs/niche-seed-feed-2-baseline.md` before any fix.
-3. Add red-then-green tests for 4 known bugs: IG Accounts tab not selected; YT Litho 2x2 grid unclickable/empty labels; YT Videos-only `_video_cards == []`; TT 5-min budget cutting 3rd seed watch.
-4. Reach 100% offline `seed_ok` without loosening gates or `is_niche`; no ads/placeholders/dupes/chrome counted; playback verified.
-5. Only after full replay passes, run live vtubers probes per guard rules: User 11, return to User 0, no Post/Share/Upload/CAPTCHA, 05:30-10:00 WIB off, heat < 42 C start / stop 45 C, lock respected, searches in ledger.
+1. Finish the whole-session fake-phone replay and baseline in `docs/niche-seed-feed-2-baseline.md` (pending Ultra Neon).
+2. Add 4 red-then-green regression tests (pending Neon _3).
+3. Add controls for replay scoring and metrics (pending Hydrogen _2).
+4. Rework metric edge cases (pending OpenCode DeepSeek high).
+5. Run live vtubers build probes only after the full replay passes. Log every search. Record every live step.
+6. Seek final live 3/3 proof per app only with 2+ seed creators, verified playback and >= 90% niche watch share.
 
 ## Open problems / coverage risks
-- No screenshots in either nichebench root, so OCR/geometry for empty Litho trees (YT grid, clickable=False labels) cannot replay from pixels; s11 has 3 PNG total.
-- Postland covers only IG + YT; no TikTok postland capture.
-- YT has fewest nichebench runs (5); thin runs exist (`r1_ig` 2 screens, `r2_yt` 18), so per-app coverage is uneven.
-- S11 dumps are frozen historical captures, not ordered screen sequences; role mapping is manual in `nichebench.CASES`; 2 dirs empty and 25 DBs have no job/journal rows. Loose `.log` files sit outside run dirs.
-- Captures mix accessibility and OCR node schemas; replay loader must accept both.
+- Matching metadata through sleep alone cannot prove playback. Playback evidence is still missing.
+- Two S11 dirs are empty (`tt-health-baseline`, `tt-health-ocr-s11d`).
+- No screenshots in either nichebench root. Only 3 PNG in s11.
+- Postland covers only IG and YT. No TikTok postland capture.
+- YT has the fewest nichebench runs, and per-app coverage is uneven.
+- S11 DBs have no job or journal rows. Loose `.log` files sit outside run dirs.
 
 ## Decisions and lessons
 - Measure first: no code fixes before baseline replay numbers exist.
-- S11 DBs are empty shells for replay; screens and logs carry the evidence.
-- Keep main (`50fb3ab`) and ClipMaker untouched; vtubers live risk is accepted, but phone heat and 05:30-10:00 WIB posting window remain hard limits.
+- Live diagnostics are separate from final 3/3 proof.
+- Discard round 1 policy limits for vtubers probes. Keep phone heat, posting window and other hard guards.
+- Keep main and ClipMaker untouched.
 
 ## Where to look
 - `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`
-- `../RobotApp/docs/niche-seed-feed-report.md`, `../RobotApp/docs/nsf-land-ab-report.md`
-- `tools/nichebench.py`, `robotapp/warmup/nichebench.py`, `robotapp/warmup/replay_screen.py`
+- `docs/niche-seed-feed-2-report.md`
+- `../../../PROJECTS/RobotApp/docs/niche-seed-feed-report.md`, `../RobotApp/docs/nsf-land-ab-report.md`
+- `tools/nsf2_metrics.py`, `tests/test_nsf2_metrics.py`
