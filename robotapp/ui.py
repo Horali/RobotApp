@@ -642,7 +642,25 @@ class U2Screen:
         except ET.ParseError:
             return []
 
-    def _ocr_elements(self) -> list[Element]:
+    @staticmethod
+    def _shorts_ocr_y_range(els: list[Element]) -> tuple[float, float] | None:
+        """Crop OCR to the Shorts metadata/rail band (40-94% height) on fullscreen YouTube Shorts."""
+        if not els:
+            return None
+        ids = {e.resource_id.rsplit("/", 1)[-1] for e in els if e.resource_id}
+        if not ({"reel_recycler", "reel_player_page_container"} <= ids):
+            return None
+        if ids & {"search_query", "search_edit_text", "tabs_bar_text_tab_view"}:
+            return None
+        reel_boxes = [
+            e for e in els
+            if e.area > 0 and e.resource_id.endswith((":id/reel_recycler", ":id/reel_player_page_container"))
+        ]
+        if reel_boxes and all(e.bounds[0] >= 250 and (e.bounds[2] - e.bounds[0]) <= 520 for e in reel_boxes):
+            return None
+        return (0.40, 0.94)
+
+    def _ocr_elements(self, *, y_range: tuple[float, float] | None = None) -> list[Element]:
         """Run local RapidOCR on the current screen when accessibility omits text."""
         import logging
         import tempfile
@@ -675,6 +693,24 @@ class U2Screen:
                         frame = cv2.imread(str(shot))
             if frame is None:
                 return []
+            if y_range is not None:
+                fh = int(frame.shape[0])
+                y0 = max(0, min(fh - 1, int(round(fh * y_range[0]))))
+                y1 = max(y0 + 1, min(fh, int(round(fh * y_range[1]))))
+                ocr_els, _ = ocr_frame(frame[y0:y1, :], scale=0.65, min_score=0.40)
+                return [
+                    Element(
+                        text=e.text,
+                        desc=e.desc,
+                        resource_id=e.resource_id,
+                        bounds=(e.bounds[0], e.bounds[1] + y0, e.bounds[2], e.bounds[3] + y0),
+                        enabled=e.enabled,
+                        clickable=e.clickable,
+                        selected=e.selected,
+                        checked=e.checked,
+                    )
+                    for e in ocr_els
+                ]
             ocr_els, _ = ocr_frame(frame, scale=0.75, min_score=0.40)
             return ocr_els
         except Exception as exc:  # noqa: BLE001 - OCR fallback must never crash a session
@@ -698,7 +734,7 @@ class U2Screen:
             finally:
                 self._in_anr_heal = False
         if force_ocr:
-            return [*els, *self._ocr_elements()]
+            return [*els, *self._ocr_elements(y_range=self._shorts_ocr_y_range(els))]
         return els
 
     def dump_xml(self) -> str:
@@ -1057,6 +1093,8 @@ class U2Screen:
 
     def clear_field(self, index: int = 0) -> None:
         """Clear the active or visible EditText, self-healing stolen focus instead of crashing on [focused=True]."""
+        self.guard.check("clear text field")
+
         def _do_clear() -> None:
             candidates = []
             if self._has_focused_node():
@@ -1070,6 +1108,8 @@ class U2Screen:
                     _within(ACTION_TIMEOUT, target.clear_text, "clear field")
                     return
                 except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                     last_exc = exc
             recovered = self._recover_text_focus(index)
             if recovered is not None:
@@ -1077,6 +1117,8 @@ class U2Screen:
                     _within(ACTION_TIMEOUT, recovered.clear_text, "clear field")
                     return
                 except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                     last_exc = exc
             if last_exc is not None and not _is_focus_error(last_exc):
                 raise last_exc
@@ -1085,16 +1127,19 @@ class U2Screen:
         self._run_u2_op(_do_clear, retries=1)
 
     def press_back(self) -> None:
+        self.guard.check("press back")
         self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back"), retries=1)
         jitter(250, 600)
 
     def hide_keyboard(self) -> None:
         """Close the IME so the screen's own buttons (a bottom "Next") can be tapped."""
+        self.guard.check("hide keyboard")
         try:
             self._ensure_attached()
             _within(ACTION_TIMEOUT, self.device.hide_keyboard, "hide keyboard")
-        except Exception:  # noqa: BLE001 - Android refuses when no IME is up; not an error
-            pass
+        except Exception as exc:  # noqa: BLE001 - Android refuses when no IME is up; not an error
+            if _is_fatal_guard_error(exc):
+                raise
         jitter(250, 600)
 
     def swipe_curve(self, plan: SwipePlan) -> None:
@@ -1111,6 +1156,8 @@ class U2Screen:
                 self.input_driver.swipe((x0, y0), (x1, y1), width=w, height=h, duration_s=plan.duration_s)
                 return
             except Exception as exc:  # noqa: BLE001 - fall back to u2 swipePoints
+                if _is_fatal_guard_error(exc):
+                    raise
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.swipe_curve: InputDriver failed (%s); falling back to u2", exc)
@@ -1132,6 +1179,7 @@ class U2Screen:
         self._run_u2_op(_do_swipe, retries=1)
 
     def swipe_up(self) -> None:
+        self.guard.check("swipe the screen")
         width, height = self.size()
         if self.input_driver is not None:
             self._sync_serial()
@@ -1140,6 +1188,8 @@ class U2Screen:
                 jitter(900, 2600)
                 return
             except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.swipe_up: InputDriver failed (%s); falling back to u2", exc)
@@ -1158,6 +1208,8 @@ class U2Screen:
                 jitter(400, 900)
                 return
             except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.drag: InputDriver failed (%s); falling back to u2", exc)
@@ -1181,6 +1233,7 @@ class U2Screen:
         self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.screenshot(str(path)), "screenshot"), retries=1)
 
     def size(self) -> tuple[int, int]:
+        self.guard.check("read screen size")
         if self._cached_size is not None and not self._attached:
             return self._cached_size
         try:
@@ -1196,11 +1249,14 @@ class U2Screen:
             raise
 
     def clipboard(self) -> str | None:
+        self.guard.check("read clipboard")
         self._ensure_attached()
         try:
             value = _within(ACTION_TIMEOUT, lambda: self.device.clipboard, "read clipboard")
             return str(value) if value else None
-        except Exception:  # noqa: BLE001 - the IME may not expose the clipboard
+        except Exception as exc:  # noqa: BLE001 - the IME may not expose the clipboard
+            if _is_fatal_guard_error(exc):
+                raise
             return None
 
     def focused_text(self) -> str | None:
@@ -1209,19 +1265,23 @@ class U2Screen:
         On Instagram the keyboard window takes the focus, so `focused=True` reports nothing even when
         the field is full; the EditText's own text is the reliable answer.
         """
+        self.guard.check("read focused text")
         self._ensure_attached()
         try:
             info = _within(ACTION_TIMEOUT, lambda: self.device(focused=True).info, "read focused text")
             text = str(info.get("text") or "").strip()
             if text:
                 return text
-        except Exception:  # noqa: BLE001 - no focused window at all
-            pass
+        except Exception as exc:  # noqa: BLE001 - no focused window at all
+            if _is_fatal_guard_error(exc):
+                raise
         try:
             field = self._editable(0)
             text = str(_within(ACTION_TIMEOUT, field.get_text, "read text field") or "").strip()
             return text or None
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
             return None
 
 

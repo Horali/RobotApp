@@ -1627,7 +1627,11 @@ class GuardedScreen:
                 return
             element = fresh_btn
         # Check the exact point passed to u2, including the humanizer's offset.
-        self.tap_xy(*self.raw.human.tap_point(element.bounds), target_w=max(1, element.bounds[2] - element.bounds[0]))
+        self.tap_xy(
+            *self.raw.human.tap_point(element.bounds),
+            target_w=max(1, element.bounds[2] - element.bounds[0]),
+            ocr_target=element if element.resource_id == "vision:ocr" else None,
+        )
 
     def _check_point(self, x, y):
         for element in self.current:
@@ -1638,7 +1642,7 @@ class GuardedScreen:
                 if self._forbidden(element):
                     raise SessionCutoff("write_guard", "refused a protected coordinate")
 
-    def tap_xy(self, x, y, **kwargs):
+    def tap_xy(self, x, y, *, ocr_target: Element | None = None, **kwargs):
         had_non_play = bool(self.current) and not says_play_sheet(self.current)
         self._check_point(x, y)
         current = self.elements()
@@ -1660,8 +1664,32 @@ class GuardedScreen:
             if says_play_sheet(current):
                 raise SessionCutoff("write_guard", "Play sheet remained over target coordinate")
         self._check_point(x, y)
-        if not any(e.enabled and (e.clickable or e.text or e.desc)
-                   and e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3] for e in current):
+        has_visible = any(
+            e.enabled and (e.clickable or e.text or e.desc)
+            and e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3]
+            for e in current
+        )
+        if not has_visible and ocr_target is not None:
+            ocr_current = self.elements(force_ocr=True)
+            self._check_point(x, y)
+            ocr_label = (ocr_target.text or ocr_target.desc or "").strip().casefold()
+            has_visible = any(
+                e.enabled
+                and (e.clickable or e.text or e.desc)
+                and not self._forbidden(e)
+                and (
+                    (e.bounds[0] <= x < e.bounds[2] and e.bounds[1] <= y < e.bounds[3])
+                    or (
+                        e.resource_id == "vision:ocr"
+                        and bool(ocr_label)
+                        and (e.text or e.desc or "").strip().casefold() == ocr_label
+                        and e.bounds[0] - 6 <= x < e.bounds[2] + 6
+                        and e.bounds[1] - 6 <= y < e.bounds[3] + 6
+                    )
+                )
+                for e in ocr_current
+            )
+        if not has_visible:
             raise SessionCutoff("write_guard", "refused a coordinate without a visible target")
         self.verify()
         dismissed_play = says_play_sheet(self.current)
@@ -1795,7 +1823,7 @@ def _is_recoverable_infra_exc(exc: BaseException) -> bool:
     """True for infrastructure/transport/UI-binding exceptions that should stop cleanly and write a report."""
     import xml.etree.ElementTree as ET
 
-    if isinstance(exc, (KeyboardInterrupt, SystemExit, OutsideWindow)):
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
         return False
     if isinstance(exc, (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman, ET.ParseError)):
         return True
@@ -2069,6 +2097,13 @@ def sample_probe_feed(
                 and worker._is_ad_or_live(elements)
             ):
                 continue
+            if gate.platform == "instagram" and any(
+                e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                for e in elements
+            ):
+                gate.screen.press_back()
+                gate.driver.sleep(0.8)
+                elements = gate.read()
             if require_organic_surface and not _has_confirmed_organic_feed_surface(gate.platform, worker, elements):
                 continue
             if gate.platform == "instagram":
@@ -2121,6 +2156,31 @@ def sample_probe_feed(
                 remaining_items=remaining_items,
             )
             elements = enriched.elements
+            if (
+                gate.platform == "instagram"
+                and not isinstance(gate.screen, CapturedScreen)
+                and (
+                    enriched.caption_expanded
+                    or enriched.ocr_used
+                    or any(
+                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                        for e in elements
+                    )
+                )
+            ):
+                try:
+                    live_after = filter_app_elements(gate.screen.elements()) if is_live_phone else elements
+                    if any(
+                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
+                        for e in live_after
+                    ):
+                        gate.screen.press_back()
+                        gate.driver.sleep(0.8)
+                        live_after = filter_app_elements(gate.screen.elements())
+                        if live_after:
+                            elements = live_after
+                except Exception:  # noqa: BLE001
+                    pass
             creator = enriched.creator or creator
             caption = enriched.caption or caption
             sig = enriched.signals
@@ -2170,6 +2230,7 @@ def sample_probe_feed(
                         "truncated": sig.truncated,
                     },
                 }
+                items.append(item_dict)
                 if watch_niche and bool(reason) and item_id not in watched_feed_ids:
                     watch_reserve_s = 28.0 if gate.platform == "youtube" else 12.0
                     rem_s = (deadline - now()).total_seconds() - watch_reserve_s if deadline is not None else 60.0
@@ -2238,7 +2299,6 @@ def sample_probe_feed(
                     gate.driver.videos_seen += 1
                     gate.driver.off_niche_videos += 1
                     feed_off_skipped += 1
-                items.append(item_dict)
     except SessionCutoff as cutoff:
         if cutoff.reason_code != "window_cutoff":
             raise
@@ -2291,14 +2351,15 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             out_resolved == shared_resolved or shared_resolved in out_resolved.parents
         ):
             raise ValueError("build probe cannot write under main RobotApp/data")
-    check_probe_window(now())
+    opened_at = now()
+    check_probe_window(opened_at)
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
     result = CaseResult(f"live_{label}", app, "feed" if is_feed_only else ("search_stream" if search_stream else "seed"))
     out = _mkdir_with_retry(out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
     lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
-    screen = driver = watch = phone = None
+    screen = driver = worker = watch = phone = None
     switched = zone_changed = locked = ledger_snapshotted = False
     previous_timeout = None
     seed_start = None
@@ -2317,7 +2378,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         (out / f"screen-{reads:04d}{suffix}.json").write_text(json.dumps(rows), encoding="utf-8")
 
     try:
-        lock.acquire(wait_s=60)
+        lock_until = opened_at + timedelta(minutes=max(30.0, float(minutes) + 10.0))
+        try:
+            lock.acquire(until=lock_until, wait_s=60)
+        except TypeError:
+            lock.acquire(wait_s=60)
         locked = True
         start = now()
         check_probe_window(start)
@@ -2386,7 +2451,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             )
         guard.check("after discovery")
         battery = phone.battery()
-        max_start_c = min(float(os.environ.get("NSF2_MAX_START_C", "42.0")), 44.0)
+        try:
+            raw_start_c = float(os.environ.get("NSF2_MAX_START_C", "42.0"))
+        except ValueError:
+            raw_start_c = 42.0
+        max_start_c = min(raw_start_c, 44.0) if math.isfinite(raw_start_c) and raw_start_c > 0 else 42.0
         if battery.temperature_c >= max_start_c or battery.level < 26:
             raise SessionCutoff("startup_limits", f"requires under {max_start_c:g} C and at least 26% battery")
         guard.check("after battery")
@@ -2580,6 +2649,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     watch_niche=True,
                 )
     except Exception as exc:  # noqa: BLE001 - also catch u2/adbutils/http exceptions so reports still write
+        if isinstance(exc, OutsideWindow) and not switched:
+            raise
         if not _is_recoverable_infra_exc(exc):
             raise
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
@@ -2594,20 +2665,32 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             except AttributeError:
                 pass
         try:
+            if phone is not None and worker is not None and switched and hasattr(phone, "force_stop"):
+                try:
+                    with guard.cleanup():
+                        if current_user(phone) == USER:
+                            phone.force_stop(worker.package, user=USER)
+                except Exception:  # noqa: BLE001 - best effort to prevent PiP leak across runs
+                    pass
             if phone is not None and (switched or zone_changed or screen is not None):
                 if isinstance(phone, _PinnedTransportAdbPhone):
-                    recover_probe_cleanup(
-                        phone,
-                        screen=screen,
-                        switched=switched,
-                        previous_timeout=previous_timeout,
-                        zone_changed=zone_changed,
-                        events=events,
-                        lock_held=locked,
-                        now=now,
-                        clock=getattr(phone, "_clock", time.monotonic),
-                        sleep=sleep,
-                    )
+                    try:
+                        recover_probe_cleanup(
+                            phone,
+                            screen=screen,
+                            switched=switched,
+                            previous_timeout=previous_timeout,
+                            zone_changed=zone_changed,
+                            events=events,
+                            lock_held=locked,
+                            now=now,
+                            clock=getattr(phone, "_clock", time.monotonic),
+                            sleep=sleep,
+                        )
+                    except (OutsideWindow, KeyboardInterrupt):
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - still write events.json/report.json
+                        events.append({"t": "cleanup_error", "action": "cleanup recovery", "error": type(exc).__name__})
                 else:
                     cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
         finally:

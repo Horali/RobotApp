@@ -153,6 +153,24 @@ def _reel_caption(elements: list[Element], creator: str) -> str:
                 and el.bounds[3] <= box[3] + 4
             ):
                 candidates.append(val)
+    # Instagram's expanded Reel caption sheet drops clips_caption_component and exposes "<creator> said <full caption>".
+    if not caption_boxes and creator:
+        author_box = next(
+            (el.bounds for el in elements if el.resource_id.endswith(":id/clips_author_username") and el.area > 0),
+            None,
+        )
+        prefix = f"{creator.casefold()} said "
+        for el in elements:
+            val = el.text or el.desc
+            if not val or el.area <= 0:
+                continue
+            if author_box is not None and not (author_box[3] - 10 <= el.bounds[1] <= author_box[3] + 220):
+                continue
+            norm_val = " ".join(strip_bidi(val).split())
+            if norm_val.casefold().startswith(prefix):
+                body = norm_val[len(prefix):].strip()
+                if body:
+                    candidates.append(body)
     parts: list[str] = []
     creator_cf = creator.casefold()
     for value in candidates:
@@ -489,6 +507,9 @@ class InstagramWarmup:
             return Path(ledger).parent / "instagram_seed_misses.json"
         return Settings().data_dir / "sst-tmp" / "instagram_seed_misses.json"
 
+    def _lookalike_rotation_enabled(self) -> bool:
+        return os.environ.get(IG_LOOKALIKE_ROTATION_ENV) == "1" or self.driver.is_vtubers_test_brand()
+
     def _recent_seed_handles(self) -> set[str]:
         if not self._seed_history_enabled():
             return set()
@@ -497,7 +518,7 @@ class InstagramWarmup:
         except OSError:
             log.warning("Could not read Instagram seed history")
             recent = set()
-        if os.environ.get(IG_LOOKALIKE_ROTATION_ENV) == "1":
+        if self._lookalike_rotation_enabled():
             try:
                 recent.update(recent_seeded_handles("instagram", ledger_path=self._seed_miss_history_path()))
             except OSError:
@@ -595,6 +616,7 @@ class InstagramWarmup:
             ]
 
         self._phase_seeded_handles.clear()
+        vtubers_miss_retries = 0
         for target in targets:
             if self.driver.clock() >= deadline or self._seed_watch_left() <= 0:
                 break
@@ -607,6 +629,10 @@ class InstagramWarmup:
                 break
             self._seed_attempted.add(target.handle)
             if long_session and self._nsf2_search_used:
+                if self.driver.is_vtubers_test_brand() and not self._phase_seeded_handles and vtubers_miss_retries < 2:
+                    vtubers_miss_retries += 1
+                    self._nsf2_search_used = False
+                    continue
                 break
 
         seeded = bool(self._phase_seeded_handles)
@@ -689,7 +715,7 @@ class InstagramWarmup:
                 candidate = self._find_seed_account(
                     target, allowed_handles, recent, deadline=seed_deadline_t,
                     remember_miss=(
-                        not attempted and os.environ.get(IG_LOOKALIKE_ROTATION_ENV) == "1"
+                        not attempted and self._lookalike_rotation_enabled()
                         and self._seed_history_enabled()
                     ),
                 )

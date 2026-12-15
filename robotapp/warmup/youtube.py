@@ -1108,7 +1108,7 @@ class YouTubeWarmup:
             wall_left = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds()
             if wall_left <= 0:
                 return start
-            tail_s = min(60.0, max(20.0, wall_left * 0.12)) if wall_left > 60.0 else min(15.0, wall_left * 0.20)
+            tail_s = min(15.0, max(5.0, wall_left * 0.04)) if wall_left > 30.0 else min(8.0, wall_left * 0.15)
             deadline = min(deadline, start + max(0.0, wall_left - tail_s))
         return deadline
 
@@ -1122,7 +1122,7 @@ class YouTubeWarmup:
             left = min(remaining, deadline - self.driver.clock())
             if self.spec.must_finish_by is not None:
                 wall_left = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds()
-                tail_s = min(60.0, max(20.0, wall_left * 0.12)) if wall_left > 60.0 else min(15.0, wall_left * 0.20)
+                tail_s = min(15.0, max(5.0, wall_left * 0.04)) if wall_left > 30.0 else min(8.0, wall_left * 0.15)
                 left = min(left, wall_left - tail_s)
             return max(0.0, left)
         remaining = seed_watch_budget_s(
@@ -1477,8 +1477,10 @@ class YouTubeWarmup:
                 if view is None:
                     continue
                 for handle, title in identities.items():
-                    if title and title_label in {title.casefold(), f"{title.casefold()}."} and not any(
-                        key == handle for key, _ in matches
+                    if (
+                        title
+                        and title_label.rstrip(".") in self._verified_title_variants(title)
+                        and not any(key == handle for key, _ in matches)
                     ):
                         matches.append((handle, view))
         return matches
@@ -1487,15 +1489,20 @@ class YouTubeWarmup:
         self, identities: dict[str, str], filtered: bool, deadline: float,
     ) -> list[tuple[str, Element]]:
         width, height = self.screen.size()
-        for attempt in range(4):
+        max_attempts = 6
+        for attempt in range(max_attempts):
             if not self._seed_watch_left(deadline):
                 break
             els = filter_app_elements(self.screen.elements())
-            can_scroll = attempt < 3 and hasattr(self.screen, "swipe_curve")
-            sponsored_bottom = max((
-                e.bounds[3] for e in els if e.area and e.bounds[1] >= height * 0.10
+            can_scroll = attempt < max_attempts - 1 and hasattr(self.screen, "swipe_curve")
+            expanding_sponsored_tops = [
+                e.bounds[1]
+                for e in els
+                if e.area
+                and e.bounds[1] >= height * 0.10
+                and e.bounds[3] > height * 0.60
                 and any(strip_bidi(v).casefold().startswith("sponsored") for v in (e.text, e.desc) if v)
-            ), default=0)
+            ]
             from .youtube_route import _safe_channel_row_target
 
             matches = [
@@ -1503,9 +1510,15 @@ class YouTubeWarmup:
                 for handle, el in self._channel_result_matches(els, identities, filtered=filtered)
                 if (safe_el := _safe_channel_row_target(el, els)) is not None
             ]
-            if can_scroll and sponsored_bottom > height * 0.60:
-                # The bottom of the screen can expose a channel row under an expanded Install card.
-                matches = [(handle, el) for handle, el in matches if el.center[1] < height * 0.60]
+            if can_scroll and expanding_sponsored_tops:
+                # A Sponsored card above a lower channel row can expand downward into an Install/CTA bar.
+                # Keep rows sitting above every tall Sponsored card (and rows above 0.60h).
+                matches = [
+                    (handle, el)
+                    for handle, el in matches
+                    if el.center[1] < height * 0.60
+                    or not any(s_top < el.center[1] for s_top in expanding_sponsored_tops)
+                ]
             elif filtered and (
                 not matches
                 or (not self._uses_guarded_screen() and all(e.says("View Channel") for _, e in matches))
@@ -1781,6 +1794,8 @@ class YouTubeWarmup:
                     break
                 cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 self.driver.check_environment(cur)
+                if getattr(self.driver, "recovered_focus", False):
+                    cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 cur, is_ad_frame = self._resolve_shorts_frame(cur)
                 if cur is None:
                     if is_ad_frame and consec_ads < 3 and self._seed_watch_left(deadline) > 0:
@@ -2729,23 +2744,36 @@ class YouTubeWarmup:
         return False
 
     @staticmethod
-    def _matches_verified_channel_name(raw: str, verified_title: str) -> bool:
-        """Match an exact verified channel title or title + Verified/subscriber metadata (rejecting lookalikes)."""
+    def _verified_title_variants(verified_title: str) -> set[str]:
+        """Return exact verified channel title plus safe branch-suffix drop (e.g. 'Ch. hololive-EN' -> 'Ch. hololive')."""
         vt = strip_bidi(verified_title or "").strip().casefold()
         if not vt:
+            return set()
+        variants = {vt}
+        stripped = re.sub(r"-(?:en|id|jp)$", "", vt).strip()
+        if stripped != vt and len(stripped) >= 8 and len(stripped.split()) >= 2:
+            variants.add(stripped)
+        return variants
+
+    @staticmethod
+    def _matches_verified_channel_name(raw: str, verified_title: str) -> bool:
+        """Match an exact verified channel title or title + Verified/subscriber metadata (rejecting lookalikes)."""
+        variants = YouTubeWarmup._verified_title_variants(verified_title)
+        if not variants:
             return False
         low = strip_bidi(raw or "").strip().casefold().removeprefix("go to channel ").strip()
         if not low:
             return False
-        if low == vt:
-            return True
-        return bool(
-            re.match(
+        for vt in variants:
+            if low == vt:
+                return True
+            if re.match(
                 rf"^{re.escape(vt)}(?:,\s*verified\b|\s*[-•·,]\s*(?:\d|verified\b|@))",
                 low,
                 re.I,
-            )
-        )
+            ):
+                return True
+        return False
 
     @staticmethod
     def _match_hidden_handle_channel(els: list[Element], target: SeedTarget, height: int) -> str | None:
@@ -2939,7 +2967,7 @@ class YouTubeWarmup:
                 break
             prev_y2 = row_y2
             for _, v in row:
-                cleaned = re.sub(r"[\s.…]+$", "", v)
+                cleaned = " ".join(re.sub(r"[\s.…]+$", "", v).split())
                 if cleaned:
                     kept.append(cleaned)
         return creator or display_name, " ".join(kept).strip()

@@ -500,6 +500,8 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
     worker.poster._back_to_feed()
     app = filter_app_elements(screen.elements())
     driver.check_environment(app)
+    if getattr(driver, "recovered_focus", False):
+        app = filter_app_elements(screen.elements())
 
     tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
     for _ in range(3):

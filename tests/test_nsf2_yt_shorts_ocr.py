@@ -725,4 +725,201 @@ def test_long_session_skips_same_creator_sponsored_short_without_seed_drift(tmp_
     assert not any(ev.get("t") == "seed_drift" for ev in events)
 
 
+def test_channel_results_match_branch_dropped_hololive_titles_above_bottom_sponsored(tmp_path):
+    """YouTube 'Subscribe to ... Ch. hololive.' matches '-EN' allowlist entries even above a bottom Sponsored card."""
+    els = [
+        Element(desc="Go to channel", bounds=(36, 930, 252, 1146), clickable=True),
+        Element(desc="Subscribe to Takanashi Kiara Ch. hololive.", bounds=(36, 1215, 528, 1335), clickable=True),
+        Element(desc="View Channel", bounds=(552, 1215, 1044, 1335), clickable=True),
+        Element(desc="Go to channel", bounds=(36, 1515, 252, 1731), clickable=True),
+        Element(desc="Subscribe to Koseki Bijou Ch. hololive.", bounds=(36, 1767, 528, 1887), clickable=True),
+        Element(desc="View Channel", bounds=(552, 1767, 1044, 1887), clickable=True),
+        Element(desc="Sponsored - Demo Ad", bounds=(0, 2007, 1080, 2196), clickable=True),
+    ]
+
+    class _StaticResultsScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(els)
+
+        def swipe_curve(self, _plan):
+            raise AssertionError("should match channels above bottom Sponsored card without scrolling")
+
+    clock = SimClock(start=0.0)
+    driver, _ = _make_yt_driver(_StaticResultsScreen(), clock, tmp_path=tmp_path, watch_time_s=600, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    identities = {
+        "takanashikiara": "Takanashi Kiara Ch. hololive-EN",
+        "kosekibijou": "Koseki Bijou Ch. hololive-EN",
+    }
+    matches = worker._find_channel_results(identities, filtered=True, deadline=driver.clock() + 120)
+    assert [handle for handle, _ in matches] == ["takanashikiara", "kosekibijou"]
+    assert not YouTubeWarmup._matches_verified_channel_name("Koseki Bijou Ch. hololive Clips", "Koseki Bijou Ch. hololive-EN")
+    assert YouTubeWarmup._matches_verified_channel_name("Koseki Bijou Ch. hololive, Verified", "Koseki Bijou Ch. hololive-EN")
+
+
+def test_guarded_screen_verifies_ocr_subscribe_target_and_blocks_stale_or_forbidden():
+    from robotapp.human import Humanizer
+    from robotapp.warmup.base import SessionCutoff
+
+    raw_els = [
+        Element(resource_id="com.google.android.youtube:id/reel_player_footer_container", bounds=(0, 1104, 1080, 2196), clickable=False),
+        Element(desc="Search", bounds=(804, 120, 924, 240), clickable=True),
+    ]
+    sub_ocr = Element(text="Subscribe", desc="Subscribe", resource_id="vision:ocr", bounds=(555, 1895, 724, 1933), clickable=True)
+    share_ocr = Element(text="Share", desc="Share", resource_id="vision:ocr", bounds=(555, 1895, 724, 1933), clickable=True)
+
+    class _OcrRawScreen:
+        def __init__(self, ocr_extra):
+            self.ocr_extra = list(ocr_extra)
+            self.tapped = []
+            self.ocr_calls = 0
+            self.human = Humanizer()
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            if force_ocr:
+                self.ocr_calls += 1
+                return [*raw_els, *self.ocr_extra]
+            return list(raw_els)
+
+        def tap_xy(self, x, y, **_kw):
+            self.tapped.append((x, y))
+
+    # Permitted live OCR Subscribe passes after fresh force_ocr re-verification.
+    raw_ok = _OcrRawScreen([sub_ocr])
+    g_ok = bench.GuardedScreen(raw_ok, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    g_ok.permit_write = lambda action: action == "subscribe"
+    g_ok.tap(sub_ocr)
+    assert raw_ok.ocr_calls == 1
+    assert len(raw_ok.tapped) == 1
+
+    # Stale OCR Subscribe (disappeared on fresh OCR) is still refused.
+    raw_gone = _OcrRawScreen([])
+    g_gone = bench.GuardedScreen(raw_gone, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    g_gone.permit_write = lambda action: action == "subscribe"
+    with pytest.raises(SessionCutoff) as exc_gone:
+        g_gone.tap(sub_ocr)
+    assert exc_gone.value.reason_code == "write_guard"
+    assert not raw_gone.tapped
+
+    # Forbidden OCR control (Share) appearing under target coordinate is still refused.
+    raw_share = _OcrRawScreen([share_ocr])
+    g_share = bench.GuardedScreen(raw_share, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    g_share.permit_write = lambda action: action == "subscribe"
+    with pytest.raises(SessionCutoff) as exc_share:
+        g_share.tap(sub_ocr)
+    assert exc_share.value.reason_code == "write_guard"
+    assert not raw_share.tapped
+
+
+def test_pip_not_real_player_and_check_environment_recovers_focus_overlays(tmp_path):
+    from robotapp.warmup.seed_steer import is_real_video_player
+
+    pip_els = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(708, 1644, 1032, 2220)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(708, 1644, 1032, 2220)),
+        Element(desc="Pause video", resource_id="com.google.android.youtube:id/reel_play_pause_button", bounds=(798, 1860, 942, 2004), clickable=True),
+        Element(text="Upload", bounds=(180, 300, 336, 303)),
+        Element(text="Goroutines", bounds=(96, 1167, 310, 1216)),
+    ]
+    assert is_real_video_player("youtube", pip_els, long_form=False) is False
+
+    full_els = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(0, 108, 1080, 2052)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(0, 108, 1080, 2052)),
+        Element(desc="Pause video", resource_id="com.google.android.youtube:id/reel_play_pause_button", bounds=(468, 1008, 612, 1152), clickable=True),
+    ]
+    assert is_real_video_player("youtube", full_els, long_form=False) is True
+
+    class _OverlayScreen:
+        def __init__(self):
+            self.backs = 0
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(full_els)
+
+        def press_back(self):
+            self.backs += 1
+
+    clock = SimClock(start=0.0)
+    screen = _OverlayScreen()
+    driver, events = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=600, nsf2_long_session=True)
+    driver.app_package = "com.google.android.youtube"
+    started: list[tuple[str, int]] = []
+    driver.phone.start_app = lambda pkg, user=0: started.append((pkg, user))
+    driver.phone.fore_app = lambda: ("io.nekohasekai.sfa", 11)
+
+    usb_els = [
+        Element(text="Your Phone Is Charging. The Following Functions", bounds=(48, 1401, 1032, 1600)),
+        Element(text="Cancel(8S)", resource_id="com.android.settings:id/btn_negative", bounds=(48, 2136, 1032, 2292), clickable=True),
+    ]
+    driver.check_environment(usb_els)
+    assert driver.recovered_focus is True
+    assert screen.backs == 1
+    assert started[-1] == ("com.google.android.youtube", driver.spec.user)
+
+    driver.check_environment(pip_els)
+    assert driver.recovered_focus is True
+    assert len(started) == 2
+
+    launcher_els = [
+        Element(desc="Folder: XOS Family", bounds=(48, 192, 540, 780)),
+        Element(text="XOS Family", resource_id="com.transsion.XOSLauncher:id/folder_icon_name", bounds=(48, 690, 540, 780)),
+    ]
+    driver.check_environment(launcher_els)
+    assert driver.recovered_focus is True
+    assert len(started) == 3
+
+    driver.check_environment(full_els)
+    assert driver.recovered_focus is False
+    triggers = [ev.get("trigger") for ev in events if ev.get("name") == "focus recovered"]
+    assert triggers == ["usb_chooser", "youtube_pip", "launcher_foreground"]
+
+
+def test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds(monkeypatch):
+    import numpy as np
+    from robotapp.ui import U2Screen
+    import robotapp.vision_screen as vs
+
+    full_shorts = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(0, 108, 1080, 2052)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(0, 108, 1080, 2052)),
+    ]
+    pip_shorts = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(708, 1644, 1032, 2220)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(708, 1644, 1032, 2220)),
+    ]
+    channel_page = [Element(text="Shorts", resource_id="com.google.android.youtube:id/tabs_bar_text_tab_view", bounds=(48, 1111, 192, 1255))]
+    assert U2Screen._shorts_ocr_y_range(full_shorts) == (0.40, 0.94)
+    assert U2Screen._shorts_ocr_y_range(pip_shorts) is None
+    assert U2Screen._shorts_ocr_y_range(channel_page) is None
+
+    seen_shapes: list[tuple[int, int]] = []
+    monkeypatch.setattr(vs, "capture_frame_adb", lambda *_a, **_k: (np.zeros((2460, 1080, 3), dtype=np.uint8), 10.0, "raw"))
+
+    def fake_ocr(frame, **_kw):
+        seen_shapes.append(frame.shape[:2])
+        return [Element(text="@hololiveEnglish", desc="@hololiveEnglish", resource_id="vision:ocr", bounds=(170, 876, 496, 920))], 10.0
+
+    monkeypatch.setattr(vs, "ocr_frame", fake_ocr)
+    scr = object.__new__(U2Screen)
+    scr._sync_serial = lambda: "0953925324001286"
+    scr.phone = type("P", (), {"adb": "adb.exe"})()
+    out = scr._ocr_elements(y_range=(0.40, 0.94))
+    y0 = int(round(2460 * 0.40))
+    assert seen_shapes == [(int(round(2460 * 0.94)) - y0, 1080)]
+    assert out[0].bounds == (170, 876 + y0, 496, 920 + y0)
+
+
+
+
+
 

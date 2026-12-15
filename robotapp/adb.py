@@ -224,6 +224,16 @@ def _is_fatal_adb_guard(exc: BaseException) -> bool:
     return bool(getattr(exc, "reason_code", ""))
 
 
+_MUTATING_ADB_SHELL_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:input|am|pm|wm|svc|rm|mv|cp|mkdir|chmod|chown|monkey|reboot|cmd\s+(?:statusbar|overlay|package\s+install)|settings\s+(?:--user\s+\d+\s+)?put)\b",
+    re.I,
+)
+
+
+def _is_mutating_shell_cmd(command: str) -> bool:
+    return bool(_MUTATING_ADB_SHELL_RE.search((command or "").strip()))
+
+
 class _AdbCommandDispatchedError(OSError):
     """Raised when a persistent ADB socket breaks AFTER shell command bytes were sent."""
 
@@ -471,7 +481,7 @@ class AdbPhone:
                 elif pkt_id == 3:
                     raise EOFError("persistent adb shell exited")
         except (OSError, EOFError) as exc:
-            if sent and not isinstance(exc, (TimeoutError, socket.timeout)):
+            if sent and _is_mutating_shell_cmd(command) and not isinstance(exc, (TimeoutError, socket.timeout)):
                 raise _AdbCommandDispatchedError(f"persistent adb shell dropped after command dispatch: {exc}") from exc
             raise
 
@@ -516,7 +526,7 @@ class AdbPhone:
                     raise EOFError("persistent adb shell closed by peer")
                 self._persistent_buf.extend(chunk)
         except (OSError, EOFError) as exc:
-            if sent and not isinstance(exc, (TimeoutError, socket.timeout)):
+            if sent and _is_mutating_shell_cmd(command) and not isinstance(exc, (TimeoutError, socket.timeout)):
                 raise _AdbCommandDispatchedError(f"persistent adb shell dropped after command dispatch: {exc}") from exc
             raise
 
@@ -1057,7 +1067,13 @@ class AdbPhone:
             raise
         except AdbError:
             return ""
-        return out.strip().splitlines()[0] if out.strip() else ""
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if not lines:
+            return ""
+        for ln in lines:
+            if not ln.lower().endswith("=null"):
+                return ln
+        return lines[0]
 
     def close_system_dialogs(self) -> str:
         """Close system pop-ups (USB chooser, ANR box, notification shade) with adb only.
@@ -1112,13 +1128,22 @@ class AdbPhone:
         `resolve-activity` answers nothing and the app looked "not installed" (a login in a fresh space
         failed that way, 2026-11-21). Wait for it, nudging with `pm install-existing`.
         """
+        def _am_start_ok(raw_out: str) -> bool:
+            low = (raw_out or "").strip().lower()
+            if not low:
+                return False
+            return not any(
+                bad in low
+                for bad in ("error:", "does not exist", "unable to resolve", "not running", "securityexception")
+            )
+
         self.guard.check("open an app")
         cache_key = (int(user), package)
         component = self._component_cache.get(cache_key, "")
         if component:
             try:
                 out = self.shell(f"am start --user {user} -n '{component}'", timeout=30).strip()
-                if "error:" not in out.lower() and "does not exist" not in out.lower():
+                if _am_start_ok(out):
                     return out
             except Exception as exc:  # noqa: BLE001 - invalidate cache and re-resolve below
                 if _is_fatal_adb_guard(exc):
@@ -1133,15 +1158,6 @@ class AdbPhone:
                 if val.startswith(prefix) and " " not in val and len(val) > len(prefix):
                     return val
             return ""
-
-        def _am_start_ok(raw_out: str) -> bool:
-            low = (raw_out or "").strip().lower()
-            if not low:
-                return False
-            return not any(
-                bad in low
-                for bad in ("error:", "does not exist", "unable to resolve", "not running", "securityexception")
-            )
 
         last_adb_error: AdbError | None = None
         saw_clean_shell = False
@@ -1169,11 +1185,12 @@ class AdbPhone:
                 if component:
                     break
             if not component:
-                try:
-                    self.shell(f"pm install-existing --user {user} {package}", timeout=30)
-                except Exception as exc:  # noqa: BLE001 - the nudge is best effort
-                    if _is_fatal_adb_guard(exc):
-                        raise
+                if int(user) != 0:
+                    try:
+                        self.shell(f"pm install-existing --user {user} {package}", timeout=30)
+                    except Exception as exc:  # noqa: BLE001 - the nudge is best effort
+                        if _is_fatal_adb_guard(exc):
+                            raise
                 time.sleep(delay)
                 delay = min(1.5, delay * 1.8)
 
