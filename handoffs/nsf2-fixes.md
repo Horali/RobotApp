@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 22:55
+Updated: 2026-12-15 23:23
 Agent: T3 Code, Antigravity Sub3 gemini-pro-orchestrator-neon (no subagents)
 Touches: none
 
@@ -40,10 +40,13 @@ Base Python 3.12 `-B` (the venv Python gives "Access denied"), env `PYTHONPATH=C
 ## Hard rules
 Never press Post/Share/Upload/Download. Never type passwords or codes. Never solve a CAPTCHA. Never uninstall or clear app data. Never touch User 0, the Samsung or GTA 6 Clips. Heat: start under 43 C, stop at 45 C. No phone use 05:30-10:00 WIB. Phone locked: wait. Never create `window_override.json`. Do not loosen gates or is_niche. No secrets in files. No AI attribution in commits. Conventional Commits. Stage by name.
 
-## Progress (Batch A Steps 1-3 done)
-- Fix 1 (`b559bb6`): adaptive 70-130% watch (`clip_length.py`, `base.py`); live IG `fx_a1_ig_5` 3/3 (`23.94s`, `30.11s`, `33.92s`).
-- Fix 2 (`1aa050b`): `refresh_feed_tab`, seed-reserve transition, TT/IG profile-tap retry, `:id/dvc` filter; live TT `fx_a2_tt_3` `feed_refreshed=True`, 2/2 verified.
-- Fix 3 (committed): niche feed watch + fast off-niche skip (`nichebench.py`); live IG `fx_a3_ig` 2/2 loop (`16s`/`19s`), `feed_refreshed=True`, 6/6 off-niche skipped (0.9-1.5s). Next: Fix 4 `--allow-writes`.
+## Progress (Batch A Steps 1-4 complete, live-proven on IG & TT)
+- Fix 1 (`b559bb6`): `clip_length.py`, 70-130% watch (`base.py`), IG Reels-tab/tile fix. Live IG `fx_a1_ig_5`: 3/3 (`23.94s`, `30.11s`, `33.92s`).
+- Fix 2 (`1aa050b`): `refresh_feed_tab`, seed-reserve transition, TT/IG profile-tap retry, `:id/dvc` filter. Live TT `fx_a2_tt_3`: 2/2, `feed_refreshed=True`.
+- Fix 3 (`0a75160`): niche feed watch & fast off-niche skip (`nichebench.py`). Live IG `fx_a3_ig`: 2/2 loop, 6/6 off skipped.
+- Fix 4 (committed): `niche_writes.py`, vtubers test-brand session cap lift (`base.py`), IG/TT/probe write hooks.
+  - Live IG `fx_a4_ig_2` (12m, allow-writes): PASS `seed_ok=True`, 4 verified seed watches + 2 feed niche (`momenzuvt` 25.14s loop 26.8s, `moricalliope_official` 40.78s loop 37.7s), 5 off skipped, 4 likes, 2 follows.
+  - Live TT `fx_a4_tt` (12m, allow-writes): PASS `seed_ok=True`, 4 verified seed watches (`33.4-47.0s`), `feed_refreshed=True`, 7 off skipped, 2 likes, 1 follow. Next: merge `explore/niche-seed-feed-2` & Batch B.
 
 ## Done when
 Batch A works live (the watch times vary, the feed refreshes, niche feed items get watched, and likes or follows happen), Instagram seed passes 3/3 live, then TikTok seed 3/3. Report to Queen Hora after each batch. Same failure 5 times in a row: stop and report.
