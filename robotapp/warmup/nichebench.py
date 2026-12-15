@@ -1547,6 +1547,15 @@ class GuardedScreen:
             raise SessionCutoff("search_guard", "search control is forbidden in feed-only mode")
         if self._forbidden(element):
             raise SessionCutoff("write_guard", "refused a protected screen control")
+        if says_play_sheet(self.current) and dismiss_control([element]) is not None:
+            fresh = self.elements()
+            if not says_play_sheet(fresh):
+                return
+            fresh_btn = dismiss_control(fresh)
+            if fresh_btn is None or self._forbidden(fresh_btn):
+                self.press_back()
+                return
+            element = fresh_btn
         # Check the exact point passed to u2, including the humanizer's offset.
         self.tap_xy(*self.raw.human.tap_point(element.bounds), target_w=max(1, element.bounds[2] - element.bounds[0]))
 

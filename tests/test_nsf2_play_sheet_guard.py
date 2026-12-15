@@ -1,9 +1,13 @@
-"""Regression tests for a stale or mid-tap Google Play sheet over TikTok (nsf2_tt_seed1).
+"""Regression tests for a stale or mid-tap Google Play sheet over TikTok (nsf2_tt_seed1/2).
 
-Live geometry from data/nichebench/20261215-164342-433966-tiktok-nsf2_tt_seed1:
+Live geometry from data/nichebench/20261215-164342-433966-tiktok-nsf2_tt_seed1 and
+data/nichebench/20261215-170144-136347-tiktok-nsf2_tt_seed2:
 - screen-0005: TikTok home with Profile at [864, 2193, 1080, 2340].
 - screen-0006/0007: Play sheet with Dismiss update dialog at [918, 1224, 1080, 1386]
   and Download from Play at [558, 2184, 1008, 2304].
+- nsf2_tt_seed2 screen-0006 (still sliding up): Dismiss update dialog at [918, 1331, 1080, 1493];
+  settled screen-0007 moved it up 107 px to [918, 1224, 1080, 1386] with the non-clickable
+  "Download additional files from Google Play?\\n" heading at [72, 1386, 1080, 1630].
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from robotapp.fake import FakePhone, fake_warmup_guard
-from robotapp.play_sheet import PLAY_PACKAGE
+from robotapp.play_sheet import PLAY_PACKAGE, close_play_sheet
 from robotapp.ui import Element
 from robotapp.warmup import WarmupSessionDriver, WarmupSpec
 from robotapp.warmup.base import SessionCutoff
@@ -43,6 +47,31 @@ PLAY_SHEET = [
 
 PROFILE_POINT = (972, 2266)  # Profile center, overlapping old Download from Play [558..1008, 2184..2304]
 DISMISS_POINT = (999, 1305)  # Dismiss update dialog center
+
+# Exact nsf2_tt_seed2 screen-0006: the same Play sheet 107 px lower while still sliding up.
+PLAY_ANIM = [
+    Element(desc="Dismiss update dialog", bounds=(918, 1331, 1080, 1493), clickable=True),
+    Element(desc="Download additional files from Google Play?\n", bounds=(72, 1493, 1080, 1737)),
+    Element(
+        text="TikTok needs to download additional files to add features to the app.",
+        bounds=(72, 1737, 1008, 2101),
+    ),
+    Element(desc="Learn more", bounds=(72, 2291, 522, 2411), clickable=True),
+    Element(text="Download from Play", bounds=(558, 2291, 1008, 2411), clickable=True),
+]
+ANIMATED_DISMISS_POINT = (999, 1412)  # Dismiss center in screen-0006, now under settled heading
+
+# A second upward shift: the settled heading now covers the previous settled Dismiss center (999, 1305).
+PLAY_SHIFT2 = [
+    Element(desc="Dismiss update dialog", bounds=(918, 1117, 1080, 1279), clickable=True),
+    Element(desc="Download additional files from Google Play?\n", bounds=(72, 1279, 1080, 1523)),
+    Element(
+        text="TikTok needs to download additional files to add features to the app.",
+        bounds=(72, 1523, 1008, 1887),
+    ),
+    Element(desc="Learn more", bounds=(72, 2077, 522, 2197), clickable=True),
+    Element(text="Download from Play", bounds=(558, 2077, 1008, 2197), clickable=True),
+]
 
 
 def _in_bounds(x: int, y: int, bounds: tuple[int, int, int, int]) -> bool:
@@ -126,6 +155,28 @@ class _StateScreen:
                 self.phone.fore_package = PKG
 
 
+class _AdvancingPlayScreen(_StateScreen):
+    """Advance Play sheet frames after each elements() read to model an upward slide."""
+
+    def __init__(
+        self,
+        states: dict[str, list[Element]],
+        *,
+        initial: str,
+        on_read_next: dict[str, str] | None = None,
+        **kwargs,
+    ) -> None:
+        super().__init__(states, initial=initial, **kwargs)
+        self.on_read_next = on_read_next or {}
+
+    def elements(self, *, force_ocr: bool = False) -> list[Element]:
+        elements = super().elements(force_ocr=force_ocr)
+        following = self.on_read_next.get(self.state)
+        if following is not None:
+            self.state = following
+        return elements
+
+
 def _spec() -> WarmupSpec:
     return WarmupSpec.from_json({
         "proto": 1,
@@ -185,6 +236,59 @@ def test_close_play_sheet_refreshes_guarded_current_so_profile_tap_succeeds() ->
     assert raw.taps[1] == PROFILE_POINT
     assert "Download from Play" not in raw.hit_labels
     assert _download_taps(raw) == []
+
+
+def test_close_play_sheet_animation_shift_taps_settled_dismiss_not_stale_coordinate() -> None:
+    raw = _AdvancingPlayScreen(
+        {"home": HOME, "play_anim": PLAY_ANIM, "play": PLAY_SHEET},
+        initial="play_anim",
+        on_read_next={"play_anim": "play"},
+        back_map={"play": "home"},
+    )
+    phone = _OfflinePhone(raw, fore_package=PLAY_PACKAGE)
+    raw.attach(phone)
+    guard = _guard(raw)
+    driver = WarmupSessionDriver(_spec(), phone, guard, lambda _ev: None, sleep=lambda _s: None)
+    driver.app_package = PKG
+
+    animating_elements = guard.elements()
+    assert guard.current is animating_elements
+    driver._close_play_sheet(animating_elements)
+
+    assert raw.state == "home"
+    assert raw.backs == 0
+    assert raw.taps == [DISMISS_POINT]
+    assert ANIMATED_DISMISS_POINT not in raw.taps
+    assert raw.hit_labels == ["Dismiss update dialog"]
+    assert "Download from Play" not in raw.hit_labels
+    assert _download_taps(raw) == []
+    assert guard.current == HOME
+    assert phone.fore_package == PKG
+
+
+def test_close_play_sheet_double_shift_write_guard_falls_back_to_back() -> None:
+    raw = _AdvancingPlayScreen(
+        {"home": HOME, "play_anim": PLAY_ANIM, "play": PLAY_SHEET, "play2": PLAY_SHIFT2},
+        initial="play_anim",
+        on_read_next={"play_anim": "play", "play": "play2"},
+        back_map={"play2": "home"},
+    )
+    phone = _OfflinePhone(raw, fore_package=PLAY_PACKAGE)
+    raw.attach(phone)
+    guard = _guard(raw)
+    driver = WarmupSessionDriver(_spec(), phone, guard, lambda _ev: None, sleep=lambda _s: None)
+    driver.app_package = PKG
+
+    animating_elements = guard.elements()
+    driver._close_play_sheet(animating_elements)
+
+    assert raw.state == "home"
+    assert raw.backs == 1
+    assert raw.taps == []
+    assert raw.hit_labels == []
+    assert _download_taps(raw) == []
+    assert guard.current == HOME
+    assert phone.fore_package == PKG
 
 
 # --- mid-tap Play hijack self-healing --------------------------------------------------------------------------
@@ -261,6 +365,50 @@ def test_current_play_sheet_blocks_download_tap_and_coordinate_immediately() -> 
     assert stop2.value.reason_code == "write_guard"
     assert raw2.taps == []
     assert raw2.backs == 0
+
+
+def test_download_tap_on_animating_play_sheet_is_refused_immediately_with_zero_taps_and_backs() -> None:
+    raw = _StateScreen({"play_anim": PLAY_ANIM}, initial="play_anim")
+    phone = _OfflinePhone(raw, fore_package=PLAY_PACKAGE)
+    raw.attach(phone)
+    guard = _guard(raw)
+    guard.elements()
+
+    download = next(e for e in PLAY_ANIM if e.text == "Download from Play")
+    with pytest.raises(SessionCutoff) as stop:
+        guard.tap(download)
+
+    assert stop.value.reason_code == "write_guard"
+    assert raw.taps == []
+    assert raw.hit_labels == []
+    assert raw.backs == 0
+
+
+@pytest.mark.parametrize("code", ["user_guard", "thermal_pause"])
+def test_close_play_sheet_never_swallows_non_write_guard_cutoffs(code: str) -> None:
+    class _RaisingScreen:
+        def __init__(self) -> None:
+            self.backs = 0
+            self.elements_reads = 0
+
+        def elements(self) -> list[Element]:
+            self.elements_reads += 1
+            return PLAY_SHEET
+
+        def tap(self, element: Element) -> None:
+            raise SessionCutoff(code, "stop from elsewhere")
+
+        def press_back(self) -> None:
+            self.backs += 1
+
+    phone = FakePhone(guard=fake_warmup_guard())
+    phone._fore = PLAY_PACKAGE
+    screen = _RaisingScreen()
+    with pytest.raises(SessionCutoff) as stop:
+        close_play_sheet(phone, screen, PLAY_SHEET, package=PKG, user=11, sleep=lambda _s: None)
+
+    assert stop.value.reason_code == code
+    assert screen.backs == 0
 
 
 def test_empty_current_with_play_sheet_from_elements_blocks_coordinate_with_zero_raw_taps() -> None:
