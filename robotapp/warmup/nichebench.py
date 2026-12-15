@@ -894,9 +894,27 @@ def format_report(report: dict) -> str:
     return "\n".join(lines)
 
 
+CLEANUP_BUFFER_S = 30
+
+
 def check_probe_window(now: datetime) -> None:
     if wall_time(5, 30) <= now.astimezone(WIB).time() < wall_time(10):
         raise OutsideWindow("nichebench must leave the phone free from 05:30 to 10:00 WIB")
+
+
+def check_main_status_idle(status_path: Path | None = None) -> None:
+    """Fail closed unless main RobotApp/data/status.json is readable and state == 'idle'."""
+    path = status_path or (SHARED_DATA / "status.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise SessionCutoff("main_busy", "main RobotApp status.json is unreadable") from exc
+    if not isinstance(data, dict):
+        raise SessionCutoff("main_busy", "main RobotApp status.json is invalid")
+    state = str(data.get("state") or "").strip().lower()
+    if state != "idle":
+        job = str(data.get("job") or "unknown").strip()
+        raise SessionCutoff("main_busy", f"main RobotApp is busy ({job}: {state or 'unknown'})")
 
 
 class ProbeWindow(WindowGuard):
@@ -1217,10 +1235,12 @@ def sample_probe_feed(
 
 
 def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir: Path,
-             allow_writes: bool, search_stream: bool = False, now=lambda: datetime.now(WIB), sleep=time.sleep) -> dict:
+             allow_writes: bool, search_stream: bool = False, vtubers_build_probe: bool = False,
+             now=lambda: datetime.now(WIB), sleep=time.sleep) -> dict:
     digest = frozen_checksum()
-    if app not in RUNNERS or not DUMP_NAME.fullmatch(label) or not 0 < minutes <= 6 or not 0 <= sample_feed <= 20:
-        raise ValueError("invalid live app, label, or duration (maximum six minutes)")
+    if (app not in RUNNERS or not DUMP_NAME.fullmatch(label) or not math.isfinite(minutes)
+            or minutes <= 0 or (not vtubers_build_probe and minutes > 6) or not 0 <= sample_feed <= 20):
+        raise ValueError("invalid live app, label, or duration (maximum six minutes unless --vtubers-build-probe)")
     check_probe_window(now())
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
@@ -1249,12 +1269,17 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         locked = True
         start = now()
         check_probe_window(start)
-        deadline = min(start + timedelta(minutes=minutes), room_until(start))
+        check_main_status_idle()
+        deadline = min(start + timedelta(minutes=minutes), room_until(start) - timedelta(seconds=CLEANUP_BUFFER_S))
         guard = ProbeWindow(now)
         guard.deadline = deadline
+        guard.check("start probe")
         ledger = default_ledger_path(SHARED_DATA)
-        allowed, why = can_live_search(app, ledger_path=ledger, now=start)
-        if not allowed:
+        try:
+            allowed, why = can_live_search(app, ledger_path=ledger, now=start)
+        except (OSError, ValueError) as exc:
+            raise SessionCutoff("search_budget", "search ledger unavailable") from exc
+        if not allowed and not vtubers_build_probe:
             raise SessionCutoff("search_budget", why)
         serial = discover_serial(adb)
         cache_path = SHARED_DATA / "transports.json"
@@ -1293,6 +1318,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
 
         def verify():
             guard.check()
+            check_main_status_idle()
             if current_user(phone) != USER:
                 raise SessionCutoff("user_guard", "User 11 is no longer in front")
             battery = phone.battery()
@@ -1353,6 +1379,15 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             worker.poster._open()
             driver.check_environment(screen.elements())
             driver.handle = probe_account(worker)
+            if (vtubers_build_probe and (spec.brand_id, spec.user) == (BRAND, USER)
+                    and norm_handle_strict(driver.handle) == HANDLES[app]):
+                phone._vtubers_build_probe = {
+                    "build_probe": True,
+                    "brand_id": BRAND,
+                    "user": USER,
+                    "app": app,
+                    "handle": driver.handle,
+                }
             spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (65 if sample_feed else 20))
             watch = WatchEvidence(worker)
             seed_start = now()
@@ -1371,6 +1406,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
         events.append({"t": "probe_stopped", "reason": reason})
     finally:
+        if phone is not None and hasattr(phone, "_vtubers_build_probe"):
+            try:
+                delattr(phone, "_vtubers_build_probe")
+            except AttributeError:
+                pass
         try:
             if phone is not None and (switched or zone_changed or screen is not None):
                 cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
@@ -1405,7 +1445,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     if cleanup_failed:
         result.reason += "; cleanup error"
     report = {
-        "mode": "live", "frozen_niche_sha256": digest, "output_dir": str(out),
+        "mode": "live", "vtubers_build_probe": bool(vtubers_build_probe),
+        "frozen_niche_sha256": digest, "output_dir": str(out),
         "seed_ok": seed_ok, "seed_time": result.seed_time, "seeded_handles": result.seeded_handles,
         "feed_niche": {"hits": result.feed_hits, "total": result.feed_total},
         "niche_watch_share": {"niche_watch_s": result.niche_watch_s, "all_watch_s": result.all_watch_s},
@@ -1431,19 +1472,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", default="probe", help="letters, digits, hyphen or underscore")
     parser.add_argument("--allow-writes", action="store_true", help="allow the existing plan and write gate")
     parser.add_argument("--search-stream", action="store_true", help="watch videos in keyword search results during a live probe")
+    parser.add_argument("--vtubers-build-probe", action="store_true",
+                        help="explicit opt-in for vtubers User 11 build probes (>6m duration and repeated logged searches)")
     parser.add_argument("--strict", action="store_true", help="exit 1 if any replay or probe fails")
     args = parser.parse_args(argv)
+    if args.vtubers_build_probe and not args.live:
+        parser.error("--vtubers-build-probe requires --live")
     if not 0 <= args.sample_feed <= 20:
         parser.error("--sample-feed must be between 0 and 20")
-    if not math.isfinite(args.minutes) or not 0 < args.minutes <= 6:
-        parser.error("--minutes must be greater than 0 and at most 6")
+    if not math.isfinite(args.minutes) or args.minutes <= 0 or (not args.vtubers_build_probe and args.minutes > 6):
+        parser.error("--minutes must be finite and greater than 0 (at most 6 unless --vtubers-build-probe)")
     if not DUMP_NAME.fullmatch(args.label):
         parser.error("invalid --label")
     try:
         if args.live:
             report = run_live(ALIASES[args.live], minutes=args.minutes, sample_feed=args.sample_feed,
                               label=args.label, out_dir=args.out_dir, allow_writes=args.allow_writes,
-                              search_stream=args.search_stream)
+                              search_stream=args.search_stream, vtubers_build_probe=args.vtubers_build_probe)
         else:
             report = run_offline(normalize_apps(args.app), args.s11_dir, args.sample_feed)
     except (ValueError, OSError, OutsideWindow) as exc:

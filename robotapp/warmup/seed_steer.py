@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
 from ..config import Settings
 from ..ui import Element
+from ..window import build_mode
 from .creators import platform_seed_allowlist, seed_creators
 from .plan import is_own_account
 from .search_budget import (
@@ -265,6 +266,43 @@ def _is_fake_phone(phone: object) -> bool:
     return getattr(phone, "serial", "") == "fake:5555"
 
 
+_VTUBERS_BRAND_ID = "a3fbbea9b9fb493bb1473577aa94ad95"
+_VTUBERS_USER = 11
+_VTUBERS_MODEL = "Infinix_X6815D"
+_VTUBERS_HANDLES = {
+    "instagram": "horalixscripts8",
+    "tiktok": "vtubersclips70",
+    "youtube": "vtubersclips90",
+}
+
+
+def _vtubers_build_probe_exempt(phone: object, app: str) -> tuple[bool, str]:
+    """Verify strict vtubers build-probe conditions; never trust job JSON flags."""
+    if not build_mode():
+        return False, ""
+    try:
+        norm_app = normalize_app(app)
+    except ValueError:
+        return False, ""
+    expected_handle = _VTUBERS_HANDLES.get(norm_app)
+    if not expected_handle:
+        return False, ""
+    if getattr(phone, "expected_model", "") != _VTUBERS_MODEL:
+        return False, ""
+    if str(getattr(phone, "serial", "") or "").upper().startswith(("SM_", "SM-")):
+        return False, ""
+    probe = getattr(phone, "_vtubers_build_probe", None)
+    if not isinstance(probe, dict) or probe.get("build_probe") is not True:
+        return False, ""
+    if probe.get("brand_id") != _VTUBERS_BRAND_ID or probe.get("user") != _VTUBERS_USER:
+        return False, ""
+    if probe.get("app") != norm_app:
+        return False, ""
+    if not handles_equal(str(probe.get("handle") or ""), expected_handle):
+        return False, ""
+    return True, f"vtubers build probe ({norm_app}: @{expected_handle})"
+
+
 def live_search_allowed(
     phone: object,
     app: str,
@@ -277,9 +315,15 @@ def live_search_allowed(
         return (True, "offline")
     resolved = ledger_path or default_ledger_path(Settings().data_dir)
     try:
-        return can_live_search(app, ledger_path=resolved, now=now)
+        allowed, reason = can_live_search(app, ledger_path=resolved, now=now)
     except (OSError, ValueError):
         return False, "search ledger unavailable"
+    if allowed:
+        return True, reason
+    exempt, exempt_reason = _vtubers_build_probe_exempt(phone, app)
+    if exempt:
+        return True, f"{exempt_reason}; {reason}"
+    return False, reason
 
 
 def reserve_live_search(
