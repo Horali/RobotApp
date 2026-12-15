@@ -645,6 +645,11 @@ def test_run_live_vtubers_build_probe_integrates_nsf2_metrics_and_evidence_file(
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")
     monkeypatch.setattr(bench, "AdbPhone", make_phone)
+    monkeypatch.setattr(
+        bench,
+        "open_pinned_usb_phone",
+        lambda adb, guard, **_kw: make_phone(adb, "0953925324001286", guard),
+    )
     monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_args, **_kw: None)
     monkeypatch.setattr(bench, "restore_screen_timeout", lambda *_args, **_kw: None)
     monkeypatch.setattr(bench, "ensure_standby_active", lambda *_args, **_kw: None)
@@ -658,6 +663,7 @@ def test_run_live_vtubers_build_probe_integrates_nsf2_metrics_and_evidence_file(
     monkeypatch.setattr(bench.timezone, "set_zone", lambda *_args, **_kw: None)
     monkeypatch.setattr(bench.U2Screen, "connect", lambda *_args, **_kw: raw_screen)
     monkeypatch.setitem(bench.RUNNERS, "youtube", LiveProofWorker)
+    monkeypatch.setattr(bench, "verify_probe_account", lambda *_args, **_kw: "vtubersclips90")
     monkeypatch.setattr(bench, "default_ledger_path", lambda _p: ledger_path)
     orig_probe_driver = bench.ProbeDriver
     monkeypatch.setattr(
@@ -806,6 +812,11 @@ def test_non_opt_in_run_live_preserves_stock_report_shape(tmp_path, monkeypatch)
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")
     monkeypatch.setattr(bench, "AdbPhone", make_phone)
+    monkeypatch.setattr(
+        bench,
+        "open_pinned_usb_phone",
+        lambda adb, guard, **_kw: make_phone(adb, "0953925324001286", guard),
+    )
     monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_args, **_kw: None)
     monkeypatch.setattr(bench, "restore_screen_timeout", lambda *_args, **_kw: None)
     monkeypatch.setattr(bench, "ensure_standby_active", lambda *_args, **_kw: None)

@@ -13,7 +13,7 @@ and never grants identity, player, or search credit without real post-state.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..post.youtube import YOUTUBE
 from ..ui import Element
@@ -128,6 +128,34 @@ def _element_overlaps_protected(target: Element, elements: list[Element]) -> boo
         if safe_box[0] < safe_box[2] and safe_box[1] < safe_box[3] and _overlaps(safe_box, other.bounds):
             return True
     return False
+
+
+def _safe_channel_row_target(target: Element, elements: list[Element]) -> Element | None:
+    """Return a safe clickable target for a channel row, trimming right-side protected controls."""
+    if _is_protected_control(target):
+        return None
+    if not _element_overlaps_protected(target, elements):
+        return target
+    tx1, ty1, tx2, ty2 = target.bounds
+    if (tx2 - tx1) < 400:
+        return None
+    overlapping = [
+        other
+        for other in elements
+        if other is not target
+        and other.area
+        and _is_protected_control(other)
+        and _overlaps(target.bounds, other.bounds)
+    ]
+    if not overlapping or not all(other.bounds[0] > tx1 + 160 for other in overlapping):
+        return None
+    new_right = min(other.bounds[0] for other in overlapping) - 40
+    if (new_right - tx1) < 120:
+        return None
+    trimmed = replace(target, bounds=(tx1, ty1, new_right, ty2))
+    if _is_protected_control(trimmed) or _element_overlaps_protected(trimmed, elements):
+        return None
+    return trimmed
 
 
 def _read_search_query(elements: list[Element]) -> str:
@@ -329,16 +357,19 @@ def _find_retained_target_with_reason(
             continue
         if _inside_boxes(el, sp_boxes):
             continue
-        if _is_protected_control(el) or _element_overlaps_protected(el, app_els):
+        safe_el = _safe_channel_row_target(el, app_els)
+        if safe_el is None:
             saw_protected = True
             continue
-        if element_fingerprint(el) in stale:
+        if _inside_boxes(safe_el, sp_boxes):
+            continue
+        if element_fingerprint(el) in stale or element_fingerprint(safe_el) in stale:
             saw_stale = True
             continue
         return (
             GuardedRouteTarget(
                 kind="channel",
-                element=el,
+                element=safe_el,
                 handle=handle,
                 title=allowed_ids[handle],
                 query=want_q,

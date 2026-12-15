@@ -27,6 +27,7 @@ from robotapp.warmup.replay_screen import SimClock, build_vtubers_spec
 from robotapp.warmup.search_budget import summary
 from robotapp.warmup.youtube import YouTubeWarmup
 from robotapp.warmup.youtube_route import (
+    _safe_channel_row_target,
     element_fingerprint,
     find_authorized_retained_target,
     is_blank_litho_shorts_grid,
@@ -913,3 +914,35 @@ def test_guarded_recovery_never_grants_player_or_search_credit_without_real_post
     assert res.reason == "no_verified_player"
     assert res.player_verified is False
     assert res.search_credit is False
+
+def test_safe_channel_row_target_trims_right_side_subscribe_control() -> None:
+    """A full-width channel row overlapping a right-side Subscribe button trims left of it."""
+    row = Element(desc="hololive English", bounds=(0, 400, 1080, 580), clickable=True)
+    subscribe = Element(desc="Subscribe to hololive English.", bounds=(800, 440, 1040, 530), clickable=True)
+    safe = _safe_channel_row_target(row, [row, subscribe])
+    assert safe is not None
+    assert safe.bounds[0] == 0
+    assert safe.bounds[1] == 400
+    assert safe.bounds[3] == 580
+    assert safe.bounds[2] <= 760
+    assert safe.bounds[2] <= subscribe.bounds[0] - 40
+    assert not (
+        safe.bounds[0] < subscribe.bounds[2]
+        and subscribe.bounds[0] < safe.bounds[2]
+        and safe.bounds[1] < subscribe.bounds[3]
+        and subscribe.bounds[1] < safe.bounds[3]
+    )
+
+
+def test_safe_channel_row_target_rejects_direct_narrow_and_left_protected_controls() -> None:
+    """A direct Subscribe element, a narrow row, or a left-overlapping control returns None."""
+    subscribe = Element(desc="Subscribe to hololive English.", bounds=(800, 440, 1040, 530), clickable=True)
+    direct = Element(desc="Subscribe", bounds=(800, 440, 1040, 530), clickable=True)
+    assert _safe_channel_row_target(direct, [direct, subscribe]) is None
+
+    narrow = Element(desc="hololive English", bounds=(620, 400, 940, 580), clickable=True)
+    assert _safe_channel_row_target(narrow, [narrow, subscribe]) is None
+
+    left_protected = Element(desc="Subscribe to hololive English.", bounds=(120, 440, 420, 530), clickable=True)
+    row = Element(desc="hololive English", bounds=(0, 400, 1080, 580), clickable=True)
+    assert _safe_channel_row_target(row, [row, left_protected]) is None

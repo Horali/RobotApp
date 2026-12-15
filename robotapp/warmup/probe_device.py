@@ -1000,7 +1000,11 @@ def _read_instagram_identity_only(worker) -> tuple[str | None, list[Element] | N
     return handle, elements, True
 
 
-def _read_youtube_identity_only(worker) -> tuple[str | None, list[Element] | None, bool]:
+def _read_youtube_identity_only(
+    worker,
+    *,
+    expected_handle: str = "",
+) -> tuple[str | None, list[Element] | None, bool]:
     """Open ONLY YouTube's `You` tab (and optional `View channel`) WITHOUT tapping `Home` or `_back_to_feed`."""
     poster = getattr(worker, "poster", None)
     driver = getattr(worker, "driver", None)
@@ -1030,15 +1034,13 @@ def _read_youtube_identity_only(worker) -> tuple[str | None, list[Element] | Non
         _check_youtube_signin_block(elements)
         _check_worker_environment(worker, elements)
         channel = poster._channel_in(elements, height)
-        view_channel = next(
-            (
-                e
-                for e in filter_app_elements(elements)
-                if e.enabled and e.clickable and e.says("View channel") and e.bounds[1] < height * 0.60
-            ),
-            None,
-        )
-        header_bottom = view_channel.bounds[3] if view_channel is not None else height * 0.30
+        view_channels = [
+            e
+            for e in filter_app_elements(elements)
+            if e.enabled and e.says("View channel") and e.bounds[1] < height * 0.60
+        ]
+        view_channel = next((e for e in view_channels if e.clickable), None)
+        header_bottom = max((e.bounds[3] for e in view_channels), default=height * 0.30)
         yt_handle = extract_youtube_handle([e for e in elements if e.bounds[1] < header_bottom], height)
         if channel is not None or yt_handle is not None or view_channel is not None:
             break
@@ -1053,6 +1055,7 @@ def _read_youtube_identity_only(worker) -> tuple[str | None, list[Element] | Non
             except RuntimeError:
                 pass
 
+    want = norm_handle_strict(expected_handle)
     if yt_handle is None and (channel is not None or view_channel is not None):
         if view_channel is not None and driver is not None and driver.safe_tap(view_channel):
             driver.sleep(1.5)
@@ -1073,10 +1076,16 @@ def _read_youtube_identity_only(worker) -> tuple[str | None, list[Element] | Non
                     driver.sleep(1.0)
                 elements = screen.elements()
                 _check_worker_environment(worker, elements)
-        if yt_handle is None and hasattr(worker, "_with_optional_ocr"):
-            yt_handle, _, _ = worker._with_optional_ocr(
+        if (
+            yt_handle is None or (want and norm_handle_strict(yt_handle) != want)
+        ) and hasattr(worker, "_with_optional_ocr"):
+            you_handle, _, _ = worker._with_optional_ocr(
                 lambda els: extract_youtube_handle([e for e in els if e.bounds[1] < header_bottom], height),
             )
+            if you_handle is not None and (
+                yt_handle is None or (want and norm_handle_strict(you_handle) == want)
+            ):
+                yt_handle = you_handle
 
     if channel is None and yt_handle is None:
         raise NonRecoverableStop(
@@ -1139,7 +1148,7 @@ def verify_probe_account(
         return str(handle)
 
     if platform == "youtube":
-        handle, you_els, used_identity_only = _read_youtube_identity_only(worker)
+        handle, you_els, used_identity_only = _read_youtube_identity_only(worker, expected_handle=want)
         if norm_handle_strict(handle or "") != want:
             raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
         if return_to_feed and used_identity_only:

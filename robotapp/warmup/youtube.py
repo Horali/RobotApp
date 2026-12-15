@@ -56,6 +56,10 @@ log = logging.getLogger("robotapp")
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
+_YT_STAT_COUNT_RE = re.compile(
+    r"^(\d+(?:\.\d+)?[kmb]?)\s+(?:videos?|subscribers?|shorts?)\b",
+    re.IGNORECASE,
+)
 _VIDEO_CARD_AD_RE = re.compile(
     r"\b(?:sponsored|install|download|paid partnership|advertisement|promoted)\b",
     re.IGNORECASE,
@@ -113,8 +117,44 @@ def extract_youtube_handle(elements: list[Element], height: int = 2400) -> str |
     return next(_youtube_header_handles(elements, height), None)
 
 
+def _strip_overlapping_stat_suffix(el: Element, handle: str, app_elements: list[Element]) -> str:
+    """Strip a YouTube stat count merged into an OCR @handle when a sibling a11y box proves the overlap."""
+    if el.resource_id != "vision:ocr":
+        return handle
+    el_left, el_top, el_right, el_bot = el.bounds
+    el_h = el_bot - el_top
+    if el_h <= 0:
+        return handle
+    handle_low = handle.lower()
+    for other in app_elements:
+        if other is el or other.resource_id == "vision:ocr":
+            continue
+        o_left, o_top, o_right, o_bot = other.bounds
+        o_h = o_bot - o_top
+        min_h = min(el_h, o_h)
+        if min_h <= 0:
+            continue
+        v_overlap = min(el_bot, o_bot) - max(el_top, o_top)
+        if v_overlap < 0.5 * min_h:
+            continue
+        if not (o_left > el_left and o_left < el_right and abs(o_right - el_right) <= 32):
+            continue
+        for raw in (other.text, other.desc):
+            label = (raw or "").strip()
+            match = _YT_STAT_COUNT_RE.match(label)
+            if not match:
+                continue
+            count_tok = match.group(1)
+            if handle_low.endswith(count_tok.lower()):
+                stripped = handle[: len(handle) - len(count_tok)]
+                if len(stripped) >= 3:
+                    return stripped
+    return handle
+
+
 def _youtube_header_handles(elements: list[Element], height: int) -> Iterator[str]:
-    for e in filter_app_elements(elements):
+    app_elements = filter_app_elements(elements)
+    for e in app_elements:
         if e.bounds[1] < 80 or e.bounds[1] > height * 0.60:
             continue
         for raw in (e.text, e.desc):
@@ -123,7 +163,10 @@ def _youtube_header_handles(elements: list[Element], height: int) -> Iterator[st
                 continue
             cleaned = _EMAIL_RE.sub("", txt)
             for match in _YT_HANDLE_RE.finditer(cleaned):
-                yield f"@{match.group(1)}"
+                handle = match.group(1)
+                if not cleaned[match.end():].strip():
+                    handle = _strip_overlapping_stat_suffix(e, handle, app_elements)
+                yield f"@{handle}"
 
 
 def _check_youtube_signin_block(elements: list[Element]) -> None:
@@ -228,12 +271,13 @@ class YouTubeWarmup:
         for attempt in range(6):
             elements = self.screen.elements()
             channel = self.poster._channel_in(elements, height)
-            view_channel = next(
-                (e for e in filter_app_elements(elements)
-                 if e.enabled and e.clickable and e.says("View channel") and e.bounds[1] < height * 0.60),
-                None,
-            )
-            header_bottom = view_channel.bounds[3] if view_channel is not None else height * 0.30
+            view_channels = [
+                e
+                for e in filter_app_elements(elements)
+                if e.enabled and e.says("View channel") and e.bounds[1] < height * 0.60
+            ]
+            view_channel = next((e for e in view_channels if e.clickable), None)
+            header_bottom = max((e.bounds[3] for e in view_channels), default=height * 0.30)
             yt_handle = extract_youtube_handle([e for e in elements if e.bounds[1] < header_bottom], height)
             if channel is not None or yt_handle is not None or view_channel is not None:
                 break
@@ -245,6 +289,7 @@ class YouTubeWarmup:
                     self.poster._open_you()
                 except RuntimeError:
                     pass
+        want = norm_handle_strict(getattr(self.spec, "account_handle", "") or "")
         if yt_handle is None and (channel is not None or view_channel is not None):
             if view_channel is not None and self.driver.safe_tap(view_channel):
                 self.driver.sleep(1.5)
@@ -260,10 +305,14 @@ class YouTubeWarmup:
                         self.screen.press_back()
                         self.driver.sleep(1.0)
                     elements = self.screen.elements()
-            if yt_handle is None:
-                yt_handle, _, _ = self._with_optional_ocr(
+            if yt_handle is None or (want and norm_handle_strict(yt_handle) != want):
+                you_handle, _, _ = self._with_optional_ocr(
                     lambda els: extract_youtube_handle([e for e in els if e.bounds[1] < header_bottom], height),
                 )
+                if you_handle is not None and (
+                    yt_handle is None or (want and norm_handle_strict(you_handle) == want)
+                ):
+                    yt_handle = you_handle
         home_tabs = [
             e
             for e in filter_app_elements(elements)
@@ -1337,12 +1386,12 @@ class YouTubeWarmup:
                 e.bounds[3] for e in els if e.area and e.bounds[1] >= height * 0.10
                 and any(strip_bidi(v).casefold().startswith("sponsored") for v in (e.text, e.desc) if v)
             ), default=0)
-            from .youtube_route import _element_overlaps_protected, _is_protected_control
+            from .youtube_route import _safe_channel_row_target
 
             matches = [
-                (handle, el)
+                (handle, safe_el)
                 for handle, el in self._channel_result_matches(els, identities, filtered=filtered)
-                if not _is_protected_control(el) and not _element_overlaps_protected(el, els)
+                if (safe_el := _safe_channel_row_target(el, els)) is not None
             ]
             if can_scroll and sponsored_bottom > height * 0.60:
                 # The bottom of the screen can expose a channel row under an expanded Install card.
@@ -1354,11 +1403,10 @@ class YouTubeWarmup:
                 def read_ocr_matches(cur: list[Element]) -> list[tuple[str, Element]] | None:
                     hits = self._channel_result_matches(cur, identities, filtered=True, ocr=True)
                     return [
-                        (handle, el)
+                        (handle, safe_el)
                         for handle, el in hits
                         if not el.says("View Channel")
-                        and not _is_protected_control(el)
-                        and not _element_overlaps_protected(el, cur)
+                        and (safe_el := _safe_channel_row_target(el, cur)) is not None
                     ] or None
 
                 ocr_matches, _, _ = self._with_optional_ocr(read_ocr_matches)
