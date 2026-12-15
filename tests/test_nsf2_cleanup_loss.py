@@ -327,8 +327,10 @@ def test_ea98d73_transient_loss_during_return_to_user0_calls_stop_user11_and_lea
     bench.cleanup_probe(phone, None, True, "30000", True, events, lambda _s: None)
 
     assert any(ev["t"] == "cleanup_error" and ev["action"] == "return to User 0" for ev in events)
-    # Bug demonstrated: stop-user 11 ran while User 11 was STILL active, and User 11 stayed active!
-    assert ("stop", 11, 11) in state.events_log
+    # Fixed: cleanup_probe now refuses to run stop-user 11 or restore Jakarta TZ while User 0 is unverified.
+    assert ("stop", 11, 11) not in state.events_log
+    assert any(ev["t"] == "cleanup_error" and ev["action"] == "stop User 11" and ev["error"] == "user0_unverified" for ev in events)
+    assert any(ev["t"] == "cleanup_error" and ev["action"] == "restore Jakarta time" and ev["error"] == "user0_unverified" for ev in events)
     assert state.active_user == 11
     assert state.user11_stopped is False
 

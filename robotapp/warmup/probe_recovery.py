@@ -38,9 +38,9 @@ from .probe_device import (
 )
 
 MAX_RECOVERY_WAIT_S = 60.0
-DEFAULT_RECOVERY_WAIT_S = 25.0
+DEFAULT_RECOVERY_WAIT_S = 35.0
 DEFAULT_RECOVERY_POLL_S = 1.5
-DEFAULT_RECOVERY_ATTEMPTS = 8
+DEFAULT_RECOVERY_ATTEMPTS = 20
 
 
 def _check_probe_window(moment: datetime) -> None:
@@ -144,6 +144,37 @@ def _restore_and_verify_timeout(phone: _PinnedTransportAdbPhone, previous_timeou
         actual = phone.shell(f"settings --user {PINNED_USER} get system screen_off_timeout", timeout=10).strip()
         if actual != previous_timeout:
             raise RuntimeError(f"screen timeout not restored (got {actual!r}, want {previous_timeout!r})")
+
+
+def _stop_user11_verified(
+    phone: _PinnedTransportAdbPhone,
+    *,
+    now: Callable[[], datetime],
+    sleep: Callable[[float], None],
+) -> None:
+    """Stop User 11 and confirm via `cmd user list` when the phone exposes user running state."""
+    for attempt in range(3):
+        _check_probe_window(now())
+        phone.stop_user(PINNED_USER)
+        try:
+            listed = phone.shell("cmd user list", timeout=8) or ""
+        except Exception:  # noqa: BLE001 - stop_user already succeeded; best-effort verify
+            return
+        if not listed.strip():
+            return
+        users = adb_mod.parse_users(listed)
+        if not users or not any(u.id == PINNED_USER and u.running for u in users):
+            return
+        if attempt < 2:
+            sleep(0.3)
+    raise RuntimeError(f"User {PINNED_USER} remained running after stop-user")
+
+
+def _is_retryable_cleanup_exc(exc: BaseException) -> bool:
+    if isinstance(exc, (RuntimeError, OSError, subprocess.SubprocessError)):
+        return True
+    mod = (getattr(type(exc), "__module__", "") or "").lower()
+    return mod.startswith(("uiautomator2", "adbutils", "http.client", "urllib3", "requests"))
 
 
 def _return_owner_verified(
@@ -265,10 +296,12 @@ def recover_probe_cleanup(
         )
 
     if not screen_detached:
-        try:
-            screen.detach()
-        except Exception as exc:  # noqa: BLE001
-            _record_error("detach screen", type(exc).__name__)
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception as exc:  # noqa: BLE001 - dead u2 on cleanup should not poison owner restoration
+                events.append({"t": "cleanup_warning", "action": "detach screen", "error": type(exc).__name__})
         screen_detached = True
 
     if _done():
@@ -347,8 +380,7 @@ def recover_probe_cleanup(
                         )
                         owner_restored = True
                     if not user11_stopped and owner_restored:
-                        _check_probe_window(now())
-                        phone.stop_user(PINNED_USER)
+                        _stop_user11_verified(phone, now=now, sleep=sleep)
                         user11_stopped = True
                     if not timezone_restored and (not switched or (owner_restored and user11_stopped)):
                         _check_probe_window(now())
@@ -362,7 +394,9 @@ def recover_probe_cleanup(
                 reason = exc.reason_code or "session_cutoff"
                 _record_error("cleanup guard", exc.reason_code or type(exc).__name__)
                 break
-            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            except Exception as exc:  # noqa: BLE001 - retry transient transport/u2/adbutils errors
+                if not _is_retryable_cleanup_exc(exc):
+                    raise
                 reason = type(exc).__name__
         else:
             reason = "transport_unavailable"

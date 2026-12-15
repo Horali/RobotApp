@@ -313,6 +313,14 @@ def _running_secondary_users(phone) -> list[int]:
     return sorted(u.id for u in phone.users() if not u.owner and u.running)
 
 
+def _read_active_user(phone) -> int | None:
+    reader = getattr(phone, "read_current_user", None)
+    if callable(reader):
+        return reader()
+    val = phone.current_user()
+    return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
+
+
 def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> bool:
     """Leave the phone the way other scripts expect it (section 9): owner user 0 in front, zero secondary spaces running.
 
@@ -323,12 +331,13 @@ def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> 
     with _phone_cleanup(phone):
         owner_front = False
         try:
-            if phone.current_user() != 0:
+            cur = _read_active_user(phone)
+            if cur != 0:
                 phone.switch_user(0)
                 deadline = time.monotonic() + 10.0
                 delay = 0.12
                 while True:
-                    if phone.current_user() == 0:
+                    if _read_active_user(phone) == 0:
                         owner_front = True
                         break
                     if time.monotonic() >= deadline:
@@ -340,6 +349,10 @@ def leave_space(phone, *, max_stop_attempts: int = 4, settle_polls: int = 4) -> 
                 owner_front = True
         except Exception as exc:  # noqa: BLE001 - never mask the job's own result
             log.warning("could not switch back to the owner user: %s", exc)
+
+        if not owner_front:
+            log.warning("leave_space: owner user 0 is not confirmed in front; refusing to stop active secondary user")
+            return False
 
         remaining: list[int] = []
         try:
@@ -380,6 +393,7 @@ def _cleanup_space(
     stop_packages: tuple[str, ...] = (),
     user: int = 0,
     reset_stayon: bool = True,
+    allow_relink_past_limit: bool = False,
 ) -> None:
     """Safe teardown in strict order: detach screen -> stop apps -> stayon=0 -> leave_space -> Jakarta TZ.
 
@@ -394,35 +408,55 @@ def _cleanup_space(
                 closer()
             except Exception:  # noqa: BLE001
                 pass
-    if getattr(phone, "link_dead_exceeded", lambda: False)():
-        log.warning("cleanup_space: ADB link dead past limit; skipping teardown commands so no in-flight upload is killed")
-        return
-    with _phone_cleanup(phone):
-        from .adb import batch_shell
-
-        pre_cmds = [f"am force-stop --user {user} {pkg}" for pkg in stop_packages if user != 0 and pkg]
-        if reset_stayon:
-            pre_cmds.extend(["svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"])
-        if pre_cmds and batch_shell(phone, pre_cmds, timeout=15) is None:
-            if user != 0:
-                for pkg in stop_packages:
-                    if not pkg:
-                        continue
+    try:
+        if getattr(phone, "link_dead_exceeded", lambda: False)():
+            relinked = False
+            if allow_relink_past_limit:
+                relinker = getattr(phone, "_relink", None)
+                if callable(relinker):
                     try:
-                        phone.force_stop(pkg, user)
+                        relinked = bool(relinker())
+                    except Exception:  # noqa: BLE001
+                        relinked = False
+            if not relinked:
+                log.warning("cleanup_space: ADB link dead past limit; skipping teardown commands so no in-flight upload is killed")
+                return
+        with _phone_cleanup(phone):
+            from .adb import batch_shell
+
+            pre_cmds = [f"am force-stop --user {user} {pkg}" for pkg in stop_packages if user != 0 and pkg]
+            if reset_stayon:
+                pre_cmds.extend(["svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"])
+            if pre_cmds and batch_shell(phone, pre_cmds, timeout=15) is None:
+                if user != 0:
+                    for pkg in stop_packages:
+                        if not pkg:
+                            continue
+                        try:
+                            phone.force_stop(pkg, user)
+                        except Exception:  # noqa: BLE001
+                            pass
+                if reset_stayon:
+                    for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
+                        try:
+                            phone.shell(cmd, timeout=10)
+                        except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
+                            pass
+            left_ok = leave_space(phone)
+            if restore_tz:
+                if left_ok is False:
+                    log.warning("cleanup_space: skipping Jakarta timezone restore because User 0/space teardown was incomplete")
+                else:
+                    try:
+                        if phone.timezone() != timezone.JAKARTA:
+                            timezone.to_jakarta(phone)
                     except Exception:  # noqa: BLE001
                         pass
-            if reset_stayon:
-                for cmd in ("svc power stayon false", "settings --user 0 put global stay_on_while_plugged_in 0"):
-                    try:
-                        phone.shell(cmd, timeout=10)
-                    except Exception:  # noqa: BLE001 - best effort; never mask the job's own result
-                        pass
-        leave_space(phone)
-        if restore_tz:
+    finally:
+        phone_close = getattr(phone, "close", None)
+        if callable(phone_close):
             try:
-                if phone.timezone() != timezone.JAKARTA:
-                    timezone.to_jakarta(phone)
+                phone_close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -2046,14 +2080,17 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
 def cmd_leave_space(args: argparse.Namespace, settings: Settings) -> int:
     """Switch back to owner user 0, stop secondary spaces, and restore Jakarta TZ / stayon=0."""
     phone, _ = build(args, settings)
-    _cleanup_space(phone, restore_tz=True)
+    _cleanup_space(phone, restore_tz=True, allow_relink_past_limit=True)
     with _phone_cleanup(phone):
-        user = phone.current_user()
         try:
-            running_secondary = _running_secondary_users(phone)
+            user = _read_active_user(phone)
         except Exception:  # noqa: BLE001
-            running_secondary = []
-    ok = user == 0 and not running_secondary
+            user = None
+        try:
+            running_secondary: list[int] | None = _running_secondary_users(phone)
+        except Exception:  # noqa: BLE001
+            running_secondary = None
+    ok = user == 0 and running_secondary is not None and not running_secondary
     emit({"t": "leave_space", "current_user": user, "running_secondary": running_secondary, "ok": ok})
     return EXIT_OK if ok else EXIT_ERROR
 
@@ -2502,6 +2539,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             restore_tz=True,
             stop_packages=(package,) if package else (),
             user=spec.user,
+            allow_relink_past_limit=True,
         )
 
 
@@ -2537,6 +2575,7 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
             restore_tz=args.user != 0,
             stop_packages=(package,) if (args.user != 0 and package) else (),
             user=args.user,
+            allow_relink_past_limit=True,
         )
     if views is None:
         emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": "could not read the number"})
@@ -2906,22 +2945,29 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
-        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
+        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
+        "setup-next", "release", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
     )
     if args.command == "screen" and (
         getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")
     ):
         needs_lock = False
+    locked = False
     if needs_lock:
         try:
             lock.acquire(wait_s=60)
+            locked = True
         except LockHeld as exc:
             log.error("%s", exc)
             emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
             return EXIT_LOCKED
-        write_status(settings.data_dir / "status.json", {"job": args.command, "state": "running", "pid": None})
 
     try:
+        if locked:
+            try:
+                write_status(settings.data_dir / "status.json", {"job": args.command, "state": "running", "pid": os.getpid()})
+            except OSError as exc:
+                log.warning("could not write running status.json: %s", exc)
         return int(args.func(args, settings))
     except (RobotError, ChameleonError, ApkRejected) as exc:
         log.error("%s", exc)
@@ -2936,9 +2982,15 @@ def main(argv: list[str] | None = None) -> int:
         emit({"t": "error", "reason": f"{type(exc).__name__}: {exc}"})
         return EXIT_ERROR
     finally:
-        if needs_lock:
-            lock.release()
-            write_status(settings.data_dir / "status.json", {"job": args.command, "state": "idle"})
+        if locked or (needs_lock and lock.held_by_me()):
+            try:
+                lock.release()
+            except Exception as exc:  # noqa: BLE001 - always continue to reset status.json
+                log.warning("could not release phone lock: %s", exc)
+            try:
+                write_status(settings.data_dir / "status.json", {"job": args.command, "state": "idle"})
+            except Exception as exc:  # noqa: BLE001 - never mask command exit code
+                log.warning("could not write idle status.json: %s", exc)
 
 
 if __name__ == "__main__":

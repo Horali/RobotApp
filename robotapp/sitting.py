@@ -301,6 +301,14 @@ def run(
     except Exception as exc:  # noqa: BLE001 - a sitting must not fail because a wake-up nudge did
         emit({"t": "warning", "name": "stay awake", "reason": str(exc)})
 
+    def _restore_timeout_safe() -> None:
+        guard = getattr(phone, "guard", None)
+        cleanup_fn = getattr(guard, "cleanup", None)
+        from contextlib import nullcontext
+
+        with cleanup_fn() if callable(cleanup_fn) else nullcontext():
+            restore_screen_timeout(phone, user, prev_timeout)
+
     try:
         check_network_mode_for_platforms(
             phone,
@@ -313,17 +321,16 @@ def run(
     except Exception as exc:  # noqa: BLE001 - hard guard (e.g. global http_proxy set) must abort before posting
         if sanitize_executor is not None:
             sanitize_executor.shutdown(wait=False)
-        restore_screen_timeout(phone, user, prev_timeout)
+        _restore_timeout_safe()
         raise RobotError(str(exc)) from exc
 
-    if skip_poster_engage_with_post_stay is None or reuse_prebrowse_app is None:
-        loaded_settings = Settings.load()
-        if skip_poster_engage_with_post_stay is None:
-            skip_poster_engage_with_post_stay = loaded_settings.skip_poster_engage_with_post_stay
-        if reuse_prebrowse_app is None:
-            reuse_prebrowse_app = loaded_settings.reuse_prebrowse_app
-
     try:
+        if skip_poster_engage_with_post_stay is None or reuse_prebrowse_app is None:
+            loaded_settings = Settings.load()
+            if skip_poster_engage_with_post_stay is None:
+                skip_poster_engage_with_post_stay = loaded_settings.skip_poster_engage_with_post_stay
+            if reuse_prebrowse_app is None:
+                reuse_prebrowse_app = loaded_settings.reuse_prebrowse_app
         return _run_posts(
             sitting, phone, screen, journal, chameleon, emit,
             shots_dir=shots_dir, dry_run=dry_run, vpn_ok=vpn_ok, inc_dir=inc_dir,
@@ -335,7 +342,7 @@ def run(
     finally:
         if sanitize_executor is not None:
             sanitize_executor.shutdown(wait=False)
-        restore_screen_timeout(phone, user, prev_timeout)
+        _restore_timeout_safe()
 
 
 def _run_posts(
@@ -489,19 +496,31 @@ def _run_posts(
                     last_remote = remote
                     last_media_uri = find_media_uri(phone, user, remote)
                 except AdbError as exc:
-                    if isinstance(exc, AdbLinkLostError) or getattr(phone, "link_dead_exceeded", lambda: False)():
-                        dead_s = getattr(exc, "dead_s", 0.0) or float(getattr(phone, "link_dead_seconds", lambda: LINK_DEAD_LIMIT_S)())
-                        stop = NonRecoverableStop(
-                            f"phone ADB link lost for {int(dead_s)} s across all transports: stopping sitting cleanly",
-                            scope="phone",
-                            kind="adb_lost",
-                        )
-                        _stop_sitting(
-                            sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
-                            restore_app=lambda: bring_app_to_front(phone, last_posted_pkg, user),
-                        )
-                        raise stop from exc
-                    raise
+                    if not isinstance(exc, AdbLinkLostError) and not getattr(phone, "link_dead_exceeded", lambda: False)():
+                        relinker = getattr(phone, "_relink_rounds", None) or getattr(phone, "_relink", None)
+                        if callable(relinker) and relinker():
+                            try:
+                                remote = push_video(phone, spec.video, user)
+                                last_video = video_key
+                                last_remote = remote
+                                last_media_uri = find_media_uri(phone, user, remote)
+                                exc = None  # type: ignore[assignment]
+                            except AdbError as retry_exc:
+                                exc = retry_exc
+                    if exc is not None:
+                        if isinstance(exc, AdbLinkLostError) or getattr(phone, "link_dead_exceeded", lambda: False)():
+                            dead_s = getattr(exc, "dead_s", 0.0) or float(getattr(phone, "link_dead_seconds", lambda: LINK_DEAD_LIMIT_S)())
+                            stop = NonRecoverableStop(
+                                f"phone ADB link lost for {int(dead_s)} s across all transports: stopping sitting cleanly",
+                                scope="phone",
+                                kind="adb_lost",
+                            )
+                            _stop_sitting(
+                                sitting, spec, stop, journal, emit, results, vpn_ok=vpn_ok, dry_run=dry_run,
+                                restore_app=lambda: bring_app_to_front(phone, last_posted_pkg, user),
+                            )
+                            raise stop from exc
+                        raise
                 if user != 0:
                     try:
                         phone.force_stop("com.android.chrome", user)
@@ -765,6 +784,9 @@ def _run_posts(
                 raise stop from exc
             raise
         finally:
+            # Propagate any rebound U2Screen from this poster to subsequent posts in the same sitting.
+            if getattr(poster, "screen", None) is not None:
+                screen = poster.screen
             if dry_run and not getattr(phone, "link_dead_exceeded", lambda: False)():
                 try:
                     phone.force_stop(package, user)
