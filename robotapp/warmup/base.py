@@ -23,10 +23,19 @@ from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
 from ..window import WIB, build_mode, warmup_active_allowed
 from . import rules
+from .clip_length import LiveClipLengthTracker
 from .creators import is_niche as brand_is_niche
 from .creators import known_brand, niche_reason, niche_terms
 from .learned_creators import DEFAULT_LEARNED_CREATORS_PATH, load_learned_handles, observe_matched_clip
-from .plan import G2G_BRAND_ID, OFF_LIMITS_BRANDS, READ_COMMENTS_S, estimate_clip_len_s, niche_keywords, norm_handle
+from .plan import (
+    G2G_BRAND_ID,
+    OFF_LIMITS_BRANDS,
+    READ_COMMENTS_S,
+    estimate_clip_len_s,
+    niche_keywords,
+    norm_handle,
+    plan_niche_watch_s,
+)
 
 log = logging.getLogger("robotapp")
 
@@ -410,6 +419,8 @@ class WarmupSessionDriver:
         self.app_package: str = ""
         self._last_play_check = -10.0
         self._play_closed: list[float] = []
+        self._watch_target_s: float | None = None
+        self._active_len_tracker: LiveClipLengthTracker | None = None
         self._learned_handles: set[str] = (
             load_learned_handles(
                 self.brand_ref(),
@@ -875,8 +886,11 @@ class WarmupSessionDriver:
     def watch_slice_loop(self, total_s: float) -> float:
         """Sleep through a video watch in <=5 s VPN-guarded slices while detaching u2 during long passive watches."""
         if total_s <= 0:
+            self._watch_target_s = 0.0
+            self._active_len_tracker = None
             return 0.0
-        if total_s >= 4.0:
+        tracker = self._active_len_tracker
+        if total_s >= 4.0 and (tracker is None or not tracker.is_active()):
             detach = getattr(self.screen, "detach", None)
             if callable(detach):
                 try:
@@ -884,18 +898,87 @@ class WarmupSessionDriver:
                 except Exception:  # noqa: BLE001
                     pass
         slice_hi = 5.0 if self.ensure_vpn is not None else 5.5
+        target_s = float(total_s)
+        self._watch_target_s = target_s
         spent = 0.0
-        while spent < total_s:
-            self.check_environment()
-            chunk = min(self.rng.uniform(4.2, slice_hi), total_s - spent)
-            self.sleep(chunk)
-            spent += chunk
-            self.watch_s += chunk
-            if self.item is None:
-                # A watch with no clip opened (search paths): track it as an unknown clip of typical length.
-                self.begin_item("unknown")
-            self.item["watched_s"] += chunk
+        try:
+            if tracker is not None and tracker.is_active():
+                tracker.sample(0.0, allow_screen_read=False)
+            while spent < target_s:
+                self.check_environment()
+                tracker_active = tracker is not None and tracker.is_active()
+                lo_s, hi_s = (3.0, 4.0) if tracker_active else (4.2, slice_hi)
+                chunk = min(self.rng.uniform(lo_s, hi_s), target_s - spent)
+                play_t0 = self.clock()
+                self.sleep(chunk)
+                found = tracker.sample(spent + chunk) if tracker_active else None
+                play_dt = self.clock() - play_t0
+                step_s = max(chunk, play_dt) if isinstance(self.phone, AdbPhone) else chunk
+                spent += step_s
+                self.watch_s += step_s
+                if self.item is None:
+                    # A watch with no clip opened (search paths): track it as an unknown clip of typical length.
+                    self.begin_item("unknown")
+                self.item["watched_s"] += step_s
+                if found is not None:
+                    real_len, src = found
+                    self.item["est_len_s"] = round(real_len, 1)
+                    self.item["len_src"] = src
+                    refined = tracker.planned_watch_s(real_len)
+                    target_s = spent if (src == "loop" and spent >= refined) else max(spent, refined)
+                    self._watch_target_s = target_s
+        finally:
+            self._active_len_tracker = None
         return spent
+
+    def watch_niche_item(
+        self,
+        elements: list[Element],
+        *,
+        limit_s: float | None = None,
+        min_watch_s: float = 3.0,
+        max_watch_s: float = 180.0,
+        keep_open: bool = False,
+    ) -> tuple[float, bool]:
+        """Watch one niche short clip for 70-130% of its UI or live-measured length."""
+        texts = [f"{e.text} {e.desc}" for e in elements]
+        est_len_s, len_src = estimate_clip_len_s(texts, self.spec.platform, test_mode=self.spec.test_mode)
+        if limit_s is not None and limit_s < min_watch_s:
+            return 0.0, False
+        eff_max_s = min(max_watch_s, float(limit_s)) if limit_s is not None else max_watch_s
+        planned_s, factor = plan_niche_watch_s(
+            self.rng, est_len_s, test_mode=self.spec.test_mode, min_s=min_watch_s, max_s=eff_max_s,
+        )
+        mode = "full" if factor >= 1.0 else "watch"
+        item = self.begin_item("niche", est_len_s=est_len_s, len_src=len_src, mode=mode, texts=texts)
+        if self.spec.test_mode and item["est_len_s"] != est_len_s:
+            planned_s, factor = plan_niche_watch_s(
+                self.rng, float(item["est_len_s"]), test_mode=True, min_s=min_watch_s, max_s=eff_max_s,
+            )
+            item["mode"] = "full" if factor >= 1.0 else "watch"
+        item["watch_factor"] = factor
+        cap_s = min(planned_s, float(limit_s)) if limit_s is not None else planned_s
+        if len_src == "typical" and not self.spec.test_mode:
+            self._active_len_tracker = LiveClipLengthTracker(
+                self.phone,
+                self.screen,
+                self.spec.platform,
+                elements,
+                factor=factor,
+                min_s=min_watch_s,
+                max_s=eff_max_s,
+                clock=self.clock,
+            )
+        else:
+            self._active_len_tracker = None
+        try:
+            spent = self.watch_slice_loop(cap_s)
+            final_target = float(self._watch_target_s if self._watch_target_s is not None else cap_s)
+            full = spent >= min_watch_s and spent >= final_target - 0.25 and self.item_pct() >= 0.70 - 1e-3
+            return spent, full
+        finally:
+            if not keep_open:
+                self.end_item()
 
     def swipe_prev_feed_item(self) -> None:
         """Occasional natural human scroll-back to briefly re-view the previous clip."""

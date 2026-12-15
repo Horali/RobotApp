@@ -964,27 +964,30 @@ class TikTokWarmup:
                             if step_idx + 1 < max_player_steps:
                                 continue
                             break
-                    item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
                     full_watch = False
                     stop_for_count = False
+                    min_s = 1.0 if self.spec.test_mode else 3.0
                     try:
                         eff_deadline = self._effective_deadline(deadline)
-                        watch_s = min(item["est_len_s"], eff_deadline - self.driver.clock(), target_watch_s - self.driver.watch_s)
+                        limit_s = min(eff_deadline - self.driver.clock(), target_watch_s - self.driver.watch_s)
                         before_watch_s = self.driver.watch_s
-                        spent = self.driver.watch_slice_loop(watch_s)
+                        spent, full_watch = self.driver.watch_niche_item(
+                            cur, limit_s=limit_s, min_watch_s=min_s, keep_open=True,
+                        )
                         if spent > 0 and abs((before_watch_s + spent) - self.driver.watch_s) < 1e-9:
                             self.driver.watch_s = before_watch_s + spent
-                        if spent > 0:
+                        item = self.driver.item
+                        if spent > 0 and item is not None:
                             seen_videos.add(video_key)
                             self.driver.videos_seen += 1
-                            full_watch = spent >= item["est_len_s"]
                             if full_watch:
                                 non_niche_skips = 0
                             watched_full += int(full_watch)
                             if seed:
                                 self.driver.emit({
                                     "t": "seed_watch", "app": "tiktok", "handle": handle, "kind": "video",
-                                    "full_watch": full_watch, "length_source": item["len_src"], "watch_s": round(spent, 2),
+                                    "full_watch": full_watch, "length_source": item["len_src"],
+                                    "est_len_s": item["est_len_s"], "watch_s": round(spent, 2),
                                 })
                         stop_for_count = (
                             verified_state.record_full_watch()
@@ -1306,21 +1309,30 @@ class TikTokWarmup:
             kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator)
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
-            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
-            if self.spec.seed_and_steer and kind == "off":
-                item["mode"] = "quick_skip"
-                watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
-            else:
-                plan = plan_item_watch(
-                    self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
-                    test_mode=self.spec.test_mode,
+            if matched:
+                min_s = 1.0 if self.spec.test_mode else 3.0
+                rem_session = max(1.0, target_watch_s - self.driver.watch_s) if self.spec.test_mode else None
+                watch_s, _ = self.driver.watch_niche_item(
+                    app_els, limit_s=rem_session, min_watch_s=min_s, keep_open=True,
                 )
-                item["mode"] = plan.mode
-                watch_s, is_skip = plan.watch_s, plan.is_skip
-            rem_session = max(1.0, target_watch_s - self.driver.watch_s)
-            watch_s = min(watch_s, rem_session) if self.spec.test_mode else watch_s
-
-            self.driver.watch_slice_loop(watch_s)
+                if watch_s <= 0:
+                    break
+                is_skip = False
+            else:
+                item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+                if self.spec.seed_and_steer and kind == "off":
+                    item["mode"] = "quick_skip"
+                    watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
+                else:
+                    plan = plan_item_watch(
+                        self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
+                        test_mode=self.spec.test_mode,
+                    )
+                    item["mode"] = plan.mode
+                    watch_s, is_skip = plan.watch_s, plan.is_skip
+                rem_session = max(1.0, target_watch_s - self.driver.watch_s)
+                watch_s = min(watch_s, rem_session) if self.spec.test_mode else watch_s
+                self.driver.watch_slice_loop(watch_s)
             self.driver.videos_seen += 1
             if off_item:
                 self.driver.off_niche_videos += 1

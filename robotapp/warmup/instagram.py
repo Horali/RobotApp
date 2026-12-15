@@ -622,6 +622,12 @@ class InstagramWarmup:
                 )
                 if tiles and self.driver.safe_tap(tiles[0]):
                     self.driver.sleep(2.0)
+                    cur = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(cur)
+                    if not is_real_video_player("instagram", cur) and self._profile_title(cur) is not None:
+                        retry_tile = tiles[1] if len(tiles) > 1 else tiles[0]
+                        if self.driver.safe_tap(retry_tile):
+                            self.driver.sleep(2.0)
                     watched = self._watch_creator_reels(
                         chosen, count=want_count, deadline=seed_deadline_t, seed=True,
                         verified_state=verified_state,
@@ -905,6 +911,7 @@ class InstagramWarmup:
         for e in elements:
             if (
                 not (e.enabled and e.clickable and e.area) or e.bounds[1] < tabs_bottom - 4
+                or (e.bounds[3] - e.bounds[1]) < 60
                 or not height * 0.20 <= e.center[1] <= height * 0.94
                 or e.resource_id.endswith((":id/profile_tab_icon_view", ":id/clips_tab"))
             ):
@@ -926,6 +933,7 @@ class InstagramWarmup:
         ))
 
     def _select_profile_reel_tiles(self, elements: list[Element], *, expected_handle: str = "") -> list[Element]:
+        width, height = self.screen.size()
         tab = self._profile_tab(elements, "Reels")
         if tab is None:
             return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
@@ -933,14 +941,33 @@ class InstagramWarmup:
             if not self.driver.safe_tap(tab):
                 return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
             self.driver.sleep(2.0)
+        scrolled = False
         for poll in range(4):
             elements = filter_app_elements(self.screen.elements())
             self.driver.check_environment(elements)
             tab = self._profile_tab(elements, "Reels")
+            if tab and not tab.selected and poll == 1:
+                if self.driver.safe_tap(tab):
+                    self.driver.sleep(2.0)
+                    elements = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(elements)
+                    tab = self._profile_tab(elements, "Reels")
             if tab and tab.selected:
                 tiles = self._profile_reel_tiles(elements, on_reels_tab=True, expected_handle=expected_handle)
                 if tiles:
                     return tiles
+                if not scrolled and tab.bounds[3] > height * 0.65 and hasattr(self.screen, "swipe_curve"):
+                    scrolled = True
+                    self.screen.swipe_curve(self.driver.human.curve_swipe(
+                        (width * 0.5, height * 0.72), (width * 0.5, height * 0.30),
+                        width=width, height=height, duration_s=0.45,
+                    ))
+                    self.driver.sleep(1.5)
+                    elements = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(elements)
+                    tiles = self._profile_reel_tiles(elements, on_reels_tab=True, expected_handle=expected_handle)
+                    if tiles:
+                        return tiles
             if poll < 3:
                 self.driver.sleep(1.5)
         grid = self._profile_tab(elements, "Grid view")
@@ -1060,24 +1087,29 @@ class InstagramWarmup:
             limit = min(deadline - self.driver.clock(), target - self.driver.watch_s)
             if seed:
                 limit = min(limit, self._seed_watch_left())
-            if limit <= 0:
+            min_s = 1.0 if self.spec.test_mode else 3.0
+            if limit < min_s:
                 break
-            item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in elements])
             full = False
+            spent = 0.0
             try:
-                spent = self.driver.watch_slice_loop(min(item["est_len_s"], limit))
-                self.driver.videos_seen += 1
-                full = spent >= item["est_len_s"]
-                if full:
-                    non_niche_skips = 0
-                full_watches += int(full)
-                if seed:
-                    self.driver.emit({
-                        "t": "seed_watch", "app": "instagram", "handle": handle, "kind": "reel",
-                        "full_watch": full, "length_source": item["len_src"], "watch_s": round(spent, 2),
-                    })
-                    if full_watches == count and not long_session:
-                        self._maybe_follow_seed_creator(handle)
+                spent, full = self.driver.watch_niche_item(
+                    elements, limit_s=limit, min_watch_s=min_s, keep_open=True,
+                )
+                item = self.driver.item
+                if spent > 0 and item is not None:
+                    self.driver.videos_seen += 1
+                    if full:
+                        non_niche_skips = 0
+                    full_watches += int(full)
+                    if seed:
+                        self.driver.emit({
+                            "t": "seed_watch", "app": "instagram", "handle": handle, "kind": "reel",
+                            "full_watch": full, "length_source": item["len_src"],
+                            "est_len_s": item["est_len_s"], "watch_s": round(spent, 2),
+                        })
+                        if full_watches == count and not long_session:
+                            self._maybe_follow_seed_creator(handle)
             finally:
                 self.driver.end_item()
             stop_for_count = (
@@ -1320,30 +1352,40 @@ class InstagramWarmup:
             kind = self.driver.clip_kind(niche_text, off_owed=off_owed, creator=niche_creator)
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
-            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
-            quick_skip = self.spec.seed_and_steer and kind == "off"
-            if quick_skip:
-                item["mode"] = "quick_skip"
-                watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
-            else:
-                plan = plan_item_watch(
-                    self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
-                    test_mode=self.spec.test_mode,
-                )
-                item["mode"] = plan.mode
-                watch_s, is_skip = plan.watch_s, plan.is_skip
             rem_session = target_watch_s - self.driver.watch_s
-            if self.spec.seed_and_steer:
-                watch_s = min(watch_s, rem_session)
-            elif self.spec.test_mode:
-                watch_s = min(watch_s, max(1.0, rem_session))
-            if not matched:
+            if matched:
+                min_s = 1.0 if self.spec.test_mode else 3.0
+                watch_s, _ = self.driver.watch_niche_item(
+                    app_els,
+                    limit_s=rem_session if (self.spec.seed_and_steer or self.spec.test_mode) else None,
+                    min_watch_s=min_s,
+                    keep_open=True,
+                )
+                if watch_s <= 0:
+                    break
+                is_skip = False
+            else:
+                item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+                quick_skip = self.spec.seed_and_steer and kind == "off"
+                if quick_skip:
+                    item["mode"] = "quick_skip"
+                    watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
+                else:
+                    plan = plan_item_watch(
+                        self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
+                        test_mode=self.spec.test_mode,
+                    )
+                    item["mode"] = plan.mode
+                    watch_s, is_skip = plan.watch_s, plan.is_skip
+                if self.spec.seed_and_steer:
+                    watch_s = min(watch_s, rem_session)
+                elif self.spec.test_mode:
+                    watch_s = min(watch_s, max(1.0, rem_session))
                 remaining_off = self._non_niche_watch_left()
                 if remaining_off < min(1.5, watch_s):
                     raise SessionCutoff("niche_watch_budget", "Instagram reached the non-niche watch limit")
                 watch_s = min(watch_s, remaining_off)
-
-            self.driver.watch_slice_loop(watch_s)
+                self.driver.watch_slice_loop(watch_s)
             self.driver.videos_seen += 1
             if off_item:
                 self.driver.off_niche_videos += 1

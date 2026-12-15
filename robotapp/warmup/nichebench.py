@@ -538,6 +538,11 @@ class WatchEvidence:
                     "music_text": start_state["music_text"],
                     "spent": float(spent),
                     "requested_s": float(seconds),
+                    "effective_target_s": float(
+                        getattr(driver, "_watch_target_s", None)
+                        if getattr(driver, "_watch_target_s", None) is not None
+                        else seconds
+                    ),
                     "niche_hit": niche_hit,
                     "verdict": verdict,
                     "video_id": video_id,
@@ -669,11 +674,12 @@ class WatchEvidence:
                                     and handle in self.allowed
                                 )
                                 strict_niche = bool(pend["niche_hit"]) if identity is not None else None
+                                eff_target = float(pend.get("effective_target_s") or pend["requested_s"])
                                 full_watch = bool(
                                     verified_playback
                                     and event.get("full_watch") is True
                                     and pend["requested_s"] > 0
-                                    and pend["spent"] >= pend["requested_s"]
+                                    and pend["spent"] >= eff_target - 0.25
                                     and bool(video_id)
                                     and attributed
                                     and strict_niche is True
@@ -734,11 +740,12 @@ class WatchEvidence:
                                 if identity is not None
                                 else None
                             )
+                            eff_target = float(pend.get("effective_target_s") or pend["requested_s"])
                             full_watch = bool(
                                 verified_playback
                                 and event.get("full_watch") is True
                                 and pend["requested_s"] > 0
-                                and pend["spent"] >= pend["requested_s"]
+                                and pend["spent"] >= eff_target - 0.25
                                 and bool(video_id)
                                 and strict_niche is True
                             )

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from ..human import Humanizer, _clamp
 from . import rules
+from .clip_length import parse_ui_clip_len_s
 
 G2G_BRAND_ID = "f3a1aa5ae667442fb1f2b799ccad30c7"
 OFF_LIMITS_BRANDS: frozenset[str] = frozenset({"a71775cde9e44208b00c71b2be00fdce"})
@@ -253,19 +254,30 @@ _SEEK_RE = re.compile(r"\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*/\s*(?:(\d{1,2}):)?
 def estimate_clip_len_s(texts: list[str] | None, platform: str, *, test_mode: bool = False) -> tuple[float, str]:
     """Estimate a short clip's length: ``(seconds, "ui" | "typical" | "test")``.
 
-    Native apps show no progress bar on most short clips. Only an explicit ``0:12 / 0:45`` seek label counts as
-    UI evidence (a lone ``2:15`` can be a timestamp or a view count). Otherwise use the typical length per app,
-    set a bit long on purpose so the watch-% write gate errs toward no write.
+    Native apps show no progress bar on most short clips. Explicit seekbar labels (``0:12 / 0:45`` or
+    ``0 minutes 0 seconds of 0 minutes 17 seconds``) count as UI evidence. Otherwise use the typical
+    length per app, set a bit long on purpose so the watch-% write gate errs toward no write.
     """
-    for raw in texts or []:
-        m = _SEEK_RE.search(raw or "")
-        if m:
-            total = int(m.group(4) or 0) * 3600 + int(m.group(5)) * 60 + int(m.group(6))
-            if 3 <= total <= 3600:
-                return float(total), "ui"
+    ui_len = parse_ui_clip_len_s(texts)
+    if ui_len is not None:
+        return ui_len, "ui"
     if test_mode:
         return float(rules.rule("test_mode_len_s")), "test"
     return float(rules.per_platform("typical_short_len_s", platform)), "typical"
+
+
+def plan_niche_watch_s(
+    rng: random.Random,
+    est_len_s: float,
+    *,
+    test_mode: bool = False,
+    min_s: float = 3.0,
+    max_s: float = 180.0,
+) -> tuple[float, float]:
+    """Plan a 70-130% niche watch duration around the estimated or measured clip length."""
+    factor = rng.uniform(0.85, 1.15) if test_mode else rng.uniform(0.70, 1.30)
+    dwell = max(min_s, min(max_s, max(1.0, float(est_len_s)) * factor))
+    return round(dwell, 2), round(factor, 3)
 
 
 def plan_item_watch(

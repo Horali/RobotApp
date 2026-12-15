@@ -800,18 +800,20 @@ class YouTubeWarmup:
             if not clip_id or clip_id in seen_clips:
                 break
 
-            item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
-            est_len_s = float(item["est_len_s"])
-            if watch_left() < est_len_s:
-                self.driver.end_item()
+            min_s = 1.0 if self.spec.test_mode else 3.0
+            avail = watch_left()
+            if avail < min_s:
                 budget_exhausted = True
                 break
             full = False
             try:
-                spent = self.driver.watch_slice_loop(est_len_s)
-                self.driver.videos_seen += 1
-                full = spent >= est_len_s
-                if full:
+                spent, full = self.driver.watch_niche_item(
+                    cur, limit_s=avail, min_watch_s=min_s, keep_open=True,
+                )
+                item = self.driver.item
+                if spent > 0:
+                    self.driver.videos_seen += 1
+                if full and item is not None:
                     seen_clips.add(clip_id)
                     watched += 1
                     drift.record("niche")
@@ -833,6 +835,7 @@ class YouTubeWarmup:
                         "kind": "short",
                         "full_watch": True,
                         "length_source": item["len_src"],
+                        "est_len_s": item["est_len_s"],
                         "watch_s": round(spent, 2),
                     })
                     self.driver.emit({
@@ -1717,18 +1720,20 @@ class YouTubeWarmup:
                 if not clip_id or clip_id in seen_clips:
                     break
 
-                item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
-                est_len_s = float(item["est_len_s"])
-                if self._seed_watch_left(deadline) < est_len_s:
-                    self.driver.end_item()
+                min_s = 1.0 if self.spec.test_mode else 3.0
+                avail = self._seed_watch_left(deadline)
+                if avail < min_s:
                     budget_exhausted = True
                     break
                 full = False
                 try:
-                    spent = self.driver.watch_slice_loop(est_len_s)
-                    self.driver.videos_seen += 1
-                    full = spent >= est_len_s
-                    if full:
+                    spent, full = self.driver.watch_niche_item(
+                        cur, limit_s=avail, min_watch_s=min_s, keep_open=True,
+                    )
+                    item = self.driver.item
+                    if spent > 0:
+                        self.driver.videos_seen += 1
+                    if full and item is not None:
                         seen_clips.add(clip_id)
                         watched += 1
                         drift.record("niche")
@@ -1747,6 +1752,7 @@ class YouTubeWarmup:
                             "kind": "short",
                             "full_watch": True,
                             "length_source": item["len_src"],
+                            "est_len_s": item["est_len_s"],
                             "watch_s": round(spent, 2),
                         })
                 finally:
@@ -1845,19 +1851,36 @@ class YouTubeWarmup:
                 )
                 if caption and key not in seen and guarded_ok and self._seed_playing(cur, shorts=True):
                     seen.add(key)
-                    item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
-                    dwell = min(item["est_len_s"], self._seed_watch_left(deadline))
-                    if dwell > 0:
-                        can_subscribe |= self._watch_seed_item(handle, dwell, short=True, allow_subscribe=not can_subscribe)
-                        watched += 1
-                        self.driver.observe_niche_clip(
-                            creator=creator_ref,
-                            caption=caption,
-                            niche_text=niche_text,
-                            clip_id=stable_target_id("youtube", creator, caption),
-                        )
-                    else:
-                        self.driver.end_item()
+                    min_s = 1.0 if self.spec.test_mode else 3.0
+                    avail = self._seed_watch_left(deadline)
+                    if avail >= min_s:
+                        try:
+                            spent, full = self.driver.watch_niche_item(
+                                cur, limit_s=avail, min_watch_s=min_s, keep_open=True,
+                            )
+                            item = self.driver.item
+                            if spent > 0 and item is not None:
+                                self.driver.videos_seen += 1
+                                watched += 1
+                                self.driver.emit({
+                                    "t": "seed_watch", "app": "youtube", "handle": handle,
+                                    "kind": "short", "full_watch": full,
+                                    "length_source": item["len_src"],
+                                    "est_len_s": item["est_len_s"],
+                                    "watch_s": round(spent, 2),
+                                })
+                                can_subscribe |= (
+                                    not can_subscribe and full and self.spec.day_index > 1
+                                    and self.driver.remaining("subscribes") > 0 and self.driver.can_write("subscribe")
+                                )
+                                self.driver.observe_niche_clip(
+                                    creator=creator_ref,
+                                    caption=caption,
+                                    niche_text=niche_text,
+                                    clip_id=stable_target_id("youtube", creator, caption),
+                                )
+                        finally:
+                            self.driver.end_item()
                 self._back_to_channel(handle)
         if can_subscribe:
             self._subscribe_seed_channel(handle, title)
@@ -2040,24 +2063,34 @@ class YouTubeWarmup:
             kind = self.driver.clip_kind(niche_text, creator=creator_ref)
             matched = kind == "niche"
             off_item = kind == "off"
-            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
-            plan = plan_item_watch(
-                self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
-                test_mode=self.spec.test_mode,
-            )
-            item["mode"] = plan.mode
-            watch_s, is_skip = plan.watch_s, plan.is_skip
-            if self.spec.seed_and_steer:
-                if kind in {"off", "unknown"}:
-                    item["mode"] = "quick_skip"
-                    is_skip = True
-                    available = self._feed_watch_left(total_target_s)
-                    watch_s = min(self.driver.rng.uniform(1.5, 3.0), available) if available >= 1.5 else 0.0
-                else:
-                    watch_s = min(watch_s, total_target_s - self.driver.watch_s)
-            elif self.spec.test_mode:
-                watch_s = min(watch_s, max(1.0, total_target_s - self.driver.watch_s))
-            self.driver.watch_slice_loop(watch_s)
+            if matched:
+                min_s = 1.0 if self.spec.test_mode else 3.0
+                lim = (total_target_s - self.driver.watch_s) if (self.spec.seed_and_steer or self.spec.test_mode) else None
+                watch_s, _ = self.driver.watch_niche_item(
+                    app_els, limit_s=lim, min_watch_s=min_s, keep_open=True,
+                )
+                if watch_s <= 0:
+                    break
+                is_skip = False
+            else:
+                item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+                plan = plan_item_watch(
+                    self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
+                    test_mode=self.spec.test_mode,
+                )
+                item["mode"] = plan.mode
+                watch_s, is_skip = plan.watch_s, plan.is_skip
+                if self.spec.seed_and_steer:
+                    if kind in {"off", "unknown"}:
+                        item["mode"] = "quick_skip"
+                        is_skip = True
+                        available = self._feed_watch_left(total_target_s)
+                        watch_s = min(self.driver.rng.uniform(1.5, 3.0), available) if available >= 1.5 else 0.0
+                    else:
+                        watch_s = min(watch_s, total_target_s - self.driver.watch_s)
+                elif self.spec.test_mode:
+                    watch_s = min(watch_s, max(1.0, total_target_s - self.driver.watch_s))
+                self.driver.watch_slice_loop(watch_s)
             self.driver.videos_seen += 1
             if off_item:
                 self.driver.off_niche_videos += 1

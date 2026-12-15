@@ -111,17 +111,27 @@ def _watch_item(
     )
     match_creator = sig.primary_handle or creator
     kind = driver.clip_kind(sig.text or f"{creator} {caption}".strip(), creator=match_creator)
-    item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
+    niche = kind == "niche"
+    min_s = 1.0 if driver.spec.test_mode else 3.0
     try:
-        niche = kind == "niche"
-        dwell = max(3.0, item["est_len_s"]) if niche else min(watch_left, driver.rng.uniform(1.5, 3.0))
-        if not 1.5 <= dwell <= watch_left:
-            return None
-        item["mode"] = "full" if niche else "quick_skip"
-        spent = driver.watch_slice_loop(dwell)
+        if niche:
+            if watch_left < min_s:
+                return None
+            spent, full = driver.watch_niche_item(
+                elements, limit_s=watch_left, min_watch_s=min_s, keep_open=True,
+            )
+            if spent <= 0:
+                return None
+        else:
+            item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
+            dwell = min(watch_left, driver.rng.uniform(1.5, 3.0))
+            if not 1.5 <= dwell <= watch_left:
+                return None
+            item["mode"] = "quick_skip"
+            spent = driver.watch_slice_loop(dwell)
+            full = False
         driver.videos_seen += 1
         driver.off_niche_videos += int(kind == "off")
-        full = niche and spent >= dwell
         tid = stable_target_id(driver.spec.platform, creator, caption)
         if niche and match_creator:
             driver.observe_niche_clip(
