@@ -142,6 +142,7 @@ def run_search_stream(
     like_button: Callable[[list[Element]], Element | None],
     fallback: Callable[[str], bool] | None = None,
     deadline: datetime | None = None,
+    verify_item: Callable[[list[Element], str, str, GridTile], bool] | None = None,
 ) -> bool:
     """Watch from the grid until the plan ends, the grid is lost, or the budget blocks a search."""
     app = driver.spec.platform
@@ -223,6 +224,8 @@ def run_search_stream(
                 if not playing:
                     break
                 creator, caption = metadata(elements)
+                if verify_item is not None and not verify_item(elements, creator, caption, tile):
+                    break
                 clip_id = stable_target_id(app, creator, caption) if caption else ""
                 if clip_id in state.watched_clips:
                     break

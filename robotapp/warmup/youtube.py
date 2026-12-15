@@ -30,7 +30,7 @@ from .plan import (
     stable_target_id,
 )
 from .profile_setup import setup_youtube_profile
-from .search_stream import GridTile, run_search_stream, video_grid
+from .search_stream import GridTile, SearchStreamDrift, run_search_stream, video_grid
 from .seed_steer import (
     MAX_YT_SEED_PHASE_S,
     SeedTarget,
@@ -53,6 +53,56 @@ log = logging.getLogger("robotapp")
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
+_VIDEO_CARD_AD_RE = re.compile(
+    r"\b(?:sponsored|install|download|paid partnership|advertisement|promoted)\b",
+    re.IGNORECASE,
+)
+_VIDEO_CARD_ACTION_PREFIXES = (
+    "action menu",
+    "more options",
+    "go to channel",
+    "view channel",
+    "subscribe",
+    "download",
+    "install",
+    "sponsored",
+    "share",
+    "save",
+    "remix",
+    "like",
+    "dislike",
+    "comment",
+)
+_LITHO_OVERLAY_REJECT = frozenset({
+    "apply",
+    "search filters",
+    "open with",
+    "google play store",
+    "palm store",
+    "just once",
+    "always",
+    "sign in",
+    "allow",
+    "deny",
+    "cancel",
+    "dismiss",
+    "action menu",
+    "not interested",
+    "report",
+    "feedback",
+    "settings",
+    "download",
+    "install",
+})
+_LITHO_AD_RE = re.compile(
+    r"\b(?:sponsored|paid partnership|advertisement|promoted|install|download|shop now|buy now|visit advertiser)\b"
+    r"|^ad(?:\s+\d+(?:\s+of\s+\d+)?)?$",
+    re.IGNORECASE,
+)
+_NSF2_LONG_SESSION_TARGET_SHORTS = 10
+_NSF2_LONG_SESSION_MAX_PHASE_S = 1800.0
+_NSF2_LONG_SESSION_DRIFT_WINDOW = 5
+_NSF2_LONG_SESSION_DRIFT_OFF = 3
 
 
 def extract_youtube_handle(elements: list[Element], height: int = 2400) -> str | None:
@@ -95,6 +145,7 @@ class YouTubeWarmup:
         self._seeded = False
         self._seeded_handles: list[str] = []
         self._feed_channels: set[str] = set()
+        self._nsf2_search_used = False
         self.spec = driver.spec
         self.phone = driver.phone
         self.screen = driver.screen
@@ -238,19 +289,19 @@ class YouTubeWarmup:
         sp_boxes = [
             e.bounds
             for e in elements
-            if ("sponsored" in f"{e.text} {e.desc}".lower() or "install" in f"{e.text} {e.desc}".lower())
+            if _VIDEO_CARD_AD_RE.search(f"{e.text} {e.desc}")
             and e.area >= (width * height) * 0.03
         ]
         child_skip = ("action menu", "more options", "go to channel", "subscribe")
         reject_words = ("sponsored", "view channel", "go to channel", "subscribe to", "latest videos")
-        out: list[Element] = []
+        candidates: list[Element] = []
         for e in elements:
-            if not (e.enabled and e.clickable):
+            if not (e.enabled and e.clickable and is_safe_warmup_target(e)):
                 continue
             if not (height * 0.18 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
                 continue
-            own_low = f"{e.text} {e.desc}".strip().lower()
-            if own_low.startswith(("action menu", "more options")):
+            own_low = " ".join(f"{e.text} {e.desc}".strip().lower().split())
+            if own_low.startswith(_VIDEO_CARD_ACTION_PREFIXES) or _VIDEO_CARD_AD_RE.search(own_low):
                 continue
             if any(
                 e.bounds[0] >= sb[0] - 8
@@ -260,19 +311,45 @@ class YouTubeWarmup:
                 for sb in sp_boxes
             ):
                 continue
+            children = [
+                c for c in elements
+                if c is not e
+                and e.bounds[0] <= (c.bounds[0] + c.bounds[2]) * 0.5 <= e.bounds[2]
+                and e.bounds[1] <= (c.bounds[1] + c.bounds[3]) * 0.5 <= e.bounds[3]
+            ]
+            if any(_VIDEO_CARD_AD_RE.search(f"{c.text} {c.desc}") for c in children):
+                continue
             child_txt = " ".join(
                 f"{c.text} {c.desc}".strip()
-                for c in elements
-                if e.bounds[0] <= (c.bounds[0] + c.bounds[2]) * 0.5 <= e.bounds[2]
-                and e.bounds[1] <= (c.bounds[1] + c.bounds[3]) * 0.5 <= e.bounds[3]
-                and not any(s in f"{c.text} {c.desc}".lower() for s in child_skip)
+                for c in children
+                if not any(s in f"{c.text} {c.desc}".lower() for s in child_skip)
             )
             label = f"{e.text} {e.desc} {child_txt}".strip()
-            low = label.lower()
+            low = " ".join(label.lower().split())
             dur = parse_duration_s(label)
             if len(label) < 12 or dur is None or dur < 65.0:
                 continue
-            if any(w in low for w in reject_words):
+            has_embedded_go_to_channel = (
+                " - go to channel - " in low
+                and not own_low.startswith("go to channel")
+                and (own_low.endswith("- play video") or low.endswith("- play video"))
+            )
+            check_low = low.replace(" - go to channel - ", " - ") if has_embedded_go_to_channel else low
+            if any(w in check_low for w in reject_words) or _VIDEO_CARD_AD_RE.search(check_low):
+                continue
+            candidates.append(e)
+        # Drop any clickable nested action strictly enclosed inside a larger accepted video card.
+        out: list[Element] = []
+        for e in candidates:
+            if any(
+                other is not e
+                and other.area > e.area
+                and other.bounds[0] <= e.bounds[0]
+                and other.bounds[1] <= e.bounds[1]
+                and other.bounds[2] >= e.bounds[2]
+                and other.bounds[3] >= e.bounds[3]
+                for other in candidates
+            ):
                 continue
             out.append(e)
         return out
@@ -398,24 +475,186 @@ class YouTubeWarmup:
             self._return_to_home()
         return elements
 
+    def _litho_shorts_grid_tiles(
+        self,
+        elements: list[Element],
+        width: int,
+        height: int,
+        *,
+        expected_query: str,
+    ) -> list[GridTile] | None:
+        """Return verified 2x2 Litho Shorts tiles under `:id/results` after Type: Shorts filter."""
+        want_q = " ".join(strip_bidi(expected_query).casefold().split())
+        if not want_q:
+            return None
+        query_el = next((e for e in elements if e.resource_id.endswith(":id/search_query")), None)
+        if query_el is None:
+            return None
+        actual_q = " ".join(strip_bidi(query_el.text or query_el.desc).casefold().split())
+        if actual_q != want_q:
+            return None
+        if any(
+            e.resource_id.endswith((":id/search_edit_text", ":id/filter_dialog_content"))
+            for e in elements
+        ):
+            return None
+        res_box = next((e for e in elements if e.resource_id.endswith(":id/results") and e.area > 0), None)
+        if res_box is None:
+            return None
+        rx1, ry1, rx2, ry2 = res_box.bounds
+        if (
+            (rx2 - rx1) < width * 0.88
+            or ry1 < height * 0.08
+            or ry2 > height * 0.96
+            or (ry2 - ry1) < height * 0.45
+        ):
+            return None
+
+        def _overlaps(a: tuple[int, int, int, int], b: tuple[int, int, int, int], pad: int = 0) -> bool:
+            return not (a[2] <= b[0] + pad or b[2] <= a[0] + pad or a[3] <= b[1] + pad or b[3] <= a[1] + pad)
+
+        for e in elements:
+            if not e.area:
+                continue
+            low = " ".join(strip_bidi(f"{e.text} {e.desc}").casefold().split())
+            if not low:
+                continue
+            in_results = _overlaps(e.bounds, res_box.bounds)
+            if in_results and (_LITHO_AD_RE.search(low) or low in _LITHO_OVERLAY_REJECT):
+                return None
+            if low in _LITHO_OVERLAY_REJECT and not (
+                e.bounds[1] >= height * 0.85 or e.resource_id.endswith((":id/search_query", ":id/search_clear"))
+            ):
+                return None
+
+        raw_tiles: list[Element] = []
+        seen_bounds: set[tuple[int, int, int, int]] = set()
+        for e in elements:
+            if not e.enabled or e.text or e.desc or e.resource_id or not e.area:
+                continue
+            x1, y1, x2, y2 = e.bounds
+            if not (rx1 - 2 <= x1 < x2 <= rx2 + 2 and ry1 - 2 <= y1 < y2 <= ry2 + 2):
+                continue
+            tw = x2 - x1
+            th = y2 - y1
+            if not (width * 0.40 <= tw <= width * 0.54 and height * 0.22 <= th <= height * 0.55 and th > tw * 1.15):
+                continue
+            in_left = x2 <= width * 0.52
+            in_right = x1 >= width * 0.48
+            if not (in_left or in_right):
+                continue
+            if e.bounds in seen_bounds:
+                continue
+            seen_bounds.add(e.bounds)
+            raw_tiles.append(e)
+
+        raw_tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
+        if len(raw_tiles) < 2:
+            return None
+        for idx, tile in enumerate(raw_tiles):
+            if any(_overlaps(tile.bounds, other.bounds, pad=4) for other in raw_tiles[idx + 1:]):
+                return None
+
+        # Reject any tile overlapped by a clickable/labeled/forbidden overlay control.
+        safe_tiles: list[Element] = []
+        for tile in raw_tiles:
+            tainted = False
+            for other in elements:
+                if other is tile or other.bounds == tile.bounds or not other.area:
+                    continue
+                if other.bounds[0] <= rx1 and other.bounds[2] >= rx2 and (other.bounds[3] - other.bounds[1]) >= (tile.bounds[3] - tile.bounds[1]):
+                    continue  # Enclosing row/results container
+                if _overlaps(tile.bounds, other.bounds, pad=4):
+                    if not is_safe_warmup_target(other) or other.clickable or other.text or other.desc:
+                        tainted = True
+                        break
+            if not tainted:
+                safe_tiles.append(tile)
+        if len(safe_tiles) < 2:
+            return None
+
+        # Optional OCR enrichment/safety check from actual screen when supported.
+        ocr_labels: list[Element] = []
+        try:
+            ocr_raw = filter_app_elements(self.screen.elements(force_ocr=True))
+            existing_sigs = {(e.bounds, e.text, e.desc) for e in elements}
+            ocr_labels = [
+                e for e in ocr_raw
+                if (e.text or e.desc) and (e.bounds, e.text, e.desc) not in existing_sigs
+            ]
+        except Exception:  # noqa: BLE001 - OCR may be unavailable
+            ocr_labels = []
+
+        for e in ocr_labels:
+            low = " ".join(strip_bidi(f"{e.text} {e.desc}").casefold().split())
+            if low in {"open with", "google play store", "palm store", "sign in", "apply", "search filters"}:
+                return None
+
+        cards: list[GridTile] = []
+        for tile in safe_tiles:
+            tile_texts: list[str] = []
+            tainted = False
+            for o in ocr_labels:
+                cx, cy = o.center
+                if tile.bounds[0] <= cx <= tile.bounds[2] and tile.bounds[1] <= cy <= tile.bounds[3]:
+                    raw_txt = strip_bidi(o.text or o.desc).strip()
+                    low = " ".join(raw_txt.casefold().split())
+                    if not low:
+                        continue
+                    if _LITHO_AD_RE.search(low) or low in _LITHO_OVERLAY_REJECT:
+                        tainted = True
+                        break
+                    tile_texts.append(raw_txt)
+            if tainted:
+                continue
+            label = " ".join(" ".join(tile_texts).casefold().split())
+            cards.append(GridTile(tile, label))
+
+        has_left = any(c.element.center[0] < width * 0.5 for c in cards)
+        has_right = any(c.element.center[0] >= width * 0.5 for c in cards)
+        if len(cards) < 2 or not (has_left and has_right):
+            return None
+        return cards
+
     def _run_search_stream(self, *, deadline: datetime | None = None) -> bool:
         width, height = self.screen.size()
+        applied_shorts_query = {"q": ""}
 
         def read_tiles(elements: list[Element]) -> list[GridTile] | None:
             if not any(e.resource_id.endswith(":id/search_query") for e in elements):
                 return None
-            return video_grid(elements, (width, height), "Shorts", explicit=lambda e: (
+            cards = video_grid(elements, (width, height), "Shorts", explicit=lambda e: (
                 e.resource_id.endswith((":id/reel_item", ":id/reel_item_container"))
                 or (e.desc or e.text).casefold().rstrip().endswith((" - shorts", ", shorts"))
             ))
+            if cards:
+                return cards
+            if applied_shorts_query["q"]:
+                litho = self._litho_shorts_grid_tiles(
+                    elements, width, height, expected_query=applied_shorts_query["q"],
+                )
+                if litho:
+                    return litho
+            return cards
 
         def open_grid(query: str) -> bool:
+            applied_shorts_query["q"] = ""
             results = self._submit_results_query(query)
-            return bool(results) and self._open_channel_filter(results, height, label="Shorts")
+            ok = bool(results) and self._open_channel_filter(results, height, label="Shorts")
+            if ok:
+                applied_shorts_query["q"] = query
+            return ok
+
+        def verify_item(elements: list[Element], creator: str, _caption: str, tile: GridTile) -> bool:
+            if not self._seed_playing(elements, shorts=True):
+                return False
+            if not tile.element.clickable:
+                return bool(creator.strip())
+            return True
 
         return run_search_stream(
-            self.driver, open_grid=open_grid, read_tiles=read_tiles, metadata=self._extract_shorts_meta,
-            like_button=self._find_video_like, deadline=deadline,
+            self.driver, open_grid=open_grid, read_tiles=read_tiles, metadata=self._extract_shorts_meta_with_ocr,
+            like_button=self._find_video_like, deadline=deadline, verify_item=verify_item,
         )
 
     def _search_and_watch_long(self, phase_target_s: float, *, query_override: str | None = None) -> None:
@@ -514,9 +753,36 @@ class YouTubeWarmup:
             self.driver.sleep(1.0)
         self.poster._back_to_feed()
 
+    def _is_nsf2_long_session(self) -> bool:
+        return getattr(self.driver, "nsf2_long_session", False) is True
+
+    def _nsf2_seed_deadline(self, start: float) -> float:
+        total_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+        max_phase_s = max(MAX_YT_SEED_PHASE_S, min(_NSF2_LONG_SESSION_MAX_PHASE_S, total_watch_s * 0.85 + 180.0))
+        deadline = start + max_phase_s
+        if self.spec.must_finish_by is not None:
+            wall_left = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds()
+            if wall_left <= 0:
+                return start
+            tail_s = min(60.0, max(20.0, wall_left * 0.12)) if wall_left > 60.0 else min(15.0, wall_left * 0.20)
+            deadline = min(deadline, start + max(0.0, wall_left - tail_s))
+        return deadline
+
     def _seed_watch_left(self, deadline: float) -> float:
+        total_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+        if self._is_nsf2_long_session():
+            feed_reserve_s = min(90.0, max(25.0, total_watch_s * 0.12)) if total_watch_s > 60.0 else 0.0
+            target_seed_s = max(0.0, total_watch_s - feed_reserve_s)
+            watched_s = self.driver.watch_stats()["niche_watch_s"]
+            remaining = max(0.0, min(_NSF2_LONG_SESSION_MAX_PHASE_S, target_seed_s - watched_s))
+            left = min(remaining, deadline - self.driver.clock())
+            if self.spec.must_finish_by is not None:
+                wall_left = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds()
+                tail_s = min(60.0, max(20.0, wall_left * 0.12)) if wall_left > 60.0 else min(15.0, wall_left * 0.20)
+                left = min(left, wall_left - tail_s)
+            return max(0.0, left)
         remaining = seed_watch_budget_s(
-            float(self.spec.targets.get("watch_time_s") or 0),
+            total_watch_s,
             watched_s=self.driver.watch_stats()["niche_watch_s"],
             target_niche_share=0.85,
             max_phase_s=MAX_YT_SEED_PHASE_S,
@@ -538,8 +804,11 @@ class YouTubeWarmup:
         return self.driver.search_ledger_path is not None or getattr(self.phone, "serial", "") != "fake:5555"
 
     def _run_seed_phase(self) -> bool:
+        long_session = self._is_nsf2_long_session()
+        if long_session and self._nsf2_search_used:
+            return False
         start = self.driver.clock()
-        deadline = start + MAX_YT_SEED_PHASE_S
+        deadline = self._nsf2_seed_deadline(start) if long_session else start + MAX_YT_SEED_PHASE_S
         if not self._seed_watch_left(deadline) or not self.driver.niche_search_left():
             return False
         recent = None
@@ -570,12 +839,17 @@ class YouTubeWarmup:
         return bool(seeded)
 
     def _seed_channel(self, target: SeedTarget, *, seed_deadline_t: float) -> bool:
+        long_session = self._is_nsf2_long_session()
+        if long_session and self._nsf2_search_used:
+            return False
         allowed, why = reserve_live_search(
             self.phone, "youtube", target.query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
         )
         if not allowed:
             log.info("youtube seed search skipped by budget (%s)", why)
             return False
+        if long_session:
+            self._nsf2_search_used = True
 
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": target.query})
         _check_youtube_signin_block(self.screen.elements())
@@ -671,14 +945,17 @@ class YouTubeWarmup:
                 log.warning("youtube seed: server error opening channel candidate; backing out")
                 break
             actual = self._verify_seed_channel(handle, identities[handle])
+            allowlisted_exact = actual == handle and (
+                not long_session or any(handles_equal(handle, allowed_h) for allowed_h in allowlist)
+            )
             profile_event = {
                 "t": "seed_profile", "app": "youtube", "expected": handle, "actual": actual or "",
-                "ok": actual == handle, "wrong_profile": actual != handle,
+                "ok": allowlisted_exact, "wrong_profile": not allowlisted_exact,
             }
             if identities[handle]:
                 profile_event["display_name"] = identities[handle]
             self.driver.emit(profile_event)
-            if actual != handle:
+            if not allowlisted_exact:
                 log.warning("youtube seed: wrong channel %r (expected %r); backing out", actual, handle)
                 break
             if not verified_result:
@@ -686,9 +963,14 @@ class YouTubeWarmup:
                 verified_result = True
             # Leave room for a second creator when one is visible in the same results.
             channel_deadline = seed_deadline_t
-            if seeded_count == 0 and len(matches) > 1:
+            if not long_session and seeded_count == 0 and len(matches) > 1:
                 channel_deadline = min(seed_deadline_t, self.driver.clock() + self._seed_watch_left(seed_deadline_t) * 0.56)
-            watched = self._watch_seed_channel(handle, identities[handle], channel_deadline, max_long=1 if channel_deadline < seed_deadline_t else 2)
+            watched = self._watch_seed_channel(
+                handle,
+                identities[handle],
+                channel_deadline,
+                max_long=0 if long_session else (1 if channel_deadline < seed_deadline_t else 2),
+            )
             if watched:
                 seeded = True
                 seeded_count += 1
@@ -700,7 +982,8 @@ class YouTubeWarmup:
                     except OSError:
                         log.warning("Could not save the YouTube seed history")
             del identities[handle]
-            if seeded_count >= 2 or watched < 3 or not self._seed_watch_left(seed_deadline_t):
+            long_target = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
+            if (long_session and watched >= long_target) or seeded_count >= 2 or (not long_session and watched < 3) or not self._seed_watch_left(seed_deadline_t):
                 break
             if not self._back_to_search(target.query):
                 break
@@ -869,14 +1152,232 @@ class YouTubeWarmup:
         handles, els, _ = self._with_optional_ocr(read_header_handles)
         if handles:
             return next(iter(handles)) if len(handles) == 1 else None
-        if os.environ.get(S11_GATE_REPAIRS_ENV) != "1":
+        if self._is_nsf2_long_session() or os.environ.get(S11_GATE_REPAIRS_ENV) != "1":
             return None
         # Display titles can be copied. Reserve this fallback for opt-in probes.
         header = [e for e in (*page, *els) if 80 <= e.bounds[1] <= height * 0.60 and e.bounds[1] < header_bottom]
         target = SeedTarget(query="", handle=expected, verified_title=title)
         return self._match_hidden_handle_channel([*header, *profile_tabs], target, height)
 
+    @staticmethod
+    def _channel_shorts_tiles(
+        els: list[Element], width: int, height: int, min_tile_top: float,
+    ) -> list[Element]:
+        tiles: list[Element] = []
+        for e in els:
+            if not (e.enabled and e.clickable and is_safe_warmup_target(e)):
+                continue
+            if e.bounds[1] < min_tile_top or e.bounds[3] > height * 0.90:
+                continue
+            if any(e.says(tab) for tab in ("Shorts", "Videos", "Home", "Latest", "Popular", "Oldest")):
+                continue
+            low = f"{e.text} {e.desc}".casefold()
+            if any(
+                bad in low
+                for bad in (
+                    "subscribe",
+                    "description",
+                    "more actions",
+                    "action menu",
+                    "join ",
+                    "sponsored",
+                    "install",
+                    "download",
+                )
+            ):
+                continue
+            is_play_short = "play short" in low and e.area >= width * height * 0.015
+            is_portrait = e.area >= width * height * 0.03 and (e.bounds[3] - e.bounds[1]) > (e.bounds[2] - e.bounds[0])
+            if is_play_short or is_portrait:
+                tiles.append(e)
+        tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
+        return tiles
+
+    def _matches_seed_creator(self, handle: str, title: str, creator: str, els: list[Element]) -> bool:
+        """Strict creator verification for Shorts playback; never relaxes handle matching."""
+        clean_creator = strip_bidi(creator).strip()
+        if not clean_creator:
+            return False
+        _, height = self.screen.size()
+        screen_handles = {
+            norm_handle_strict(m.group(1))
+            for e in els
+            if height * 0.08 <= e.bounds[1] and e.bounds[3] <= height * 0.90
+            for raw in (e.text, e.desc)
+            for m in _YT_HANDLE_RE.finditer(_EMAIL_RE.sub("", strip_bidi(raw or "")))
+        }
+        if "@" in clean_creator:
+            creator_handles = {norm_handle_strict(m.group(1)) for m in _YT_HANDLE_RE.finditer(clean_creator)}
+            if not creator_handles:
+                return False
+            return all(handles_equal(h, handle) for h in creator_handles)
+        if handles_equal(clean_creator, handle):
+            return not screen_handles or all(handles_equal(h, handle) for h in screen_handles)
+        if title and self._matches_verified_channel_name(clean_creator, title):
+            return not screen_handles or all(handles_equal(h, handle) for h in screen_handles)
+        return False
+
+    def _watch_seed_channel_long_session(self, handle: str, title: str, deadline: float) -> int:
+        """Opt-in long-session flow: watch 10+ distinct real creator Shorts via chain + fresh grid pages + drift recovery."""
+        width, height = self.screen.size()
+        target_count = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
+
+        def channel_tab(name: str) -> Element | None:
+            return next(
+                (
+                    e for e in filter_app_elements(self.screen.elements())
+                    if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says(name)
+                ),
+                None,
+            )
+
+        shorts = channel_tab("Shorts")
+        if shorts is None or not self._seed_watch_left(deadline):
+            return 0
+        if not shorts.selected:
+            if not self.driver.safe_tap(shorts):
+                return 0
+            self.driver.sleep(1.5)
+
+        watched = 0
+        seen_clips: set[str] = set()
+        tried_tiles: set[tuple[str, tuple[int, int, int, int]]] = set()
+        last_page_fp: tuple[tuple[str, tuple[int, int, int, int]], ...] | None = None
+        stale_scrolls = 0
+
+        for _ in range(40):
+            if watched >= target_count or self._seed_watch_left(deadline) <= 0:
+                break
+            els = filter_app_elements(self.screen.elements())
+            self.driver.check_environment(els)
+            tab_bottom = max(
+                (
+                    e.bounds[3]
+                    for e in els
+                    if height * 0.08 <= e.bounds[1] <= height * 0.72
+                    and (e.bounds[3] - e.bounds[1]) <= 220
+                    and any(e.says(tab) for tab in ("Shorts", "Videos", "Home"))
+                ),
+                default=shorts.bounds[3],
+            )
+            min_tile_top = max(height * 0.16, tab_bottom)
+            tiles = self._channel_shorts_tiles(els, width, height, min_tile_top)
+            page_fp = tuple(((t.desc or t.text).strip().casefold(), t.bounds) for t in tiles)
+            if last_page_fp is None:
+                last_page_fp = page_fp
+
+            next_tile = next(
+                (t for t in tiles if ((t.desc or t.text).strip().casefold(), t.bounds) not in tried_tiles),
+                None,
+            )
+            if next_tile is None:
+                if not hasattr(self.screen, "swipe_curve") or self._seed_watch_left(deadline) <= 0:
+                    break
+                self._scroll_channel_results(width, height)
+                new_els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(new_els)
+                new_tiles = self._channel_shorts_tiles(new_els, width, height, min_tile_top)
+                new_fp = tuple(((t.desc or t.text).strip().casefold(), t.bounds) for t in new_tiles)
+                if new_fp and new_fp != last_page_fp:
+                    last_page_fp = new_fp
+                    tried_tiles.clear()
+                    stale_scrolls = 0
+                    continue
+                stale_scrolls += 1
+                if stale_scrolls >= 2:
+                    break
+                continue
+
+            tile_key = ((next_tile.desc or next_tile.text).strip().casefold(), next_tile.bounds)
+            tried_tiles.add(tile_key)
+            if not self.driver.safe_tap(next_tile):
+                continue
+            self.driver.sleep(1.8)
+            self._skip_preroll_if_present()
+
+            drift = SearchStreamDrift(
+                window_size=_NSF2_LONG_SESSION_DRIFT_WINDOW,
+                off_threshold=_NSF2_LONG_SESSION_DRIFT_OFF,
+            )
+            consec_non_creator = 0
+            budget_exhausted = False
+            for _ in range(25):
+                if watched >= target_count or self._seed_watch_left(deadline) <= 0:
+                    break
+                cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
+                self.driver.check_environment(cur)
+                if not self._seed_playing(cur, shorts=True):
+                    break
+                creator, caption = self._extract_shorts_meta_with_ocr(cur)
+                combined = f"{creator} {caption}".strip()
+                is_ad = "sponsored" in combined.casefold()
+                is_creator = bool(creator) and self._matches_seed_creator(handle, title, creator, cur)
+                kind = "off" if is_ad else self.driver.clip_kind(combined)
+                if is_ad or not is_creator or not caption or kind != "niche":
+                    drift.record("off")
+                    consec_non_creator += 1
+                    if drift.should_leave() or consec_non_creator >= 2:
+                        self.driver.emit({
+                            "t": "seed_drift",
+                            "app": "youtube",
+                            "handle": handle,
+                            "actual_creator": creator,
+                            "kind": kind,
+                            "off_in_window": drift.off_in_window,
+                        })
+                        break
+                    if self._seed_watch_left(deadline) <= 0:
+                        break
+                    self.driver.swipe_next_feed_item()
+                    continue
+
+                clip_id = stable_target_id("youtube", creator, caption)
+                if not clip_id or clip_id in seen_clips:
+                    break
+
+                item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in cur])
+                est_len_s = float(item["est_len_s"])
+                if self._seed_watch_left(deadline) < est_len_s:
+                    self.driver.end_item()
+                    budget_exhausted = True
+                    break
+                try:
+                    spent = self.driver.watch_slice_loop(est_len_s)
+                    self.driver.videos_seen += 1
+                    full = spent >= est_len_s
+                    if full:
+                        seen_clips.add(clip_id)
+                        watched += 1
+                        drift.record("niche")
+                        consec_non_creator = 0
+                        self.driver.emit({
+                            "t": "seed_watch",
+                            "app": "youtube",
+                            "handle": handle,
+                            "kind": "short",
+                            "full_watch": True,
+                            "length_source": item["len_src"],
+                            "watch_s": round(spent, 2),
+                        })
+                finally:
+                    self.driver.end_item()
+
+                if watched >= target_count or self._seed_watch_left(deadline) <= 0:
+                    break
+                self.driver.swipe_next_feed_item()
+
+            self._back_to_channel(handle)
+            if budget_exhausted or watched >= target_count:
+                break
+            cur_tab = channel_tab("Shorts")
+            if cur_tab is not None and not cur_tab.selected:
+                if self.driver.safe_tap(cur_tab):
+                    self.driver.sleep(1.2)
+        return watched
+
     def _watch_seed_channel(self, handle: str, title: str, deadline: float, *, max_long: int = 2) -> int:
+        if self._is_nsf2_long_session():
+            return self._watch_seed_channel_long_session(handle, title, deadline)
         width, height = self.screen.size()
         watched = 0
 
@@ -1159,7 +1660,12 @@ class YouTubeWarmup:
                     }
                 )
             matched = self.driver.is_niche_text(combined)
-            if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
+            if (
+                not self._is_nsf2_long_session()
+                and not is_skip
+                and (matched or not self.spec.niche_keywords)
+                and self.driver.watch_s >= self.spec.engage_after_s
+            ):
                 tid = stable_target_id("youtube", creator, title)
                 if tid:
                     self._maybe_engage_shorts(
@@ -1171,7 +1677,13 @@ class YouTubeWarmup:
                 self.driver.swipe_next_feed_item()
                 continue
 
-            if not self.spec.search_stream and off_streak >= 5 and re_searches < 2 and self.driver.watch_s < total_target_s:
+            if (
+                not self.spec.search_stream
+                and not (self._is_nsf2_long_session() and self._nsf2_search_used)
+                and off_streak >= 5
+                and re_searches < 2
+                and self.driver.watch_s < total_target_s
+            ):
                 may_reseed = self.spec.seed_and_steer and self.driver.niche_search_left() and live_search_allowed(
                     self.phone, "youtube", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
                 )[0]
@@ -1652,3 +2164,27 @@ class YouTubeWarmup:
             ):
                 title_parts.append(val)
         return creator or display_name, " ".join(title_parts).strip()
+
+    def _extract_shorts_meta_with_ocr(self, els: list[Element]) -> tuple[str, str]:
+        """Extract Shorts creator/caption with safe OCR fallback when player accessibility metadata is blank."""
+        creator, caption = self._extract_shorts_meta(els)
+        if creator and caption:
+            return creator, caption
+        if not self._seed_playing(els, shorts=True):
+            return creator, caption
+        try:
+            ocr_els = filter_app_elements(self.screen.elements(force_ocr=True))
+        except Exception:  # noqa: BLE001 - OCR may be unavailable
+            return creator, caption
+        if any(
+            e.resource_id.endswith((":id/search_query", ":id/search_edit_text"))
+            or any(
+                strip_bidi(v).casefold().startswith(("sponsored", "skip ad", "paid partnership"))
+                for v in (e.text, e.desc)
+                if v
+            )
+            for e in ocr_els
+        ):
+            return creator, caption
+        ocr_creator, ocr_caption = self._extract_shorts_meta(ocr_els)
+        return creator or ocr_creator, caption or ocr_caption
