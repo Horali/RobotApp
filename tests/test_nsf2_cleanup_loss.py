@@ -900,4 +900,3 @@ def test_recovery_helper_detects_swallowed_timeout_restore_and_retries_after_rec
     assert state.active_user == 0
     assert state.user11_stopped is True
     assert state.zone == "Asia/Jakarta"
-
