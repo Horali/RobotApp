@@ -2,9 +2,14 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 02:15
+Updated: 2026-12-16 02:30
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh
 Touches: ClipMaker (read-only: VPN problem #10 in `../ClipMaker/docs/handoff.md`)
+
+## Current state
+- Step 1 complete: audited all 60 live probe runs across `RobotApp-nsf2`, `RobotApp-nsf2-fix`, `RobotApp-nsf2-yt`, and `RobotApp`, plus ClipMaker `#10` and `docs/vpn-user11-root-cause.md`.
+- Root causes documented in `docs/nsf2-robustness-findings.md` (5 failure types: `RemoteDisconnected`/u2 & mDNS self-ban, VPN false drops & sub-second Windows ADB timeouts & `start_app` false not-installed, cleanup/User 0/lock theft, `account_guard` TT `@2131829834`/YT stale OCR/IG retry, and Android ANR virtual-tap rejection).
+- Starting Step 2: implementing fixes + targeted unit tests in `RobotApp-robust` on `explore/nsf2-robustness` (phone untouched while `owner-hora` holds lock).
 
 ## Goal and why
 Live warmup runs die on infrastructure, not on logic. 2026-12-15 live loop (15 probes): adb `RemoteDisconnected` ended a TikTok run (pm_tt_stream_1912); VPN dropped twice (1819, 1849); a cleanup error at the end (pm_tt_seed_1849); `account_guard` could not confirm the vtubers account (TT 1753). Real brands also lose their space VPN (ClipMaker open problem #10). Make runs survive or recover from these, so no run is lost.
