@@ -14,7 +14,8 @@ _IG_NOISE_AUDIO_RE = re.compile(r"^(?:template from\b|original audio$|meta ai$)"
 _IG_FOLLOWED_BY_RE = re.compile(r"^followed by\s+(.+)$", re.I)
 _IG_TOPIC_IGNORE_RE = re.compile(
     r"^(?:made with edits|use template|watch full feature|not interested|interested|"
-    r"follow\b|following$|followed by\b|template from\b|meta ai$|sponsored\b|"
+    r"follow\b|following$|followed by\b|liked by\b|reposted by\b|saved by\b|"
+    r"suggested for you\b|because you\b|template from\b|meta ai$|sponsored\b|"
     r"paid partnership\b|reels$|friends$|tune$|see more$|see less$|more$|"
     r"profile picture of\b|reel by\b)",
     re.I,
@@ -24,7 +25,10 @@ _TT_PSC_HANDLE_RE = re.compile(r"original sound\s*-\s*([a-z0-9_.]+)\s+by\b", re.
 _TT_SOUND_PREFIX_RE = re.compile(r"^(?:sound:\s*)?(?:original sound\s*-\s*|original sound\s+by\s+)?", re.I)
 _TT_PTM_PREFIX_RE = re.compile(r"^(?:contains:\s*|original sound\s*-\s*)?", re.I)
 _TT_SEARCH_PREFIX_RE = re.compile(r"^search\s*[·:]?\s*", re.I)
-_TT_TRUNCATED_RE = re.compile(r"(?:[\u2026.]+\u2060?|\s+)more$", re.I)
+_TT_TRUNCATED_RE = re.compile(
+    r"(?:[\u2026.]+\u2060?|\s+)more(?:\u2060?\s*[|/]\s*(?:see original|translating\.*))?$",
+    re.I,
+)
 _TT_NOISE_AUDIO = frozenset({"original sound", "promoted music"})
 _YT_SEARCH_PILL_RE = re.compile(r'^search\s*["\'](.+?)["\']?\.{0,3}$', re.I)
 _YT_HANDLE_RE = re.compile(r"(?:^|\s)(@[A-Za-z0-9._-]+)")
@@ -127,9 +131,13 @@ def _loose_name_key(value: str) -> str:
 
 def _tt_sound_owned_by_creator(sound_owner: str, title_display: str, sound_handle: str) -> bool:
     """True when a TikTok ``original sound - <handle> by <owner>`` belongs to the video's creator."""
-    title_key = _loose_name_key(title_display)
-    if not title_key:
+    raw_title = (title_display or "").strip()
+    if not raw_title:
         return True
+    title_key = _loose_name_key(raw_title)
+    if not title_key:
+        # Fail closed for symbol/emoji-only display names (e.g. ".." or "....") so stranger sounds never hijack handles.
+        return False
     owner_key = _loose_name_key(sound_owner)
     handle_key = _loose_name_key(sound_handle)
     for cand in (owner_key, handle_key):
@@ -441,9 +449,21 @@ def _extract_tiktok_signals(
         if cleaned_psc and cleaned_psc.casefold() not in _TT_NOISE_AUDIO:
             audio_parts.append(cleaned_psc)
     if ptm_raw:
-        cleaned_ptm = _TT_PTM_PREFIX_RE.sub("", ptm_raw).strip()
-        if cleaned_ptm and cleaned_ptm.casefold() not in _TT_NOISE_AUDIO:
-            audio_parts.append(cleaned_ptm)
+        ptm_is_original = ptm_raw.casefold().startswith("original sound")
+        ptm_allowed = True
+        if ptm_is_original:
+            if psc_is_original:
+                ptm_allowed = psc_owned
+            else:
+                ptm_owner = _TT_PTM_PREFIX_RE.sub("", ptm_raw).strip()
+                ptm_parts = [p.strip() for p in ptm_owner.split(" - ") if p.strip()]
+                ptm_handle = ptm_parts[0] if ptm_parts else ""
+                ptm_disp = ptm_parts[-1] if ptm_parts else ""
+                ptm_allowed = _tt_sound_owned_by_creator(ptm_disp, display_name, ptm_handle)
+        if ptm_allowed:
+            cleaned_ptm = _TT_PTM_PREFIX_RE.sub("", ptm_raw).strip()
+            if cleaned_ptm and cleaned_ptm.casefold() not in _TT_NOISE_AUDIO:
+                audio_parts.append(cleaned_ptm)
 
     search_topic = _TT_SEARCH_PREFIX_RE.sub("", vp6_raw).strip() if vp6_raw else ""
 
@@ -455,10 +475,7 @@ def _extract_tiktok_signals(
     resolved_caption = _clean(caption) or " ".join(raw_desc_parts)
     truncated = (
         not raw_desc_parts
-        or any(
-            bool(_TT_TRUNCATED_RE.search(raw)) or raw.endswith(("\u2026", "..."))
-            for raw in raw_desc_parts
-        )
+        or any(bool(_TT_TRUNCATED_RE.search(raw)) for raw in raw_desc_parts)
     )
     ocr_text = _extract_ocr_canvas_text(app_els, width=width, height=height)
 
@@ -504,7 +521,7 @@ def _extract_youtube_signals(
             for raw in (_clean(e.text), _clean(e.desc)):
                 if not raw:
                     continue
-                if (mh := _YT_HANDLE_RE.search(raw)):
+                if (mh := _YT_HANDLE_RE.search(raw)) and not _OCR_CTA_WATERMARK_RE.search(raw):
                     tok = mh.group(1).rstrip(".,")
                     if len(tok) > 1:
                         handle_candidates.append(tok)
@@ -527,13 +544,13 @@ def _extract_youtube_signals(
         ):
             extra_lines.append(val)
 
-    # Read upper/middle-frame burned-in OCR text strictly into ocr_text (never into creator handles).
+    # Read full-canvas OCR text (including lower title OCR like "BIBo0") strictly into ocr_text (never creator_handle).
     ocr_text = _extract_ocr_canvas_text(
         app_els,
         width=width,
         height=height,
         min_y_ratio=0.08,
-        max_y_ratio=0.72,
+        max_y_ratio=0.90,
         strip_cta_watermarks=True,
     )
     truncated = not clean_caption or clean_caption.endswith(("\u2026", "..."))

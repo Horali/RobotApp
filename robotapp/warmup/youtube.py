@@ -2240,8 +2240,17 @@ class YouTubeWarmup:
 
             fresh_els = filter_app_elements(self.screen.elements())
             f_creator, f_title = self._extract_shorts_meta_with_ocr(fresh_els)
+            same_creator = not norm_handle(creator) or not norm_handle(f_creator) or norm_handle(creator) == norm_handle(f_creator)
             creator = f_creator or creator
-            title = f_title or title
+            raw_fresh_sig = extract_niche_signals(
+                "youtube",
+                fresh_els,
+                creator=creator,
+                caption=f_title,
+                screen_size=self.screen.size(),
+            )
+            fresh_sig = merge_niche_signals(sig, raw_fresh_sig) if same_creator else raw_fresh_sig
+            title = fresh_sig.caption or f_title or title
             combined = f"{creator} {title}".strip()
             feed_key = f"{norm_handle(creator)}|{' '.join(title.lower().split())}"
             if combined and feed_key not in seen_shorts_keys:
@@ -2264,16 +2273,6 @@ class YouTubeWarmup:
                 creator=f_creator,
                 caption=f_title,
                 screen_size=self.screen.size(),
-            )
-            fresh_sig = merge_niche_signals(
-                sig,
-                extract_niche_signals(
-                    "youtube",
-                    fresh_els,
-                    creator=creator,
-                    caption=title,
-                    screen_size=self.screen.size(),
-                ),
             )
             fresh_niche_text = fresh_sig.text or combined
             fresh_creator_ref = creator or fresh_sig.primary_handle

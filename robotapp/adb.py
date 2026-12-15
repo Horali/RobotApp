@@ -1052,11 +1052,29 @@ class AdbPhone:
             component = ""
 
         def _parse_component(raw_out: str) -> str:
+            prefix = f"{package}/"
             for line in (raw_out or "").splitlines():
                 val = line.strip()
-                if "/" in val and " " not in val and not val.lower().startswith(("error", "no activity")):
+                if val.startswith(prefix) and " " not in val and len(val) > len(prefix):
                     return val
             return ""
+
+        def _am_start_ok(raw_out: str) -> bool:
+            low = (raw_out or "").strip().lower()
+            if not low:
+                return False
+            return not any(
+                bad in low
+                for bad in ("error:", "does not exist", "unable to resolve", "not running", "securityexception")
+            )
+
+        def _try_resolve(cmd: str) -> str:
+            try:
+                return _parse_component(self.shell(cmd, timeout=30))
+            except AdbLinkLostError:
+                raise
+            except AdbError:
+                return ""
 
         deadline = time.monotonic() + 25
         delay = 0.25
@@ -1065,43 +1083,67 @@ class AdbPhone:
                 f"cmd package resolve-activity --brief --user {user} {package}",
                 f"cmd package resolve-activity --brief --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER {package}",
             ):
-                component = _parse_component(self.shell(resolve_cmd, timeout=30))
+                component = _try_resolve(resolve_cmd)
                 if component:
                     break
             if not component:
                 try:
                     self.shell(f"pm install-existing --user {user} {package}", timeout=30)
+                except AdbLinkLostError:
+                    raise
                 except Exception:  # noqa: BLE001 - the nudge is best effort
                     pass
                 time.sleep(delay)
                 delay = min(1.5, delay * 1.8)
+
+        verified_installed_cold = False
         if not component and int(user) != 0:
-            # Cold secondary users can fail resolve-activity briefly even when dumpsys confirms installed=true.
-            pkg_dump = self.shell(f"dumpsys package {package}", timeout=30)
-            user_block_re = re.compile(
-                rf"User\s+{int(user)}:(?:(?!\bUser\s+\d+:).)*?installed=true",
-                re.S | re.I,
-            )
-            if user_block_re.search(pkg_dump):
-                component = _parse_component(
-                    self.shell(f"cmd package resolve-activity --brief --user 0 {package}", timeout=30)
-                )
-                if not component:
+            # Cold secondary users can fail resolve-activity briefly even when active Packages confirms installed=true.
+            try:
+                pkg_dump = self.shell(f"dumpsys package {package}", timeout=30)
+            except AdbLinkLostError:
+                raise
+            except AdbError:
+                pkg_dump = ""
+            active_dump = pkg_dump.split("Hidden system packages:", 1)[0]
+            user_line_re = re.compile(rf"^\s*User\s+{int(user)}:[^\n]*$", re.M | re.I)
+            for match in user_line_re.finditer(active_dump):
+                line = match.group(0)
+                if re.search(r"\binstalled=true\b", line, re.I) and not re.search(r"\bhidden=true\b", line, re.I):
+                    verified_installed_cold = True
+                    break
+            if verified_installed_cold:
+                component = _try_resolve(f"cmd package resolve-activity --brief --user 0 {package}")
+
+        if component:
+            try:
+                out = self.shell(f"am start --user {user} -n '{component}'", timeout=30).strip()
+            except AdbLinkLostError:
+                raise
+            except AdbError:
+                out = ""
+            if _am_start_ok(out):
+                self._component_cache[cache_key] = component
+                return out
+            if not verified_installed_cold:
+                return out
+
+        if verified_installed_cold:
+            for attempt in range(2):
+                try:
                     out = self.shell(
                         f"am start --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
                         timeout=30,
                     ).strip()
-                    if (
-                        out
-                        and "error:" not in out.lower()
-                        and "does not exist" not in out.lower()
-                        and "unable to resolve" not in out.lower()
-                    ):
-                        return out
-        if not component:
-            raise RuntimeError(f"{package} is not installed in user {user}")
-        self._component_cache[cache_key] = component
-        return self.shell(f"am start --user {user} -n '{component}'", timeout=30).strip()
+                except AdbLinkLostError:
+                    raise
+                except AdbError:
+                    out = ""
+                if _am_start_ok(out):
+                    return out
+                if attempt == 0:
+                    time.sleep(1.0)
+        raise RuntimeError(f"{package} is not installed in user {user}")
 
     def install_existing(self, package: str, user: int) -> str:
         self.guard.check("install an app into a user")

@@ -397,14 +397,18 @@ _OCR_FUZZY_ROOT_MIN = 5
 _OCR_AUTO_ROOT_MIN = 8
 _OCR_CONFUSABLE_ROOTS: tuple[str, ...] = (
     "hololive", "vtuber", "vtubers", "nijisanji", "biboo", "pekora", "kronii",
-    "fuwawa", "mococo", "fuwamoco", "suisei", "fubuki", "korone", "okayu",
-    "baelz", "raora", "chibidoki", "ironmouse", "dokibird", "robocosan", "bipsquamp",
+    "fuwawa", "mococo", "fuwamoco", "baelz", "raora", "chibidoki", "ironmouse",
+    "dokibird", "robocosan", "bipsquamp",
 )
+_CAMEL_SPLIT_ALLOWED_SHORT: frozenset[str] = frozenset({"biboo", "raora", "baelz", "pekora", "kronii", "fuwawa", "mococo"})
 
 
 def _auto_compound_roots(entry: dict[str, Any]) -> list[str]:
-    """Combine explicit ``compound_roots`` with glued ASCII multi-word keywords (len >= 8)."""
-    roots: list[str] = [str(r).lower() for r in (entry.get("compound_roots") or ()) if str(r)]
+    """Combine explicit ``compound_roots`` with glued ASCII multi-word keywords (len >= 8) for opt-in brands."""
+    explicit = [str(r).lower() for r in (entry.get("compound_roots") or ()) if str(r)]
+    if not explicit:
+        return []
+    roots = list(explicit)
     seen = set(roots)
     for kw in entry.get("keywords") or ():
         s = str(kw or "").strip().lower()
@@ -551,30 +555,46 @@ def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
     return ""
 
 
+def _camel_safe_terms(terms: set[str]) -> set[str]:
+    """Terms safe to match after splitting CamelCase (blocks short generic words like holo/speed/timmy)."""
+    out: set[str] = set()
+    for t in terms:
+        nt = normalize_niche_text(t)
+        if not nt:
+            continue
+        if " " in nt or len(nt) >= 6 or nt in _CAMEL_SPLIT_ALLOWED_SHORT or not nt.isascii():
+            out.add(t)
+    return out
+
+
 def _match_text_static(
     search_text: str,
     entry: dict[str, Any] | None,
     terms: set[str],
 ) -> str:
-    """Evaluate ``search_text`` (plus camelCase-split form) against static brand rules."""
+    """Evaluate ``search_text`` (plus guarded camelCase-split form for compound-enabled brands) against static rules."""
     if not (search_text or "").strip():
         return ""
-    variants = [search_text]
-    camel_split = split_camel_text(search_text)
-    if camel_split != search_text:
-        variants.append(camel_split)
+    allow_camel = bool(entry is not None and entry.get("compound_roots"))
+    camel_split = split_camel_text(search_text) if allow_camel else search_text
+    has_camel = allow_camel and camel_split != search_text
     if entry is not None:
-        for candidate in variants:
-            if (fan_reason := _fan_page_hit_reason(candidate, entry)):
-                return fan_reason
+        if (fan_reason := _fan_page_hit_reason(search_text, entry)):
+            return fan_reason
+        if has_camel and (fan_reason := _fan_page_hit_reason(camel_split, entry)):
+            return fan_reason
     if terms:
-        for candidate in variants:
-            if (kw := niche_match(candidate, terms)):
+        if (kw := niche_match(search_text, terms)):
+            return f"kw:{kw}"
+        if has_camel:
+            safe_terms = _camel_safe_terms(terms)
+            if safe_terms and (kw := niche_match(camel_split, safe_terms)):
                 return f"kw:{kw}"
     if entry is not None:
-        for candidate in variants:
-            if (co_reason := _cooccur_hit(candidate, entry)):
-                return co_reason
+        if (co_reason := _cooccur_hit(search_text, entry)):
+            return co_reason
+        if has_camel and (co_reason := _cooccur_hit(camel_split, entry)):
+            return co_reason
     return ""
 
 

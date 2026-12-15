@@ -1436,19 +1436,18 @@ class TikTokWarmup:
 
             fresh_els = filter_app_elements(self.screen.elements())
             f_creator, f_caption = self._extract_meta(fresh_els)
+            same_creator = not norm_handle(creator) or not norm_handle(f_creator) or norm_handle(creator) == norm_handle(f_creator)
             creator = f_creator or creator
-            caption = f_caption or caption
-            combined = f"{creator} {caption}".strip()
-            f_sig = merge_niche_signals(
-                sig,
-                extract_niche_signals(
-                    "tiktok",
-                    fresh_els,
-                    creator=creator,
-                    caption=caption,
-                    screen_size=self.screen.size(),
-                ),
+            raw_f_sig = extract_niche_signals(
+                "tiktok",
+                fresh_els,
+                creator=creator,
+                caption=f_caption,
+                screen_size=self.screen.size(),
             )
+            f_sig = merge_niche_signals(sig, raw_f_sig) if same_creator else raw_f_sig
+            caption = f_sig.caption or f_caption or caption
+            combined = f"{creator} {caption}".strip()
             f_niche_text = f_sig.text or combined
             f_niche_creator = f_sig.primary_handle or creator
             feed_key = f"{norm_handle(creator)}|{' '.join(caption.lower().split())}"
@@ -1779,7 +1778,16 @@ class TikTokWarmup:
         ":id/els",
     )
     _META_IGNORE_TEXT = frozenset(
-        {"follow", "following", "photo", "text", "offline video", "repost to followers", "full screen"}
+        {
+            "follow",
+            "following",
+            "photo",
+            "text",
+            "offline video",
+            "repost to followers",
+            "full screen",
+            "try tiktok template",
+        }
     )
 
     def _extract_meta(self, els: list[Element]) -> tuple[str, str]:

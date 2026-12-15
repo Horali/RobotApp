@@ -197,6 +197,9 @@ class PhoneGateReader:
         )
         brand_ref = self.driver.brand_ref() if hasattr(self.driver, "brand_ref") else ""
         extra_kw = getattr(self.worker.spec, "niche_keywords", None)
+        learned_handles = getattr(self.driver, "_learned_handles", None)
+        deadline = getattr(self.worker.spec, "must_finish_by", None)
+        wall_clock = getattr(self.driver, "wall_clock", None)
 
         def read_item():
             elements = self.read()
@@ -214,16 +217,21 @@ class PhoneGateReader:
                     creator=creator,
                     caption=caption,
                     extra_keywords=extra_kw,
+                    learned_handles=learned_handles,
                     sleep=self.driver.sleep,
                     allow_tap_expand=live_enrich,
                     allow_ocr=live_enrich,
+                    deadline=deadline,
+                    now=wall_clock,
                 )
                 creator = enriched.creator or creator
-                caption = enriched.caption or caption
+                sig = enriched.signals
+                caption = enriched.caption or caption or (
+                    (sig.display_name or sig.audio or sig.search_topic) if enriched.reason else ""
+                )
                 if not creator or not caption:
                     return None
                 key = stable_target_id(self.platform, creator, caption)
-                sig = enriched.signals
                 return {
                     "id": key,
                     "text": f"{creator} {caption}",
@@ -231,12 +239,12 @@ class PhoneGateReader:
                     "niche_text": sig.text or f"{creator} {caption}",
                     "ocr_text": sig.ocr_text,
                 }
-            key, text = self.metadata(elements)
-            if not key:
+            if self.platform == "youtube":
+                raw_creator, raw_caption = self.worker._extract_shorts_meta(elements)
+            else:
+                raw_creator, raw_caption = self.worker._extract_meta(elements)
+            if not raw_creator:
                 return None
-            parts = text.split(" ", 1)
-            raw_creator = parts[0]
-            raw_caption = parts[1] if len(parts) > 1 else ""
             enriched = enrich_feed_niche(
                 self.platform,
                 self.screen,
@@ -245,15 +253,26 @@ class PhoneGateReader:
                 creator=raw_creator,
                 caption=raw_caption,
                 extra_keywords=extra_kw,
+                learned_handles=learned_handles,
                 sleep=self.driver.sleep,
                 allow_tap_expand=live_enrich,
                 allow_ocr=live_enrich,
+                deadline=deadline,
+                now=wall_clock,
             )
             sig = enriched.signals
+            final_creator = enriched.creator or raw_creator
+            final_caption = enriched.caption or raw_caption or (
+                (sig.display_name or sig.audio or sig.search_topic) if enriched.reason else ""
+            )
+            if not final_creator or not final_caption:
+                return None
+            key = stable_target_id(self.platform, final_creator, final_caption)
+            text = f"{final_creator} {final_caption}"
             return {
                 "id": key,
                 "text": text,
-                "creator": sig.primary_handle or raw_creator,
+                "creator": sig.primary_handle or final_creator,
                 "niche_text": sig.text or text,
                 "ocr_text": sig.ocr_text,
             }
