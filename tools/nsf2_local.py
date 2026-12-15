@@ -358,7 +358,11 @@ def run_nsf2_local(
         observed = [c for c in report["cases"] if c["evidence_kind"] == "observed"]
         observed_apps = nr._aggregate_group(observed, apps)
         report["apps"] = observed_apps
-        report["observed"] = {"total_cases": len(observed), "apps": observed_apps}
+        report["observed"] = {
+            "total_cases": len(observed),
+            "apps": observed_apps,
+            "roles": nr._aggregate_roles(observed),
+        }
         recorded = [
             c for c in report["cases"]
             if c["evidence_kind"] != "coverage" and isinstance(c.get("recorded"), dict) and c["recorded"].get("available")

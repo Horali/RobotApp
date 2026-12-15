@@ -9,6 +9,7 @@ No production code edits, no ADB/phone/network calls, no synthetic successes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 from statistics import mean
 from tempfile import TemporaryDirectory
 from typing import Any
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -45,8 +47,10 @@ from robotapp.warmup.nichebench import (
     S11_NAME,
     USER,
     WRITE_IDS,
+    CapturedScreen,
     CaseResult,
     WatchEvidence,
+    captured_seed,
     count_vpn_drops,
     frozen_checksum,
     has_ad,
@@ -54,8 +58,12 @@ from robotapp.warmup.nichebench import (
     playback_identity,
     probe_account,
     real_feed_text,
-    run_offline as run_s11_and_legacy_offline,
+    run_captured_feed,
+    run_captured_health,
+    run_legacy,
     sample_probe_feed,
+    seed_failure,
+    verify_recorded_account,
 )
 from robotapp.warmup.plan import stable_target_id
 from robotapp.warmup.replay_screen import (
@@ -172,17 +180,29 @@ def summarize_recorded_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     return summary
 
 
+def _s11_modeled_prefix_steps(checkpoints: dict[str, Any]) -> list[str]:
+    """Return ordered unique modeled/synthetic steps used in an S11 replay."""
+    steps: list[str] = []
+    seen: set[str] = set()
+    if checkpoints.get("modeled_search_to_profile"):
+        steps.append("modeled_search_to_profile")
+        seen.add("modeled_search_to_profile")
+    if "modeled_you_recovered" in checkpoints:
+        steps.append("modeled_you_recovered")
+        seen.add("modeled_you_recovered")
+    route = checkpoints.get("frame_route")
+    if isinstance(route, list):
+        for step in route:
+            if isinstance(step, str) and (step.startswith("modeled:") or step == "cold-start"):
+                if step not in seen:
+                    steps.append(step)
+                    seen.add(step)
+    return steps
+
+
 def _s11_has_modeled_prefix(checkpoints: dict[str, Any]) -> bool:
     """Return True when an S11 replay used a modeled prefix or synthetic frame."""
-    if checkpoints.get("modeled_search_to_profile") or "modeled_you_recovered" in checkpoints:
-        return True
-    route = checkpoints.get("frame_route")
-    if not isinstance(route, list):
-        return False
-    return any(
-        isinstance(step, str) and (step.startswith("modeled:") or step == "cold-start")
-        for step in route
-    )
+    return bool(_s11_modeled_prefix_steps(checkpoints))
 
 
 def _rid_suffix(el: Element) -> str:
@@ -1775,12 +1795,499 @@ def _aggregate_recorded_by_app(cases: list[dict[str, Any]], apps: list[str]) -> 
     }
 
 
+CANONICAL_ROLES = ("seed", "search_stream", "guard", "feed", "negative_feed", "health")
+_FAILURE_SNAPSHOT_STEMS = frozenset({"search-failed", "ig-seed-zero-watches", "event-seed_phase_done"})
+_FRAME_NUM_RE = re.compile(r"(\d+)$")
+
+
+def _is_failure_snapshot_name(stem: str) -> bool:
+    """True for failure/end-of-run snapshots that must never be reused as initial search results."""
+    return stem.startswith("fail_") or stem in _FAILURE_SNAPSHOT_STEMS
+
+
+def _is_post_capture_sidecar(path: Path) -> bool:
+    """Ignore SQLite WAL/SHM sidecars touched after capture when computing capture chronology."""
+    low = path.name.casefold()
+    return low.endswith(".db-shm") or low.endswith(".db-wal")
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _read_log_file(path: Path) -> tuple[str, str]:
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace"), "utf-16"
+    return raw.decode("utf-8", errors="replace"), "utf-8"
+
+
+def _mtime_wib(ts: float | None) -> str:
+    if ts is None:
+        return ""
+    return datetime.fromtimestamp(ts, WIB).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _frame_sort_key(stem: str, mtime: float, name: str) -> tuple[float, int, str]:
+    match = _FRAME_NUM_RE.search(stem)
+    num = int(match.group(1)) if match else 0
+    return (mtime, num, name)
+
+
+def _s11_log_paths(folder: Path) -> list[Path]:
+    found: list[Path] = []
+    seen: set[Path] = set()
+    candidates = [
+        *([p for p in folder.rglob("*.log") if p.is_file()] if folder.is_dir() else []),
+        folder.with_suffix(".log"),
+        folder.with_suffix(".run.log"),
+    ]
+    for path in candidates:
+        if path.is_file() and path not in seen:
+            seen.add(path)
+            found.append(path)
+    return sorted(found)
+
+
+def _collect_s11_provenance(
+    folder: Path,
+    s11_dir: Path,
+    role: str,
+) -> tuple[dict[str, Any], dict[str, list[Element]], dict[str, str], list[str], list[str], str, int]:
+    """Compute S11 capture provenance, hashes, and chronological frame order directly from disk."""
+    if not folder.is_dir():
+        prov: dict[str, Any] = {
+            "dir": folder.name,
+            "role": role,
+            "missing_dir": True,
+            "empty_dir": False,
+            "chronology_rank": None,
+            "capture_start_mtime": None,
+            "capture_start_wib": "",
+            "capture_end_wib": "",
+            "ui_frame_count": 0,
+            "frames": [],
+            "observed_edges": [],
+            "modeled_prefix_steps": [],
+            "has_modeled_prefix": False,
+            "failure_snapshots_present": [],
+            "failure_snapshots_reused_as_results": [],
+            "rejected_chronology_edges": [],
+            "logs": [],
+            "screenshots": [],
+            "provenance_sha256": "",
+            "unavailable_reason": "capture_dir_missing",
+        }
+        return prov, {}, {}, [], [], "", 0
+
+    all_files = sorted(p for p in folder.rglob("*") if p.is_file())
+    empty_dir = len(all_files) == 0
+    logs = _s11_log_paths(folder)
+    log_records: list[dict[str, Any]] = []
+    log_parts: list[str] = []
+    capture_mtimes: list[float] = []
+    hash_inputs: list[tuple[str, str]] = []
+
+    for log_path in logs:
+        text, enc = _read_log_file(log_path)
+        log_parts.append(text)
+        sha = _sha256_file(log_path)
+        mtime = log_path.stat().st_mtime
+        rel = log_path.relative_to(s11_dir).as_posix()
+        capture_mtimes.append(mtime)
+        hash_inputs.append((rel, sha))
+        log_records.append({
+            "rel_path": rel,
+            "sha256": sha,
+            "encoding": enc,
+            "mtime_wib": _mtime_wib(mtime),
+        })
+
+    log_text = "\n".join(log_parts)
+    vpn_drops = count_vpn_drops(log_text)
+
+    frames_by_name: dict[str, list[Element]] = {}
+    dump_sources: dict[str, str] = {}
+    frame_records: list[dict[str, Any]] = []
+    screenshots: list[dict[str, Any]] = []
+    artifacts: list[str] = []
+    invalid: list[str] = []
+
+    for path in all_files:
+        if _is_post_capture_sidecar(path):
+            continue
+        mtime = path.stat().st_mtime
+        rel = path.relative_to(s11_dir).as_posix()
+        sha = _sha256_file(path)
+        capture_mtimes.append(mtime)
+        hash_inputs.append((rel, sha))
+
+        suffix = path.suffix.lower()
+        if suffix == ".png":
+            screenshots.append({
+                "rel_path": rel,
+                "sha256": sha,
+                "mtime_wib": _mtime_wib(mtime),
+            })
+            continue
+        if suffix not in {".json", ".xml"}:
+            continue
+        try:
+            elements = load_dump(path)
+        except (ValueError, TypeError, OSError, ElementTree.ParseError) as exc:
+            invalid.append(f"{path.name}: {type(exc).__name__}")
+            continue
+        if elements is None or (not elements and path.stem in {"feed_items", "result"}):
+            artifacts.append(path.name)
+            continue
+        stem = path.stem
+        if stem in frames_by_name:
+            stem = path.relative_to(folder).with_suffix("").as_posix()
+        frames_by_name[stem] = elements
+        dump_sources[stem] = rel
+        frame_records.append({
+            "name": path.name,
+            "stem": stem,
+            "rel_path": rel,
+            "mtime": mtime,
+            "mtime_wib": _mtime_wib(mtime),
+            "sha256": sha,
+            "nodes": len(elements),
+            "is_failure_snapshot": _is_failure_snapshot_name(stem),
+        })
+
+    frame_records.sort(key=lambda r: _frame_sort_key(r["stem"], r["mtime"], r["name"]))
+    ordered_frames = {r["stem"]: frames_by_name[r["stem"]] for r in frame_records}
+
+    if empty_dir:
+        dir_mtime = folder.stat().st_mtime
+        capture_mtimes.append(dir_mtime)
+
+    start_mtime = min(capture_mtimes) if capture_mtimes else None
+    end_mtime = max(capture_mtimes) if capture_mtimes else None
+
+    observed_edges: list[dict[str, Any]] = []
+    for prev_rec, next_rec in zip(frame_records, frame_records[1:]):
+        observed_edges.append({
+            "from": prev_rec["name"],
+            "to": next_rec["name"],
+            "from_sha256": prev_rec["sha256"],
+            "to_sha256": next_rec["sha256"],
+            "delta_s": round(max(0.0, next_rec["mtime"] - prev_rec["mtime"]), 3),
+            "kind": "observed",
+        })
+
+    provenance_sha256 = (
+        hashlib.sha256("\n".join(f"{r}:{h}" for r, h in sorted(hash_inputs)).encode("utf-8")).hexdigest()
+        if hash_inputs
+        else ""
+    )
+
+    prov = {
+        "dir": folder.name,
+        "role": role,
+        "missing_dir": False,
+        "empty_dir": empty_dir,
+        "chronology_rank": None,
+        "capture_start_mtime": start_mtime,
+        "capture_start_wib": _mtime_wib(start_mtime),
+        "capture_end_wib": _mtime_wib(end_mtime),
+        "ui_frame_count": len(frame_records),
+        "frames": [
+            {
+                "name": r["name"],
+                "stem": r["stem"],
+                "rel_path": r["rel_path"],
+                "mtime_wib": r["mtime_wib"],
+                "sha256": r["sha256"],
+                "nodes": r["nodes"],
+                "is_failure_snapshot": r["is_failure_snapshot"],
+            }
+            for r in frame_records
+        ],
+        "observed_edges": observed_edges,
+        "modeled_prefix_steps": [],
+        "has_modeled_prefix": False,
+        "failure_snapshots_present": [r["stem"] for r in frame_records if r["is_failure_snapshot"]],
+        "failure_snapshots_reused_as_results": [],
+        "rejected_chronology_edges": [],
+        "logs": log_records,
+        "screenshots": screenshots,
+        "provenance_sha256": provenance_sha256,
+        "unavailable_reason": "empty_capture_dir" if empty_dir else "",
+    }
+    return prov, ordered_frames, dump_sources, artifacts, invalid, log_text, vpn_drops
+
+
+class ChronologicalS11Screen(CapturedScreen):
+    """S11 capture screen that forbids failure-snapshot reuse, synthetic filter menus, and reverse jumps."""
+
+    def __init__(
+        self,
+        result: CaseResult,
+        frames: dict[str, list[Element]],
+        clock: SimClock,
+        *,
+        frame_order: dict[str, int],
+    ) -> None:
+        self.frame_order = dict(frame_order)
+        self.rejected_chronology_edges: list[dict[str, Any]] = []
+        self.failure_snapshots_reused_as_results: list[str] = []
+        super().__init__(result, frames, clock)
+        # Never fabricate synthetic YouTube filter menu/type/channel/apply screens.
+        self.modeled = {}
+
+    def _search_results_frame(self) -> str:
+        # Only non-failure initial search results are eligible (never fail_* or search-failed).
+        if self.result.name.startswith("s11_ig2") and "find_0" in self.frames:
+            return "find_0"
+        return ""
+
+    def show(self, name: str, state: str) -> None:
+        if (
+            self.capture in self.frame_order
+            and name in self.frame_order
+            and self.frame_order[name] < self.frame_order[self.capture]
+        ):
+            self.rejected_chronology_edges.append({
+                "from": self.capture,
+                "to": name,
+                "reason": "reverse_chronology",
+            })
+            return
+        super().show(name, state)
+
+
+def _run_s11_capture(folder: Path, s11_dir: Path, app: str, *, sample_feed: int) -> dict[str, Any]:
+    """Run one S11 directory with real chronological provenance, hashes, and no failure-snapshot reuse."""
+    name, kind = CASES.get(folder.name, (folder.name.replace("-", "_"), "unknown"))
+    result = CaseResult(f"s11_{name}", app, kind)
+    prov, frames, dump_sources, artifacts, invalid, log_text, vpn_drops = _collect_s11_provenance(
+        folder, s11_dir, kind
+    )
+    result.vpn_drops = vpn_drops
+    all_sources: set[str] = set()
+    if folder.is_dir():
+        for p in folder.rglob("*"):
+            if p.is_file():
+                all_sources.add(p.relative_to(s11_dir).as_posix())
+    for log_rec in prov["logs"]:
+        all_sources.add(log_rec["rel_path"])
+    result.sources = sorted(all_sources)
+
+    audit = {
+        stem: {"source": dump_sources[stem], "nodes": len(els), "reads": 0}
+        for stem, els in frames.items()
+    }
+    result.checkpoints.update(
+        dump_count=len(frames),
+        frames=audit,
+        result_artifacts=artifacts,
+        invalid_dumps=invalid,
+    )
+    recorded_seed_time = re.search(r'"seed_phase_s"\s*:\s*(\d+(?:\.\d+)?)', log_text)
+    if recorded_seed_time:
+        result.checkpoints["recorded_seed_time_s"] = float(recorded_seed_time[1])
+
+    def _finalize(
+        *,
+        route: list[str] | None = None,
+        missing: list[str] | None = None,
+        rejected_edges: list[dict[str, Any]] | None = None,
+        reused_failures: list[str] | None = None,
+    ) -> dict[str, Any]:
+        result.checkpoints["frame_route"] = list(route or [])
+        result.checkpoints["missing_continuations"] = list(missing or [])
+        modeled_steps = _s11_modeled_prefix_steps(result.checkpoints)
+        prov["modeled_prefix_steps"] = modeled_steps
+        prov["has_modeled_prefix"] = bool(modeled_steps)
+        prov["rejected_chronology_edges"] = list(rejected_edges or [])
+        prov["failure_snapshots_reused_as_results"] = list(reused_failures or [])
+        result.checkpoints["has_modeled_prefix"] = bool(modeled_steps)
+        result.checkpoints["s11_provenance"] = prov
+        return {**asdict(result), "provenance": prov}
+
+    if prov["missing_dir"]:
+        result.reason = "capture directory missing"
+        return _finalize()
+
+    if kind == "unknown":
+        result.reason = "unmapped capture directory"
+        return _finalize()
+
+    if not frames:
+        if result.name == "s11_yt_seed_s11f":
+            result.reason = "recorded cold start lost the You tab; no saved UI frame"
+        elif result.name == "s11_ig_seed_s11a" and "handle" in log_text.casefold():
+            result.reason = "recorded account handle verification failure, with no saved UI frame"
+        elif result.vpn_drops:
+            result.reason = "VPN unavailable before the first screen"
+        else:
+            result.reason = "no saved UI frame"
+        return _finalize()
+
+    # Fail closed on seed captures that lack non-failure initial search/profile frames:
+    # never reuse fail_*/search-failed as initial results and never fall back to legacy XML fixtures.
+    if kind == "seed":
+        has_ig_seed_surface = app == "instagram" and ("find_0" in frames or "ig-after-profile" in frames)
+        if not has_ig_seed_surface:
+            if result.vpn_drops:
+                result.reason = "recorded VPN outage with no recovered seed session; failure snapshot not reused"
+            elif "yt-after-filter" in frames:
+                result.reason = "filtered result and OCR exist, but no captured channel/player follows; failure snapshot not reused"
+            else:
+                result.reason = "no non-failure initial search results captured; failure snapshot not reused"
+            if invalid:
+                result.reason = f"{result.reason}; unreadable dumps: {', '.join(invalid)}"
+            return _finalize()
+
+    frame_order = {rec["stem"]: idx for idx, rec in enumerate(prov["frames"])}
+    clock = SimClock()
+    phone = ReplayPhone(app, clock)
+    screen = ChronologicalS11Screen(result, frames, clock, frame_order=frame_order)
+    phone.screen_ref = screen
+
+    class CaptureDriver(WarmupSessionDriver):
+        def check_environment(self, elements=None):
+            super().check_environment(elements)
+            if result.vpn_drops and result.app == "instagram" and screen.read_counts.get("ig-after-profile"):
+                result.checkpoints["vpn_stop_at"] = "ig-after-profile"
+                raise SessionCutoff("vpn_dropped", "recorded VPN outage after the profile opened")
+
+    driver = CaptureDriver(
+        build_vtubers_spec(app),
+        phone,
+        screen,
+        lambda _ev: None,
+        clock=clock.now,
+        sleep=screen.elapse,
+    )
+    driver.rng.seed(0)
+    worker = RUNNERS[app](driver)
+    watch = WatchEvidence(worker) if kind == "seed" else None
+    start = clock.now()
+    failure = ""
+    try:
+        if kind == "seed":
+            captured_seed(worker, screen, result)
+        elif kind == "guard":
+            verify_recorded_account(worker, screen, result)
+        elif kind in ("feed", "negative_feed"):
+            run_captured_feed(worker, screen, result, sample_feed)
+        elif kind == "health":
+            run_captured_health(worker, screen, result)
+    except (RuntimeError, NeedsHuman) as exc:
+        failure = getattr(exc, "reason_code", "") or str(exc)
+
+    if watch:
+        if not result.checkpoints.get("modeled_search_to_profile") and frames:
+            result.seed_time = clock.now() - start
+        watch.score(result)
+        if result.checkpoints.get("modeled_search_to_profile"):
+            result.checkpoints["runner_search_ok"] = result.search_ok
+            result.search_ok = result.passed = False
+        if not result.passed:
+            result.reason = seed_failure(result, screen) if failure == "vpn_dropped" else failure or seed_failure(result, screen)
+    elif failure:
+        result.reason = failure
+        result.passed = False
+    if invalid:
+        result.passed = False
+        result.reason = f"{result.reason}; unreadable dumps: {', '.join(invalid)}".lstrip("; ")
+    for stem, row in audit.items():
+        row["reads"] = screen.read_counts.get(stem, 0)
+
+    return _finalize(
+        route=screen.routes,
+        missing=sorted(screen.missing),
+        rejected_edges=screen.rejected_chronology_edges,
+        reused_failures=screen.failure_snapshots_reused_as_results,
+    )
+
+
+def _run_s11_and_legacy_default(
+    apps: list[str],
+    s11_dir: Path,
+    sample_feed: int,
+    *,
+    include_legacy: bool = True,
+) -> dict[str, Any]:
+    """Run S11 directories in real chronological order with provenance, plus optional legacy scenarios."""
+    digest = frozen_checksum()
+    try:
+        folders = {p.name: p for p in s11_dir.iterdir() if p.is_dir()}
+    except FileNotFoundError:
+        folders = {}
+
+    s11_cases: list[dict[str, Any]] = []
+    for dir_name in sorted(CASES.keys() | folders.keys()):
+        app = ALIASES.get(dir_name[:2])
+        if app not in apps:
+            if app is None:
+                raise ValueError(f"unrecognized replay directory {dir_name!r}")
+            continue
+        folder = folders.get(dir_name, s11_dir / dir_name)
+        s11_cases.append(_run_s11_capture(folder, s11_dir, app, sample_feed=sample_feed))
+
+    # Order present S11 directories by real capture start mtime, with missing dirs after them.
+    s11_cases.sort(
+        key=lambda c: (
+            bool(c["provenance"]["missing_dir"]),
+            c["provenance"]["capture_start_mtime"]
+            if c["provenance"]["capture_start_mtime"] is not None
+            else float("inf"),
+            c["provenance"]["dir"],
+        )
+    )
+    rank = 0
+    for case in s11_cases:
+        if not case["provenance"]["missing_dir"]:
+            rank += 1
+            case["provenance"]["chronology_rank"] = rank
+
+    legacy_cases: list[dict[str, Any]] = []
+    if include_legacy:
+        legacy_names = [name for name, cfg in REPLAY_SCENARIOS.items() if cfg["app"] in apps]
+        legacy_cases = [asdict(run_legacy(name, sample_feed=sample_feed)) for name in legacy_names]
+
+    return {
+        "mode": "offline",
+        "s11_dir": str(s11_dir),
+        "frozen_niche_sha256": digest,
+        "s11_directories": len(folders),
+        "s11_selected": len(s11_cases),
+        "legacy_selected": len(legacy_cases),
+        "cases": s11_cases + legacy_cases,
+    }
+
+
+def run_s11_and_legacy_offline(apps: list[str], s11_dir: Path, sample_feed: int) -> dict[str, Any]:
+    """Compatibility entry point (3 positional args) used by tests and callers."""
+    return _run_s11_and_legacy_default(apps, s11_dir, sample_feed, include_legacy=True)
+
+
+_DEFAULT_S11_RUNNER = run_s11_and_legacy_offline
+
+
+def _aggregate_roles(cases: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Split pass/total counts by exact role without conflating non-seed roles into guard."""
+    roles: dict[str, dict[str, int]] = {role: {"pass": 0, "total": 0} for role in CANONICAL_ROLES}
+    for c in cases:
+        kind = str(c.get("kind") or "unknown")
+        bucket = roles.setdefault(kind, {"pass": 0, "total": 0})
+        bucket["total"] += 1
+        if c.get("passed"):
+            bucket["pass"] += 1
+    return roles
+
+
 def _aggregate_group(cases: list[dict[str, Any]], apps: list[str]) -> dict[str, dict[str, Any]]:
     totals: dict[str, dict[str, Any]] = {}
     for app in apps:
         rows = [c for c in cases if c["app"] == app]
+        roles = _aggregate_roles(rows)
         seed = [c for c in rows if c["kind"] in {"seed", "search_stream"}]
-        guards = [c for c in rows if c["kind"] not in {"seed", "search_stream"}]
+        guards = [c for c in rows if c["kind"] == "guard"]
         times = [c["seed_time"] for c in seed if c.get("seed_time") is not None]
         searches = sum(c["metrics"]["searches"] for c in rows)
         niche_watches = sum(c["metrics"]["niche_watches"] for c in rows)
@@ -1805,6 +2312,7 @@ def _aggregate_group(cases: list[dict[str, Any]], apps: list[str]) -> dict[str, 
             "vpn_drops": sum(int(c.get("vpn_drops", 0)) for c in rows),
             "gate_guard_pass": sum(bool(c["passed"]) for c in guards),
             "gate_guard_total": len(guards),
+            "roles": roles,
             "recorded": _aggregate_recorded(rows),
         }
     return totals
@@ -1839,8 +2347,11 @@ def run_nsf2_offline(
             all_cases.append(replay_probe_capture(d, src_name, sample_feed=sample_feed))
         source_counts[src_name] = {"path": str(src_path), "found_dirs": len(dirs), "selected": selected, "missing_dir": False}
 
-    # S11 + legacy via existing runner, tagged cleanly as observed/hybrid vs modeled
-    s11_report = run_s11_and_legacy_offline(apps, s11_dir, sample_feed)
+    # S11 + legacy via chronological provenance runner (or monkeypatched test double).
+    if run_s11_and_legacy_offline is _DEFAULT_S11_RUNNER:
+        s11_report = _run_s11_and_legacy_default(apps, s11_dir, sample_feed, include_legacy=include_legacy)
+    else:
+        s11_report = run_s11_and_legacy_offline(apps, s11_dir, sample_feed)
     s11_selected = 0
     legacy_selected = 0
     for case in s11_report["cases"]:
@@ -1854,9 +2365,14 @@ def run_nsf2_offline(
             legacy_selected += 1
         else:
             src = "s11"
-            has_modeled = _s11_has_modeled_prefix(ck)
+            modeled_steps = _s11_modeled_prefix_steps(ck)
+            has_modeled = bool(modeled_steps)
             ev_kind = "hybrid" if has_modeled else "observed"
             ck["has_modeled_prefix"] = has_modeled
+            prov = case.get("provenance") or ck.get("s11_provenance")
+            if isinstance(prov, dict):
+                prov["modeled_prefix_steps"] = modeled_steps
+                prov["has_modeled_prefix"] = has_modeled
             s11_selected += 1
         all_cases.append({
             **case,
@@ -1866,11 +2382,40 @@ def run_nsf2_offline(
             "recorded": unavailable_recorded_summary(),
         })
 
+    s11_cases = [c for c in all_cases if c["source"] == "s11"]
+    s11_roles = _aggregate_roles(s11_cases)
+    s11_prov_summary: dict[str, Any] = {
+        "source_dir": str(s11_dir),
+        "available": s11_dir.is_dir(),
+        "unavailable_reason": "" if s11_dir.is_dir() else "s11_dir_missing",
+        "computed_at_runtime": True,
+        "total_cases": len(s11_cases),
+        "roles": s11_roles,
+        "chronology_order": [
+            c["provenance"]["dir"]
+            for c in s11_cases
+            if isinstance(c.get("provenance"), dict) and not c["provenance"].get("missing_dir")
+        ],
+        "empty_dirs": [
+            c["provenance"]["dir"]
+            for c in s11_cases
+            if isinstance(c.get("provenance"), dict) and c["provenance"].get("empty_dir")
+        ],
+        "failure_snapshots_reused": sum(
+            len(c["provenance"].get("failure_snapshots_reused_as_results") or [])
+            for c in s11_cases
+            if isinstance(c.get("provenance"), dict)
+        ),
+        "observed_cases": sum(c["evidence_kind"] == "observed" for c in s11_cases),
+        "hybrid_cases": sum(c["evidence_kind"] == "hybrid" for c in s11_cases),
+    }
+
     source_counts["s11"] = {
         "path": str(s11_dir),
         "found_dirs": s11_report["s11_directories"],
         "selected": s11_selected,
         "missing_dir": not s11_dir.is_dir(),
+        "roles": s11_roles,
     }
     source_counts["legacy"] = {
         "path": "tests/fixtures/warmup_search (modeled)",
@@ -1879,9 +2424,9 @@ def run_nsf2_offline(
         "missing_dir": False,
     }
 
-    # Order S11 cases first so existing tools/nichebench.py CLI contracts stay intact.
+    # Order S11 cases first (in real chronological capture order) so existing CLI contracts stay intact.
     ordered_cases = (
-        [c for c in all_cases if c["source"] == "s11"]
+        s11_cases
         + [c for c in all_cases if c["source"] == "niche"]
         + [c for c in all_cases if c["source"] == "main_nichebench"]
         + [c for c in all_cases if c["source"] == "legacy"]
@@ -1908,18 +2453,22 @@ def run_nsf2_offline(
         "legacy_selected": legacy_selected,
         "frozen_niche_sha256": digest,
         "sources": source_counts,
+        "s11_provenance": s11_prov_summary,
         "apps": observed_apps,
         "observed": {
             "total_cases": len(observed_cases),
             "apps": observed_apps,
+            "roles": _aggregate_roles(observed_cases),
         },
         "hybrid": {
             "total_cases": len(hybrid_cases),
             "apps": _aggregate_group(hybrid_cases, apps),
+            "roles": _aggregate_roles(hybrid_cases),
         },
         "modeled": {
             "total_cases": len(modeled_cases),
             "apps": _aggregate_group(modeled_cases, apps),
+            "roles": _aggregate_roles(modeled_cases),
         },
         "recorded": {
             "source": "events.json raw live probe reports (no verified credit)",
@@ -1996,6 +2545,18 @@ def format_nsf2_report(report: dict[str, Any]) -> str:
     for name in ("niche", "main_nichebench", "s11", "legacy"):
         kind = "MODELED" if name == "legacy" else ("OBSERVED+HYBRID" if name == "s11" else "OBSERVED")
         lines.extend(_format_table(f"--- source: {name} [{kind}] ({src[name]['selected']} cases) ---", report["by_source"][name]))
+        if name == "s11" and isinstance(report.get("s11_provenance"), dict):
+            sp = report["s11_provenance"]
+            r = sp.get("roles") or {}
+            role_bits = " ".join(
+                f"{rk}={r[rk]['pass']}/{r[rk]['total']}"
+                for rk in ("seed", "guard", "feed", "negative_feed", "health")
+                if rk in r
+            )
+            lines.append(
+                f"s11 roles: {role_bits} | empty_dirs={len(sp.get('empty_dirs') or [])} "
+                f"| failure_snapshots_reused={sp.get('failure_snapshots_reused', 0)}"
+            )
         lines.append("")
     for c in report["cases"]:
         verdict = "PASS" if c["passed"] else "FAIL"
