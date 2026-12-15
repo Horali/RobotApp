@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from robotapp.ui import Element
-from robotapp.warmup.first_post import PhoneGateReader, _tiktok_studio_state
+from robotapp.warmup.first_post import S11_GATE_REPAIRS_ENV, PhoneGateReader, _tiktok_studio_state
 from robotapp.warmup.nichebench import ROOT, S11_NAME, SHARED_DATA, load_dump
 from robotapp.warmup.replay_screen import (
     WARMUP_SEARCH_FIXTURES, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
@@ -195,13 +195,34 @@ def test_niche_foryou_profile_chain_uses_no_search():
     assert screen.screen_state == "home"
 
 
-def test_tiktok_studio_ocr_ready_on_truncated_s11_capture():
+@pytest.fixture(params=["synthetic", "saved"])
+def truncated_studio_frames(request):
+    if request.param == "synthetic":
+        return (
+            [Element(text="TikTok Studio"), Element(text="Posts")],
+            [Element(text="Inspiration", resource_id="vision:ocr")],
+        )
+
     folders = [data / S11_NAME / "tt-health-ocr-s11f" for data in (ROOT / "data", SHARED_DATA)]
     folder = next((folder for folder in folders if (folder / "studio-ui-1.json").is_file()), None)
     if folder is None:
         pytest.skip("S11 TikTok Studio capture unavailable")
-    ui = load_dump(folder / "studio-ui-1.json")
-    ocr = load_dump(folder / "studio-ocr-1.json")
+    return load_dump(folder / "studio-ui-1.json"), load_dump(folder / "studio-ocr-1.json")
+
+
+@pytest.mark.parametrize(("flag", "uses_ocr"), [
+    pytest.param(None, False, id="unset"),
+    pytest.param("0", False, id="disabled"),
+    pytest.param("true", False, id="noncanonical"),
+    pytest.param("1", True, id="enabled"),
+])
+def test_tiktok_studio_ocr_ready_on_truncated_s11_capture(monkeypatch, flag, uses_ocr, truncated_studio_frames):
+    if flag is None:
+        monkeypatch.delenv(S11_GATE_REPAIRS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(S11_GATE_REPAIRS_ENV, flag)
+
+    ui, ocr = truncated_studio_frames
     assert ui and ocr
     assert _tiktok_studio_state(ui) == "loading"
     assert _tiktok_studio_state(ui + ocr) == "ready"
@@ -209,20 +230,24 @@ def test_tiktok_studio_ocr_ready_on_truncated_s11_capture():
     state = "profile"
     ocr_reads = 0
     swipes = 0
-    profile = [Element(desc="Profile menu", bounds=(940, 132, 1050, 240), clickable=True)]
-    drawer = [Element(text="TikTok Studio", bounds=(360, 940, 670, 1010), clickable=True)]
+    taps = []
+    menu = Element(desc="Menu", bounds=(940, 132, 1050, 240), clickable=True)
+    studio = Element(text="TikTok Studio", bounds=(360, 940, 670, 1010), clickable=True)
+    profile = [Element(text="Edit profile"), menu]
+    drawer = [studio]
 
     def elements(*, force_ocr=False):
         nonlocal ocr_reads
         if force_ocr:
             ocr_reads += 1
         if state == "studio":
-            return ocr if force_ocr else ui
+            return ui + ocr if force_ocr else ui
         return profile if state == "profile" else drawer
 
     def tap(element):
         nonlocal state
-        state = "drawer" if element.says("Profile menu") else "studio"
+        taps.append(element)
+        state = "drawer" if element == menu else "studio"
         return True
 
     def swipe():
@@ -232,12 +257,13 @@ def test_tiktok_studio_ocr_ready_on_truncated_s11_capture():
     driver = SimpleNamespace(check_environment=lambda _els=None: None, safe_tap=tap,
                              pause=lambda _s: None, swipe_next_feed_item=swipe)
     screen = SimpleNamespace(elements=elements, size=lambda: (1080, 2340))
-    worker = SimpleNamespace(spec=SimpleNamespace(platform="tiktok"), driver=driver, screen=screen)
-    reader = PhoneGateReader(worker)
-    reader.profile = lambda: True
-    assert reader.health() == ""
-    assert ocr_reads > 0
-    assert swipes > 0  # Studio was ready, but the saved capture ends before Account Check.
+    poster = SimpleNamespace(_back_to_feed=lambda: None, _tap_nav=lambda label: label == "Profile")
+    worker = SimpleNamespace(spec=SimpleNamespace(platform="tiktok"), driver=driver, screen=screen, poster=poster)
+    # Both paths enter Studio. The capture ends before a verdict from Account Check.
+    assert PhoneGateReader(worker).health() == ""
+    assert taps == [menu, studio]
+    assert bool(ocr_reads) == uses_ocr
+    assert swipes > 0
 
 
 def test_r3_tt_hololive_organic_video_with_add_comment_is_not_flagged_as_live() -> None:
