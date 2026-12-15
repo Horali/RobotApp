@@ -57,7 +57,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Agent setup pilot: Astra orchestrator, Gemini workers, 3 code units (Status: `waiting` for the owner's go): `handoffs/agent-setup-pilot.md`.
+- Niche seed feed round 2 ([NSF2], branch `explore/niche-seed-feed-2`, worktree `RobotApp-nsf2`, Status: `active`; Astra orchestrator + Gemini workers, replaces the agent setup pilot): `docs/niche-seed-feed-2-goal-prompt.md`, task file `handoffs/niche-seed-feed-2.md` on the branch.
 - Niche text matching, Option 1 (Status: `waiting` until [NSF] lands): `handoffs/niche-text-match.md`.
 - Niche miss rate and image checks, Option 2 (Status: `waiting` on Option 1): `handoffs/niche-image-check.md`.
 - S11 warmup search and gate repairs (Status: `active`; vtubers only): `handoffs/warmup-s11.md`.
