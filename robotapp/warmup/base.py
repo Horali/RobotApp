@@ -91,6 +91,11 @@ FORBIDDEN_PRESS_LABELS = (
     "share to",
     "publish",
 )
+_SOCIAL_APP_PACKAGES: dict[str, tuple[str, ...]] = {
+    "tiktok": ("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+    "instagram": ("com.instagram.android",),
+    "youtube": ("com.google.android.youtube",),
+}
 
 
 class SessionCutoff(RuntimeError):
@@ -425,6 +430,7 @@ class WarmupSessionDriver:
         self._last_focus_check = -10.0
         self._focus_recovered: list[float] = []
         self.recovered_focus: bool = False
+        self._last_pip_dismiss: dict[str, float] = {}
         self._watch_target_s: float | None = None
         self._active_len_tracker: LiveClipLengthTracker | None = None
         self._learned_handles: set[str] = (
@@ -775,6 +781,7 @@ class WarmupSessionDriver:
 
         self._close_play_sheet(elements)
         self.recovered_focus = self._recover_focus_and_os_overlays(elements)
+        self._dismiss_foreign_pip(elements)
 
         if now_mono - self._last_beat >= 30.0:
             self._last_beat = now_mono
@@ -911,6 +918,61 @@ class WarmupSessionDriver:
             self._resume_app_after_vpn(self.clock() + 6.0)
         self.emit({"t": "info", "name": "focus recovered", "app": self.spec.platform, "trigger": trigger})
         return True
+
+    def _dismiss_foreign_pip(self, elements: list[Element] | None) -> bool:
+        """Force-stop any other social app's floating PiP overlay in the same user space."""
+        if not elements or not hasattr(self.phone, "force_stop"):
+            return False
+        own_pkgs = set(_SOCIAL_APP_PACKAGES.get(self.spec.platform, ()))
+        if self.app_package:
+            own_pkgs.add(self.app_package)
+        if not own_pkgs:
+            return False
+        has_own = any(
+            (rid := e.resource_id or "") and any(rid.startswith(f"{pkg}:") for pkg in own_pkgs)
+            for e in elements
+        )
+        if not has_own:
+            return False
+        foreign_pkgs = {
+            pkg
+            for plat, pkgs in _SOCIAL_APP_PACKAGES.items()
+            if plat != self.spec.platform
+            for pkg in pkgs
+            if pkg not in own_pkgs
+        }
+        present = sorted({
+            pkg for pkg in foreign_pkgs
+            if any((e.resource_id or "").startswith(f"{pkg}:") for e in elements)
+        })
+        if not present:
+            return False
+        now = self.clock()
+        dismissed = False
+        for pkg in present:
+            if now - self._last_pip_dismiss.get(pkg, -1e9) < 3.0:
+                continue
+            self._last_pip_dismiss[pkg] = now
+            try:
+                self.phone.force_stop(pkg, user=self.spec.user)
+                dismissed = True
+                self.emit({
+                    "t": "info",
+                    "name": "foreign pip dismissed",
+                    "package": pkg,
+                    "platform": self.spec.platform,
+                    "user": self.spec.user,
+                })
+            except Exception:  # noqa: BLE001 - best-effort PiP cleanup
+                pass
+        if dismissed:
+            self.sleep(0.6)
+            if hasattr(self.screen, "elements"):
+                try:
+                    self.screen.elements()
+                except Exception:  # noqa: BLE001
+                    pass
+        return dismissed
 
     def _check_vpn(self) -> None:
         from ..vpn import vpn_ready, vpn_state

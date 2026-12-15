@@ -558,3 +558,48 @@ def test_sample_probe_feed_backs_out_of_instagram_comments_sheet(monkeypatch: py
     assert [it["creator"] for it in result.checkpoints["feed_items"]] == ["randomuser", "otheruser"]
 
 
+def test_warmup_driver_dismisses_foreign_youtube_pip_only_when_target_foreground() -> None:
+    clock = _SimClock(start=100.0)
+    events: list[dict[str, Any]] = []
+    stopped: list[tuple[str, int]] = []
+
+    class _StopPhone(FakePhone):
+        def force_stop(self, package: str, user: int = 0) -> str:
+            stopped.append((package, user))
+            return ""
+
+    phone = _StopPhone(guard=_guard())
+    screen = FakeScreen()
+    spec = WarmupSpec(
+        job_id="j_pip",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_pip",
+        platform="instagram",
+        day_index=1,
+        targets={"watch_time_s": 120},
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, clock=clock.now, sleep=clock.sleep)
+    driver.app_package = "com.instagram.android"
+
+    # Case 1: Only YouTube nodes (Instagram not in foreground yet) -> do NOT force-stop.
+    yt_only = [
+        Element(resource_id="com.google.android.youtube:id/reel_play_pause_button", desc="Play video", bounds=(798, 1860, 942, 2004)),
+    ]
+    assert driver._dismiss_foreign_pip(yt_only) is False
+    assert stopped == []
+
+    # Case 2: Both Instagram foreground nodes and YouTube PiP overlay -> force-stop YouTube in user 11.
+    mixed = [
+        Element(resource_id="com.instagram.android:id/clips_video_container", desc="Reel by ayunda_risu", bounds=(0, 0, 1080, 2200)),
+        Element(resource_id="com.google.android.youtube:id/reel_play_pause_button", desc="Play video", bounds=(798, 1860, 942, 2004)),
+    ]
+    assert driver._dismiss_foreign_pip(mixed) is True
+    assert stopped == [("com.google.android.youtube", 11)]
+    assert any(e.get("t") == "info" and e.get("name") == "foreign pip dismissed" for e in events)
+
+
+
