@@ -7,25 +7,33 @@ from types import SimpleNamespace
 import pytest
 
 from robotapp import adb as adb_mod
-from robotapp.adb import AdbPhone
+from robotapp.adb import AdbLinkLostError, AdbPhone
+from robotapp.errors import NeedsHuman, NonRecoverableStop
 from robotapp.fake import fake_guard
 from robotapp.ui import Element
-from robotapp.warmup import creators
+from robotapp.warmup import creators, feed_enrich, niche_extract
+from robotapp.warmup.base import SessionCutoff
 from robotapp.warmup.feed_enrich import (
+    _collapse_expanded_caption,
+    _recover_if_left_player,
+    caption_expand_tap_point,
     element_is_safe_to_tap,
     enrich_feed_niche,
     find_caption_expand_target,
+    point_is_safe_to_tap,
     should_run_feed_ocr,
 )
 from robotapp.warmup.instagram import InstagramWarmup, reel_metadata
 from robotapp.warmup.niche_extract import (
     NicheSignals,
+    _tt_sound_owned_by_creator,
     extract_niche_signals,
     merge_niche_signals,
 )
 from robotapp.warmup.plan import split_camel_text
 from robotapp.warmup.tiktok import TikTokWarmup
 from robotapp.warmup.youtube import YouTubeWarmup
+from robotapp.window import LockHeld, OutsideWindow
 
 IG_PKG = "com.instagram.android"
 TT_PKG = "com.zhiliaoapp.musically"
@@ -512,9 +520,7 @@ def test_enrich_c_tiktok_and_ig_caption_expand_reveals_niche_and_collapses() -> 
     assert tt_res.ocr_used is False
     assert "Cool Remix Audio" in tt_res.signals.audio
     assert "hololive" in tt_res.caption.casefold()
-    assert len(tt_screen.taps) == 2  # expand tap + Hide collapse tap
-    assert tt_screen.taps[0].resource_id.endswith(":id/desc")
-    assert tt_screen.taps[1].text == "Hide"
+    assert tt_screen.tap_xys == [(725, 1835), (134, 1885)]  # expand tap + Hide collapse tap
 
     # Instagram: cakalanq truncated "…" revealing Kobo Kanaeru #hololive, collapsing via upper video tap
     ig_initial = _ig_player_chrome("cakalanq") + [
@@ -538,8 +544,7 @@ def test_enrich_c_tiktok_and_ig_caption_expand_reveals_niche_and_collapses() -> 
     assert ig_res.source == "caption_expand"
     assert ig_res.caption_expanded is True
     assert "kobo kanaeru" in ig_res.caption.casefold()
-    assert len(ig_screen.taps) == 1
-    assert ig_screen.tap_xys == [(540, 590)]  # modal scrim collapsed via upper video area
+    assert ig_screen.tap_xys == [(368, 1945), (540, 590)]  # expand tap + modal scrim collapse tap
 
 
 def test_enrich_d_unsafe_caption_refuses_tap_and_falls_through_to_ocr() -> None:
@@ -627,7 +632,7 @@ def test_enrich_e_caption_tap_leaving_player_self_heals_via_press_back() -> None
         allow_ocr=False,
         sleep=lambda _s: None,
     )
-    assert len(screen.taps) == 1
+    assert screen.tap_xys == [(725, 1835)]
     assert screen.back_calls == 1
     assert res.source == "none"
     assert res.caption_expanded is False
@@ -810,3 +815,609 @@ def test_start_app_cold_user11_raises_when_installed_false_even_if_user0_true(mo
         phone.start_app(IG_PKG, user=11)
     assert not any("--user 0" in cmd for cmd in phone.commands)
     assert not any(cmd.startswith("am start") for cmd in phone.commands)
+
+
+# ---------------------------------------------------------------------------
+# 8. Phase 2 hardening fixes (adversarial review regressions)
+# ---------------------------------------------------------------------------
+
+
+def _make_fatal_stop(kind: str) -> BaseException:
+    if kind == "session_cutoff":
+        return SessionCutoff("thermal_pause", "phone >= 45C")
+    if kind == "needs_human":
+        return NeedsHuman("captcha")
+    if kind == "non_recoverable":
+        return NonRecoverableStop("account_logged_out")
+    if kind == "outside_window":
+        return OutsideWindow("outside 06:00-10:00 WIB")
+    if kind == "lock_held":
+        return LockHeld("phone lock held")
+    if kind == "adb_link_lost":
+        return AdbLinkLostError(["adb", "shell", "uiautomator"], 1, "device offline", dead_s=125.0)
+    raise AssertionError(f"unexpected kind: {kind}")
+
+
+_FATAL_CASES = [
+    ("session_cutoff", SessionCutoff),
+    ("needs_human", NeedsHuman),
+    ("non_recoverable", NonRecoverableStop),
+    ("outside_window", OutsideWindow),
+    ("lock_held", LockHeld),
+    ("adb_link_lost", AdbLinkLostError),
+]
+
+
+@pytest.mark.parametrize(("exc_kind", "exc_cls"), _FATAL_CASES)
+def test_enrich_fatal_stop_propagates_across_all_phases(exc_kind: str, exc_cls: type[BaseException]) -> None:
+    # 1) Settle phase
+    ig_settle_init = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1900, 820, 2000)),
+        Element(text="See more", bounds=(48, 1920, 260, 1980), clickable=True),
+    ]
+
+    class _RaiseOnSettle(_ScriptedFeedScreen):
+        def elements(self, *, force_ocr: bool = False) -> list[Element]:
+            raise _make_fatal_stop(exc_kind)
+
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "instagram",
+            _RaiseOnSettle([ig_settle_init]),
+            ig_settle_init,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="",
+            sleep=lambda _s: None,
+        )
+
+    # 2) Caption expand phase
+    tt_trunc = _tt_player_chrome("plaincreator") + [
+        _tt_el("desc", text="Wait for the ending…more", bounds=(48, 1790, 780, 1850), clickable=True),
+    ]
+
+    class _RaiseOnExpand(_ScriptedFeedScreen):
+        def tap_xy(self, x: int, y: int) -> None:
+            raise _make_fatal_stop(exc_kind)
+
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "tiktok",
+            _RaiseOnExpand([tt_trunc]),
+            tt_trunc,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="Wait for the ending…more",
+            sleep=lambda _s: None,
+        )
+
+    # 3) Collapse phase (standalone Hide, TT inline Hide, and IG scrim collapse)
+    tt_expanded_hide = _tt_player_chrome("plaincreator") + [
+        _tt_el("desc", text="Wait for the ending plain text", bounds=(48, 1400, 780, 1850)),
+        Element(text="Hide", bounds=(48, 1860, 220, 1910), clickable=True),
+    ]
+    tt_expanded_inline = _tt_player_chrome("plaincreator") + [
+        _tt_el("desc", text="Wait for the ending plain text Hide", bounds=(48, 1400, 780, 1850), clickable=True),
+    ]
+    ig_initial = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1900, 820, 2000)),
+        Element(text="Late night edit…", bounds=(48, 1910, 760, 1980), clickable=True),
+    ]
+    ig_expanded = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1200, 820, 2000)),
+        _ig_el("clips_caption_text", text="Late night edit plain text", bounds=(48, 1220, 820, 1980)),
+    ]
+
+    class _RaiseOnSecondTap(_ScriptedFeedScreen):
+        def tap_xy(self, x: int, y: int) -> None:
+            super().tap_xy(x, y)
+            if len(self.tap_xys) == 2:
+                raise _make_fatal_stop(exc_kind)
+
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "tiktok",
+            _RaiseOnSecondTap([tt_expanded_hide]),
+            tt_trunc,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="Wait for the ending…more",
+            allow_ocr=False,
+            sleep=lambda _s: None,
+        )
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "tiktok",
+            _RaiseOnSecondTap([tt_expanded_inline]),
+            tt_trunc,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="Wait for the ending…more",
+            allow_ocr=False,
+            sleep=lambda _s: None,
+        )
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "instagram",
+            _RaiseOnSecondTap([ig_expanded]),
+            ig_initial,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="Late night edit…",
+            allow_ocr=False,
+            sleep=lambda _s: None,
+        )
+
+    # 4) Recovery phase (both press_back and transient empty-dump retry read)
+    left_player = [_tt_el("tf5", text="10 Following | 200 Followers", bounds=(48, 400, 720, 460))]
+
+    class _RaiseOnRecoverBack(_ScriptedFeedScreen):
+        def press_back(self) -> None:
+            raise _make_fatal_stop(exc_kind)
+
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "tiktok",
+            _RaiseOnRecoverBack([left_player]),
+            tt_trunc,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="Wait for the ending…more",
+            allow_ocr=False,
+            sleep=lambda _s: None,
+        )
+
+    class _RaiseOnEmptyRetry(_ScriptedFeedScreen):
+        def elements(self, *, force_ocr: bool = False) -> list[Element]:
+            if self.elements_calls >= 1:
+                raise _make_fatal_stop(exc_kind)
+            return super().elements(force_ocr=force_ocr)
+
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "tiktok",
+            _RaiseOnEmptyRetry([[]]),
+            tt_trunc,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="Wait for the ending…more",
+            allow_ocr=False,
+            sleep=lambda _s: None,
+        )
+
+    # 5) Local OCR phase
+    tt_sparse = _tt_player_chrome("plaincreator") + [
+        _tt_el("desc", text="lol", bounds=(48, 1790, 220, 1850)),
+    ]
+
+    class _RaiseOnOcr(_ScriptedFeedScreen):
+        def elements(self, *, force_ocr: bool = False) -> list[Element]:
+            if force_ocr:
+                raise _make_fatal_stop(exc_kind)
+            return super().elements(force_ocr=force_ocr)
+
+    with pytest.raises(exc_cls):
+        enrich_feed_niche(
+            "tiktok",
+            _RaiseOnOcr([tt_sparse]),
+            tt_sparse,
+            brand="vtubers",
+            creator="plaincreator",
+            caption="lol",
+            sleep=lambda _s: None,
+        )
+
+
+def test_caption_expand_tap_point_exact_coordinates_and_tt_truncated_regex() -> None:
+    # 1. TT wrapped …more (bottom-right)
+    tt_wrapped = _tt_el("desc", text="Wrapped caption reaching end…more", bounds=(48, 1750, 780, 1850), clickable=True)
+    assert caption_expand_tap_point("tiktok", tt_wrapped) == (725, 1826)
+
+    # 2. TT newline \n…more (bottom-left)
+    tt_newline = _tt_el("desc", text="First line here\n…more", bounds=(48, 1750, 780, 1850), clickable=True)
+    assert caption_expand_tap_point("tiktok", tt_newline) == (100, 1826)
+
+    tt_newline_short_prefix = _tt_el("desc", text="Line 1\nxy…more", bounds=(48, 1750, 780, 1850), clickable=True)
+    assert caption_expand_tap_point("tiktok", tt_newline_short_prefix) == (128, 1826)
+
+    # 3. TT …more | See original (left of "| See original")
+    tt_see_orig = _tt_el("desc", text="Texto en español aquí…more | See original", bounds=(48, 1750, 820, 1850), clickable=True)
+    assert caption_expand_tap_point("tiktok", tt_see_orig) == (563, 1826)
+    tt_see_orig_wide = _tt_el("desc", text="Texto en español aquí…more | See original", bounds=(48, 1750, 920, 1850), clickable=True)
+    assert caption_expand_tap_point("tiktok", tt_see_orig_wide) == (635, 1826)
+
+    # 4. IG "See more" (left)
+    ig_see_more = Element(text="See more", bounds=(48, 1920, 448, 1980), clickable=True)
+    assert caption_expand_tap_point("instagram", ig_see_more) == (144, 1950)
+
+    # 5. IG hashtag/mention caption (right end on …, avoiding #/@)
+    ig_hashtag = Element(text="#gaming @friend check this…", bounds=(48, 1900, 828, 2020), clickable=True)
+    assert caption_expand_tap_point("instagram", ig_hashtag) == (780, 1992)
+
+    # 6. _TT_TRUNCATED_RE in both feed_enrich and niche_extract
+    for regex in (feed_enrich._TT_TRUNCATED_RE, niche_extract._TT_TRUNCATED_RE):
+        assert regex.search("Texto aquí…more | See original")
+        assert regex.search("Texto aquí...more | See original")
+        assert regex.search("Texto aquí…more\u2060 / Translating...")
+        assert regex.search("Wait for it…more")
+        assert not regex.search("Starbucks....")
+        assert not regex.search("Translating...")
+        assert not regex.search("Wait for more info")
+
+
+def test_point_is_safe_to_tap_systemui_banner_vs_right_rail_edge() -> None:
+    # 1. Unfiltered raw_elements containing com.android.systemui: banner blocks tap in both helper & enrich_feed_niche
+    tt_desc = _tt_el("desc", text="Wait for the ending…more", bounds=(48, 1790, 780, 1850), clickable=True)
+    sysui_banner = Element(
+        resource_id="com.android.systemui:id/notification_panel",
+        text="Download complete",
+        bounds=(0, 1700, 1080, 1900),
+        clickable=True,
+    )
+    raw_els = _tt_player_chrome("plaincreator") + [tt_desc, sysui_banner]
+    tx, ty = caption_expand_tap_point("tiktok", tt_desc)
+    screen = _ScriptedFeedScreen([raw_els])
+    screen.current = raw_els
+    assert point_is_safe_to_tap(screen, raw_els, tx, ty) is False
+
+    res = enrich_feed_niche(
+        "tiktok",
+        screen,
+        raw_els,
+        brand="vtubers",
+        creator="plaincreator",
+        caption="Wait for the ending…more",
+        allow_ocr=False,
+        sleep=lambda _s: None,
+    )
+    assert screen.tap_xys == []
+    assert screen.taps == []
+    assert res.caption_expanded is False
+
+    # 2. IG caption touching/bordering right-rail control at x=840 is NOT false-blocked
+    ig_cap_840 = Element(text="#clip @friend check this…", bounds=(48, 1900, 840, 2000), clickable=True)
+    ig_rail_840 = _ig_el("like_button", desc="Like", bounds=(840, 1880, 1060, 2020), clickable=True)
+    ig_els = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1890, 840, 2010)),
+        ig_cap_840,
+        ig_rail_840,
+    ]
+    ig_tx, ig_ty = caption_expand_tap_point("instagram", ig_cap_840)
+    assert ig_tx == 792
+    assert point_is_safe_to_tap(screen, ig_els, ig_tx, ig_ty) is True
+
+    # 3. TT caption touching/slightly overlapping right-rail control at x=924 is NOT false-blocked at tap point
+    tt_cap_924 = _tt_el("desc", text="Wait for the ending…more", bounds=(48, 1790, 924, 1850), clickable=True)
+    tt_rail_924 = _tt_el("like_button", desc="Like video", bounds=(924, 1750, 1060, 1870), clickable=True)
+    tt_els = _tt_player_chrome("plaincreator") + [tt_cap_924, tt_rail_924]
+    tt_tx, tt_ty = caption_expand_tap_point("tiktok", tt_cap_924)
+    assert tt_tx == 869
+    assert point_is_safe_to_tap(screen, tt_els, tt_tx, tt_ty) is True
+
+    # Even if caption box slightly crosses x=840 (e.g. x2=850) where element_is_safe_to_tap rejects, tap point at x=795 is safe
+    ig_cap_850 = Element(text="#clip @friend check this…", bounds=(48, 1900, 850, 2000), clickable=True)
+    ig_els_overlap = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1890, 850, 2010)),
+        ig_cap_850,
+        ig_rail_840,
+    ]
+    assert element_is_safe_to_tap(screen, ig_els_overlap, ig_cap_850) is False
+    ox, oy = caption_expand_tap_point("instagram", ig_cap_850)
+    assert ox == 802
+    assert point_is_safe_to_tap(screen, ig_els_overlap, ox, oy) is True
+
+
+def test_collapse_tt_inline_hide_ig_30px_and_recover_transient_empty_dump() -> None:
+    # 1. TT inline Hide collapse (height growth > 30px, no standalone Hide element)
+    tt_initial = _tt_player_chrome("clipper_one") + [
+        _tt_el("desc", text="Wait for it…more", bounds=(48, 1790, 780, 1850), clickable=True),
+    ]
+    tt_expanded_inline = _tt_player_chrome("clipper_one") + [
+        _tt_el("desc", text="Wait for it Kobo Kanaeru #hololive", bounds=(48, 1400, 780, 1850), clickable=True),
+    ]
+    tt_screen = _ScriptedFeedScreen([tt_expanded_inline])
+    tt_res = enrich_feed_niche(
+        "tiktok",
+        tt_screen,
+        tt_initial,
+        brand="vtubers",
+        creator="clipper_one",
+        caption="Wait for it…more",
+        allow_ocr=False,
+        sleep=lambda _s: None,
+    )
+    assert tt_res.source == "caption_expand"
+    assert tt_screen.tap_xys == [(725, 1835), (725, 1826)]
+
+    # Direct inline Hide text regex trigger even without > 30px height change
+    tt_inline_text = _tt_player_chrome("clipper_one") + [
+        _tt_el("desc", text="Short caption #hololive\nHide", bounds=(48, 1785, 780, 1855), clickable=True),
+    ]
+    direct_tt_screen = _ScriptedFeedScreen([tt_inline_text])
+    _collapse_expanded_caption(
+        "tiktok",
+        direct_tt_screen,
+        tt_initial,
+        tt_inline_text,
+        tt_inline_text,
+        (1080, 2460),
+        lambda _s: None,
+    )
+    assert direct_tt_screen.tap_xys == [(725, 1831)]
+
+    # 2. IG -30px upward shift collapse even when expanded=False
+    ig_before = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1900, 820, 2000)),
+    ]
+    ig_after_moved = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1860, 820, 2000)),
+    ]
+    ig_screen_moved = _ScriptedFeedScreen([ig_after_moved])
+    _collapse_expanded_caption(
+        "instagram",
+        ig_screen_moved,
+        ig_before,
+        ig_after_moved,
+        ig_after_moved,
+        (1080, 2460),
+        lambda _s: None,
+        expanded=False,
+    )
+    assert ig_screen_moved.tap_xys == [(540, 590)]
+
+    # Boundary: shift <= 30px and expanded=False does NOT tap
+    ig_after_small = _ig_player_chrome("plaincreator") + [
+        _ig_el("clips_caption_component", bounds=(48, 1870, 820, 2000)),
+    ]
+    ig_screen_small = _ScriptedFeedScreen([ig_after_small])
+    _collapse_expanded_caption(
+        "instagram",
+        ig_screen_small,
+        ig_before,
+        ig_after_small,
+        ig_after_small,
+        (1080, 2460),
+        lambda _s: None,
+        expanded=False,
+    )
+    assert ig_screen_small.tap_xys == []
+
+    # 3. _recover_if_left_player must NOT press Back on a transient empty dump []
+    empty_retry_screen = _ScriptedFeedScreen([[]])
+    recovered_empty = _recover_if_left_player("tiktok", empty_retry_screen, [], lambda _s: None)
+    assert recovered_empty == []
+    assert empty_retry_screen.back_calls == 0
+
+    player_retry = _tt_player_chrome("plaincreator")
+    player_retry_screen = _ScriptedFeedScreen([player_retry])
+    recovered_player = _recover_if_left_player("tiktok", player_retry_screen, [], lambda _s: None)
+    assert any(e.resource_id.endswith(":id/player_view") for e in recovered_player)
+    assert player_retry_screen.back_calls == 0
+
+    # When retry confirms non-player sheet, it DOES press Back once
+    profile_sheet = [_tt_el("tf5", text="10 Following | 200 Followers", bounds=(48, 400, 720, 460))]
+    sheet_screen = _ScriptedFeedScreen([profile_sheet, player_retry])
+    recovered_from_sheet = _recover_if_left_player("tiktok", sheet_screen, [], lambda _s: None)
+    assert sheet_screen.back_calls == 1
+    assert any(e.resource_id.endswith(":id/player_view") for e in recovered_from_sheet)
+
+
+@pytest.mark.parametrize(
+    ("text", "brand"),
+    [
+        ("#HoloTaco", "vtubers"),
+        ("#HoloFoil", "vtubers"),
+        ("#HoloGraphic", "vtubers"),
+        ("#HoloLens", "vtubers"),
+        ("SpeedRunner", "speed"),
+        ("SpeedRunner", "vtubers"),
+        ("TimmyTurner", "timmy"),
+        ("TimmyTurner", "vtubers"),
+    ],
+)
+def test_camelcase_false_hit_prevention_stays_off_niche(text: str, brand: str) -> None:
+    assert not creators.is_niche(text, brand, creator_handle=text), f"Unexpected CamelCase hit: {text!r} for {brand!r}"
+    assert creators.niche_reason(text, brand, creator_handle=text) == ""
+
+
+def test_ocr_confusable_roots_exclusions_and_yt_shorts_biboo_at_y1960() -> None:
+    for excluded_root in ("suisei", "fubuki", "okayu", "korone"):
+        assert excluded_root not in creators._OCR_CONFUSABLE_ROOTS
+    for ambig in ("Su1se1", "Fubuk1", "0kayu", "K0r0ne"):
+        assert creators.niche_reason("", "vtubers", ocr_text=ambig) == ""
+        assert not creators.is_niche("", "vtubers", ocr_text=ambig)
+
+    assert creators.niche_reason("", "vtubers", ocr_text="BIBo0") == "ocr:fuzzy:biboo"
+    assert creators.niche_reason("", "vtubers", ocr_text="H0l0live") == "ocr:fuzzy:hololive"
+
+    # YT Shorts title "BIBo0" at y = 1960 (~0.80 * 2460)
+    yt_els = _yt_shorts_chrome("@plaincreator") + [
+        Element(text="BIBo0", desc="BIBo0", resource_id="vision:ocr", bounds=(48, 1960, 320, 2020)),
+    ]
+    sig = extract_niche_signals("youtube", yt_els, creator="@plaincreator", caption="", screen_size=(1080, 2460))
+    assert "BIBo0" in sig.ocr_text
+    assert "BIBo0" not in sig.handles
+    assert creators.niche_reason(sig.text, "vtubers", creator_handle=sig.primary_handle, ocr_text=sig.ocr_text) == "ocr:fuzzy:biboo"
+
+    yt_initial = _yt_shorts_chrome("@plaincreator") + [
+        Element(text="Clip title", bounds=(48, 1860, 420, 1920)),
+    ]
+    screen = _ScriptedFeedScreen([yt_initial], ocr_frames=[yt_els])
+    res = enrich_feed_niche(
+        "youtube",
+        screen,
+        yt_initial,
+        brand="vtubers",
+        creator="@plaincreator",
+        caption="Clip title",
+        sleep=lambda _s: None,
+    )
+    assert res.source == "local_ocr"
+    assert res.ocr_used is True
+    assert res.reason == "ocr:fuzzy:biboo"
+
+
+def test_auto_compound_roots_does_not_generate_g2g_compounds() -> None:
+    g2g_entry = creators._brand_entry("g2g")
+    assert g2g_entry is not None
+    roots = creators._auto_compound_roots(g2g_entry)
+    assert roots == []
+    assert "watchparty" not in roots
+    assert "hottakes" not in roots
+    assert not creators.is_niche("#NetflixWatchParty tonight!", "g2g")
+    assert not creators.is_niche("#HotTakesOnly", "g2g")
+
+
+def test_tt_ptm_unowned_blocked_and_symbol_only_display_fails_closed() -> None:
+    assert _tt_sound_owned_by_creator("hololive English", "..", "hololive_en") is False
+    assert _tt_sound_owned_by_creator("hololive English", "....", "hololive_en") is False
+    assert _tt_sound_owned_by_creator("hololive English", "✨🔥", "hololive_en") is False
+
+    # :id/ptm unowned "original sound - hololive_en - hololive" blocked when psc_owned=False
+    els_ptm_blocked = [
+        _tt_el("title", text="rachellereyes", bounds=(48, 1720, 420, 1775)),
+        _tt_el("desc", text="Cute puppy day out", bounds=(48, 1790, 720, 1850)),
+        _tt_el("psc", desc="original sound - otheruser by Other User", bounds=(48, 1920, 780, 1970)),
+        _tt_el("ptm", text="original sound - hololive_en - hololive", bounds=(48, 1975, 780, 2020)),
+    ]
+    sig_ptm = extract_niche_signals("tiktok", els_ptm_blocked, creator="rachellereyes", caption="Cute puppy day out")
+    assert sig_ptm.audio == ""
+    assert "hololive_en" not in sig_ptm.handles
+    assert not creators.is_niche(sig_ptm.text, "vtubers", creator_handle=sig_ptm.primary_handle)
+
+    # Symbol-only display name (".." / "....") fails closed on psc and ptm
+    for sym_name in ("..", "...."):
+        els_sym = [
+            _tt_el("title", text=sym_name, bounds=(48, 1720, 240, 1775)),
+            _tt_el("desc", text="Weekend vlog", bounds=(48, 1790, 720, 1850)),
+            _tt_el("psc", desc="original sound - hololive_en by hololive English", bounds=(48, 1920, 780, 1970)),
+            _tt_el("ptm", text="original sound - hololive_en - hololive", bounds=(48, 1975, 780, 2020)),
+        ]
+        sig_sym = extract_niche_signals("tiktok", els_sym, creator=sym_name, caption="Weekend vlog")
+        assert sig_sym.audio == ""
+        assert "hololive_en" not in sig_sym.handles
+        assert not creators.is_niche(sig_sym.text, "vtubers", creator_handle=sig_sym.primary_handle)
+
+
+def test_ig_social_context_badges_filtered_from_topic_pills_and_extract_meta_fallback() -> None:
+    badges = (
+        "Liked by kobokanaeru",
+        "Reposted by hololive_official",
+        "Suggested for you",
+        "Because you watched hololive",
+    )
+
+    # 1. Filtered from IG topic pills in extract_niche_signals
+    pill_els = _ig_player_chrome("plaincreator") + [
+        Element(text=badge, bounds=(120, 1660 + i * 25, 740, 1685 + i * 25))
+        for i, badge in enumerate(badges)
+    ] + [
+        _ig_el("clips_caption_text", text="Evening kitchen prep", bounds=(48, 1920, 820, 1980)),
+    ]
+    sig = extract_niche_signals("instagram", pill_els, screen_size=(1080, 2460))
+    assert sig.search_topic == ""
+    assert not creators.is_niche(sig.text, "vtubers", creator_handle=sig.primary_handle)
+
+    # 2. Filtered from InstagramWarmup._extract_meta fallback
+    worker = object.__new__(InstagramWarmup)
+    worker.screen = SimpleNamespace(size=lambda: (1080, 2460))
+    fallback_els = [
+        _ig_el("clips_author_username", text="plaincreator", bounds=(48, 1780, 440, 1840)),
+        *[Element(text=badge, bounds=(48, 1620 + i * 40, 720, 1655 + i * 40)) for i, badge in enumerate(badges)],
+        Element(text="Cooking pasta tonight", bounds=(48, 1950, 680, 2000)),
+    ]
+    creator, caption = worker._extract_meta(fallback_els)
+    assert creator == "plaincreator"
+    assert caption == "Cooking pasta tonight"
+
+
+def test_start_app_rejects_hidden_system_packages_sh_error_and_broken_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+
+    def _fake_monotonic() -> float:
+        return clock[0]
+
+    def _fake_sleep(secs: float) -> None:
+        clock[0] += max(secs, 5.0)
+
+    monkeypatch.setattr(adb_mod.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(adb_mod.time, "sleep", _fake_sleep)
+
+    # 1. Hidden system packages says installed=true, but active Packages says installed=false / hidden=true
+    for active_user11 in (
+        "  User 11: ceDataInode=0 installed=false hidden=true\n",
+        "  User 11: ceDataInode=123 installed=true hidden=true\n",
+    ):
+        dumpsys_hidden = (
+            "Packages:\n"
+            f"  Package [{IG_PKG}] (abc):\n"
+            "    User 0: ceDataInode=123 installed=true hidden=false\n"
+            + active_user11
+            + "Hidden system packages:\n"
+            f"  Package [{IG_PKG}] (def):\n"
+            "    User 11: ceDataInode=456 installed=true hidden=false\n"
+        )
+        phone_hidden = _ColdUserStubPhone(
+            dumpsys_output=dumpsys_hidden,
+            user0_resolve=f"{IG_PKG}/.activity.MainTabActivity",
+        )
+        with pytest.raises(RuntimeError, match="not installed in user 11"):
+            phone_hidden.start_app(IG_PKG, user=11)
+        assert not any("--user 0" in cmd for cmd in phone_hidden.commands)
+        assert not any(cmd.startswith("am start") for cmd in phone_hidden.commands)
+
+    # 2. /system/bin/sh non-package output from resolve-activity must NEVER be accepted as a component
+    class _ShRejectPhone(AdbPhone):
+        def __init__(self) -> None:
+            super().__init__("adb", "stub:5555", guard=fake_guard())
+            self.commands: list[str] = []
+
+        def shell(self, command: str, timeout: int = 60) -> str:
+            self.guard.check("stub shell")
+            self.commands.append(command)
+            if "resolve-activity" in command:
+                return "/system/bin/sh: cmd: inaccessible or not found"
+            if command.startswith("dumpsys package "):
+                return "  User 11: ceDataInode=0 installed=false hidden=true\n"
+            return ""
+
+    sh_phone = _ShRejectPhone()
+    with pytest.raises(RuntimeError, match="not installed in user 11"):
+        sh_phone.start_app(IG_PKG, user=11)
+    assert not any("-n '/system/bin/sh" in cmd for cmd in sh_phone.commands)
+    assert not any(cmd.startswith("am start") for cmd in sh_phone.commands)
+
+    # 3. Cold user fallback: -n outputs "Error: ..." -> falls back to MAIN/LAUNCHER -p without caching broken component
+    class _FallbackLauncherPhone(AdbPhone):
+        def __init__(self) -> None:
+            super().__init__("adb", "stub:5555", guard=fake_guard())
+            self.commands: list[str] = []
+
+        def shell(self, command: str, timeout: int = 60) -> str:
+            self.guard.check("stub shell")
+            self.commands.append(command)
+            if "resolve-activity" in command and "--user 11" in command:
+                return "No activity found"
+            if "resolve-activity" in command and "--user 0" in command:
+                return f"priority=0 preferredOrder=0\n{IG_PKG}/.BrokenActivity"
+            if command.startswith("dumpsys package "):
+                return (
+                    "Packages:\n"
+                    f"  Package [{IG_PKG}] (abc):\n"
+                    "    User 0: ceDataInode=123 installed=true hidden=false\n"
+                    "    User 11: ceDataInode=456 installed=true hidden=false\n"
+                )
+            if command.startswith("am start") and " -n " in command:
+                return f"Error: Activity class {{{IG_PKG}/{IG_PKG}.BrokenActivity}} does not exist."
+            if command.startswith("am start") and f"-p {IG_PKG}" in command:
+                return f"Starting: Intent {{ act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] pkg={IG_PKG} }}"
+            return ""
+
+    fb_phone = _FallbackLauncherPhone()
+    out = fb_phone.start_app(IG_PKG, user=11)
+    assert "Starting: Intent" in out
+    assert (11, IG_PKG) not in fb_phone._component_cache
+    assert any(
+        cmd == f"am start --user 11 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {IG_PKG}"
+        for cmd in fb_phone.commands
+    )
