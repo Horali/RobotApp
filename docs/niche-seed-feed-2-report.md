@@ -1,6 +1,6 @@
 # Niche seed feed 2 — interim report (2026-12-15)
 
-Status: interim (updated 2026-12-15 15:30 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `9c02b48`. Local HEAD is `c5e4b59` (unpushed replay-counter work). Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. Targets are pending. Plan Day 4 is unconfirmed.
+Status: interim (updated 2026-12-15 15:40 WIB). Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `733ae6a`. Local HEAD is `4c6e5da` (nightly organic feed, unpushed). Old doc revision `7a249a1` is superseded by this refresh. No live proof yet. No live NSF2 claim exists. Targets are pending. Plan Day 4 is pending and unscheduled.
 
 ## Goal
 Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Offline `seed_ok` must be 100% on every capture. Live proof needs 3/3 seed passes per app, 2+ seed creators, `niche_watches_per_search` >= 10 at >= 90% niche watch share, and nightly feed_niche rising toward >= 70% by Day 4.
@@ -14,7 +14,11 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Build measurement first. Live diagnostics are not final 3/3 proof.
 
 ## Evidence so far
-- Baseline `7e4d9a3` (Gemini Neon ultra): whole-session offline replay and baseline doc `docs/niche-seed-feed-2-baseline.md`. Numbers are simulator estimates, never observed live. The actual baseline is unchanged: 46 folders (17 `niche` + 2 `main_nichebench` + 27 S11 failures/guards) and 9 separate legacy modeled scenarios. Of 19 reports (17 `niche` + 2 `main_nichebench`): recorded `t=step name=search` counts 6/6/6 for IG/TT/YT; event full watches 11/5/0; partial watches 0/1/0; YT `r2_yt` missed a result. No motion evidence.
+- Baseline `7e4d9a3` (Gemini Neon ultra): whole-session offline replay and baseline doc `docs/niche-seed-feed-2-baseline.md`. The original tables are preserved. Correction `c5e4b59`: totals are 23 observed + 23 hybrid + 9 modeled = 55. All replay numbers are estimates, never live.
+- Recorded counters `c5e4b59` (OpenCode DeepSeek high): 5 red -> 13 green. Of 19 runs, recorded `t=step name=search` attempts are 6/6/6 for IG/TT/YT. Full logged watches are IG 11, TT 5, YT 0. Partial watches: TT 1. Zero watches are motion-verifiable. S11 credit is not invented. YT `r2_yt` missed a result.
+- Corrected baseline accounting: 23 observed cases (19 nichebench runs + 4 S11) + 23 hybrid cases (S11 with modeled prefix) + 9 modeled legacy scenarios = 55. The original 46-folder count is 17 `niche` + 2 `main_nichebench` + 27 `s11`; the 9 legacy scenarios are separate. Correction recorded in the baseline doc.
+- Guarded proof `733ae6a` (Gemini Neon _3): 12 failed + 93 passed -> 106 pass. Player checks cover 3 points including midpoint. Capture is limited to local `data/nichebench`. No recapture retry after a USB drop. User 11 and package guards are checked.
+- Interim full suite on a mixed revision: 9 failed, 1389 passed, 0 skipped in 1026 s (17:06). Exact ignored log: `C:\Users\child\PROJECTS\RobotApp-nsf2\data\nsf2-suite-first.txt` (ignored by `.gitignore` `data/` rule). The 9 failures are 2 original YT tests, 3 old watch-screen fakes and 4 old probe fixtures. Related focused suites passed later. A full stable rerun is required before any all-green claim.
 - Inventory `a39f69d` (OpenCode DeepSeek high): 3 capture roots mapped with safe schemas and counts.
   - `RobotApp-niche\data\nichebench`: 17 runs, 1,110 screen JSON (IG 6, TT 6, YT 5).
   - `RobotApp\data\nichebench`: 2 runs, 114 screen JSON (IG 58, YT 56, TT 0).
@@ -43,7 +47,19 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 - Docs `2107d9b` (OpenCode): records guard reviews and Instagram proof.
 - Phone preflight at 14:22 WIB (OpenCode Luna): USB transport, Infinix X6815D, User 0, normal initial state, idle battery 55%, 36.4 C, lock released, no app used. No live probe has run. No live claim.
 - Static audit (OpenCode Luna) found a shared ledger and a 6-minute code cap. It used obsolete round 1 scope. Discard its policy conclusion. Use the new directive above.
-- No live baseline numbers yet. No final live proof yet.
+- Plan-date audit (OpenCode DeepSeek high): read-only immutable SQLite filtered for vtubers. First pending plan is IG Day 2, TT Day 1, YT Day 2. All Day 4 items are pending and unscheduled. No guarantee about WAL.
+- Routes worth testing from old profile evidence:
+
+| Route | Logged evidence | Note |
+| --- | --- | --- |
+| `r3_ig` `kobokanaeru` | 3 logged | Short IG profile route |
+| `r4_ig` `moonahoshinova` | 3 logged | Short IG profile route |
+| `r2_tt` `suisei_hosimati_hololive` | 3 logged | Window cutoff cut the run |
+| `r5_tt` `hololive_official` | 2 logged + partial | Partial watch only |
+| `r3_yt` `hololiveenglish` | `write_guard` only | No watch evidence |
+| `r3b_yt` `ahoyvtuber` | Profile only | No watches logged |
+
+- No live baseline numbers yet. No final live proof yet. No live NSF2 claims.
 
 ## Unit table
 Agent quota is unavailable; T3 `task_status` has no quota field. Every row records `unavailable (no telemetry)`.
@@ -74,25 +90,31 @@ Agent quota is unavailable; T3 `task_status` has no quota field. Every row recor
 | Playback credit + ledger + stable IDs `9c02b48` | Gemini Neon _2 | 10 red -> 113 pass; `nsf2_verified_count` read-only callback | unavailable (no telemetry) |
 | Docs `2107d9b` | OpenCode | 0 | unavailable (no telemetry) |
 | Phone preflight + static audit + nightly audit | OpenCode Luna | 0 | unavailable (no telemetry) |
+| Recorded counters + corrected baseline `c5e4b59` | OpenCode DeepSeek high | 5 red -> 13 green; 23 observed + 23 hybrid + 9 modeled = 55; no invented S11 credit | unavailable (no telemetry) |
+| Guarded playback proof `733ae6a` | Gemini Neon _3 | 12 failed + 93 passed -> 106 pass; 3-point checks incl midpoint; local data only; no USB-drop recapture retry; User 11 + package guards | unavailable (no telemetry) |
+| Plan dates + routes audit (read-only SQLite) | OpenCode DeepSeek high | 0; first pending IG Day 2, TT Day 1, YT Day 2; all Day 4 pending unscheduled; no WAL guarantee | unavailable (no telemetry) |
+| Interim full suite on mixed revision | local test run | 9 failed, 1389 passed, 0 skipped, 1026 s; log `data/nsf2-suite-first.txt`; focused suites passed later; stable rerun required | unavailable (no telemetry) |
 | Old doc revision `7a249a1` | prior revision | superseded by this refresh; baseline data unchanged | unavailable (no telemetry) |
 
 ## Target status
 | Target | Status | Evidence |
 | --- | --- | --- |
-| 1. Offline seed_ok 100% on all captures | pending | IG `90f41ad` green; playback `41120a1` green (85 + 15 transport); YT `a09c9ea` 2 red -> 2 pass, 35 incl all 4 regressions, 40 related; `26f1384` 39 pass (integration pending); `9c02b48` 10 red -> 113 pass; review items open; simulated only |
-| 2. Live 3/3 per app, 0 wasted searches | pending | preflight only; no live probe ran; live diagnostics allowed with active safeguards; no live claim |
-| 3. niche_watches_per_search >= 10 live, >= 90% share | pending | 37 score tests green; `90f41ad` 10+ reels/1 profile or 6+4 simulated only; TikTok 10 watches/1 search simulated only; no live data |
-| 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | no live data; nightly audit plan only |
-| Measure first (`nichebench.py` whole session + baseline) | done (baseline `7e4d9a3`, simulator only) | baseline labels and numbers preserved; simulator estimates, never live |
+| 1. Offline seed_ok 100% on all captures | pending | Guarded proof `733ae6a` 12 failed + 93 passed -> 106 pass; related focused suites passed later. Interim full suite on mixed revision still has 9 failures. No all-green stable rerun yet. |
+| 2. Live 3/3 per app, 0 wasted searches | pending | Preflight only. No live probe ran. Old routes are candidates only. No live NSF2 claim. |
+| 3. niche_watches_per_search >= 10 live, >= 90% share | pending | Replay shows 19 runs with recorded searches 6 each and zero motion-verifiable watches. Simulated routes are not live. |
+| 4. feed_niche nightly toward >= 70% Day 4, VPN drops 0 | pending | Plan first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. No live data. |
+| Measure first (`nichebench.py` whole session + baseline) | done (baseline `7e4d9a3`, corrected `c5e4b59`) | Original baseline preserved with correction: 23 observed + 23 hybrid + 9 modeled = 55; simulator estimates, never live. |
 
 ## Unresolved evidence gaps
 - No motion evidence yet. Playback proof is not proven live.
+- Full suite on a stable revision is not rerun yet. The 9 failures in `data/nsf2-suite-first.txt` need a stable rerun.
 - Two S11 dirs are empty (`tt-health-baseline`, `tt-health-ocr-s11d`).
 - No screenshots in either nichebench root. Only 3 PNG exist in s11, so OCR and geometry replay is thin for empty Litho trees.
 - Postland covers IG and YT only. No TikTok postland capture.
 - YT has 5 nichebench runs, the fewest. Some runs are thin (`r1_ig` 2 screens, `r2_yt` 18).
 - S11 dumps are frozen historical captures with no screen order. Their DBs have no job or journal rows.
 - Loose `.log` files in s11 sit outside run dirs.
+- Plan-date read used immutable SQLite on a filtered vtubers view. No guarantee about WAL.
 - Open review items: TT feed return before exact handle check, possible wireless retry, missing zero-search assertion, missing midpoint identity, crop destination + User 11/app enforcement, unguarded capture retry, stable ID need. USB pin module integration pending.
 
 ## Live acceptance checklist
@@ -129,8 +151,8 @@ HARD GUARDS from `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md`:
 No attempt has run on the phone yet. Every failed or stopped attempt must be kept in this table and in the evidence list when it happens.
 
 ## PRs and failed work
-- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `9c02b48`. Local HEAD is `c5e4b59` (unpushed). Never merge or push to main.
-- Old doc revision `7a249a1` is superseded by this refresh; actual baseline `7e4d9a3` data is preserved.
+- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `733ae6a`. Local HEAD is `4c6e5da` (nightly organic feed, unpushed). Never merge or push to main.
+- Old doc revision `7a249a1` is superseded by this refresh; actual baseline `7e4d9a3` data is preserved. Correction `c5e4b59` changes labels and totals to 23 observed + 23 hybrid + 9 modeled = 55. Original baseline tables stay unchanged.
 - Metric rework: 11 failed before fixes (pre-search duplicates, conflicting labels, exact threshold); 37 green now.
 - Guard controls: 4 integration failures in `8af1a55` were fixed by `7bd8dd4` + `510bf2c`; 38 green now. Later `f93d637` went 4 failed -> 71 passed.
 - Crop hash: 2 failed before `c507a2b`; 19 pass now.
@@ -140,5 +162,9 @@ No attempt has run on the phone yet. Every failed or stopped attempt must be kep
 - YT video-card/Litho fix `a09c9ea`: 2 YT red -> 2 pass; 35 incl all 4 regressions; 40 related; offline synthetic 10+ exact creator Shorts on one search. Simulated only.
 - USB pin `26f1384`: 24 new + 15 existing = 39 pass; integration pending.
 - Playback credit `9c02b48`: 10 red -> 113 pass; `nsf2_verified_count` read-only callback; ledger + stable IDs.
+- Recorded counters `c5e4b59`: 5 red -> 13 green. 19 runs gave search attempts 6/6/6 and watches full 11/5/0, partial 0/1/0 for IG/TT/YT. Zero motion-verifiable. No invented S11 credit. Corrected total 23 observed + 23 hybrid + 9 modeled = 55.
+- Guarded proof `733ae6a`: 12 failed + 93 passed -> 106 pass. 3-point player checks incl midpoint; local data/nichebench only; no recapture retry after USB drop; User 11 and package guards.
+- Interim full suite on mixed revision: 9 failed, 1389 passed, 0 skipped in 1026 s. Exact log: `C:\Users\child\PROJECTS\RobotApp-nsf2\data\nsf2-suite-first.txt`. Failures are 2 original YT, 3 old watch screen fakes, 4 old probe fixtures. Related focused suites passed later. Full stable rerun still required.
+- Plan-date audit: first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. Read-only immutable SQLite; no WAL guarantee.
 - Agent quota unavailable for every unit; no telemetry exists.
-- No live probe has run. No live proof yet. Plan Day 4 unconfirmed.
+- No live probe has run. No live proof yet. No live NSF2 claim. Plan Day 4 pending.

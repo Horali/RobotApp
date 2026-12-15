@@ -1,8 +1,23 @@
 # Niche Seed Feed 2 — Offline Replay Baseline
 
-- **Date:** 2026-12-15 (baseline `7e4d9a3`; labels corrected 2026-12-15 14:47 WIB)
-- **Status:** Baseline at `7e4d9a3`. Tables keep the original numbers. All numbers are replay simulator estimates, never observed live. No live proof and no motion evidence exist.
+- **Date:** 2026-12-15 (baseline `7e4d9a3`; labels corrected 2026-12-15 14:47 WIB; accounting corrected 2026-12-15 15:40 WIB in `c5e4b59`)
+- **Status:** Baseline at `7e4d9a3`. Tables keep the original numbers. Correction `c5e4b59` separates recorded counters from replay estimates. No live NSF2 proof exists. No watch is motion-verifiable.
 - **Branch:** `explore/niche-seed-feed-2`
+
+## Correction (2026-12-15 15:40 WIB, commit `c5e4b59`)
+
+The original baseline called every number a replay simulator estimate. That label was wrong for recorded runs. The original tables stay unchanged. Use this correction:
+
+- **23 observed cases:** 19 nichebench runs (recorded counters) + 4 S11 observed captures.
+- **23 hybrid cases:** 23 S11 captures with a modeled prefix. They are replay estimates, not observed live evidence.
+- **9 modeled cases:** 9 legacy scenarios. They are modeled estimates, not observed live evidence.
+- **Total: 23 observed + 23 hybrid + 9 modeled = 55.** The original 46-folder count is 17 `niche` + 2 `main_nichebench` + 27 `s11`. The 9 legacy scenarios are separate.
+- **19 recorded reports (observed logged counters):** recorded `t=step name=search` attempts are 6 each for IG, TT and YT (6/6/6). Full logged watches are IG 11, TT 5, YT 0. Partial logged watches are IG 0, TT 1, YT 0. Zero watches are motion-verifiable. YT `r2_yt` missed a result.
+- **No S11 credit is invented.** S11 has no job or journal rows. Do not count S11 as live watches.
+- **No live NSF2 claim exists.** Recorded counters do not prove live playback, share or feed shift.
+- **Guard proof `733ae6a`:** 12 failed + 93 passed -> 106 pass. Player checks cover 3 points including midpoint. Capture uses local `data/nichebench` only. No recapture retry after a USB drop. User 11 and package guards are checked.
+- **Interim full suite on a mixed revision:** 9 failed, 1389 passed, 0 skipped in 1026 s. Exact ignored log: `C:\Users\child\PROJECTS\RobotApp-nsf2\data\nsf2-suite-first.txt`. Failures are 2 original YT tests, 3 old watch-screen fakes and 4 old probe fixtures. Related focused suites passed later. A stable full rerun is still required.
+- **Plan dates (read-only immutable SQLite, vtubers filter):** first pending plan is IG Day 2, TT Day 1, YT Day 2. All Day 4 items are pending and unscheduled. No guarantee about WAL exists.
 - **Frozen `vtubers` niche SHA-256:** `cb07e085f5725c6c3542f97bb4b6f772261b0f4522af91c8cbcd2de31a08ff36`
 - **Command:**
   ```powershell
