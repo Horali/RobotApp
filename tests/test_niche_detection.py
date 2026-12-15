@@ -66,16 +66,16 @@ def test_ig_skips_generic_audio_labels() -> None:
 
 def test_tt_extracts_psc_ptm_vp6_be2_and_excludes_repost_banner() -> None:
     els = [
-        _tt_el("title", text="Random Display", bounds=(48, 1720, 420, 1775)),
+        _tt_el("title", text="HololiveFan Clips", bounds=(48, 1720, 420, 1775)),
         _tt_el("desc", text="Late night drawing session", bounds=(48, 1790, 780, 1860)),
         _tt_el("psc", desc="original sound - randomvtubersclip by HololiveFan", bounds=(48, 1920, 740, 1970)),
         _tt_el("ptm", text="SSS - Hololive Idol Project", bounds=(48, 1975, 760, 2020)),
         _tt_el("vp6", text="Search · hololive indonesia", bounds=(48, 2030, 620, 2080)),
         _tt_el("be2", text="#ホロライブ", bounds=(48, 2085, 360, 2130)),
     ]
-    sig = extract_niche_signals("tiktok", els, creator="Random Display", caption="Late night drawing session")
+    sig = extract_niche_signals("tiktok", els, creator="HololiveFan Clips", caption="Late night drawing session")
     assert "randomvtubersclip" in sig.handles
-    assert sig.display_name == "Random Display"
+    assert sig.display_name == "HololiveFan Clips"
     assert "HololiveFan" in sig.audio
     assert "SSS - Hololive Idol Project" in sig.audio
     assert sig.search_topic == "hololive indonesia"

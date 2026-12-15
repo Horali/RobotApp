@@ -201,3 +201,46 @@ We ran the live YouTube probe (`nd_yt_1`) on Infinix User 11 at `22:26` WIB with
 | Instagram | `nd_ig_4` | `PASS` | `0/7` (`10` positions) | `0` | Extracted display names and audio live (`7` lifestyle items) |
 | TikTok | `nd_tt_1` | `PASS` | `2/7` (`10` positions) | `0` | Caught `#SakuraMiko` and glued `hololiveDreams English Account` |
 | YouTube | `nd_yt_1` | `RuntimeError` | `0/0` (blocked before feed) | `0` | `adb.py` `resolve-activity` failed on cold User 11 launch |
+
+---
+
+## 8. Phase 2: Feed Niche Detection Audit, Ranked Signals, and 6-Root Replay (2026-12-16)
+
+### 8.1 Full 6-Root Ground-Truth Feed Audit
+We audited every unique feed item across all 6 saved capture roots (adding `RobotApp-nsf2-fix/data/nichebench` and `RobotApp-nsf2-yt/data/nichebench` to the 4 original roots):
+
+| App | Unique Saved Feed Items | Real VTuber Items Present | Phase 1 Hits | Missed Real VTuber Items | Off-Niche | Sparse / Ambiguous |
+| :--- | ---: | ---: | ---: | :--- | ---: | ---: |
+| **Instagram** | 183 | 15 (8.2%) | 14/15 (93.3%) | 1 (`fx_a4_ig_2/screen-0136` `cakalanq`, Kobo Kanaeru "HELP!!" 40M views, truncated at 43 chars) | 157 (+2 traps) | 10 (`9` `See more`-only + `1` `liveerii`) |
+| **TikTok** | 146 (137 deduped) | 7 (5.1%) | 6/7 (85.7%) | 1 (`r3_tt/screen-0089` `bipsquamp`, indie VTuber, caption truncated `…more`) | 120 | 10 (no `:id/desc` or truncated) |
+| **YouTube** | 52 | 5 (9.6%) | 4/5 (80.0%) | 1 (`yt_fx_4/screen-0059-ocr` `@KikiraraVivi`, Hololive FLOW GLOW, glued camelCase handle) | 47 | 0 (36 older blank Litho frames lacked OCR) |
+
+Key finding: Phase 1 replay feed totals (`TT 3/119`, `IG 12/157`, `YT 4/47`) were low primarily because the early cold-start feeds were 85–90% lifestyle/Christmas/Miniso/Sanrio items, not because Phase 1 missed visible VTuber text. On live feeds, however, **81.0% of TikTok feed captions** (`111/137`), **89.4% of TikTok VTuber captions**, and **100% of Instagram Reels feed captions** (`89.7%` truncated at ~43 chars + `10.3%` `See more`-only initial renders) hide hashtags and talent names behind truncation.
+
+### 8.2 Live False-Hit & Launch Bugs Fixed (Zero Paid AI)
+1. **TikTok `_extract_meta()` overlay leak (`tiktok.py`)**: Geometry fallback scraped `:id/tv_upvote` (`"Doron's World reposted"`, 4/5 reposts), `:id/dvc` subtitles (causing 18+ duplicate rows), `:id/po6`, `:id/tv_label`, and `:id/ptm` into `caption`. Fixed to read `:id/desc` directly first and exclude non-caption resource IDs.
+2. **TikTok `:id/psc` sound-owner misattribution (`niche_extract.py`)**: `38.1%` (`59/155`) of TikTok feed items use another creator's `original sound - <handle> by <display>`. Guarded `sig.handles` so `:id/psc` handles only enter `handles` / `primary_handle` when `<display>` matches `:id/title` (zero regressions across all 6 roots).
+3. **Instagram `_extract_meta()` social-context leak (`instagram.py`)**: Live `_reels_loop` scraped `"Followed by kobokanaeru"`, `"Template from <user>"`, `"Profile picture of ..."`, and scrubber floats into `caption`. Fixed to prefer clean `reel_metadata()` and filter noise prefixes in fallback; `"Followed by ..."` is stored only in `NicheSignals.hints` (never matched as text).
+4. **Cold User 11 `start_app()` launch failure (`adb.py`)**: Added explicit `MAIN`/`LAUNCHER` `resolve-activity` probing, 25s cold-user wait, and User-0 component / `am start -p` fallback strictly gated by `dumpsys package` confirming `User <id>: ... installed=true`.
+
+### 8.3 Ranked Phase 2 Feed Signals Implemented
+1. **Rank 1 — Safe 1-tap caption expansion (`feed_enrich.py`)**: Expands truncated TikTok `:id/desc` (`…more`) and Instagram `clips_caption_component` (`…` / `See more`) on unmatched items, gated by `element_is_safe_to_tap()` (never trips `GuardedScreen`, never taps write/search controls), collapses the overlay, and self-heals with `press_back()` if a tap leaves the player.
+2. **Rank 2 — CamelCase splitting, auto-derived glued member roots, and OCR glyph-typo matching (`plan.py`, `creators.py`, `seedbench.py`)**: Catches `@KikiraraVivi`, `InaIsBack!AndNerissaAndKiara`, `chaninterruptsFuwawa`, `bipsquamp`, and OCR `BIBo0`/`H0l0live` without loosening gates (`FROZEN_VTUBERS_SHA256 = 8b57d8da3dc9aed256c1e5d89b114932e4c546f68fe6dfce75e6ea19b1310679`).
+3. **Rank 3 — Initial-frame settle + multi-frame `merge_niche_signals()` (`feed_enrich.py`, `niche_extract.py`)**: Hydrates IG `See more`-only initial frames (`19/184`), preserves IG rotated audio tracks, and rescues late-loading TT `:id/vp6` search pills across pre/post-watch reads.
+4. **Rank 4 — Zero-tap metadata expansion (`niche_extract.py`)**: Extracts IG above-author topic/search pills (`Limited Edition hololive…`, `Kobo Kanaeru Hololive Indon...`), filters `"Meta AI"` noise audio, extracts TT `:id/elt` collabs and `:id/dvc` subtitles, and extracts YT/IG/TT full-canvas `vision:ocr` text while stripping `"subscribe/follow @..."` CTA watermarks (`@itsredeofficial`).
+5. **Rank 5 — Selective on-demand local RapidOCR (`feed_enrich.py`)**: Runs cached local CPU RapidOCR (`force_ocr=True`) only on unmatched sparse-caption, 16:9 landscape (`:id/jc4` `"Full screen"` / IG short video box), high-prior (`Followed by <vtuber>`), or unexpanded truncated items. Note: the installed `ch_PP-OCRv4_rec` model reads English well (`~1.4s`/frame) but omits Japanese kana (`1` hiragana, `4` katakana), so JP text stays sourced from lossless Android XML accessibility nodes.
+
+### 8.4 Phase 2 6-Root Saved-Screen Replay (Pre-Live Probes)
+Replaying all 6 capture roots with `tools/niche_detection_replay.py` (consecutive-frame signal merge enabled; `0` regressions, `0` false hits on all `150` newly matched items and the `20`-item hand check):
+
+| App | Surface | Unique Items | Legacy Before | Phase 2 After | Delta | Ground-Truth Recall (Saved Feeds) | Regressions |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: |
+| Instagram | Organic feed | 183 | 3 | 14 | +11 | 14/15 (93.3%; `cakalanq` truncated at 43 chars) | 0 |
+| Instagram | Seed / stream | 70 | 16 | 66 | +50 | — | 0 |
+| TikTok | Organic feed | 146 | 5 | 7 | +2 | 7/7 (100.0%; catches `bipsquamp` + `hololiveDreams`) | 0 |
+| TikTok | Seed / stream | 112 | 41 | 110 | +69 | — | 0 |
+| YouTube | Organic feed | 52 | 0 | 5 | +5 | 5/5 (100.0%; catches `@KikiraraVivi`) | 0 |
+| YouTube | Seed / stream | 19 | 6 | 19 | +13 | — | 0 |
+| **Total** | **All** | **582** | **71** | **221** | **+150** | **26/27 (96.3% on static dumps)** | **0** |
+
+Offline `tools/nichebench.py --no-local` passed `legacy(modeled) 9/9` with `0` regressions. Unit tests across 43 warmup/niche files (including 53 new Phase 2 tests in `tests/test_phase2_feed_detection.py`) passed with `0` failures.
