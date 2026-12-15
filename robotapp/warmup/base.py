@@ -23,7 +23,7 @@ from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
 from ..window import WIB, build_mode, warmup_active_allowed
 from . import rules
-from .clip_length import LiveClipLengthTracker
+from .clip_length import LiveClipLengthTracker, find_seekbar_info
 from .creators import is_niche as brand_is_niche
 from .creators import known_brand, niche_reason, niche_terms
 from .learned_creators import DEFAULT_LEARNED_CREATORS_PATH, load_learned_handles, observe_matched_clip
@@ -915,25 +915,44 @@ class WarmupSessionDriver:
         target_s = float(total_s)
         self._watch_target_s = target_s
         spent = 0.0
+        is_adb = isinstance(self.phone, AdbPhone)
+        loop_t0 = self.clock()
+        tracker_sampled = False
+
+        def _credit(delta: float) -> None:
+            nonlocal spent
+            if delta <= 0:
+                return
+            spent += delta
+            self.watch_s += delta
+            if self.item is None:
+                # A watch with no clip opened (search paths): track it as an unknown clip of typical length.
+                self.begin_item("unknown")
+            self.item["watched_s"] += delta
+
         try:
             if tracker is not None and tracker.is_active():
                 tracker.sample(0.0, allow_screen_read=False)
+                if is_adb:
+                    _credit(max(0.0, (self.clock() - loop_t0) - spent))
             while spent < target_s:
                 self.check_environment()
+                if is_adb:
+                    _credit(max(0.0, (self.clock() - loop_t0) - spent))
+                    if spent >= target_s:
+                        break
                 tracker_active = tracker is not None and tracker.is_active()
-                lo_s, hi_s = (3.0, 4.0) if tracker_active else (4.2, slice_hi)
+                lo_s, hi_s = (2.2, 3.0) if tracker_active else (4.2, slice_hi)
                 chunk = min(self.rng.uniform(lo_s, hi_s), target_s - spent)
-                play_t0 = self.clock()
                 self.sleep(chunk)
-                found = tracker.sample(spent + chunk) if tracker_active else None
-                play_dt = self.clock() - play_t0
-                step_s = max(chunk, play_dt) if isinstance(self.phone, AdbPhone) else chunk
-                spent += step_s
-                self.watch_s += step_s
-                if self.item is None:
-                    # A watch with no clip opened (search paths): track it as an unknown clip of typical length.
-                    self.begin_item("unknown")
-                self.item["watched_s"] += step_s
+                step_s = max(chunk, (self.clock() - loop_t0) - spent) if is_adb else chunk
+                _credit(step_s)
+                found = None
+                if tracker_active and (spent < target_s - 0.5 or not tracker_sampled):
+                    tracker_sampled = True
+                    found = tracker.sample(spent)
+                    if is_adb:
+                        _credit(max(0.0, (self.clock() - loop_t0) - spent))
                 if found is not None:
                     real_len, src = found
                     self.item["est_len_s"] = round(real_len, 1)
@@ -957,6 +976,20 @@ class WarmupSessionDriver:
         """Watch one niche short clip for 70-130% of its UI or live-measured length."""
         texts = [f"{e.text} {e.desc}" for e in elements]
         est_len_s, len_src = estimate_clip_len_s(texts, self.spec.platform, test_mode=self.spec.test_mode)
+        if (
+            self.spec.platform == "tiktok"
+            and len_src == "typical"
+            and not self.spec.test_mode
+            and getattr(self.phone, "serial", "") != "fake:5555"
+        ):
+            try:
+                screen_h = int(self.screen.size()[1]) if hasattr(self.screen, "size") else 2460
+            except Exception:  # noqa: BLE001
+                screen_h = 2460
+            tt_val, tt_bar = find_seekbar_info(elements, "tiktok", screen_h)
+            if tt_bar is not None and tt_val is None:
+                # TikTok hides the numeric seekbar child (vxb) on short clips (< ~30 s).
+                est_len_s = 22.0
         if limit_s is not None and limit_s < min_watch_s:
             return 0.0, False
         eff_max_s = min(max_watch_s, float(limit_s)) if limit_s is not None else max_watch_s
@@ -1073,7 +1106,7 @@ class WarmupSessionDriver:
     FEED_STUCK_SWIPES = 3
     FEED_STUCK_RECOVERIES = 2
 
-    _VOLATILE_FP_IDS = (":id/scrubber", ":id/dvc", ":id/tv_upvote")
+    _VOLATILE_FP_IDS = (":id/scrubber", ":id/dvc", ":id/tv_upvote", ":id/vxb", ":id/video_player_progress")
 
     def _feed_fingerprint(self) -> tuple[str, ...] | None:
         try:

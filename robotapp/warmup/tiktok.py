@@ -389,9 +389,21 @@ class TikTokWarmup:
         def open_grid(query: str) -> bool:
             results = self._enter_search_and_submit(query)
             tab = find_results_tab(results or [], "Videos", height)
-            if tab is None or not self.driver.safe_tap(tab):
+            if tab is None:
                 return False
-            self.driver.sleep(2.0)
+            for _ in range(2):
+                if not self.driver.safe_tap(tab):
+                    return False
+                self.driver.sleep(2.0)
+                cur_els = filter_app_elements(self.screen.elements())
+                if video_grid(cur_els, (width, height), "Videos"):
+                    return True
+                cur_tab = find_results_tab(cur_els, "Videos", height)
+                if cur_tab is not None and cur_tab.selected:
+                    return True
+                if cur_tab is None:
+                    return True
+                tab = cur_tab
             return True
 
         return run_search_stream(
@@ -854,6 +866,14 @@ class TikTokWarmup:
             return False, ("", "", "")
         return True, (caption_key, post_time, music_text)
 
+    @staticmethod
+    def _is_tiktok_photo_post(els: list[Element]) -> bool:
+        if any(e.resource_id.endswith(":id/video_seek_bar") for e in els):
+            return False
+        if any(e.resource_id.endswith((":id/rdd", ":id/rdl", ":id/rdp", ":id/rdh")) for e in els):
+            return True
+        return sum(1 for e in els if e.resource_id.endswith(":id/title") and (e.text or "").strip()) >= 2
+
     def _watch_profile_videos(
         self,
         handle: str,
@@ -900,6 +920,14 @@ class TikTokWarmup:
                 break
 
             tiles = self._profile_tiles(cp_els, width, height, scrolled=scrolled)
+            if page_idx == 0:
+                for _ in range(2):
+                    if tiles:
+                        break
+                    self.driver.sleep(1.5)
+                    cp_els = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(cp_els)
+                    tiles = self._profile_tiles(cp_els, width, height, scrolled=scrolled)
             if not tiles:
                 break
 
@@ -934,16 +962,46 @@ class TikTokWarmup:
                     else 1
                 )
                 returned_to_profile = False
+                tile_watched_before = watched_full
+                ad_skips = 0
                 for step_idx in range(max_player_steps):
                     eff_deadline = self._effective_deadline(deadline)
                     if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
                         break
                     if step_idx > 0:
-                        self._swipe_up_vertical(start_y=0.78, end_y=0.22, duration_s=0.38, pause_s=1.2)
+                        self._swipe_up_vertical(start_y=0.78, end_y=0.22, duration_s=0.22, pause_s=1.0)
                         cur = filter_app_elements(self.screen.elements())
                         self.driver.check_environment(cur)
+                        if seed and long_session and self._is_ad_or_live(cur) and ad_skips < 2:
+                            ad_skips += 1
+                            if step_idx + 1 < max_player_steps:
+                                continue
+                            break
                     valid, video_key = self._video_identity(cur, handle, display_name_key)
+                    if step_idx > 0 and valid and video_key in seen_videos:
+                        self._swipe_up_vertical(start_y=0.82, end_y=0.18, duration_s=0.20, pause_s=1.1)
+                        cur = filter_app_elements(self.screen.elements())
+                        self.driver.check_environment(cur)
+                        valid, video_key = self._video_identity(cur, handle, display_name_key)
+                    if (
+                        step_idx > 0
+                        and seed
+                        and long_session
+                        and not valid
+                        and is_real_video_player("tiktok", cur)
+                        and ad_skips < 2
+                    ):
+                        ad_skips += 1
+                        if step_idx + 1 < max_player_steps:
+                            continue
+                        break
                     if not valid or video_key in seen_videos:
+                        break
+                    ad_skips = 0
+                    if seed and long_session and self._is_tiktok_photo_post(cur):
+                        seen_videos.add(video_key)
+                        if step_idx + 1 < max_player_steps:
+                            continue
                         break
                     if seed and long_session:
                         author, caption = self._extract_meta(cur)
@@ -1040,7 +1098,7 @@ class TikTokWarmup:
                 if not self._profile_still_verified(handle, after_back, scrolled=scrolled):
                     profile_lost = True
                     break
-                if non_niche_exhausted:
+                if non_niche_exhausted or (long_session and (watched_full - tile_watched_before) >= 2):
                     break
 
             if profile_lost or _done_for_count() or not long_session or non_niche_exhausted:
@@ -1350,7 +1408,7 @@ class TikTokWarmup:
                 watch_s, _ = self.driver.watch_niche_item(
                     app_els, limit_s=rem_session, min_watch_s=min_s, keep_open=True,
                 )
-                if watch_s <= 0:
+                if rem_session is not None and watch_s <= 0:
                     break
                 is_skip = False
             else:
@@ -1740,6 +1798,7 @@ class TikTokWarmup:
             elif (
                 t
                 and not e.resource_id.endswith(self._META_NON_CAPTION_IDS)
+                and t.casefold() != "try tiktok template"
                 and e.bounds[0] < width * 0.78
                 and height * 0.68 <= e.bounds[1] <= height * 0.85
                 and not e.says("Follow")
@@ -1757,6 +1816,12 @@ class TikTokWarmup:
     def _is_ad_or_live(cls, els: list[Element]) -> bool:
         app = filter_app_elements(els)
         if cls._tiktok_live_kind(app):
+            return True
+        if any(
+            not e.resource_id.endswith((":id/title", ":id/desc"))
+            and (e.text or "").strip().casefold() in {"ad", "sponsored", "promoted"}
+            for e in app
+        ):
             return True
         words = " ".join(f"{e.text} {e.desc}".lower() for e in app if not e.resource_id.endswith((":id/title", ":id/desc")))
         return bool(cls._AD_OR_LIVE_RE.search(words))

@@ -108,7 +108,6 @@ def maybe_like_current_niche_item(
     prob: float = 0.65,
 ) -> bool:
     """Like the active watched niche item when target, watch-% gate, and gap rules pass."""
-    del elements
     driver = worker.driver
     if not target_id or driver.remaining("likes") <= 0 or driver.has_engaged("like", target_id):
         return False
@@ -117,11 +116,16 @@ def maybe_like_current_niche_item(
     if not worker.spec.test_mode and driver.likes > 0 and driver.rng.random() >= prob:
         return False
 
-    cur = filter_app_elements(worker.screen.elements())
-    driver.check_environment(cur)
     width, _ = worker.screen.size()
     platform = worker.spec.platform
-    btn, already = _find_like_control(worker, cur, platform, width)
+    cur = filter_app_elements(elements) if elements else []
+    btn, already = _find_like_control(worker, cur, platform, width) if cur else (None, False)
+    if btn is None:
+        cur = filter_app_elements(worker.screen.elements())
+        driver.check_environment(cur)
+        btn, already = _find_like_control(worker, cur, platform, width)
+    else:
+        driver.check_environment()
     if btn is None:
         return False
     clean_author = norm_handle(author_handle)
@@ -147,7 +151,6 @@ def maybe_follow_inline_niche_creator(
     prob: float = 0.50,
 ) -> bool:
     """Follow/Subscribe inline on the active watched niche clip without leaving the player."""
-    del elements
     driver = worker.driver
     handle_key = norm_handle(author_handle)
     own = set(worker.spec.own_handles or ())
@@ -168,10 +171,15 @@ def maybe_follow_inline_niche_creator(
     if not worker.spec.test_mode and count_done > 0 and driver.rng.random() >= prob:
         return False
 
-    cur = filter_app_elements(worker.screen.elements())
-    driver.check_environment(cur)
     width, height = worker.screen.size()
-    btn = _find_inline_follow_control(cur, platform, width, height)
+    cur = filter_app_elements(elements) if elements else []
+    btn = _find_inline_follow_control(cur, platform, width, height) if cur else None
+    if btn is None and not elements:
+        cur = filter_app_elements(worker.screen.elements())
+        driver.check_environment(cur)
+        btn = _find_inline_follow_control(cur, platform, width, height)
+    elif btn is not None:
+        driver.check_environment()
     if btn is None or not driver.safe_tap(btn):
         return False
     driver.sleep(1.0)

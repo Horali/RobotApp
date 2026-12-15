@@ -767,16 +767,44 @@ class TikTokPoster(PosterFlowMixin):
         log.info("tiktok: OCR saw no @%s (tokens: %s)", _bare(expected), re.findall(r"@\s?[\w.|]+", text or "")[:4])
         return None
 
+    @staticmethod
+    def _is_profile_tree(elements: list[Element]) -> bool:
+        if any(e.resource_id.endswith((":id/video_seek_bar", ":id/desc")) for e in elements):
+            return False
+        if find_exact(elements, "For You") is not None:
+            return False
+        if any(e.resource_id.endswith(":id/ta5") and (e.text or "").strip().startswith("@") for e in elements):
+            return True
+        return PROFILE.matches(elements)
+
+    @staticmethod
+    def _extract_profile_handle(elements: list[Element]) -> str | None:
+        for element in elements:
+            if element.resource_id.endswith(":id/ta5"):
+                raw = (element.text or "").strip()
+                if raw.startswith("@") and " " not in raw:
+                    return raw
+        for element in elements:
+            if element.resource_id.endswith(":id/desc"):
+                continue
+            for text in (element.text, element.desc):
+                raw = (text or "").strip()
+                if raw.startswith("@") and " " not in raw:
+                    return raw
+        return None
+
     def _handle_from_tree(self) -> str | None:
         home_els = self._take_cached_elements()
         elements: list[Element] = []
         _, height = self.screen.size()
+        profile_sig = Signature("tiktok profile", all_of=(), any_of=("Edit profile", "Followers"))
         try:
             self._cached_elements = home_els
             self._tap_nav("Profile")
-            elements = wait_for(self.screen, PROFILE, 10)
+            elements = wait_for(self.screen, profile_sig, 10)
         except ScreenTimeout:
             elements = self.screen.elements()
+        if not self._is_profile_tree(elements):
             still_on_bottom_nav = any(
                 e.enabled
                 and not is_system_nav(e)
@@ -789,14 +817,14 @@ class TikTokPoster(PosterFlowMixin):
                 try:
                     self._cached_elements = elements
                     self._tap_nav("Profile")
-                    elements = wait_for(self.screen, PROFILE, 10)
+                    elements = wait_for(self.screen, profile_sig, 10)
                 except ScreenTimeout:
                     elements = self.screen.elements()
         for attempt in range(3):
-            for element in elements:
-                for text in (element.text, element.desc):
-                    if (text or "").startswith("@"):
-                        return text.strip()
+            if self._is_profile_tree(elements):
+                found = self._extract_profile_handle(elements)
+                if found:
+                    return found
             # 2026-12-02: a rehearsal that stopped at the Post screen leaves "Continue editing this
             # post?" over the profile; while it is up, the tree shows only the dialog. "Save draft"
             # keeps the old draft and posts nothing ("Edit" would reopen it).
@@ -814,7 +842,7 @@ class TikTokPoster(PosterFlowMixin):
                 time.sleep(0.3)
                 self._tap_nav("Profile")
                 try:
-                    elements = wait_for(self.screen, PROFILE, 6)
+                    elements = wait_for(self.screen, profile_sig, 6)
                 except ScreenTimeout:
                     elements = self.screen.elements()
             else:
