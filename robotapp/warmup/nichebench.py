@@ -67,7 +67,7 @@ from .seed_steer import (
     pick_seed_targets,
     strip_bidi,
 )
-from .seedbench import FROZEN_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
+from .seedbench import FROZEN_VTUBERS_TERMS, LEGACY_VTUBERS_TERMS, normalize_apps, verify_frozen_niche_list
 from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup, extract_youtube_handle
 
@@ -1986,7 +1986,10 @@ def sample_probe_feed(
             caption=caption,
             screen_size=screen_size,
         )
-        phase1_reason = creators.niche_reason(
+        legacy_niche = bool(
+            creators.niche_match(f"{creator} {caption}".strip(), set(LEGACY_VTUBERS_TERMS))
+        )
+        pre_enrich_reason = creators.niche_reason(
             base_sig.text or f"{creator} {caption}".strip(),
             "vtubers",
             creator_handle=base_sig.primary_handle or creator,
@@ -2013,31 +2016,35 @@ def sample_probe_feed(
         caption = enriched.caption or caption
         sig = enriched.signals
         clean_creator = norm_handle_strict(creator)
-        if not clean_creator or not real_feed_text(caption):
-            continue
-        if require_organic_surface and norm_handle_strict(caption) == clean_creator:
-            continue
-        if gate.platform == "tiktok":
-            post_time, music_text = _tiktok_extra_meta(elements)
-            item_id = stable_watch_id(gate.platform, clean_creator, caption, post_time=post_time, music_text=music_text)
-        else:
-            item_id = stable_watch_id(gate.platform, clean_creator, caption)
         niche_text = sig.text or f"{creator} {caption}".strip()
         creator_ref = sig.primary_handle or creator
         reason = enriched.reason or creators.niche_reason(
             niche_text, "vtubers", creator_handle=creator_ref, ocr_text=sig.ocr_text,
         )
+        effective_caption = caption or (
+            (sig.display_name or sig.audio or sig.search_topic) if reason else ""
+        )
+        if not clean_creator or not real_feed_text(effective_caption):
+            continue
+        if require_organic_surface and norm_handle_strict(effective_caption) == clean_creator:
+            continue
+        if gate.platform == "tiktok":
+            post_time, music_text = _tiktok_extra_meta(elements)
+            item_id = stable_watch_id(gate.platform, clean_creator, effective_caption, post_time=post_time, music_text=music_text)
+        else:
+            item_id = stable_watch_id(gate.platform, clean_creator, effective_caption)
         if item_id:
             items.append(
                 {
                     "id": item_id,
-                    "text": f"{creator} {caption}",
+                    "text": f"{creator} {effective_caption}",
                     "creator": creator_ref,
-                    "caption": caption,
+                    "caption": effective_caption,
                     "niche_text": niche_text,
                     "ocr_text": sig.ocr_text,
                     "niche": bool(reason),
-                    "phase1_niche": bool(phase1_reason),
+                    "legacy_niche": legacy_niche,
+                    "pre_enrich_niche": bool(pre_enrich_reason),
                     "reason": reason,
                     "enrichment_source": enriched.source,
                     "caption_expanded": enriched.caption_expanded,

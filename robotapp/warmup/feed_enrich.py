@@ -8,13 +8,25 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
 
+from ..adb import AdbLinkLostError
+from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..ui import Element
+from ..window import LockHeld, OutsideWindow
 from . import creators
-from .base import filter_app_elements
+from .base import SessionCutoff, filter_app_elements
 from .niche_extract import NicheSignals, extract_niche_signals, merge_niche_signals
 from .plan import norm_handle
 from .seed_steer import is_real_video_player, strip_bidi
 
+_FATAL_STOP = (
+    SessionCutoff,
+    NeedsHuman,
+    NonRecoverableStop,
+    RobotError,
+    OutsideWindow,
+    LockHeld,
+    AdbLinkLostError,
+)
 _PERMANENT_BLOCK_RE = re.compile(
     r"^(?:post|repost|share|upload|download|publish|join|save to device)\b",
     re.I,
@@ -69,9 +81,15 @@ _SEARCH_RESIDUE_IDS = (
     ":id/i3_",
     ":id/i2t",
 )
-_TT_TRUNCATED_RE = re.compile(r"(?:[\u2026.]+\u2060?|\s+)more$", re.I)
+_TT_TRUNCATED_RE = re.compile(
+    r"(?:[\u2026.]+\u2060?|\s+)more(?:\u2060?\s*[|/]\s*(?:see original|translating\.*))?$",
+    re.I,
+)
+_TT_SEE_ORIG_RE = re.compile(r"\u2060?\s*[|/]\s*(?:see original|translating\.*)$", re.I)
+_TT_INLINE_HIDE_RE = re.compile(r"(?:[\u2026.]*\u2060?|\s+)(?:hide|less)(?:\u2060?\s*[|/]\s*(?:see original|translating\.*))?$", re.I)
 _COLLAPSE_LABELS = frozenset({"hide", "see less", "less"})
 _LETTER_RE = re.compile(r"[A-Za-z\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_REPLAY_SCREEN_CLASSES = frozenset({"CapturedScreen", "CaptureSessionScreen", "XmlReplayScreen", "FakeScreen"})
 
 
 @dataclass(frozen=True)
@@ -94,7 +112,12 @@ def _clean(value: str | None) -> str:
 
 
 def _meaningful_letter_count(text: str) -> int:
-    cleaned = re.sub(r"(?:[\u2026.]+\u2060?|\s+)(?:see\s+)?more$", "", _clean(text), flags=re.I)
+    cleaned = re.sub(
+        r"(?:[\u2026.]+\u2060?|\s+)(?:see\s+)?more(?:\u2060?\s*[|/]\s*(?:see original|translating\.*))?$",
+        "",
+        _clean(text),
+        flags=re.I,
+    )
     return len(_LETTER_RE.findall(cleaned))
 
 
@@ -153,7 +176,7 @@ def _boxes_overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int], p
 
 
 def element_is_safe_to_tap(screen: Any, elements: list[Element], target: Element) -> bool:
-    """Verify ``target`` and every overlapping element on screen are safe read-only controls."""
+    """Verify ``target`` and every strictly overlapping element on screen are safe read-only controls."""
     if not target.enabled or target.area <= 0:
         return False
     if _element_is_forbidden_control(screen, target):
@@ -161,7 +184,7 @@ def element_is_safe_to_tap(screen: Any, elements: list[Element], target: Element
     for el in elements:
         if el is target or el.area <= 0:
             continue
-        if _boxes_overlap(target.bounds, el.bounds, pad=4) and _element_is_forbidden_control(screen, el):
+        if _boxes_overlap(target.bounds, el.bounds, pad=0) and _element_is_forbidden_control(screen, el):
             return False
     return True
 
@@ -169,7 +192,7 @@ def element_is_safe_to_tap(screen: Any, elements: list[Element], target: Element
 def point_is_safe_to_tap(screen: Any, elements: list[Element], x: int, y: int) -> bool:
     """Verify a tap coordinate ``(x, y)`` hits an enabled visible node and zero forbidden controls."""
     has_target = False
-    probe_box = (x - 8, y - 8, x + 8, y + 8)
+    probe_box = (x - 12, y - 12, x + 12, y + 12)
     for el in elements:
         if el.area <= 0:
             continue
@@ -189,10 +212,10 @@ def is_caption_truncated(platform: str, caption: str, elements: list[Element]) -
         for e in elements:
             if e.resource_id.endswith(":id/desc"):
                 raw = _clean(e.text or e.desc)
-                if raw and (_TT_TRUNCATED_RE.search(raw) or raw.endswith(("\u2026", "..."))):
+                if raw and _TT_TRUNCATED_RE.search(raw):
                     return True
         clean_cap = _clean(caption)
-        return bool(clean_cap and (_TT_TRUNCATED_RE.search(clean_cap) or clean_cap.endswith(("\u2026", "..."))))
+        return bool(clean_cap and _TT_TRUNCATED_RE.search(clean_cap))
     if plat == "instagram":
         cap_boxes = [
             e.bounds for e in elements if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0
@@ -234,7 +257,7 @@ def find_caption_expand_target(
             if e.bounds[2] > width * 0.88 or not (height * 0.55 <= e.bounds[1] <= height * 0.94):
                 continue
             raw = _clean(e.text or e.desc)
-            if raw and (_TT_TRUNCATED_RE.search(raw) or raw.endswith(("\u2026", "..."))):
+            if raw and _TT_TRUNCATED_RE.search(raw):
                 return e
         return None
     if plat == "instagram":
@@ -260,6 +283,39 @@ def find_caption_expand_target(
                         return e
         return None
     return None
+
+
+def caption_expand_tap_point(platform: str, target: Element) -> tuple[int, int]:
+    """Compute a precise coordinate on ``…more`` / ``…`` / ``See more`` to avoid ``#hashtag`` / ``@mention`` links."""
+    x1, y1, x2, y2 = target.bounds
+    box_w = max(1, x2 - x1)
+    box_h = max(1, y2 - y1)
+    plat = (platform or "").strip().lower()
+    raw = strip_bidi(target.text or target.desc or "").replace("\xa0", " ")
+    if plat == "tiktok":
+        ty = max(y1 + 14, y2 - min(24, max(12, box_h // 4)))
+        last_line = raw.rsplit("\n", 1)[-1].strip()
+        prefix_before_more = _TT_TRUNCATED_RE.sub("", last_line).strip()
+        if "\n" in raw and len(prefix_before_more) <= 14:
+            tx = min(x2 - 40, x1 + max(52, len(prefix_before_more) * 18 + 44))
+        elif _TT_SEE_ORIG_RE.search(last_line):
+            tx = max(x1 + 60, x2 - min(285, max(120, box_w // 3)))
+        else:
+            tx = max(x1 + 60, x2 - min(55, max(24, box_w // 12)))
+        return int(tx), int(ty)
+
+    val = _clean(raw)
+    if val.casefold() in {"see more", "more"}:
+        tx = min(x2 - 48, x1 + min(96, max(40, box_w // 4)))
+        ty = (y1 + y2) // 2
+        return int(tx), int(ty)
+    if "#" in val or "@" in val or len(val) > 24:
+        tx = max(x1 + 60, x2 - min(48, max(24, box_w // 12)))
+        ty = max(y1 + 16, y2 - min(28, max(14, box_h // 3)))
+        return int(tx), int(ty)
+    tx = min(x2 - 48, x1 + max(110, len(val) * 20))
+    ty = (y1 + y2) // 2
+    return int(tx), int(ty)
 
 
 def _has_niche_hint(sig: NicheSignals, brand: str, extra_keywords: set[str] | list[str] | None = None) -> bool:
@@ -334,52 +390,97 @@ def _same_creator(a: str, b: str) -> bool:
     return na == nb
 
 
+def _tap_point_safe(screen: Any, raw_elements: list[Element], x: int, y: int, target: Element | None = None) -> bool:
+    """Tap ``(x, y)`` via ``tap_xy`` when available, else ``tap(target)``, strictly guarded."""
+    if not point_is_safe_to_tap(screen, raw_elements, x, y):
+        return False
+    if hasattr(screen, "tap_xy"):
+        screen.tap_xy(x, y)
+        return True
+    if target is not None and hasattr(screen, "tap") and element_is_safe_to_tap(screen, raw_elements, target):
+        screen.tap(target)
+        return True
+    return False
+
+
 def _collapse_expanded_caption(
     platform: str,
     screen: Any,
     before_els: list[Element],
-    after_els: list[Element],
+    after_raw_els: list[Element],
+    after_app_els: list[Element],
     screen_size: tuple[int, int],
     sleep: Callable[[float], None],
+    *,
+    expanded: bool = False,
 ) -> None:
     """Dismiss an expanded caption overlay cleanly so the next feed swipe always moves items."""
     width, height = screen_size if screen_size and screen_size[1] > 0 else (1080, 2460)
     plat = (platform or "").strip().lower()
 
-    # 1. Explicit "Hide" / "See less" / "Less" button if present and safe.
-    for el in after_els:
+    # 1. Explicit standalone "Hide" / "See less" / "Less" node if present and safe.
+    for el in after_app_els:
         val = _clean(el.text or el.desc).casefold()
         if (
             val in _COLLAPSE_LABELS
             and el.bounds[0] < width * 0.88
             and el.bounds[1] >= height * 0.45
-            and element_is_safe_to_tap(screen, after_els, el)
         ):
+            cx, cy = el.center
             try:
-                screen.tap(el)
-                sleep(0.25)
-                return
+                if _tap_point_safe(screen, after_raw_els, cx, cy, el):
+                    sleep(0.25)
+                    return
+            except _FATAL_STOP:
+                raise
             except Exception:  # noqa: BLE001 - best-effort collapse
                 return
 
-    # 2. On Instagram, if clips_caption_component grew upward into a modal scrim, tap the upper video area.
+    # 2. On TikTok, inline "Hide" sits at the bottom-right of an expanded :id/desc.
+    if plat == "tiktok":
+        before_h = max(
+            (e.bounds[3] - e.bounds[1] for e in before_els if e.resource_id.endswith(":id/desc") and e.area > 0),
+            default=0,
+        )
+        after_desc = next(
+            (e for e in after_app_els if e.resource_id.endswith(":id/desc") and e.area > 0),
+            None,
+        )
+        if after_desc is not None:
+            after_h = after_desc.bounds[3] - after_desc.bounds[1]
+            raw_desc = _clean(after_desc.text or after_desc.desc)
+            if after_h > before_h + 30 or bool(_TT_INLINE_HIDE_RE.search(raw_desc)):
+                x1, y1, x2, y2 = after_desc.bounds
+                tx = max(x1 + 60, x2 - 55)
+                ty = max(y1 + 14, y2 - 24)
+                try:
+                    if _tap_point_safe(screen, after_raw_els, tx, ty, after_desc):
+                        sleep(0.25)
+                        return
+                except _FATAL_STOP:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort collapse
+                    return
+
+    # 3. On Instagram, if clips_caption_component grew upward (or caption expanded), tap upper video scrim.
     if plat == "instagram":
         before_y1 = min(
             (e.bounds[1] for e in before_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0),
             default=height,
         )
         after_y1 = min(
-            (e.bounds[1] for e in after_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0),
+            (e.bounds[1] for e in after_app_els if e.resource_id.endswith(":id/clips_caption_component") and e.area > 0),
             default=height,
         )
-        if after_y1 < before_y1 - 80:
+        if expanded or after_y1 < before_y1 - 30:
             tx, ty = int(width * 0.50), int(height * 0.24)
-            if point_is_safe_to_tap(screen, after_els, tx, ty):
-                try:
-                    screen.tap_xy(tx, ty)
+            try:
+                if _tap_point_safe(screen, after_raw_els, tx, ty):
                     sleep(0.25)
-                except Exception:  # noqa: BLE001 - best-effort collapse
-                    pass
+            except _FATAL_STOP:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort collapse
+                pass
 
 
 def _recover_if_left_player(
@@ -391,20 +492,30 @@ def _recover_if_left_player(
     """Self-heal back to the video player if a caption tap accidentally opened an overlay/sheet."""
     if is_real_video_player(platform, elements, long_form=False):
         return elements
+    if not elements:
+        # Guard against pressing Back on a transient empty dump: re-read once first.
+        try:
+            retry_els = filter_app_elements(screen.elements())
+            if is_real_video_player(platform, retry_els, long_form=False) or not retry_els:
+                return retry_els
+            elements = retry_els
+        except _FATAL_STOP:
+            raise
+        except Exception:  # noqa: BLE001
+            return elements
     try:
         screen.press_back()
         sleep(0.35)
         return filter_app_elements(screen.elements())
+    except _FATAL_STOP:
+        raise
     except Exception:  # noqa: BLE001 - keep existing elements if recovery fails
         return elements
 
 
-_REPLAY_SCREEN_CLASSES = frozenset({"CapturedScreen", "CaptureSessionScreen", "XmlReplayScreen", "FakeScreen"})
-
-
 def _supports_live_taps(screen: Any) -> bool:
     """True when ``screen`` can safely perform interactive caption-expand taps (never replay screens)."""
-    if screen is None or not hasattr(screen, "tap"):
+    if screen is None or not (hasattr(screen, "tap_xy") or hasattr(screen, "tap")):
         return False
     cls_name = type(screen).__name__
     if cls_name in _REPLAY_SCREEN_CLASSES:
@@ -447,6 +558,7 @@ def enrich_feed_niche(
     """Enrich an unmatched feed item via settle, safe caption expand, and selective local OCR."""
     plat = (platform or "").strip().lower()
     screen_size = screen.size() if screen is not None and hasattr(screen, "size") else (1080, 2460)
+    raw_els = list(getattr(screen, "current", None) or elements)
     app_els = filter_app_elements(elements)
     cur_creator = _clean(creator)
     cur_caption = _clean(caption)
@@ -498,7 +610,8 @@ def enrich_feed_niche(
     if needs_settle:
         try:
             sleep(0.6)
-            settle_els = filter_app_elements(screen.elements())
+            settle_raw = list(screen.elements())
+            settle_els = filter_app_elements(settle_raw)
             if (
                 settle_els
                 and not _has_ad_or_search(settle_els)
@@ -514,6 +627,7 @@ def enrich_feed_niche(
                         screen_size=screen_size,
                     )
                     sig = merge_niche_signals(sig, s_sig)
+                    raw_els = settle_raw
                     app_els = settle_els
                     cur_creator = s_creator or cur_creator
                     cur_caption = s_caption or cur_caption
@@ -529,6 +643,8 @@ def enrich_feed_niche(
                             source="settle",
                             settled=True,
                         )
+        except _FATAL_STOP:
+            raise
         except Exception:  # noqa: BLE001 - best-effort settle
             pass
 
@@ -540,50 +656,71 @@ def enrich_feed_niche(
         and is_caption_truncated(plat, cur_caption or sig.caption, app_els)
     ):
         target = find_caption_expand_target(plat, app_els, screen_size)
-        if target is not None and element_is_safe_to_tap(screen, app_els, target):
-            pre_expand_els = app_els
-            pre_len = len(sig.caption)
-            try:
-                screen.tap(target)
-                sleep(0.45)
-                exp_els = filter_app_elements(screen.elements())
-                if exp_els and not _has_ad_or_search(exp_els) and is_real_video_player(plat, exp_els, long_form=False):
-                    e_creator, e_caption = _extract_platform_meta(plat, exp_els, screen_size)
-                    if _same_creator(cur_creator, e_creator):
-                        e_sig = extract_niche_signals(
-                            plat,
-                            exp_els,
-                            creator=e_creator or cur_creator,
-                            caption=e_caption,
-                            screen_size=screen_size,
-                        )
-                        sig = merge_niche_signals(sig, e_sig)
-                        expanded = len(sig.caption) > pre_len or (bool(e_caption) and e_caption != cur_caption)
-                        cur_creator = e_creator or cur_creator
-                        cur_caption = sig.caption or e_caption or cur_caption
-                        _collapse_expanded_caption(plat, screen, pre_expand_els, exp_els, screen_size, sleep)
-                        reason = _eval(sig, cur_creator)
-                        if reason:
-                            return EnrichedFeedResult(
-                                elements=exp_els,
-                                creator=cur_creator or sig.primary_handle,
-                                caption=cur_caption,
-                                signals=sig,
-                                reason=reason,
-                                source="caption_expand",
-                                caption_expanded=expanded,
-                                settled=settled,
-                            )
-                else:
-                    app_els = _recover_if_left_player(plat, screen, exp_els, sleep)
-            except Exception:  # noqa: BLE001 - never break feed sampling on expand error
-                pass
+        if target is not None:
+            tx, ty = caption_expand_tap_point(plat, target)
+            if point_is_safe_to_tap(screen, raw_els, tx, ty):
+                pre_expand_els = app_els
+                pre_len = len(sig.caption)
+                try:
+                    tapped = _tap_point_safe(screen, raw_els, tx, ty, target)
+                    if tapped:
+                        sleep(0.45)
+                        exp_raw = list(screen.elements())
+                        exp_els = filter_app_elements(exp_raw)
+                        if (
+                            exp_els
+                            and not _has_ad_or_search(exp_els)
+                            and is_real_video_player(plat, exp_els, long_form=False)
+                        ):
+                            e_creator, e_caption = _extract_platform_meta(plat, exp_els, screen_size)
+                            if _same_creator(cur_creator, e_creator):
+                                e_sig = extract_niche_signals(
+                                    plat,
+                                    exp_els,
+                                    creator=e_creator or cur_creator,
+                                    caption=e_caption,
+                                    screen_size=screen_size,
+                                )
+                                sig = merge_niche_signals(sig, e_sig)
+                                expanded = len(sig.caption) > pre_len or (bool(e_caption) and e_caption != cur_caption)
+                                cur_creator = e_creator or cur_creator
+                                cur_caption = sig.caption or e_caption or cur_caption
+                                _collapse_expanded_caption(
+                                    plat,
+                                    screen,
+                                    pre_expand_els,
+                                    exp_raw,
+                                    exp_els,
+                                    screen_size,
+                                    sleep,
+                                    expanded=expanded,
+                                )
+                                reason = _eval(sig, cur_creator)
+                                if reason:
+                                    return EnrichedFeedResult(
+                                        elements=pre_expand_els,
+                                        creator=cur_creator or sig.primary_handle,
+                                        caption=cur_caption,
+                                        signals=sig,
+                                        reason=reason,
+                                        source="caption_expand",
+                                        caption_expanded=expanded,
+                                        settled=settled,
+                                    )
+                        else:
+                            app_els = _recover_if_left_player(plat, screen, exp_els, sleep)
+                            raw_els = list(getattr(screen, "current", None) or app_els)
+                except _FATAL_STOP:
+                    raise
+                except Exception:  # noqa: BLE001 - never break feed sampling on expand error
+                    pass
 
     # Step 3: Selective local RapidOCR pass on unmatched sparse / landscape / high-prior / YT items.
+    ocr_min_s = 18.0 if plat == "youtube" else 12.0
     if (
         allow_ocr
         and _supports_force_ocr(screen)
-        and _has_time_budget(deadline, now, min_s=10.0)
+        and _has_time_budget(deadline, now, min_s=ocr_min_s)
         and should_run_feed_ocr(
             plat,
             sig,
@@ -627,6 +764,8 @@ def enrich_feed_niche(
                             ocr_used=True,
                             settled=settled,
                         )
+        except _FATAL_STOP:
+            raise
         except TypeError:
             pass
         except Exception:  # noqa: BLE001 - OCR fallback must stay non-fatal
