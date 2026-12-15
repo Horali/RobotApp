@@ -1973,193 +1973,202 @@ def sample_probe_feed(
     feed_niche_watch_s = 0.0
     feed_off_skipped = 0
     watched_feed_ids: set[str] = set()
-    for index in range(limit):
-        if deadline is not None and (deadline - now()).total_seconds() < 8.0:
-            break
-        if index:
-            gate.driver.check_environment()
-            before_cur = gate.screen.current if isinstance(gate.screen, GuardedScreen) else None
-            gate.driver.swipe_next_feed_item()
-            if isinstance(gate.screen, GuardedScreen) and gate.screen.current and gate.screen.current is not before_cur:
-                elements = filter_app_elements(gate.screen.current)
+    try:
+        for index in range(limit):
+            if deadline is not None and (deadline - now()).total_seconds() < 8.0:
+                break
+            if index:
+                gate.driver.check_environment()
+                before_cur = gate.screen.current if isinstance(gate.screen, GuardedScreen) else None
+                gate.driver.swipe_next_feed_item()
+                if isinstance(gate.screen, GuardedScreen) and gate.screen.current and gate.screen.current is not before_cur:
+                    elements = filter_app_elements(gate.screen.current)
+                else:
+                    elements = gate.read()
             else:
                 elements = gate.read()
-        else:
-            elements = gate.read()
-        positions_read += 1
-        if gate.platform == "youtube":
-            elements = _resolve_youtube_shorts_elements(worker, gate.screen, elements)
-        if has_ad(elements):
-            continue
-        if require_organic_surface and not _has_confirmed_organic_feed_surface(gate.platform, worker, elements):
-            continue
-        if gate.platform == "instagram":
-            creator, caption = reel_metadata(elements)
-        elif gate.platform == "tiktok" and worker._on_foryou(elements):
-            creator, caption = worker._extract_meta(elements)
-        elif gate.platform == "youtube" and worker._seed_playing(elements, shorts=True):
-            creator, caption = worker._extract_shorts_meta(elements)
-        else:
-            continue
-        clean_creator = norm_handle_strict(creator)
-        if not clean_creator:
-            continue
-        screen_size = gate.screen.size() if hasattr(gate.screen, "size") else (1080, 2460)
-        base_sig = extract_niche_signals(
-            gate.platform,
-            elements,
-            creator=creator,
-            caption=caption,
-            screen_size=screen_size,
-        )
-        legacy_niche = bool(
-            creators.niche_match(f"{creator} {caption}".strip(), set(LEGACY_VTUBERS_TERMS))
-        )
-        pre_enrich_reason = creators.niche_reason(
-            base_sig.text or f"{creator} {caption}".strip(),
-            "vtubers",
-            creator_handle=base_sig.primary_handle or creator,
-        )
-        is_live_phone = isinstance(
-            getattr(worker, "phone", None) or getattr(gate.driver, "phone", None),
-            AdbPhone,
-        )
-        remaining_items = max(1, limit - index)
-        rem_feed_s = (deadline - now()).total_seconds() if deadline is not None else 60.0
-        allow_heavy_enrich = (
-            is_live_phone
-            and not isinstance(gate.screen, CapturedScreen)
-            and (rem_feed_s / remaining_items) >= 5.5
-        )
-        enriched = enrich_feed_niche(
-            gate.platform,
-            gate.screen,
-            elements,
-            brand="vtubers",
-            creator=creator,
-            caption=caption,
-            sleep=getattr(gate.driver, "sleep", time.sleep),
-            allow_tap_expand=allow_heavy_enrich,
-            allow_ocr=allow_heavy_enrich,
-            deadline=deadline,
-            now=now,
-        )
-        elements = enriched.elements
-        creator = enriched.creator or creator
-        caption = enriched.caption or caption
-        sig = enriched.signals
-        clean_creator = norm_handle_strict(creator)
-        niche_text = sig.text or f"{creator} {caption}".strip()
-        creator_ref = sig.primary_handle or creator
-        reason = enriched.reason or creators.niche_reason(
-            niche_text, "vtubers", creator_handle=creator_ref, ocr_text=sig.ocr_text,
-        )
-        effective_caption = caption or (
-            (sig.display_name or sig.audio or sig.search_topic) if reason else ""
-        )
-        if not clean_creator or not real_feed_text(effective_caption):
-            continue
-        if require_organic_surface and norm_handle_strict(effective_caption) == clean_creator:
-            continue
-        if gate.platform == "tiktok":
-            post_time, music_text = _tiktok_extra_meta(elements)
-            item_id = stable_watch_id(gate.platform, clean_creator, effective_caption, post_time=post_time, music_text=music_text)
-        else:
-            item_id = stable_watch_id(gate.platform, clean_creator, effective_caption)
-        if item_id:
-            item_dict = {
-                "id": item_id,
-                "text": f"{creator} {effective_caption}",
-                "creator": creator_ref,
-                "caption": effective_caption,
-                "niche_text": niche_text,
-                "ocr_text": sig.ocr_text,
-                "niche": bool(reason),
-                "legacy_niche": legacy_niche,
-                "pre_enrich_niche": bool(pre_enrich_reason),
-                "reason": reason,
-                "enrichment_source": enriched.source,
-                "caption_expanded": enriched.caption_expanded,
-                "ocr_used": enriched.ocr_used,
-                "extra": {
-                    "handles": list(sig.handles),
-                    "display_name": sig.display_name,
-                    "audio": sig.audio,
-                    "search_topic": sig.search_topic,
-                    "extra": list(sig.extra),
-                    "hints": list(sig.hints),
-                    "landscape": sig.landscape,
-                    "truncated": sig.truncated,
-                },
-            }
-            if watch_niche and bool(reason) and item_id not in watched_feed_ids:
-                rem_s = (deadline - now()).total_seconds() - 6.0 if deadline is not None else 60.0
-                if rem_s >= 4.0:
-                    if enriched.caption_expanded and is_live_phone and not isinstance(gate.screen, CapturedScreen):
+            positions_read += 1
+            if gate.platform == "youtube":
+                elements = _resolve_youtube_shorts_elements(worker, gate.screen, elements)
+            if has_ad(elements) or (
+                gate.platform == "tiktok"
+                and callable(getattr(worker, "_is_ad_or_live", None))
+                and worker._is_ad_or_live(elements)
+            ):
+                continue
+            if require_organic_surface and not _has_confirmed_organic_feed_surface(gate.platform, worker, elements):
+                continue
+            if gate.platform == "instagram":
+                creator, caption = reel_metadata(elements)
+            elif gate.platform == "tiktok" and worker._on_foryou(elements):
+                creator, caption = worker._extract_meta(elements)
+            elif gate.platform == "youtube" and worker._seed_playing(elements, shorts=True):
+                creator, caption = worker._extract_shorts_meta(elements)
+            else:
+                continue
+            clean_creator = norm_handle_strict(creator)
+            if not clean_creator:
+                continue
+            screen_size = gate.screen.size() if hasattr(gate.screen, "size") else (1080, 2460)
+            base_sig = extract_niche_signals(
+                gate.platform,
+                elements,
+                creator=creator,
+                caption=caption,
+                screen_size=screen_size,
+            )
+            legacy_niche = bool(
+                creators.niche_match(f"{creator} {caption}".strip(), set(LEGACY_VTUBERS_TERMS))
+            )
+            pre_enrich_reason = creators.niche_reason(
+                base_sig.text or f"{creator} {caption}".strip(),
+                "vtubers",
+                creator_handle=base_sig.primary_handle or creator,
+            )
+            is_live_phone = isinstance(
+                getattr(worker, "phone", None) or getattr(gate.driver, "phone", None),
+                AdbPhone,
+            )
+            remaining_items = max(1, limit - index)
+            rem_feed_s = (deadline - now()).total_seconds() if deadline is not None else 60.0
+            allow_heavy_enrich = (
+                is_live_phone
+                and not isinstance(gate.screen, CapturedScreen)
+                and (rem_feed_s / remaining_items) >= 5.5
+            )
+            enriched = enrich_feed_niche(
+                gate.platform,
+                gate.screen,
+                elements,
+                brand="vtubers",
+                creator=creator,
+                caption=caption,
+                sleep=getattr(gate.driver, "sleep", time.sleep),
+                allow_tap_expand=allow_heavy_enrich,
+                allow_ocr=allow_heavy_enrich,
+                deadline=deadline,
+                now=now,
+            )
+            elements = enriched.elements
+            creator = enriched.creator or creator
+            caption = enriched.caption or caption
+            sig = enriched.signals
+            clean_creator = norm_handle_strict(creator)
+            niche_text = sig.text or f"{creator} {caption}".strip()
+            creator_ref = sig.primary_handle or creator
+            reason = enriched.reason or creators.niche_reason(
+                niche_text, "vtubers", creator_handle=creator_ref, ocr_text=sig.ocr_text,
+            )
+            effective_caption = caption or (
+                (sig.display_name or sig.audio or sig.search_topic) if reason else ""
+            )
+            if not clean_creator or not real_feed_text(effective_caption):
+                continue
+            if require_organic_surface and norm_handle_strict(effective_caption) == clean_creator:
+                continue
+            if gate.platform == "tiktok":
+                post_time, music_text = _tiktok_extra_meta(elements)
+                item_id = stable_watch_id(gate.platform, clean_creator, effective_caption, post_time=post_time, music_text=music_text)
+            else:
+                item_id = stable_watch_id(gate.platform, clean_creator, effective_caption)
+            if item_id:
+                item_dict = {
+                    "id": item_id,
+                    "text": f"{creator} {effective_caption}",
+                    "creator": creator_ref,
+                    "caption": effective_caption,
+                    "niche_text": niche_text,
+                    "ocr_text": sig.ocr_text,
+                    "niche": bool(reason),
+                    "legacy_niche": legacy_niche,
+                    "pre_enrich_niche": bool(pre_enrich_reason),
+                    "reason": reason,
+                    "enrichment_source": enriched.source,
+                    "caption_expanded": enriched.caption_expanded,
+                    "ocr_used": enriched.ocr_used,
+                    "extra": {
+                        "handles": list(sig.handles),
+                        "display_name": sig.display_name,
+                        "audio": sig.audio,
+                        "search_topic": sig.search_topic,
+                        "extra": list(sig.extra),
+                        "hints": list(sig.hints),
+                        "landscape": sig.landscape,
+                        "truncated": sig.truncated,
+                    },
+                }
+                if watch_niche and bool(reason) and item_id not in watched_feed_ids:
+                    rem_s = (deadline - now()).total_seconds() - 12.0 if deadline is not None else 60.0
+                    if rem_s >= 4.0:
+                        if enriched.caption_expanded and is_live_phone and not isinstance(gate.screen, CapturedScreen):
+                            try:
+                                fresh_els = filter_app_elements(gate.screen.elements())
+                                if fresh_els:
+                                    elements = fresh_els
+                            except Exception:  # noqa: BLE001
+                                pass
                         try:
-                            fresh_els = filter_app_elements(gate.screen.elements())
-                            if fresh_els:
-                                elements = fresh_els
-                        except Exception:  # noqa: BLE001
-                            pass
-                    try:
-                        spent, full = gate.driver.watch_niche_item(
-                            elements,
-                            limit_s=min(rem_s, 60.0),
-                            min_watch_s=3.0,
-                            keep_open=True,
-                        )
-                        open_item = gate.driver.item or {}
-                        item_est = open_item.get("est_len_s")
-                        item_src = open_item.get("len_src", "")
-                        watched_feed_ids.add(item_id)
-                        if spent >= 3.0:
-                            feed_niche_watched += 1
-                            gate.driver.videos_seen += 1
-                        feed_niche_watch_s += spent
-                        item_dict.update({
-                            "watch_s": round(spent, 2),
-                            "est_len_s": item_est,
-                            "len_src": item_src,
-                            "full_watch": bool(full),
-                        })
-                        gate.driver.emit({
-                            "t": "feed_niche_watch",
-                            "app": gate.platform,
-                            "id": item_id,
-                            "creator": creator_ref,
-                            "watch_s": round(spent, 2),
-                            "est_len_s": item_est,
-                            "len_src": item_src,
-                            "full_watch": bool(full),
-                        })
-                        if full:
-                            from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+                            spent, full = gate.driver.watch_niche_item(
+                                elements,
+                                limit_s=min(rem_s, 45.0),
+                                min_watch_s=3.0,
+                                keep_open=True,
+                            )
+                            open_item = gate.driver.item or {}
+                            item_est = open_item.get("est_len_s")
+                            item_src = open_item.get("len_src", "")
+                            watched_feed_ids.add(item_id)
+                            if spent >= 3.0:
+                                feed_niche_watched += 1
+                                gate.driver.videos_seen += 1
+                            feed_niche_watch_s += spent
+                            item_dict.update({
+                                "watch_s": round(spent, 2),
+                                "est_len_s": item_est,
+                                "len_src": item_src,
+                                "full_watch": bool(full),
+                            })
+                            gate.driver.emit({
+                                "t": "feed_niche_watch",
+                                "app": gate.platform,
+                                "id": item_id,
+                                "creator": creator_ref,
+                                "watch_s": round(spent, 2),
+                                "est_len_s": item_est,
+                                "len_src": item_src,
+                                "full_watch": bool(full),
+                            })
+                            if full:
+                                from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
 
-                            maybe_like_current_niche_item(
-                                worker,
-                                elements,
-                                target_id=item_id,
-                                author_handle=creator_ref,
-                                caption=effective_caption,
-                            )
-                            maybe_follow_inline_niche_creator(
-                                worker,
-                                elements,
-                                author_handle=creator_ref,
-                            )
-                    finally:
-                        gate.driver.end_item()
-            elif watch_niche and not bool(reason):
-                skip_s = float(gate.driver.rng.uniform(0.8, 1.6))
-                gate.driver.sleep(skip_s)
-                gate.driver.begin_item("off", mode="quick_skip")
-                gate.driver.item["watched_s"] += skip_s
-                gate.driver.end_item()
-                gate.driver.videos_seen += 1
-                gate.driver.off_niche_videos += 1
-                feed_off_skipped += 1
-            items.append(item_dict)
+                                maybe_like_current_niche_item(
+                                    worker,
+                                    elements,
+                                    target_id=item_id,
+                                    author_handle=creator_ref,
+                                    caption=effective_caption,
+                                )
+                                maybe_follow_inline_niche_creator(
+                                    worker,
+                                    elements,
+                                    author_handle=creator_ref,
+                                )
+                        finally:
+                            gate.driver.end_item()
+                elif watch_niche and not bool(reason):
+                    skip_s = float(gate.driver.rng.uniform(0.8, 1.6))
+                    gate.driver.sleep(skip_s)
+                    gate.driver.begin_item("off", mode="quick_skip")
+                    gate.driver.item["watched_s"] += skip_s
+                    gate.driver.end_item()
+                    gate.driver.videos_seen += 1
+                    gate.driver.off_niche_videos += 1
+                    feed_off_skipped += 1
+                items.append(item_dict)
+    except SessionCutoff as cutoff:
+        if cutoff.reason_code != "window_cutoff":
+            raise
+        gate.driver.end_item()
     score_feed(result, items, limit)
     result.checkpoints["feed_items"] = [dict(item) for item in items[:limit]]
     result.checkpoints["feed_positions_read"] = positions_read
