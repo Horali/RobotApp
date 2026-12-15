@@ -230,17 +230,17 @@ Key finding: Phase 1 replay feed totals (`TT 3/119`, `IG 12/157`, `YT 4/47`) wer
 4. **Rank 4 — Zero-tap metadata expansion (`niche_extract.py`)**: Extracts IG above-author topic/search pills (`Limited Edition hololive…`, `Kobo Kanaeru Hololive Indon...`), filters `"Meta AI"` noise audio, extracts TT `:id/elt` collabs and `:id/dvc` subtitles, and extracts YT/IG/TT full-canvas `vision:ocr` text while stripping `"subscribe/follow @..."` CTA watermarks (`@itsredeofficial`).
 5. **Rank 5 — Selective on-demand local RapidOCR (`feed_enrich.py`)**: Runs cached local CPU RapidOCR (`force_ocr=True`) only on unmatched sparse-caption, 16:9 landscape (`:id/jc4` `"Full screen"` / IG short video box), high-prior (`Followed by <vtuber>`), or unexpanded truncated items. Note: the installed `ch_PP-OCRv4_rec` model reads English well (`~1.4s`/frame) but omits Japanese kana (`1` hiragana, `4` katakana), so JP text stays sourced from lossless Android XML accessibility nodes.
 
-### 8.4 Phase 2 6-Root Saved-Screen Replay (Pre-Live Probes)
-Replaying all 6 capture roots with `tools/niche_detection_replay.py` (consecutive-frame signal merge enabled; `0` regressions, `0` false hits on all `150` newly matched items and the `20`-item hand check):
+### 8.4 Phase 2 6-Root Saved-Screen Replay (Pre-Live Probes, incl. `fx_b5_tt_10_4`, `yt_fx_5`, `yt_fx_6`)
+Replaying all 6 capture roots with `tools/niche_detection_replay.py` (consecutive-frame signal merge enabled; `0` regressions, `0` false hits on all `167` newly matched items and the `20`-item hand check):
 
 | App | Surface | Unique Items | Legacy Before | Phase 2 After | Delta | Ground-Truth Recall (Saved Feeds) | Regressions |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: |
 | Instagram | Organic feed | 183 | 3 | 14 | +11 | 14/15 (93.3%; `cakalanq` truncated at 43 chars) | 0 |
 | Instagram | Seed / stream | 70 | 16 | 66 | +50 | — | 0 |
-| TikTok | Organic feed | 146 | 5 | 7 | +2 | 7/7 (100.0%; catches `bipsquamp` + `hololiveDreams`) | 0 |
-| TikTok | Seed / stream | 112 | 41 | 110 | +69 | — | 0 |
-| YouTube | Organic feed | 52 | 0 | 5 | +5 | 5/5 (100.0%; catches `@KikiraraVivi`) | 0 |
-| YouTube | Seed / stream | 19 | 6 | 19 | +13 | — | 0 |
-| **Total** | **All** | **582** | **71** | **221** | **+150** | **26/27 (96.3% on static dumps)** | **0** |
+| TikTok | Organic feed | 155 | 5 | 7 | +2 | 7/7 (100.0%; catches `bipsquamp` + `hololiveDreams`) | 0 |
+| TikTok | Seed / stream | 120 | 45 | 118 | +73 | — | 0 |
+| YouTube | Organic feed | 59 | 0 | 7 | +7 | 7/7 (100.0%; catches `@KikiraraVivi`, `@NekoExe-ch`, `@PebbleSonaa`) | 0 |
+| YouTube | Seed / stream | 30 | 6 | 30 | +24 | — | 0 |
+| **Total** | **All** | **617** | **75** | **242** | **+167** | **28/29 (96.6% on static dumps)** | **0** |
 
-Offline `tools/nichebench.py --no-local` passed `legacy(modeled) 9/9` with `0` regressions. Unit tests across 43 warmup/niche files (including 53 new Phase 2 tests in `tests/test_phase2_feed_detection.py`) passed with `0` failures.
+Offline `tools/nichebench.py --no-local` passed `legacy(modeled) 9/9` with `0` regressions. Unit tests across 43 warmup/niche files (including 53 new Phase 2 tests in `tests/test_phase2_feed_detection.py`) passed (`875/875`, `0` failures). Live Phase 2 `--feed-only` probes are queued behind Infinix battery charging (currently `23%`, unplugged; hard startup minimum is `26%`).
