@@ -725,4 +725,97 @@ def test_long_session_skips_same_creator_sponsored_short_without_seed_drift(tmp_
     assert not any(ev.get("t") == "seed_drift" for ev in events)
 
 
+def test_channel_results_match_branch_dropped_hololive_titles_above_bottom_sponsored(tmp_path):
+    """YouTube 'Subscribe to ... Ch. hololive.' matches '-EN' allowlist entries even above a bottom Sponsored card."""
+    els = [
+        Element(desc="Go to channel", bounds=(36, 930, 252, 1146), clickable=True),
+        Element(desc="Subscribe to Takanashi Kiara Ch. hololive.", bounds=(36, 1215, 528, 1335), clickable=True),
+        Element(desc="View Channel", bounds=(552, 1215, 1044, 1335), clickable=True),
+        Element(desc="Go to channel", bounds=(36, 1515, 252, 1731), clickable=True),
+        Element(desc="Subscribe to Koseki Bijou Ch. hololive.", bounds=(36, 1767, 528, 1887), clickable=True),
+        Element(desc="View Channel", bounds=(552, 1767, 1044, 1887), clickable=True),
+        Element(desc="Sponsored - Demo Ad", bounds=(0, 2007, 1080, 2196), clickable=True),
+    ]
+
+    class _StaticResultsScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(els)
+
+        def swipe_curve(self, _plan):
+            raise AssertionError("should match channels above bottom Sponsored card without scrolling")
+
+    clock = SimClock(start=0.0)
+    driver, _ = _make_yt_driver(_StaticResultsScreen(), clock, tmp_path=tmp_path, watch_time_s=600, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    identities = {
+        "takanashikiara": "Takanashi Kiara Ch. hololive-EN",
+        "kosekibijou": "Koseki Bijou Ch. hololive-EN",
+    }
+    matches = worker._find_channel_results(identities, filtered=True, deadline=driver.clock() + 120)
+    assert [handle for handle, _ in matches] == ["takanashikiara", "kosekibijou"]
+    assert not YouTubeWarmup._matches_verified_channel_name("Koseki Bijou Ch. hololive Clips", "Koseki Bijou Ch. hololive-EN")
+    assert YouTubeWarmup._matches_verified_channel_name("Koseki Bijou Ch. hololive, Verified", "Koseki Bijou Ch. hololive-EN")
+
+
+def test_guarded_screen_verifies_ocr_subscribe_target_and_blocks_stale_or_forbidden():
+    from robotapp.human import Humanizer
+    from robotapp.warmup.base import SessionCutoff
+
+    raw_els = [
+        Element(resource_id="com.google.android.youtube:id/reel_player_footer_container", bounds=(0, 1104, 1080, 2196), clickable=False),
+        Element(desc="Search", bounds=(804, 120, 924, 240), clickable=True),
+    ]
+    sub_ocr = Element(text="Subscribe", desc="Subscribe", resource_id="vision:ocr", bounds=(555, 1895, 724, 1933), clickable=True)
+    share_ocr = Element(text="Share", desc="Share", resource_id="vision:ocr", bounds=(555, 1895, 724, 1933), clickable=True)
+
+    class _OcrRawScreen:
+        def __init__(self, ocr_extra):
+            self.ocr_extra = list(ocr_extra)
+            self.tapped = []
+            self.ocr_calls = 0
+            self.human = Humanizer()
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            if force_ocr:
+                self.ocr_calls += 1
+                return [*raw_els, *self.ocr_extra]
+            return list(raw_els)
+
+        def tap_xy(self, x, y, **_kw):
+            self.tapped.append((x, y))
+
+    # Permitted live OCR Subscribe passes after fresh force_ocr re-verification.
+    raw_ok = _OcrRawScreen([sub_ocr])
+    g_ok = bench.GuardedScreen(raw_ok, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    g_ok.permit_write = lambda action: action == "subscribe"
+    g_ok.tap(sub_ocr)
+    assert raw_ok.ocr_calls == 1
+    assert len(raw_ok.tapped) == 1
+
+    # Stale OCR Subscribe (disappeared on fresh OCR) is still refused.
+    raw_gone = _OcrRawScreen([])
+    g_gone = bench.GuardedScreen(raw_gone, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    g_gone.permit_write = lambda action: action == "subscribe"
+    with pytest.raises(SessionCutoff) as exc_gone:
+        g_gone.tap(sub_ocr)
+    assert exc_gone.value.reason_code == "write_guard"
+    assert not raw_gone.tapped
+
+    # Forbidden OCR control (Share) appearing under target coordinate is still refused.
+    raw_share = _OcrRawScreen([share_ocr])
+    g_share = bench.GuardedScreen(raw_share, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    g_share.permit_write = lambda action: action == "subscribe"
+    with pytest.raises(SessionCutoff) as exc_share:
+        g_share.tap(sub_ocr)
+    assert exc_share.value.reason_code == "write_guard"
+    assert not raw_share.tapped
+
+
+
 
