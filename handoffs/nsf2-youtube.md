@@ -2,17 +2,22 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 20:45
-Agent: T3 Code, Antigravity Main claude-sonnet-5-5 high (no subagents)
+Updated: 2026-12-16 00:34
+Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
-## Cause found (2026-12-15 21:55, from saved screens, events and playback_evidence)
-Two different faults, one per run:
-1. Run `pm_yt_seed_1840` (0 watches, 0 s): the robot opened the right channel Shorts, read `@hololiveEnglish` and the caption by OCR, then SKIPPED every Short. The old niche check (`creators.is_niche` on creator + caption, no `creator_handle`) said "not niche" (replayed on the saved OCR screens at commit e47af7a: False). The loop swiped 6 "non-niche" Shorts and ended (`budget_exhausted`). With the new niche code (33a39d3, `creator_handle=` match) the same saved screens give True. So this one is already fixed by the niche thread.
-2. Run `pm_yt_seed_1803` (3 watches of 36 s, 0 verified): the watch ran, but `playback_proof` said `identity_unreadable`. Start identity was read (creator `hololive`, caption OCR junk like "聞の!!!"), but middle and end identity were `None`, so `video_id` was empty and the watch did not count. Cause to confirm live: the middle/end read (`read_player_state` in `nichebench.py`, `playback_identity`) fails on a YouTube Short, and the caption OCR is not stable between reads. Also the length was the fixed "typical 36 s", not the real Short length.
+## Cause found (2026-12-15 21:55 + 2026-12-16 00:30, from saved screens, events and playback_evidence)
+Three faults found across saved runs:
+1. Run `pm_yt_seed_1840` (0 watches, 0 s): old niche check rejected Shorts from `@hololiveEnglish` (`creator_handle` fix in `33a39d3` resolved this).
+2. Run `pm_yt_seed_1803` (3 watches of 36 s, 0 verified): `playback_proof` failed `identity_unreadable` because middle/end reads skipped OCR on partly labelled Shorts players (`d11536f` fixed this); also OCR caption reads could pick up nearby video watermarks (`OTLO`) or swap same-row halves on 1px vertical jitter (`c2c311f` clips OCR to the clickable footer caption box and orders rows left-to-right).
+3. Run `yt_fx_4` (00:12, `search_ok=false`, 0 seed watches): Transsion USB charging chooser (`UsbMTPChooserActivity`) popped over startup, and in `Search filters` -> `Type`, tapping `Channels` once left the Android Spinner dropdown open with no retry so `_open_channel_filter` backed out and `_seed_channel` gave up on attempt 1 (`c2c311f` adds Spinner retry + filter retry + `popups.json` USB chooser dismissal).
+
+## Current state (2026-12-16 00:34)
+- Pushed `c2c311f` on `explore/nsf2-youtube` (`tests/test_nsf2_yt_shorts_ocr.py`, `test_nsf2_youtube.py`, `test_popups.py`: 115 passed).
+- Waiting for fixes thread probe (`fx_b5_tt_10_3`) to finish, then merging any new peer commits and running live `yt_fx_5`.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
