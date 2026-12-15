@@ -280,7 +280,7 @@ def test_ea98d73_mid_watch_link_loss_past_dead_limit_leaves_user11_active_even_a
     assert "cleanup error" in rep["cases"][0]["reason"]
     assert state.active_user == 11
     assert state.zone == "America/New_York"
-    assert devices_polls_during_cleanup[0] == 0
+    assert devices_polls_during_cleanup[0] >= 1
     assert lock_events[-1] == "release"
     assert all(c[c.index("-s") + 1] == MDNS_SERIAL for c in state.adb_cmds if "-s" in c)
 

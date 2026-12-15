@@ -43,11 +43,13 @@ from .playback_proof import (
     stable_watch_id,
 )
 from .probe_device import (
+    _PinnedTransportAdbPhone,
     open_pinned_probe_phone,
     open_pinned_usb_phone,
     verify_probe_account,
     verify_u2_binding,
 )
+from .probe_recovery import recover_probe_cleanup
 from .replay_screen import (
     REPLAY_SCENARIOS, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
     build_vtubers_spec, load_xml_elements,
@@ -1382,9 +1384,9 @@ class ProbeWindow(WindowGuard):
         self._on_check = on_check
 
     def check(self, action="touch the phone"):
+        now = self._clock()
+        check_probe_window(now)
         if self._cleanup_depth == 0:
-            now = self._clock()
-            check_probe_window(now)
             if self.deadline is not None and now >= self.deadline:
                 raise SessionCutoff("window_cutoff", "probe deadline reached")
             if self._on_check is not None:
@@ -2174,7 +2176,21 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 pass
         try:
             if phone is not None and (switched or zone_changed or screen is not None):
-                cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
+                if isinstance(phone, _PinnedTransportAdbPhone):
+                    recover_probe_cleanup(
+                        phone,
+                        screen=screen,
+                        switched=switched,
+                        previous_timeout=previous_timeout,
+                        zone_changed=zone_changed,
+                        events=events,
+                        lock_held=locked,
+                        now=now,
+                        clock=getattr(phone, "_clock", time.monotonic),
+                        sleep=sleep,
+                    )
+                else:
+                    cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
         finally:
             if locked:
                 try:

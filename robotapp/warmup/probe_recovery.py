@@ -23,7 +23,7 @@ import subprocess
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, time as wall_time, timedelta
 from typing import Callable
 
 from .. import adb as adb_mod
@@ -31,7 +31,6 @@ from .. import timezone
 from ..spaces import restore_screen_timeout
 from ..window import OutsideWindow, WIB
 from .base import SessionCutoff
-from .nichebench import check_probe_window, current_user, room_until
 from .probe_device import (
     PINNED_USER,
     _PinnedTransportAdbPhone,
@@ -42,6 +41,24 @@ MAX_RECOVERY_WAIT_S = 60.0
 DEFAULT_RECOVERY_WAIT_S = 25.0
 DEFAULT_RECOVERY_POLL_S = 1.5
 DEFAULT_RECOVERY_ATTEMPTS = 8
+
+
+def _check_probe_window(moment: datetime) -> None:
+    if wall_time(5, 30) <= moment.astimezone(WIB).time() < wall_time(10):
+        raise OutsideWindow("nichebench must leave the phone free from 05:30 to 10:00 WIB")
+
+
+def _room_until(moment: datetime) -> datetime:
+    moment = moment.astimezone(WIB)
+    next_start = moment.replace(hour=5, minute=30, second=0, microsecond=0)
+    return next_start if moment < next_start else next_start + timedelta(days=1)
+
+
+def _current_user(phone) -> int:
+    user = phone.shell("am get-current-user").strip()
+    if not user.isdigit():
+        raise SessionCutoff("user_guard", "Android user is unreadable")
+    return int(user)
 
 
 @dataclass
@@ -71,6 +88,7 @@ def _verify_exact_transport_and_hardware(
     expected_kind: str,
     expected_serial: str,
     expected_model: str,
+    now: Callable[[], datetime],
     timeout: float = 4.0,
 ) -> bool:
     """Confirm the exact same pinned transport is online and passes uncached `getprop` checks."""
@@ -83,6 +101,7 @@ def _verify_exact_transport_and_hardware(
         or phone.pinned_model != expected_model
     ):
         raise SessionCutoff("device_guard", "pinned transport identity changed during cleanup recovery")
+    _check_probe_window(now())
     try:
         done = adb_mod.subprocess.run(
             [str(phone.adb), "devices", "-l"],
@@ -105,11 +124,15 @@ def _verify_exact_transport_and_hardware(
         return False
     if found_serial != expected_transport or found_kind != expected_kind:
         return False
-    try:
-        with _cleanup_guard_ctx(phone):
-            phone.verify_hardware_identity(timeout=timeout)
-    except (SessionCutoff, subprocess.SubprocessError, OSError, RuntimeError):
-        return False
+    if expected_kind == "verified_mdns" or getattr(phone, "_verify_identity_on_relink", True):
+        _check_probe_window(now())
+        try:
+            with _cleanup_guard_ctx(phone):
+                phone.verify_hardware_identity(timeout=timeout)
+        except OutsideWindow:
+            raise
+        except (SessionCutoff, subprocess.SubprocessError, OSError, RuntimeError):
+            return False
     # Exact same transport and fresh hardware identity confirmed; clear stale link-dead timer.
     phone._mark_link_ok()
     return True
@@ -127,25 +150,30 @@ def _return_owner_verified(
     phone: _PinnedTransportAdbPhone,
     *,
     now: Callable[[], datetime],
+    clock: Callable[[], float],
+    deadline_mono: float,
     sleep: Callable[[float], None],
 ) -> None:
-    check_probe_window(now())
-    active = current_user(phone)
+    _check_probe_window(now())
+    active = _current_user(phone)
     if active not in {0, PINNED_USER}:
         raise SessionCutoff("user_guard", f"another Android user ({active}) is active")
     if active == PINNED_USER:
-        check_probe_window(now())
+        _check_probe_window(now())
         phone.switch_user(0)
     for _ in range(20):
-        check_probe_window(now())
-        if current_user(phone) == 0:
+        _check_probe_window(now())
+        if _current_user(phone) == 0:
             return
+        remaining = deadline_mono - float(clock())
+        if remaining <= 0.0:
+            raise RuntimeError("could not verify User 0 before cleanup deadline")
         cur = now()
-        room_s = max(0.0, (room_until(cur) - cur).total_seconds())
+        room_s = max(0.0, (_room_until(cur) - cur).total_seconds())
         if room_s <= 0.0:
-            check_probe_window(now())
+            _check_probe_window(now())
             raise OutsideWindow("posting window reached during User 0 verification")
-        sleep(min(0.5, room_s))
+        sleep(min(0.5, remaining, room_s))
     raise RuntimeError("could not verify User 0")
 
 
@@ -159,7 +187,7 @@ def recover_probe_cleanup(
     events: list[dict],
     lock_held: bool,
     now: Callable[[], datetime] = lambda: datetime.now(WIB),
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     max_wait_s: float = DEFAULT_RECOVERY_WAIT_S,
     poll_s: float = DEFAULT_RECOVERY_POLL_S,
@@ -177,6 +205,7 @@ def recover_probe_cleanup(
         raise SessionCutoff("device_guard", "cleanup recovery requires a pinned probe phone")
     phone._assert_pinned()
 
+    mono_clock = clock if clock is not None else getattr(phone, "_clock", time.monotonic)
     bounded_wait = min(MAX_RECOVERY_WAIT_S, max(0.1, float(max_wait_s)))
     bounded_poll = max(0.05, float(poll_s))
     bounded_attempts = max(1, int(max_attempts))
@@ -209,6 +238,32 @@ def recover_probe_cleanup(
     def _done() -> bool:
         return timeout_restored and owner_restored and user11_stopped and timezone_restored
 
+    try:
+        _check_probe_window(now())
+    except OutsideWindow:
+        reason = "outside_window"
+        _record_error("window check", "OutsideWindow")
+        if not screen_detached:
+            _record_error("detach screen", reason)
+        if not timeout_restored:
+            _record_error("restore screen timeout", reason)
+        if not owner_restored:
+            _record_error("return to User 0", reason)
+        if not user11_stopped:
+            _record_error("stop User 11", "user0_unverified" if not owner_restored else reason)
+        if not timezone_restored:
+            _record_error("restore Jakarta time", reason)
+        return CleanupRecoveryResult(
+            ok=False,
+            owner_restored=owner_restored,
+            user11_stopped=user11_stopped,
+            timeout_restored=timeout_restored,
+            timezone_restored=timezone_restored,
+            attempts=0,
+            reason=reason,
+            errors=errors,
+        )
+
     if not screen_detached:
         try:
             screen.detach()
@@ -228,48 +283,75 @@ def recover_probe_cleanup(
             errors=errors,
         )
 
-    deadline_mono = float(clock()) + bounded_wait
+    deadline_mono = float(mono_clock()) + bounded_wait
 
     for attempt in range(1, bounded_attempts + 1):
         attempts = attempt
+        cur = now()
         try:
-            check_probe_window(now())
+            _check_probe_window(cur)
         except OutsideWindow:
             reason = "outside_window"
             _record_error("window check", "OutsideWindow")
             break
+        room_s = max(0.0, (_room_until(cur) - cur).total_seconds())
+        if room_s <= 0.0:
+            reason = "outside_window"
+            _record_error("window check", "OutsideWindow")
+            break
 
-        remaining = deadline_mono - float(clock())
-        verified = _verify_exact_transport_and_hardware(
-            phone,
-            expected_transport=expected_transport,
-            expected_kind=expected_kind,
-            expected_serial=expected_serial,
-            expected_model=expected_model,
-            timeout=min(4.0, max(1.0, remaining)),
-        )
+        remaining = deadline_mono - float(mono_clock())
+        if attempt > 1 and remaining <= 0.0:
+            break
+        verify_timeout = min(4.0, max(0.25, min(max(0.25, remaining), room_s)))
+        try:
+            verified = _verify_exact_transport_and_hardware(
+                phone,
+                expected_transport=expected_transport,
+                expected_kind=expected_kind,
+                expected_serial=expected_serial,
+                expected_model=expected_model,
+                now=now,
+                timeout=verify_timeout,
+            )
+        except OutsideWindow:
+            reason = "outside_window"
+            _record_error("window check", "OutsideWindow")
+            break
+        except SessionCutoff as exc:
+            reason = exc.reason_code or "session_cutoff"
+            _record_error("cleanup guard", exc.reason_code or type(exc).__name__)
+            break
 
         if verified:
             try:
                 with _cleanup_guard_ctx(phone):
                     if switched:
-                        check_probe_window(now())
-                        active_before = current_user(phone)
+                        _check_probe_window(now())
+                        active_before = _current_user(phone)
                         if active_before not in {0, PINNED_USER}:
                             raise SessionCutoff("user_guard", f"another Android user ({active_before}) is active")
+                        if active_before != 0:
+                            owner_restored = False
                     if not timeout_restored and previous_timeout is not None:
-                        check_probe_window(now())
+                        _check_probe_window(now())
                         _restore_and_verify_timeout(phone, previous_timeout)
                         timeout_restored = True
                     if not owner_restored:
-                        _return_owner_verified(phone, now=now, sleep=sleep)
+                        _return_owner_verified(
+                            phone,
+                            now=now,
+                            clock=mono_clock,
+                            deadline_mono=deadline_mono,
+                            sleep=sleep,
+                        )
                         owner_restored = True
                     if not user11_stopped and owner_restored:
-                        check_probe_window(now())
+                        _check_probe_window(now())
                         phone.stop_user(PINNED_USER)
                         user11_stopped = True
                     if not timezone_restored and (not switched or (owner_restored and user11_stopped)):
-                        check_probe_window(now())
+                        _check_probe_window(now())
                         timezone.set_zone(phone, timezone.JAKARTA)
                         timezone_restored = True
             except OutsideWindow:
@@ -291,17 +373,17 @@ def recover_probe_cleanup(
 
         if attempt >= bounded_attempts:
             break
-        remaining = deadline_mono - float(clock())
+        remaining = deadline_mono - float(mono_clock())
         if remaining <= 0.0:
             break
         cur = now()
         try:
-            check_probe_window(cur)
+            _check_probe_window(cur)
         except OutsideWindow:
             reason = "outside_window"
             _record_error("window check", "OutsideWindow")
             break
-        room_s = max(0.0, (room_until(cur) - cur).total_seconds())
+        room_s = max(0.0, (_room_until(cur) - cur).total_seconds())
         if room_s <= 0.0:
             reason = "outside_window"
             _record_error("window check", "OutsideWindow")
