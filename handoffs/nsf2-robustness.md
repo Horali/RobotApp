@@ -2,20 +2,19 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 02:58
+Updated: 2026-12-16 03:29
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh
 Touches: ClipMaker (read-only: VPN problem #10 in `../ClipMaker/docs/handoff.md`)
 
 ## Current state
-- Step 1 complete (`7575a6f`): audited 60 live probe runs across `RobotApp-nsf2`, `RobotApp-nsf2-fix`, `RobotApp-nsf2-yt`, `RobotApp`, plus ClipMaker `#10` and `docs/vpn-user11-root-cause.md`. Root causes recorded in `docs/nsf2-robustness-findings.md`.
-- Step 2 complete (`e2c7aaa`, `b8e93bc`, `a1709da`, `4d4e159`, `31b0d89`, pushed to `origin/explore/nsf2-robustness`):
-  - ADB / mDNS / `u2` / `start_app` / ANR (`e2c7aaa`, `test_nsf2_robust_adb_u2.py` 14/14).
-  - VPN false-drop prevention & in-run/rebuild recovery (`b8e93bc`, `test_nsf2_robust_vpn.py` 9/9).
-  - Cleanup, User 0 verification, `PhoneLock` ownership, & report writes (`a1709da` + `31b0d89`, `test_nsf2_robust_cleanup_lock.py` 9/9).
-  - TT/IG/YT `account_guard` stabilization (`4d4e159` + `31b0d89`, `test_nsf2_robust_account_guard.py` 5/5).
-  - Broad offline regression suites green (`112/112` core/nichebench/live-entry/cleanup + `69/69` lock/window/sitting + `114/114` post/probe/yt + `73/73` vpn + `279/279` adb/u2/popups; only pre-existing `c8c0886` `tiktok.py` stub failure fixed upstream on `explore/niche-seed-feed-2`).
-- Adversarial diff review running (`c8c0886..HEAD`, strictly 20 infra/doc/test files, zero runner/niche/feed edits).
-- Step 3 (live Infinix probe on `vtubers`, User 11): waiting for higher-priority `nichebench-live` (`fx_b5_tt_10_6` / fixes > YT > niche > robustness) to release `PhoneLock`.
+- Step 1 complete (`7575a6f`): audited 60 live probe runs across `RobotApp-nsf2`, `RobotApp-nsf2-fix`, `RobotApp-nsf2-yt`, `RobotApp`, plus ClipMaker `#10`, `docs/vpn-user11-root-cause.md`, and new `yt_fx_10` mDNS drop. Root causes & fix matrix in `docs/nsf2-robustness-findings.md` (`e1b5c6c`).
+- Step 2 + adversarial hardening complete (`e2c7aaa`, `b8e93bc`, `a1709da`, `4d4e159`, `31b0d89`, `444fdee`, `fca5395`, `7029c2e`, `e1b5c6c`, pushed to `origin/explore/nsf2-robustness`):
+  - ADB / mDNS / `u2` / `input_driver` / `start_app` / ANR (`test_nsf2_robust_adb_u2.py` 17/17): pre-dispatch attach with `retries=0` on touch dispatch (no double-tap on `Post`/`Share`/`Upload`), explicit Samsung denylist before `adb connect`, `TimeoutExpired` dead-link timer, system-dialog resource-ID guard on ANR auto-dismiss.
+  - VPN false-drop prevention & in-run/rebuild recovery (`test_nsf2_robust_vpn.py` 10/10): tight-deadline retry, `2.5 s` Windows ADB floor + deadline clamping, cleared sticky `user_not_in_foreground`, fatal guard propagation.
+  - Cleanup, User 0 verification, `PhoneLock` ownership, & report writes (`test_nsf2_robust_cleanup_lock.py` 10/10): `_pid_alive` fail-safe, verified User 0 before `stop_user`/`to_jakarta`, `g2g` `_safe_force_stop`, `OutsideWindow` propagation, `phone.close()`, hardware-mismatch immediate abort in `probe_recovery`.
+  - TT/IG/YT `account_guard` stabilization (`test_nsf2_robust_account_guard.py` 7/7): TikTok `PROFILE` excludes `For You` & bare `Edit` substring (no false `PossiblePublish` on `EDITOR`), rejects `@<digits>` resource IDs, YouTube active-only `Accounts` sheet fallback & skip Back on fatal guards, IG settle + OCR.
+  - Full combined offline sweep: **456/456 passed** across 22 test files (strictly 22 infra/doc/test files vs base `c8c0886`, zero watch/feed/niche/app-runner edits).
+- Step 3 (live Infinix probe on `vtubers`, User 11): waiting for higher-priority threads (`NSF2 fixes` currently running `fx_done_ig_1`, then `NSF2 YouTube` and `niche detection`) to finish with `PhoneLock`. Note: `nd2_tt_1` hit a TikTok CAPTCHA at `03:25`, so check IG/YT first if TT still has CAPTCHA.
 
 ## Goal and why
 Live warmup runs die on infrastructure, not on logic. 2026-12-15 live loop (15 probes): adb `RemoteDisconnected` ended a TikTok run (pm_tt_stream_1912); VPN dropped twice (1819, 1849); a cleanup error at the end (pm_tt_seed_1849); `account_guard` could not confirm the vtubers account (TT 1753). Real brands also lose their space VPN (ClipMaker open problem #10). Make runs survive or recover from these, so no run is lost.
