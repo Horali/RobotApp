@@ -33,6 +33,14 @@ from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
 from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health
 from .instagram import InstagramWarmup, reel_authors, reel_metadata
 from .plan import stable_target_id
+from .playback_proof import (
+    PlaybackProofObserver,
+    extract_player_time_s,
+    is_paused_or_loading,
+    read_app_search_reservations,
+    score_session_metrics,
+    stable_watch_id,
+)
 from .replay_screen import (
     REPLAY_SCENARIOS, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
     build_vtubers_spec, load_xml_elements,
@@ -207,8 +215,16 @@ def _allowed_seed_handles(app: str) -> set[str]:
 class WatchEvidence:
     """Pair each production seed event with the actual watch call and its UI."""
 
-    def __init__(self, worker):
+    def __init__(
+        self,
+        worker,
+        *,
+        require_playback_proof: bool = False,
+        proof_observer: PlaybackProofObserver | None = None,
+        evidence_dir: Path | None = None,
+    ):
         self.worker = worker
+        self.require_playback_proof = bool(require_playback_proof)
         self.events = []
         self.verified = set()
         self.stream_verified = set()
@@ -217,31 +233,192 @@ class WatchEvidence:
         self.allowed = _allowed_seed_handles(worker.spec.platform)
         self.opened_allowed: set[str] = set()
         self.verified_names: dict[str, str] = {}
+        self.metric_events: list[dict] = []
+        self.playback_evidence: list[dict] = []
+        self.nsf2_metrics: dict | None = None
+        self._search_count = 0
+        self._unmatched_reserved_searches = 0
         driver = worker.driver
+        self._ledger_seen_count = (
+            len(read_app_search_reservations(driver.search_ledger_path, worker.spec.platform))
+            if self.require_playback_proof
+            else 0
+        )
+        self.proof_observer = (
+            proof_observer
+            if proof_observer is not None
+            else (
+                PlaybackProofObserver(
+                    worker.phone,
+                    worker.spec.platform,
+                    clock=driver.clock,
+                    crop_dir=(evidence_dir / "playback_crops") if evidence_dir is not None else None,
+                    rel_root=evidence_dir,
+                )
+                if self.require_playback_proof
+                else None
+            )
+        )
         emit = driver.emit
         watch = driver.watch_slice_loop
 
+        def default_phase() -> str:
+            return "search_stream" if getattr(worker.spec, "search_stream", False) else "seed"
+
+        def sync_search_reservations(phase: str | None = None) -> None:
+            if not self.require_playback_proof:
+                return
+            entries = read_app_search_reservations(driver.search_ledger_path, worker.spec.platform)
+            if len(entries) <= self._ledger_seen_count:
+                return
+            use_phase = phase or default_phase()
+            for entry in entries[self._ledger_seen_count:]:
+                self._search_count += 1
+                self._unmatched_reserved_searches += 1
+                self.metric_events.append({"kind": "search", "phase": use_phase})
+                self.playback_evidence.append({
+                    "t": "search_reserved",
+                    "app": worker.spec.platform,
+                    "search_index": self._search_count,
+                    "phase": use_phase,
+                    "query": str(entry.get("query") or ""),
+                    "ts": entry.get("ts"),
+                })
+            self._ledger_seen_count = len(entries)
+
+        self._sync_search_reservations = sync_search_reservations
+
+        def read_player_state(long_form: bool) -> dict:
+            elements = filter_app_elements(worker.screen.elements())
+            if isinstance(worker.screen, CapturedScreen) and not worker.screen.last_saved_read:
+                return {
+                    "identity": None,
+                    "extra_authors": set(),
+                    "post_time": "",
+                    "music_text": "",
+                    "ad_detected": False,
+                    "real_player": False,
+                    "paused_or_loading": False,
+                    "player_time_s": None,
+                }
+            ad_detected = has_ad(elements)
+            real_player = is_real_video_player(worker.spec.platform, elements, long_form=long_form)
+            paused = is_paused_or_loading(worker.spec.platform, elements, long_form=long_form)
+            identity = playback_identity(worker, elements, long_form=long_form)
+            extra_authors = set(reel_authors(elements)) if worker.spec.platform == "instagram" else set()
+            if worker.spec.platform == "tiktok":
+                post_time, music_text = (
+                    next((strip_bidi(e.text).casefold() for e in elements if e.resource_id.endswith(suffix) and e.text), "")
+                    for suffix in (":id/tv_post_time", ":id/ptm")
+                )
+            else:
+                post_time, music_text = "", ""
+            return {
+                "identity": identity,
+                "extra_authors": extra_authors,
+                "post_time": post_time,
+                "music_text": music_text,
+                "ad_detected": ad_detected,
+                "real_player": real_player,
+                "paused_or_loading": paused,
+                "player_time_s": extract_player_time_s(elements),
+            }
+
+        def flush_pending() -> None:
+            if not self.require_playback_proof or not isinstance(self.pending, dict):
+                return
+            pend = self.pending
+            self.pending = None
+            identity = pend["identity"]
+            verified_playback = bool(pend["verdict"].verified)
+            item_mode = pend["item_mode"]
+            full_watch = bool(
+                verified_playback
+                and pend["requested_s"] > 0
+                and pend["spent"] >= pend["requested_s"]
+                and item_mode != "quick_skip"
+                and bool(pend["video_id"])
+            )
+            eligible = bool(verified_playback and not pend["ad_detected"] and pend["real_player"] and identity is not None)
+            is_niche = bool(pend["niche_hit"]) if identity is not None else None
+            phase = "quick_skip" if item_mode == "quick_skip" else "feed"
+            self.metric_events.append({
+                "kind": "watch",
+                "phase": phase,
+                "video_id": pend["video_id"],
+                "verified_playback": verified_playback,
+                "full_watch": full_watch,
+                "eligible": eligible,
+                "is_niche": is_niche,
+                "seconds": float(pend["spent"]),
+            })
+
+        self._flush_pending = flush_pending
+
         def observe_watch(seconds):
+            if self.require_playback_proof:
+                flush_pending()
+                sync_search_reservations()
+                item = driver.item
+                long_form = bool(item and item["long_form"])
+                item_mode = str(item.get("mode") or "") if item else ""
+                start_state = read_player_state(long_form)
+                spent, verdict, end_state = self.proof_observer.observe_watch(
+                    driver,
+                    watch,
+                    seconds,
+                    long_form=long_form,
+                    start_state=start_state,
+                    read_end_state=lambda: read_player_state(long_form),
+                )
+                identity = start_state["identity"] if verdict.identity_stable else None
+                video_id = (
+                    stable_watch_id(
+                        worker.spec.platform,
+                        identity[0],
+                        identity[1],
+                        post_time=start_state["post_time"],
+                        music_text=start_state["music_text"],
+                    )
+                    if identity is not None
+                    else ""
+                )
+                niche_hit = bool(creators.is_niche(" ".join(identity), "vtubers")) if identity is not None else False
+                self.playback_evidence.append({
+                    "t": "playback_proof",
+                    "video_id": video_id,
+                    "requested_s": round(float(seconds), 3),
+                    "spent_s": round(float(spent), 3),
+                    "niche_hit": niche_hit,
+                    **verdict.to_dict(),
+                })
+                if verdict.verified and seconds > 0 and spent >= seconds and niche_hit:
+                    self.niche_watch_s += spent
+                self.pending = {
+                    "identity": identity,
+                    "extra_authors": start_state["extra_authors"],
+                    "post_time": start_state["post_time"],
+                    "music_text": start_state["music_text"],
+                    "spent": float(spent),
+                    "requested_s": float(seconds),
+                    "niche_hit": niche_hit,
+                    "verdict": verdict,
+                    "video_id": video_id,
+                    "item_mode": item_mode,
+                    "ad_detected": bool(start_state["ad_detected"] or end_state["ad_detected"]),
+                    "real_player": bool(start_state["real_player"] and end_state["real_player"]),
+                }
+                return spent
+
             self.pending = None
             item = driver.item
             long_form = bool(item and item["long_form"])
 
             def read_frame():
-                elements = filter_app_elements(worker.screen.elements())
-                if isinstance(worker.screen, CapturedScreen) and not worker.screen.last_saved_read:
+                state = read_player_state(long_form)
+                if state["identity"] is None:
                     return None
-                identity = playback_identity(worker, elements, long_form=long_form)
-                if identity is None:
-                    return None
-                extra_authors = set(reel_authors(elements)) if worker.spec.platform == "instagram" else set()
-                if worker.spec.platform == "tiktok":
-                    post_time, music_text = (
-                        next((strip_bidi(e.text).casefold() for e in elements if e.resource_id.endswith(suffix) and e.text), "")
-                        for suffix in (":id/tv_post_time", ":id/ptm")
-                    )
-                else:
-                    post_time, music_text = "", ""
-                return identity, extra_authors, post_time, music_text
+                return state["identity"], state["extra_authors"], state["post_time"], state["music_text"]
 
             frame = read_frame()
             spent = watch(seconds)
@@ -256,7 +433,25 @@ class WatchEvidence:
 
         def observe_event(event):
             self.events.append(event)
-            if event.get("t") == "seed_profile":
+            if self.require_playback_proof:
+                sync_search_reservations()
+            ev_type = event.get("t")
+            if ev_type == "search" and self.require_playback_proof:
+                if self._unmatched_reserved_searches > 0:
+                    self._unmatched_reserved_searches -= 1
+                else:
+                    self._search_count += 1
+                    use_phase = default_phase()
+                    self.metric_events.append({"kind": "search", "phase": use_phase})
+                    self.playback_evidence.append({
+                        "t": "search_recorded",
+                        "app": worker.spec.platform,
+                        "search_index": self._search_count,
+                        "phase": use_phase,
+                        "query": str(event.get("query") or ""),
+                        "ok": bool(event.get("ok")),
+                    })
+            elif ev_type == "seed_profile":
                 actual = norm_handle_strict(event.get("actual") or "")
                 expected = norm_handle_strict(event.get("expected") or "")
                 if event.get("ok") and not event.get("wrong_profile") and actual == expected and actual in self.allowed:
@@ -264,28 +459,115 @@ class WatchEvidence:
                     dname = strip_bidi(event.get("display_name") or "").casefold()
                     if dname:
                         self.verified_names[actual] = dname
-            elif event.get("t") == "seed_watch":
-                if self.pending:
-                    (author, caption), extra_authors, post_time, music_text, spent, niche_hit = self.pending
-                    handle = norm_handle_strict(event.get("handle") or "")
-                    vname = self.verified_names.get(handle, "")
-                    attributed = handle in self.opened_allowed and (
-                        author == handle
-                        or handle in extra_authors
-                        or (bool(vname) and strip_bidi(author).casefold() == vname)
-                    )
-                    if attributed:
-                        if event.get("full_watch") is True:
-                            self.verified.add((handle, " ".join(caption.casefold().split()), post_time, music_text))
-                        if not niche_hit and (event.get("full_watch") is True or event.get("kind") == "long"):
-                            self.niche_watch_s += spent
-                self.pending = None
-            elif event.get("t") == "search_stream_item":
-                if self.pending and event.get("full_watch") is True:
-                    identity, _, post_time, music_text, _, niche_hit = self.pending
-                    if niche_hit:
-                        self.stream_verified.add((*identity, post_time, music_text))
-                self.pending = None
+            elif ev_type == "seed_watch":
+                if self.require_playback_proof:
+                    if isinstance(self.pending, dict):
+                        pend = self.pending
+                        self.pending = None
+                        identity = pend["identity"]
+                        author, caption = identity if identity is not None else ("", "")
+                        handle = norm_handle_strict(event.get("handle") or "")
+                        vname = self.verified_names.get(handle, "")
+                        attributed = bool(identity) and handle in self.opened_allowed and (
+                            author == handle
+                            or handle in pend["extra_authors"]
+                            or (bool(vname) and strip_bidi(author).casefold() == vname)
+                        )
+                        verified_playback = bool(pend["verdict"].verified)
+                        full_watch = bool(
+                            verified_playback
+                            and event.get("full_watch") is True
+                            and pend["requested_s"] > 0
+                            and pend["spent"] >= pend["requested_s"]
+                        )
+                        eligible = bool(attributed)
+                        is_niche = True if attributed else (bool(pend["niche_hit"]) if identity is not None else None)
+                        if attributed and verified_playback:
+                            if full_watch:
+                                self.verified.add((handle, " ".join(caption.casefold().split()), pend["post_time"], pend["music_text"]))
+                            if not pend["niche_hit"] and (full_watch or event.get("kind") == "long"):
+                                self.niche_watch_s += pend["spent"]
+                        self.metric_events.append({
+                            "kind": "watch",
+                            "phase": "seed",
+                            "video_id": pend["video_id"],
+                            "verified_playback": verified_playback,
+                            "full_watch": full_watch,
+                            "eligible": eligible,
+                            "is_niche": is_niche,
+                            "seconds": float(pend["spent"]),
+                        })
+                    else:
+                        self.metric_events.append({
+                            "kind": "watch",
+                            "phase": "seed",
+                            "video_id": "",
+                            "verified_playback": False,
+                            "full_watch": False,
+                            "eligible": False,
+                            "is_niche": None,
+                            "seconds": 0.0,
+                        })
+                else:
+                    if self.pending:
+                        (author, caption), extra_authors, post_time, music_text, spent, niche_hit = self.pending
+                        handle = norm_handle_strict(event.get("handle") or "")
+                        vname = self.verified_names.get(handle, "")
+                        attributed = handle in self.opened_allowed and (
+                            author == handle
+                            or handle in extra_authors
+                            or (bool(vname) and strip_bidi(author).casefold() == vname)
+                        )
+                        if attributed:
+                            if event.get("full_watch") is True:
+                                self.verified.add((handle, " ".join(caption.casefold().split()), post_time, music_text))
+                            if not niche_hit and (event.get("full_watch") is True or event.get("kind") == "long"):
+                                self.niche_watch_s += spent
+                    self.pending = None
+            elif ev_type == "search_stream_item":
+                if self.require_playback_proof:
+                    if isinstance(self.pending, dict):
+                        pend = self.pending
+                        self.pending = None
+                        identity = pend["identity"]
+                        verified_playback = bool(pend["verdict"].verified)
+                        full_watch = bool(
+                            verified_playback
+                            and event.get("full_watch") is True
+                            and pend["requested_s"] > 0
+                            and pend["spent"] >= pend["requested_s"]
+                        )
+                        eligible = bool(identity is not None and pend["video_id"])
+                        is_niche = bool(pend["niche_hit"]) if identity is not None else None
+                        if verified_playback and full_watch and pend["niche_hit"] and identity is not None:
+                            self.stream_verified.add((*identity, pend["post_time"], pend["music_text"]))
+                        self.metric_events.append({
+                            "kind": "watch",
+                            "phase": "search_stream",
+                            "video_id": pend["video_id"],
+                            "verified_playback": verified_playback,
+                            "full_watch": full_watch,
+                            "eligible": eligible,
+                            "is_niche": is_niche,
+                            "seconds": float(pend["spent"]),
+                        })
+                    else:
+                        self.metric_events.append({
+                            "kind": "watch",
+                            "phase": "search_stream",
+                            "video_id": "",
+                            "verified_playback": False,
+                            "full_watch": False,
+                            "eligible": False,
+                            "is_niche": None,
+                            "seconds": 0.0,
+                        })
+                else:
+                    if self.pending and event.get("full_watch") is True:
+                        identity, _, post_time, music_text, _, niche_hit = self.pending
+                        if niche_hit:
+                            self.stream_verified.add((*identity, post_time, music_text))
+                    self.pending = None
             emit(event)
 
         driver.watch_slice_loop = observe_watch
@@ -294,6 +576,9 @@ class WatchEvidence:
     def score(self, result: CaseResult) -> None:
         driver = self.worker.driver
         driver.end_item()
+        if self.require_playback_proof:
+            self._flush_pending()
+            self._sync_search_reservations()
         allowed = self.allowed
         opened = set()
         wrong = set()
@@ -318,6 +603,15 @@ class WatchEvidence:
             item["watched_s"] for item in driver.items_log if item["kind"] == "niche"
         )
         result.checkpoints["reported_seed_watches"] = sum(ev.get("t") == "seed_watch" for ev in self.events)
+        if self.require_playback_proof:
+            metrics = score_session_metrics(self.metric_events)
+            self.nsf2_metrics = metrics
+            result.niche_watch_s = min(result.all_watch_s, float(metrics["niche_watch_s"]))
+            result.checkpoints["nsf2_metrics"] = metrics
+            result.checkpoints["playback_evidence_count"] = len(self.playback_evidence)
+            result.checkpoints["playback_verified_watches"] = sum(
+                1 for row in self.playback_evidence if row.get("t") == "playback_proof" and row.get("verified")
+            )
 
 
 class CapturedScreen(XmlReplayScreen):
@@ -1389,7 +1683,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     "handle": driver.handle,
                 }
             spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (65 if sample_feed else 20))
-            watch = WatchEvidence(worker)
+            watch = WatchEvidence(
+                worker,
+                require_playback_proof=bool(vtubers_build_probe),
+                evidence_dir=out if vtubers_build_probe else None,
+            )
             seed_start = now()
             try:
                 if spec.search_stream:
@@ -1455,6 +1753,24 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     }
     if search_stream:
         report["search_stream_ok"] = result.passed and stream_ok
+    if vtubers_build_probe:
+        nsf2_metrics = (
+            watch.nsf2_metrics
+            if watch is not None and watch.nsf2_metrics is not None
+            else score_session_metrics([])
+        )
+        report["nsf2_metrics"] = nsf2_metrics
+        evidence_payload = {
+            "app": app,
+            "vtubers_build_probe": True,
+            "metric_events": watch.metric_events if watch is not None else [],
+            "evidence": watch.playback_evidence if watch is not None else [],
+            "nsf2_metrics": nsf2_metrics,
+        }
+        (out / "playback_evidence.json").write_text(
+            EMAIL.sub("<email>", json.dumps(evidence_payload, indent=2)),
+            encoding="utf-8",
+        )
     (out / "events.json").write_text(EMAIL.sub("<email>", json.dumps(events, indent=2)), encoding="utf-8")
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
