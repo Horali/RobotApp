@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-15 15:32 WIB
+Updated: 2026-12-15 15:40 WIB
 Agent: T3 Code Astra NSF2
 Touches: RobotApp main (read-only), ClipMaker (read-only)
 
@@ -12,37 +12,38 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Off
 ## Current state
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2`, branch `explore/niche-seed-feed-2`. Prompt: `../RobotApp/docs/niche-seed-feed-2-goal-prompt.md` at `8d37d0a`.
 - Owner directive: vtubers build probes allowed now, any number and any duration. No search cap or cooldown. Log every search in `data/sst-tmp/live_search_ledger.json`. Keep all other hard guards. Main and ClipMaker stay read-only.
-- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `ea98d73`. No push or merge now. Old doc revision `7a249a1` superseded.
+- Draft PR https://github.com/Horali/RobotApp/pull/13 is pushed through `069e088`. No push or merge now. Old doc revision `7a249a1` superseded.
 - Baseline `7e4d9a3` (Gemini Neon ultra): whole-session offline replay and baseline doc. Correction `c5e4b59`: 23 observed + 23 hybrid + 9 modeled = 55. Replay numbers are estimates, never live.
 - Strict audit at isolated `f482498` (OpenCode DeepSeek high): exit 1, 14/55 pass (9/9 modeled pass; 41/46 real fail; seed_ok IG 2/12, TT 0/6, YT 0/11; S11 24/27 fail). Historical 19 runs have zero motion verification. Summary `data/nsf2-audit/replay-audit-summary.json` (ignored). Needs rerun on current code.
 - Recorded counters `c5e4b59`: 5 red -> 13 green. 19 runs: search attempts 6/6/6 IG/TT/YT; full watches IG 11, TT 5, YT 0; partial TT 1. Zero motion-verifiable. No invented S11 credit.
 - Guarded proof `733ae6a` (Neon _3): 12 failed + 93 passed -> 106 pass. 3-point player checks incl midpoint. Local data only. No recapture retry after USB drop. User 11 and package guards.
 - Live entry `ebbbcd5` (Neon _2): 18 red; fixture fix `c019bc8`: 4 red -> 130 green. Review `Neon _3` allowed both diagnostics at `722b166`, `0b9384d`.
 - Verified-count continuation `a09785b` (Neon _3): 3 failed + 9 passed -> 94 green. Verified-count continuation across IG, TT and YT. 5 attempts zero-yield bound. Single search.
-- Transition tests `98f45ef`: 10 red, 1 positive. `0b71fdf`: 3 failed, 9 pass, 8 credits from 10.
-- Replay transition fix `9b14a7f` (Neon ultra): 10 original red transition cases now pass, 92 total green. Historical `--no-local --strict` still exits 1 on 55 cases (23 observed, 23 hybrid, 9 modeled). Observed `seed_ok` IG 2/7, TT 0/6, YT 0/6; hybrid IG 0/5, TT 0/0, YT 0/5. Historical missing transitions and stops still fail. No live motion evidence.
-- YT guarded route `e75affd`: 39 pass. `r3_yt` 0030 View Channel allowed / Subscribe blocked; 0038 OCR hololiveEnglish; 0052 six safe Shorts tiles, no later player. `postland_yt_stream` 0028 blank guard remains; helper pending integration.
-- Passive organic sample `4c6e5da`: 129 pass. Not deployed. Evidence auditor `710c932`: 59 passed; VPN drops need separate check.
-- Local captures `4c60d7a`: 68 pass; new local captures included automatically.
+- Transition tests `98f45ef`: 10 red, 1 positive. `0b71fdf`: 3 failed, 9 pass, 8 credits from 10. Replay fix `9b14a7f` (Neon ultra): 10 original red transition cases pass, 92 total green. Historical `--no-local --strict` still exits 1 on 55 cases (23 observed, 23 hybrid, 9 modeled); observed `seed_ok` IG 2/7, TT 0/6, YT 0/6; hybrid IG 0/5, TT 0/0, YT 0/5; missing transitions/stops still fail; no live motion evidence.
+- YT guarded route `e75affd`: 39 pass. `r3_yt` 0030 View Channel allowed / Subscribe blocked; 0038 OCR hololiveEnglish; 0052 six safe Shorts tiles, no later player. `postland_yt_stream` 0028 blank guard remains. Integration `069e088` (Neon _3): 5 red -> 104 green, actual View Channel vs Subscribe integration, guarded blank-grid fallback; live player proof still missing.
+- Passive organic sample `4c6e5da`: 129 pass. Not deployed. Evidence auditor `710c932`: 59 passed; VPN drops need separate check. Local captures `4c60d7a`: 68 pass; new captures included automatically.
 - Interim full suite on mixed revision: 9 failed, 1389 passed, 0 skipped in 1026 s. Log `data/nsf2-suite-first.txt` (ignored). 2 original YT, 3 old watch-screen fakes, 4 old probe fixtures. Stable snapshot suite at `1c4d7dc` pending.
 - Plan dates (read-only immutable SQLite, vtubers filter): first pending IG Day 2, TT Day 1, YT Day 2. All Day 4 pending unscheduled. No WAL guarantee.
 - Live `nsf2_tt_pre2` at 2026-12-15 15:16:52 WIB (OpenCode DeepSeek high): host status idle, lock cleanly released, only Infinix wireless mDNS alias available (no pinned USB), `device_guard` before phone command, no positions, no measurable feed, ledger delta 0 (two preexisting entries preserved), IG/YT unstarted. Base Python 3.12 `-B` with nsf2 and main venv site-packages worked around prior write failure. No device interaction. No WiFi sync.
-- Host paired-transport probe (DeepSeek high): 15:23 WIB exact 1 active paired alias, USB absent; 15:25 read-only serial exact but literal model property differed from adb inventory. No app activity.
-- Paired transport validation `ea98d73` (Neon _2): opt-in `--verified-mdns`, checks exact serial props and model (exact space vs underscore only), no Wi-Fi sync or reconnect to new alias, USB default. 144 tests passed; independent review requested.
-- Quotas: Sonnet high Main replay, ultra auditor, _2 ledger isolation and ultra first review of `ea98d73` hit 5h third-party quota; moved to Gemini; `_3` assigned to review.
-- No live NSF2 proof. Every live attempt is a diagnostic, not scored proof.
+- Host paired-transport probe (DeepSeek high): 15:23 WIB exact 1 active paired alias, USB absent; 15:25 read-only serial exact but literal model property differed from adb inventory. No app activity. Paired identity check at 15:34 WIB: exact property Infinix X6815D (with space) and serial confirmed; lock released.
+- Paired transport validation `ea98d73` (Neon _2): opt-in `--verified-mdns`, checks exact serial props and model (exact space vs underscore only), no Wi-Fi sync or reconnect to new alias, USB default. 144 tests passed. Independent read-only review `Neon _3`: ALLOW at `ea98d73`, hashes nichebench `de1744b`, probe_device `efe5d56`; feed-only and creator; permanent link loss may prevent User0 cleanup, never rebind.
+- Ledger provenance `bae625a` (Hydrogen _3): 50 green. Reproduced orphan IG 14:00/14:20 entries from earlier fake using only SHARED_DATA patched with new WORKTREE_DATA routing. Exact original process uncertain; ledger preserved hashes unchanged.
+- Live CLI: base Python 3.12 `-B` with `PYTHONPATH` nsf2 + main venv site-packages and `ROBOTAPP_BUILD_MODE=1`: `-m robotapp.warmup.nichebench --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 10 --minutes 5 --label UNIQUE`.
+- Quotas: Sonnet high Main replay, ultra auditor, _2 ledger isolation and ultra first review of `ea98d73` hit 5h third-party quota; moved to Gemini; `_3` reviewed.
+- No live NSF2 proof. pre3 feed-only was delegated and has no result yet. Every live attempt is a diagnostic, not scored proof.
 
 ## Next steps
 1. Rerun strict replay audit on current code; fix real blockers (IG 2/12, TT 0/6, YT 0/11, S11 24/27 fail). Keep 9/9 modeled green.
-2. Review and integrate YouTube route helper `e75affd`; keep 0028 blank guard; capture a later player after 0052.
-3. Get independent review of `ea98d73` (`_3`), finish continuation/open review items, run full stable suite.
+2. Capture a later YouTube player after 0052 to prove the live player path.
+3. Finish continuation/open review items; run full stable suite.
 4. Deploy organic sample after review; run `python tools/nsf2_evidence.py --strict`; check VPN drops separately.
-5. Run live diagnostics with safeguards; log every search; seek 3 consecutive scored attempts per app, 2+ creators, verified playback, >= 90% share, >= 10 niche watches per search. Keep ClipMaker read-only.
+5. Run live diagnostics with safeguards; log every search; seek 3 consecutive scored attempts per app, 2+ creators, verified playback, >= 90% share, >= 10 niche watches per search. Keep ClipMaker read-only. Wait for pre3 feed-only result; no live claims before results.
 
 ## Open problems / coverage risks
-- No live NSF2 proof; no motion-verifiable watch yet; TT `nsf2_tt_pre2` did not interact with the device.
-- Open review items: TT feed return before exact handle check, possible wireless retry, missing zero-search assertion, midpoint identity, crop destination + User 11/app, unguarded capture retry, stable ID. USB pin `26f1384` (39 pass) integration pending. `ea98d73` review pending. Historical replay still fails with exit 1.
-- Two orphan IG ledger entries at 14:00/14:20 preexist this work; preserve them.
+- No live NSF2 proof; no motion-verifiable watch yet; TT `nsf2_tt_pre2` and 15:34 identity check did not interact with app UI.
+- Open review items: TT feed return before exact handle check, possible wireless retry, missing zero-search assertion, midpoint identity, crop destination + User 11/app, unguarded capture retry, stable ID. USB pin `26f1384` (39 pass) integration pending. Historical replay still fails with exit 1. YT missing live player proof.
+- Two orphan IG ledger entries at 14:00/14:20 preexist this work; provenance reproduced at `bae625a`; preserve hashes unchanged.
+- Permanent link loss may prevent User0 cleanup; never rebind. Feed-only and creator routes allowed at `ea98d73`.
 - Capture gaps: 2 empty S11 dirs; only 3 PNG in S11; no TikTok postland capture; thin YT captures; loose `.log` files outside run dirs; no screenshots in nichebench roots.
 - Organic sample not deployed; VPN drops need separate check; full stable suite pending.
 
