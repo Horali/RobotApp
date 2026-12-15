@@ -223,6 +223,39 @@ def _frame_signature(app: str, elements: list[Element]) -> tuple[Any, ...]:
     return (len(app_els), sel, texts)
 
 
+_YT_HANDLE_TOKEN = re.compile(r"(?:^|\s)(@[A-Za-z0-9._-]+)")
+_YT_PLAY_SUFFIX = re.compile(r"\s+-\s+play\s+(?:video|short)\b.*$", re.IGNORECASE)
+_YT_GO_TO_CHANNEL = re.compile(r"go to channel\s+(.+)$", re.IGNORECASE)
+_YT_SUBSCRIBE_TO = re.compile(r"^subscribe to\s+(.+)$", re.IGNORECASE)
+_YT_GENERIC_TITLES = {
+    "navigate up", "search", "show more", "home", "videos", "shorts", "posts", "live", "playlists",
+    "latest", "popular", "oldest", "subscribe", "subscribed", "create", "you", "more options",
+}
+
+
+def _name_key(text: str) -> str:
+    """Normalize a display name or handle so a result row and a profile title compare equal."""
+    return " ".join(strip_bidi(text or "").split()).casefold().lstrip("@").rstrip(". ")
+
+
+def _yt_channel_name(el: Element) -> str:
+    """Return the channel name a YouTube element states, or "" when it names none."""
+    for raw in (el.desc, el.text):
+        value = " ".join(strip_bidi(raw or "").split())
+        if not value:
+            continue
+        value = _YT_PLAY_SUFFIX.sub("", value)
+        m = _YT_SUBSCRIBE_TO.match(value)
+        if m:
+            return m.group(1).strip()
+        m = _YT_GO_TO_CHANNEL.search(value)
+        if m:
+            name = m.group(1).lstrip(" -").strip()
+            if name and name.casefold() not in {"play video", "play short"}:
+                return name
+    return ""
+
+
 def _extract_player_key(app: str, elements: list[Element]) -> tuple[str, str, str, str] | None:
     """Return a deduplication key for a real video player frame, or None."""
     app_els = _app_elements(elements)
@@ -246,6 +279,27 @@ def _extract_player_key(app: str, elements: list[Element]) -> tuple[str, str, st
         caption = next((e.text or e.desc for e in app_els if _rid_suffix(e) in {"reel_player_title", "title", "video_title"} and (e.text or e.desc)), "")
         if not author:
             author = next((e.desc for e in app_els if e.desc.startswith("Go to channel ")), "")
+        if not author:
+            author = next(
+                (m.group(1) for e in app_els for m in (_YT_HANDLE_TOKEN.search(e.text or e.desc or ""),) if m),
+                "",
+            )
+        if not caption:
+            # Shorts players without caption resource ids: the title sits in the lower-left text block.
+            height = max((e.bounds[3] for e in app_els if not e.resource_id.startswith("com.android")), default=0) or 1
+            author_key = norm_handle_strict(author)
+            caption = next(
+                (
+                    e.text.strip()
+                    for e in app_els
+                    if e.text.strip()
+                    and norm_handle_strict(e.text) != author_key
+                    and e.bounds[1] >= height * 0.55
+                    and e.bounds[3] <= height * 0.92
+                    and e.bounds[0] < 1080 * 0.78
+                ),
+                "",
+            )
         post_time, music = "", ""
     norm_a = norm_handle_strict(author)
     norm_c = " ".join((caption or "").casefold().split())
@@ -291,7 +345,53 @@ class CapturedSessionIndex:
     all_frames: list[FrameEntry] = field(default_factory=list)
 
 
-def _classify_frame(app: str, elements: list[Element], own_handle: str, *, seen_search: bool, seen_seed_done: bool) -> str:
+def _yt_sheet_type(app_els: list[Element]) -> str:
+    """Return the casefolded value of the YouTube search-filter "Type" dropdown, or ""."""
+    label = next((e for e in app_els if _rid_suffix(e) == "label" and e.says("Type")), None)
+    if label is None:
+        label = next((e for e in app_els if e.says("Type") and e.bounds[0] < 400), None)
+    if label is None:
+        return ""
+    best: tuple[int, Element] | None = None
+    for e in app_els:
+        if _rid_suffix(e) != "spinner_dropdown_item" or not (e.text or e.desc).strip():
+            continue
+        overlap = min(e.bounds[3], label.bounds[3]) - max(e.bounds[1], label.bounds[1])
+        if overlap > 0 and (best is None or overlap > best[0]):
+            best = (overlap, e)
+    return (best[1].text or best[1].desc).strip().casefold() if best else ""
+
+
+def _yt_bottom_shorts_selected(app_els: list[Element], height: int) -> bool:
+    return any(
+        e.selected and e.says("Shorts") and e.center[1] > height * 0.84
+        for e in app_els
+    )
+
+
+def _yt_feed_shell(app_els: list[Element], width: int, height: int) -> bool:
+    """True when the Shorts tab header (Search and More actions) is on screen: the organic feed shell."""
+    for e in app_els:
+        if e.center[1] >= height * 0.12:
+            continue
+        if e.says("More actions"):
+            return True
+        if e.says("Search") and e.center[0] > width * 0.6:
+            return True
+    return False
+
+
+def _classify_frame(
+    app: str,
+    elements: list[Element],
+    own_handle: str,
+    *,
+    seen_search: bool,
+    seen_seed_done: bool,
+    picker_seen: bool = False,
+    width: int = 1080,
+    height: int = 2460,
+) -> str:
     app_els = _app_elements(elements)
     if not app_els:
         return "empty"
@@ -359,17 +459,24 @@ def _classify_frame(app: str, elements: list[Element], own_handle: str, *, seen_
     if "search filters" in labels and "help & feedback" in labels:
         return "yt_filter_menu"
     if "search filters" in labels and "type" in labels:
-        if "shorts" in labels or "channel" in labels:
-            # Distinguish selected type vs default "All"
-            if "all" not in labels or any(
-                (e.text or "").strip().casefold() in {"shorts", "channel"}
-                for e in app_els
-            ):
-                return "yt_filter_sheet_selected"
+        sheet_el = next(
+            (
+                e for e in app_els
+                if _rid_suffix(e) == "spinner_dropdown_item" and e.selected and (e.text or e.desc).strip()
+            ),
+            None,
+        )
+        sheet_type = _yt_sheet_type(app_els)
+        if sheet_type and sheet_type != "all" and (sheet_el is not None or picker_seen):
+            return "yt_filter_sheet_selected"
         return "yt_filter_sheet"
     if {"all", "videos"} <= labels and "search filters" not in labels and len(app_els) <= 35:
         return "yt_filter_type_picker"
-    if "shorts" in sel:
+    if _yt_bottom_shorts_selected(app_els, height):
+        # Only the bottom-bar Shorts tab means the organic feed. A real player without the
+        # Shorts header (Search / More actions) was opened from results or a creator: seed.
+        if (is_player_short or is_player_long) and not _yt_feed_shell(app_els, width, height):
+            return "seed_playback"
         return "feed_sample" if seen_search else "home"
     if is_player_short or is_player_long:
         return "seed_playback"
@@ -496,6 +603,7 @@ def index_probe_capture(folder: Path, source: str) -> CapturedSessionIndex:
     own_handle = HANDLES.get(app, "")
     seen_search = False
     seen_filter = False
+    picker_seen = False
     seen_playback_keys: set[tuple[str, str, str, str]] = set()
     last_sig_by_surface: dict[str, tuple[Any, ...]] = {}
     pre_feed_count = 0
@@ -512,11 +620,20 @@ def index_probe_capture(folder: Path, source: str) -> CapturedSessionIndex:
             ocr_els = ocr_screens.get(num) or ocr_screens.get(num + 1)
         entry = FrameEntry(name=name, index=num, elements=els, ocr_elements=ocr_els)
         idx.all_frames.append(entry)
-        surface = _classify_frame(app, els, own_handle, seen_search=seen_search, seen_seed_done=seen_filter)
+        surface = _classify_frame(
+            app, els, own_handle,
+            seen_search=seen_search, seen_seed_done=seen_filter,
+            picker_seen=picker_seen, width=1080, height=max_y,
+        )
 
         if is_ocr_only:
             idx.surface_ocr[surface] = els
             continue
+
+        if surface == "yt_filter_type_picker":
+            picker_seen = True
+        elif surface in {"results_filtered", "results_top", "home", "feed_sample", "seed_playback"}:
+            picker_seen = False
 
         if surface in {"search_input", "results_top", "results_accounts", "results_users", "results_filtered"}:
             seen_search = True
@@ -565,6 +682,166 @@ def index_probe_capture(folder: Path, source: str) -> CapturedSessionIndex:
     return idx
 
 
+@dataclass(frozen=True)
+class CreatorIdentity:
+    """Handles and display names a search row or a creator frame states about one creator."""
+
+    handles: frozenset[str] = frozenset()
+    names: frozenset[str] = frozenset()
+
+    def matches_row(self, app: str, other: "CreatorIdentity") -> bool:
+        """Instagram and TikTok rows match on the exact handle only; YouTube also on the channel name."""
+        if self.handles & other.handles:
+            return True
+        return app == "youtube" and bool(self.names & other.names)
+
+    def owns_author(self, author_key: str) -> bool:
+        key = norm_handle_strict(author_key)
+        return bool(key) and (key in self.handles or _name_key(key) in self.names)
+
+
+CREATOR_STATES = ("creator_profile", "creator_reels", "creator_videos", "creator_shorts")
+IG_ROW_RIDS = {
+    "row_search_user_username", "row_search_user_container", "row_search_user_fullname",
+    "row_search_user_info_container",
+}
+TT_ROW_RIDS = {"tv_username", "tv_aweme_id", "tv_desc", "vku", "lyx"}
+IG_TILE_RIDS = {"image_button", "preview_clip_thumbnail", "media_set_row_content_identifier"}
+
+
+def _profile_identity(app: str, elements: list[Element], height: int) -> CreatorIdentity | None:
+    """Read whose profile a creator frame shows. Return None when the frame names nobody."""
+    app_els = _app_elements(elements)
+    handles: set[str] = set()
+    names: set[str] = set()
+    if app == "instagram":
+        title = next((e.text for e in app_els if _rid_suffix(e) == "action_bar_title" and e.text), "")
+        if norm_handle_strict(title):
+            handles.add(norm_handle_strict(title))
+        for e in app_els:
+            if _rid_suffix(e) == "profile_header_full_name_above_vanity" and e.text.strip():
+                names.add(_name_key(e.text))
+    elif app == "tiktok":
+        at_el = next(
+            (e for e in app_els if _rid_suffix(e) == "ta5" and strip_bidi(e.text).startswith("@")),
+            None,
+        ) or next(
+            (e for e in app_els if e.bounds[1] < height * 0.40 and strip_bidi(e.text or e.desc).startswith("@")),
+            None,
+        )
+        if at_el is not None:
+            handle = norm_handle_strict(at_el.text or at_el.desc)
+            if handle:
+                handles.add(handle)
+            above = [
+                e for e in app_els
+                if e.text.strip() and e is not at_el and e.bounds[3] <= at_el.bounds[1]
+                and e.bounds[1] > height * 0.08 and not strip_bidi(e.text).startswith("@")
+            ]
+            if above:
+                names.add(_name_key(max(above, key=lambda e: e.bounds[3]).text))
+        for e in app_els:
+            if _rid_suffix(e) == "auc" and e.text.strip():
+                names.add(_name_key(e.text))
+    else:
+        for e in app_els:
+            full = strip_bidi(e.desc or e.text)
+            if full.startswith("@") and " " not in full and len(full) > 1:
+                handles.add(norm_handle_strict(full))
+            if _YT_SUBSCRIBE_TO.match(" ".join(full.split())):
+                name = _yt_channel_name(e)
+                if name.startswith("@"):
+                    handles.add(norm_handle_strict(name))
+                elif name:
+                    names.add(_name_key(name))
+            elif (
+                not e.clickable and height * 0.04 <= e.bounds[1] <= height * 0.32 and full
+                and not full.startswith("@") and full.casefold() not in _YT_GENERIC_TITLES
+                and "subscriber" not in full.casefold()
+            ):
+                names.add(_name_key(full))
+    if not handles and not names:
+        return None
+    return CreatorIdentity(frozenset(handles), frozenset(names))
+
+
+def _row_identity(
+    app: str, elements: list[Element], tapped: Element, height: int,
+) -> tuple[CreatorIdentity | None, str]:
+    """Read which creator the tapped element belongs to. Return (identity, "") or (None, reason)."""
+    app_els = _app_elements(elements)
+    if app == "youtube":
+        direct = _yt_channel_name(tapped)
+        found: set[str] = {direct} if direct else set()
+        if not found:
+            tx1, ty1, tx2, ty2 = tapped.bounds
+            inside = {
+                n for e in app_els for n in (_yt_channel_name(e),) if n
+                and tx1 <= e.center[0] < tx2 and ty1 <= e.center[1] < ty2
+            }
+            found = inside or {
+                n for e in app_els for n in (_yt_channel_name(e),) if n
+                and min(e.bounds[3], ty2 + 80) - max(e.bounds[1], ty1 - 40) > 0
+            }
+        if not found:
+            return None, "unreadable"
+        if len({_name_key(n) for n in found}) > 1:
+            return None, "ambiguous"
+        name = next(iter(found))
+        if name.startswith("@"):
+            return CreatorIdentity(frozenset({norm_handle_strict(name)}), frozenset()), ""
+        return CreatorIdentity(frozenset(), frozenset({_name_key(name)})), ""
+
+    anchor_rid = "row_search_user_username" if app == "instagram" else "tv_username"
+    extra_rid = "row_search_user_fullname" if app == "instagram" else "tv_aweme_id"
+    anchors = sorted(
+        (e for e in app_els if _rid_suffix(e) == anchor_rid and norm_handle_strict(e.text)),
+        key=lambda e: e.bounds[1],
+    )
+    if not anchors:
+        return None, "unreadable"
+    chosen: Element | None = None
+    if _rid_suffix(tapped) == anchor_rid and norm_handle_strict(tapped.text):
+        chosen = tapped
+    else:
+        tx1, ty1, tx2, ty2 = tapped.bounds
+        inside = [a for a in anchors if tx1 <= a.center[0] < tx2 and ty1 <= a.center[1] < ty2]
+        if len(inside) > 1:
+            return None, "ambiguous"
+        if inside:
+            chosen = inside[0]
+        else:
+            cy = tapped.center[1]
+            for i, anchor in enumerate(anchors):
+                nxt = anchors[i + 1].bounds[1] if i + 1 < len(anchors) else 10**9
+                if anchor.bounds[1] <= cy < nxt:
+                    chosen = anchor
+    if chosen is None:
+        return None, "unreadable"
+    position = next(i for i, a in enumerate(anchors) if a is chosen or a.bounds == chosen.bounds)
+    band_end = anchors[position + 1].bounds[1] if position + 1 < len(anchors) else 10**9
+    names = {
+        _name_key(e.text)
+        for e in app_els
+        if _rid_suffix(e) == extra_rid and e.text.strip() and chosen.bounds[1] <= e.center[1] < band_end
+    }
+    return CreatorIdentity(frozenset({norm_handle_strict(chosen.text)}), frozenset(names)), ""
+
+
+def _is_profile_tile(app: str, el: Element, width: int, height: int) -> bool:
+    """True for a real video tile of a creator grid (never a generic clickable at some y)."""
+    desc = (el.desc or "").casefold()
+    if app == "instagram":
+        return desc.startswith(("reel by", "video by")) or _rid_suffix(el) in IG_TILE_RIDS
+    if app == "tiktok":
+        return bool(
+            el.enabled and el.clickable and el.bounds[1] > height * 0.16
+            and el.area >= width * height * 0.03
+            and (_rid_suffix(el) in {"f_g", "cover"} or desc.startswith("video"))
+        )
+    return bool(el.clickable and el.area >= width * height * 0.03 and re.search(r"play (?:video|short)", desc))
+
+
 class CaptureSessionPhone(ReplayPhone):
     """Offline fake phone that routes search submit keyevent to CaptureSessionScreen."""
 
@@ -606,6 +883,10 @@ class CaptureSessionScreen:
         self.missing_transitions: list[str] = []
         self.forbidden_attempts: list[str] = []
         self._size = session.screen_size
+        self.creator: CreatorIdentity | None = None
+        self.picked_filter_type = ""
+        self.feed_nav_failed = False
+        self._seed_author_keys: dict[str, str] = {}
 
     def _initial_state(self) -> str:
         if "home" in self.session.surfaces:
@@ -623,6 +904,18 @@ class CaptureSessionScreen:
     def current_fore_app(self) -> tuple[str, str]:
         return DEFAULT_ACTIVITIES.get(self.app, ("", ""))
 
+    def _frames_for(self, state: str) -> list[FrameEntry]:
+        """Return the captured frames of a surface, only those of the active creator once one is open."""
+        frames = self.session.surfaces.get(state, [])
+        if state in CREATOR_STATES and self.creator is not None:
+            height = self._size[1]
+            frames = [
+                f for f in frames
+                if (pid := _profile_identity(self.app, f.elements, height)) is None
+                or self.creator.matches_row(self.app, pid)
+            ]
+        return frames
+
     def _current_entry(self) -> FrameEntry | None:
         if self.state == "seed_playback":
             if 0 <= self.seed_playback_idx < len(self.session.seed_playback):
@@ -632,11 +925,16 @@ class CaptureSessionScreen:
             if 0 <= self.feed_idx < len(self.session.feed_sample):
                 return self.session.feed_sample[self.feed_idx]
             return None
-        frames = self.session.surfaces.get(self.state)
+        frames = self._frames_for(self.state)
         if not frames:
             return None
         clamped = min(max(0, self.page_idx), len(frames) - 1)
         return frames[clamped]
+
+    def _note_missing(self, text: str, *, once: bool = False) -> None:
+        if once and text in self.missing_transitions:
+            return
+        self.missing_transitions.append(text)
 
     def elements(self, *, force_ocr: bool = False) -> list[Element]:
         if self.session.per_read_s > 0.0:
@@ -647,6 +945,11 @@ class CaptureSessionScreen:
             self.last_frame_name = ""
             return []
         self.last_frame_name = entry.name
+        if self.in_feed_phase and self.feed_nav_failed and self.state == "seed_playback":
+            # The feed tab never opened: this is seed playback, never an organic feed position.
+            self._note_missing("feed_phase:seed_playback_withheld_from_feed_sample", once=True)
+            self.current = []
+            return []
         self.frame_reads[entry.name] = self.frame_reads.get(entry.name, 0) + 1
         els = list(entry.elements)
         if force_ocr:
@@ -678,7 +981,7 @@ class CaptureSessionScreen:
             return bool(self.session.seed_playback)
         if target == "feed_sample":
             return bool(self.session.feed_sample)
-        return bool(self.session.surfaces.get(target))
+        return bool(self._frames_for(target))
 
     def _transition(self, target: str, *, push: bool = True, reason: str = "") -> bool:
         if not self._has_state(target):
@@ -719,148 +1022,297 @@ class CaptureSessionScreen:
             "point": list(point) if point else None,
         })
 
+    def _visible_elements(self) -> list[Element]:
+        entry = self._current_entry()
+        if self.current:
+            return list(self.current)
+        return list(entry.elements) if entry is not None else []
+
+    def _type_spinner(self, el: Element) -> bool:
+        """True when the element is the Type dropdown of the YouTube filter sheet."""
+        if _rid_suffix(el) != "spinner_dropdown_item":
+            return False
+        label = next(
+            (e for e in self._visible_elements() if _rid_suffix(e) == "label" and e.says("Type")),
+            None,
+        )
+        return bool(label is not None and min(el.bounds[3], label.bounds[3]) - max(el.bounds[1], label.bounds[1]) > 0)
+
+    @staticmethod
+    def _query_key(query: str) -> str:
+        """Normalize a search query for capture matching (case and whitespace collapse only)."""
+        return "".join((query or "").split()).casefold()
+
+    def _allowed_queries(self) -> set[str]:
+        """Return the normalized queries this capture really searched.
+
+        Recorded events win. Without events, the query shown in the captured results frames counts.
+        """
+        recorded = {self._query_key(q) for q in self.session.recorded_queries if q.strip()}
+        if recorded:
+            return recorded
+        placeholders = {
+            "search", "search with meta ai", "search youtube", "search tiktok", "search instagram",
+            "ask meta ai or search",
+        }
+        found: set[str] = set()
+        for name in ("results_top", "results_accounts", "results_users", "results_filtered"):
+            for frame in self.session.surfaces.get(name, []):
+                for e in _app_elements(frame.elements):
+                    if _rid_suffix(e) in SEARCH_EDIT_IDS | {"search_query"}:
+                        text = (e.text or "").strip().casefold()
+                        if text and text not in placeholders:
+                            found.add(self._query_key(text))
+        return found
+
+    def _submit_query(self, query: str) -> None:
+        query = query.strip()
+        if not query:
+            self.missing_transitions.append("submit_empty_query")
+            return
+        if self.state != "search_input":
+            self._note_missing(f"submit_outside_search_input:{self.state}")
+            self.transitions.append({
+                "from": self.state, "to": "results_top", "ok": False,
+                "reason": "missing_capture:submit_outside_search_input",
+            })
+            return
+        if self._query_key(query) not in self._allowed_queries():
+            self._note_missing(f"search_input->results_top(submit_unrecorded_query:{query[:40]})")
+            self.transitions.append({
+                "from": self.state, "to": "results_top", "ok": False,
+                "reason": "missing_capture:submit_unrecorded_query",
+            })
+            return
+        if self._transition("results_top", push=True, reason=f"submit:{query}"):
+            self.submitted_queries.append(query)
+
+    def _open_creator_from_row(self, el: Element) -> None:
+        """Open the captured creator profile only when the tapped row names that exact creator."""
+        label = (el.text or el.desc or "").strip()
+        height = self._size[1]
+        ident, why = _row_identity(self.app, self._visible_elements(), el, height)
+        if ident is None:
+            self._note_missing(f"{self.state}->creator_profile(tap_row_{why}:{label[:30]})")
+            self.transitions.append({
+                "from": self.state, "to": "creator_profile", "ok": False, "reason": f"row_{why}",
+            })
+            return
+        landing = ("creator_profile", "creator_videos", "creator_shorts") if self.app == "youtube" else ("creator_profile",)
+        matches: list[tuple[int, str, FrameEntry, CreatorIdentity]] = []
+        for st in landing:
+            for frame in self.session.surfaces.get(st, []):
+                pid = _profile_identity(self.app, frame.elements, height)
+                if pid is not None and ident.matches_row(self.app, pid):
+                    matches.append((frame.index, st, frame, pid))
+        shown = sorted(ident.handles | ident.names)[:1]
+        if not matches:
+            self._note_missing(f"{self.state}->creator_profile(row_not_captured:{shown[0] if shown else label[:30]})")
+            self.transitions.append({
+                "from": self.state, "to": "creator_profile", "ok": False, "reason": "row_not_captured",
+            })
+            return
+        matches.sort(key=lambda m: m[0])
+        _idx, st, frame, pid = matches[0]
+        self.creator = CreatorIdentity(ident.handles | pid.handles, ident.names | pid.names)
+        if self._transition(st, push=True, reason=f"tap_creator:{(shown or [label])[0][:30]}"):
+            self.page_idx = max(0, next((i for i, f in enumerate(self._frames_for(st)) if f is frame), 0))
+
+    def _seed_author(self, entry: FrameEntry) -> str:
+        key = self._seed_author_keys.get(entry.name)
+        if key is None:
+            player = _extract_player_key(self.app, entry.elements)
+            key = player[0] if player else ""
+            self._seed_author_keys[entry.name] = key
+        return key
+
+    def _next_seed_index(self) -> int | None:
+        for i in range(self.seed_playback_idx + 1, len(self.session.seed_playback)):
+            if self.creator is None or self.creator.owns_author(self._seed_author(self.session.seed_playback[i])):
+                return i
+        return None
+
+    def _open_seed_tile(self, reason: str) -> None:
+        if not self._has_state("seed_playback"):
+            self._transition("seed_playback", push=True, reason=reason)
+            return
+        nxt = self._next_seed_index()
+        if nxt is None:
+            self._note_missing("seed_playback:exhausted_for_creator" if self.creator else "seed_playback:exhausted")
+            return
+        self.seed_playback_idx = nxt
+        self._transition("seed_playback", push=True, reason=reason)
+
     def _handle_tap_element(self, el: Element) -> None:
         label = (el.text or el.desc or "").strip()
         low = label.casefold()
         rid = _rid_suffix(el)
+        width, height = self._size
+        state = self.state
 
         # Feed / Profile / Home navigation
         if self.in_feed_phase and low in {"reels", "for you", "shorts", "home"}:
             if self._transition("feed_sample", push=False, reason=f"feed_tab:{low}"):
                 self.feed_idx = 0
+                self.feed_nav_failed = False
+                return
+            if self.state != "feed_sample":
+                self.feed_nav_failed = True
                 return
 
-        if low in {"profile", "you"} and self.state in {"home", "feed_sample", "other", "own_channel"}:
+        if low in {"profile", "you"} and state in {"home", "feed_sample", "other", "own_channel"}:
             self._transition("own_profile", push=True, reason=f"tap:{low}")
             return
 
-        if self.app == "youtube" and self.state == "own_profile" and low == "view channel":
+        if self.app == "youtube" and state == "own_profile" and low == "view channel":
             self._transition("own_channel", push=True, reason="tap:view_channel")
             return
 
-        if low == "home" and self.state in {"own_profile", "own_channel", "explore", "search_input", "results_top", "results_accounts", "results_users", "results_filtered", "creator_profile", "creator_reels", "creator_videos", "creator_shorts"}:
+        if low == "home" and state in {"own_profile", "own_channel", "explore", "search_input", "results_top", "results_accounts", "results_users", "results_filtered", "creator_profile", "creator_reels", "creator_videos", "creator_shorts"}:
             self._transition("home", push=False, reason="tap:home")
             return
 
         if self.app == "instagram":
-            if low in {"search and explore", "search"} and self.state in {"home", "own_profile", "feed_sample", "other"}:
+            if low in {"search and explore", "search"} and state in {"home", "own_profile", "feed_sample", "other"}:
                 if self._has_state("explore"):
                     self._transition("explore", push=True, reason="tap:explore")
                 else:
                     self._transition("search_input", push=True, reason="tap:search")
                 return
-            if self.state == "explore" and (rid in SEARCH_EDIT_IDS or "search" in low):
+            if state == "explore" and (rid in SEARCH_EDIT_IDS or "search" in low):
                 self._transition("search_input", push=True, reason="tap:search_box")
                 return
-            if self.state == "search_input" and (rid in {"row_search_keyword_title", "row_search_user_username"} or (low and low != "clear" and el.bounds[1] > 220)):
-                if self.typed_query or low:
-                    self.typed_query = self.typed_query or label
-                    self.on_submit()
+            if state == "search_input" and rid in {"row_search_keyword_title", "row_search_user_username"} and label:
+                # A suggestion row runs the search for the row text, never for an earlier typed query.
+                self.typed_query = label
+                self._submit_query(label)
                 return
-            if self.state in {"results_top", "results_accounts"} and low == "accounts":
+            if state in {"results_top", "results_accounts"} and low == "accounts":
                 self._transition("results_accounts", push=False, reason="tap:accounts_tab")
                 return
-            if self.state in {"results_accounts", "results_top"} and rid in {"row_search_user_username", "row_search_user_container", "row_search_user_fullname", "row_search_user_info_container"}:
-                self._transition("creator_profile", push=True, reason=f"tap_creator:{low}")
+            if state in {"results_accounts", "results_top"} and rid in IG_ROW_RIDS:
+                self._open_creator_from_row(el)
                 return
-            if self.state == "creator_profile" and low == "reels":
+            if state == "creator_profile" and low == "reels":
                 self._transition("creator_reels", push=True, reason="tap:creator_reels_tab")
                 return
-            if self.state == "creator_reels" and low == "grid view":
+            if state == "creator_reels" and low == "grid view":
                 self._transition("creator_profile", push=False, reason="tap:grid_view")
                 return
-            if self.state in {"creator_profile", "creator_reels"} and (
-                "reel by" in low or "video by" in low or rid in {"image_button", "preview_clip_thumbnail", "media_set_row_content_identifier"}
-                or (el.clickable and el.bounds[1] > 700 and low not in {"follow", "following", "message", "grid view", "reels", "tagged"})
-            ):
-                if self._has_state("seed_playback"):
-                    next_idx = self.seed_playback_idx + 1
-                    if next_idx < len(self.session.seed_playback):
-                        self.seed_playback_idx = next_idx
-                        self._transition("seed_playback", push=True, reason="tap:reel_tile")
-                    else:
-                        self.missing_transitions.append("seed_playback:exhausted")
-                else:
-                    self._transition("seed_playback", push=True, reason="tap:reel_tile")
+            if state in {"creator_profile", "creator_reels"} and _is_profile_tile(self.app, el, width, height):
+                self._open_seed_tile("tap:reel_tile")
                 return
 
         elif self.app == "tiktok":
-            if (low == "search" or rid in {"kfv", "b_8"}) and self.state in {"home", "own_profile", "feed_sample", "other"}:
+            if (low == "search" or rid in {"kfv", "b_8"}) and state in {"home", "own_profile", "feed_sample", "other"}:
                 self._transition("search_input", push=True, reason="tap:tt_search")
                 return
-            if self.state == "search_input" and low == "search":
+            if state == "search_input" and low == "search":
                 self.on_submit()
                 return
-            if self.state in {"results_top", "results_users"} and low == "users":
+            if state in {"results_top", "results_users"} and low == "users":
                 self._transition("results_users", push=False, reason="tap:users_tab")
                 return
-            if self.state in {"results_users", "results_top"} and el.bounds[1] > 300 and low not in {"top", "users", "videos", "sounds", "live", "hashtags", "follow", "following", "search", "clear"}:
-                self._transition("creator_profile", push=True, reason=f"tap_creator:{low}")
+            if state in {"results_users", "results_top"} and (
+                rid in TT_ROW_RIDS
+                or (
+                    not label
+                    and el.clickable
+                    and height * 0.10 < el.center[1] < height * 0.90
+                    and (el.bounds[2] - el.bounds[0]) >= width * 0.5
+                )
+            ):
+                self._open_creator_from_row(el)
                 return
-            if self.state == "creator_profile" and el.bounds[1] > 700 and low not in {"follow", "following", "videos", "posts", "reposts", "liked"}:
-                if self._has_state("seed_playback"):
-                    next_idx = self.seed_playback_idx + 1
-                    if next_idx < len(self.session.seed_playback):
-                        self.seed_playback_idx = next_idx
-                        self._transition("seed_playback", push=True, reason="tap:tt_video_tile")
-                    else:
-                        self.missing_transitions.append("seed_playback:exhausted")
-                else:
-                    self._transition("seed_playback", push=True, reason="tap:tt_video_tile")
+            if state in {"results_users", "results_top"} and low == "retry":
+                self._note_missing(f"{state}->{state}(tap_retry_not_captured)")
+                return
+            if state == "creator_profile" and _is_profile_tile(self.app, el, width, height):
+                self._open_seed_tile("tap:tt_video_tile")
                 return
 
         elif self.app == "youtube":
-            if (low == "search" or rid == "menu_item_1") and self.state in {"home", "own_profile", "own_channel", "feed_sample", "other"}:
+            if (low == "search" or rid == "menu_item_1") and state in {"home", "own_profile", "own_channel", "feed_sample", "other"}:
                 self._transition("search_input", push=True, reason="tap:yt_search")
                 return
-            if self.state == "search_input" and rid == "text" and el.bounds[1] > 200:
+            if state == "search_input" and rid == "text" and el.bounds[1] > 200 and label:
                 self.typed_query = label
-                self.on_submit()
+                self._submit_query(label)
                 return
-            if self.state in {"results_top", "results_filtered"} and low == "more options":
+            if state in {"results_top", "results_filtered"} and low == "more options" and el.center[1] < height * 0.12:
                 self._transition("yt_filter_menu", push=True, reason="tap:more_options")
                 return
-            if self.state == "yt_filter_menu" and low == "search filters":
+            if state == "yt_filter_menu" and low == "search filters":
+                self.picked_filter_type = ""
                 self._transition("yt_filter_sheet", push=True, reason="tap:search_filters")
                 return
-            if self.state == "yt_filter_sheet" and low in {"type", "all"}:
+            if state in {"yt_filter_sheet", "yt_filter_sheet_selected"} and (low == "type" or self._type_spinner(el)):
                 self._transition("yt_filter_type_picker", push=True, reason="tap:filter_type")
                 return
-            if self.state == "yt_filter_type_picker" and low in {"channel", "shorts", "videos"}:
-                self._transition("yt_filter_sheet_selected", push=False, reason=f"tap:filter_{low}")
+            if state == "yt_filter_type_picker" and low in {"all", "videos", "shorts", "channels", "channel", "playlists", "movies"}:
+                choice = "channels" if low == "channel" else low
+                if choice == "all":
+                    self._note_missing("yt_filter_type_picker->yt_filter_sheet(type_all_is_unfiltered)")
+                    return
+                frames = self.session.surfaces.get("yt_filter_sheet_selected", [])
+                match = next(
+                    (f for f in frames if _yt_sheet_type(_app_elements(f.elements)) == choice),
+                    None,
+                )
+                if match is None:
+                    self._note_missing(f"yt_filter_type_picker->yt_filter_sheet_selected(type_not_captured:{choice})")
+                    self.transitions.append({
+                        "from": state, "to": "yt_filter_sheet_selected", "ok": False,
+                        "reason": f"missing_capture:type_not_captured:{choice}",
+                    })
+                    return
+                self.picked_filter_type = choice
+                if self._transition("yt_filter_sheet_selected", push=False, reason=f"tap:filter_{choice}"):
+                    self.page_idx = frames.index(match)
                 return
-            if self.state in {"yt_filter_sheet", "yt_filter_sheet_selected"} and low == "apply":
-                self._transition("results_filtered", push=False, reason="tap:filter_apply")
+            if state in {"yt_filter_sheet", "yt_filter_sheet_selected"} and low == "apply":
+                entry = self._current_entry()
+                sheet_type = _yt_sheet_type(_app_elements(entry.elements)) if entry is not None else ""
+                if state != "yt_filter_sheet_selected" or sheet_type in {"", "all"}:
+                    self._note_missing("yt_filter_sheet->results_filtered(apply_without_selected_type)")
+                    self.transitions.append({
+                        "from": state, "to": "results_filtered", "ok": False,
+                        "reason": "missing_capture:apply_without_selected_type",
+                    })
+                    return
+                if self.picked_filter_type and sheet_type != self.picked_filter_type:
+                    self._note_missing(f"yt_filter_sheet_selected->results_filtered(type_mismatch:{sheet_type}!={self.picked_filter_type})")
+                    return
+                if self._transition("results_filtered", push=False, reason=f"tap:filter_apply:{sheet_type}"):
+                    self.picked_filter_type = ""
                 return
-            if self.state == "results_top" and low in {"channels", "shorts"}:
+            if (
+                state == "results_top" and low in {"channels", "shorts"}
+                and height * 0.08 < el.center[1] < height * 0.84
+            ):
                 self._transition("results_filtered", push=False, reason=f"tap:chip_{low}")
                 return
-            if self.state in {"results_top", "results_filtered"} and el.bounds[1] > 250 and low not in {"more options", "clear", "voice search", "navigate up", "home", "shorts", "create", "subscriptions", "you"}:
-                if self._has_state("creator_profile"):
-                    self._transition("creator_profile", push=True, reason=f"tap_channel:{low[:30]}")
+            if state in {"results_top", "results_filtered"} and height * 0.08 < el.center[1] < height * 0.84:
+                desc = (el.desc or "").casefold()
+                if low.startswith(("go to channel", "view channel")):
+                    self._open_creator_from_row(el)
                     return
-                if self._has_state("seed_playback") and el.clickable:
-                    next_idx = self.seed_playback_idx + 1
-                    if next_idx < len(self.session.seed_playback):
-                        self.seed_playback_idx = next_idx
-                        self._transition("seed_playback", push=True, reason="tap:yt_stream_tile")
+                if re.search(r"play (?:video|short)", desc):
+                    ident, why = _row_identity(self.app, self._visible_elements(), el, height)
+                    if ident is None:
+                        self._note_missing(f"{state}->seed_playback(tap_card_{why}:{label[:30]})")
                         return
-            if self.state == "creator_profile" and low == "shorts":
-                self._transition("creator_shorts", push=True, reason="tap:yt_creator_shorts")
+                    self.creator = ident
+                    self._open_seed_tile("tap:yt_result_card")
+                    return
+            if (
+                state in {"creator_profile", "creator_videos", "creator_shorts"} and low in {"shorts", "videos"}
+                and f"creator_{low}" != state and el.center[1] < height * 0.84
+            ):
+                self._transition(f"creator_{low}", push=True, reason=f"tap:yt_creator_{low}")
                 return
-            if self.state == "creator_profile" and low == "videos":
-                self._transition("creator_videos", push=True, reason="tap:yt_creator_videos")
-                return
-            if self.state in {"creator_profile", "creator_shorts", "creator_videos"} and el.bounds[1] > 600 and low not in {"home", "videos", "shorts", "live", "playlists", "posts", "subscribe", "subscribed"}:
-                if self._has_state("seed_playback"):
-                    next_idx = self.seed_playback_idx + 1
-                    if next_idx < len(self.session.seed_playback):
-                        self.seed_playback_idx = next_idx
-                        self._transition("seed_playback", push=True, reason="tap:yt_video_tile")
-                    else:
-                        self.missing_transitions.append("seed_playback:exhausted")
-                else:
-                    self._transition("seed_playback", push=True, reason="tap:yt_video_tile")
+            if state in {"creator_profile", "creator_shorts", "creator_videos"} and _is_profile_tile(self.app, el, width, height):
+                self._open_seed_tile("tap:yt_video_tile")
                 return
 
     def tap(self, element: Element) -> None:
@@ -902,11 +1354,7 @@ class CaptureSessionScreen:
 
     def on_submit(self) -> None:
         self._audit("submit_search", label=self.typed_query)
-        if not self.typed_query.strip():
-            self.missing_transitions.append("submit_empty_query")
-            return
-        self.submitted_queries.append(self.typed_query.strip())
-        self._transition("results_top", push=True, reason=f"submit:{self.typed_query.strip()}")
+        self._submit_query(self.typed_query)
 
     def swipe_up(self) -> None:
         self._audit("swipe_up")
@@ -917,9 +1365,14 @@ class CaptureSessionScreen:
         self._advance_scroll()
 
     def _advance_scroll(self) -> None:
+        if self.in_feed_phase and self.state != "feed_sample":
+            # A failed feed-tab navigation must never turn a swipe into seed or other playback.
+            self._note_missing(f"feed_swipe:{self.state}->feed_sample", once=True)
+            return
         if self.state == "seed_playback":
-            if self.seed_playback_idx + 1 < len(self.session.seed_playback):
-                self.seed_playback_idx += 1
+            nxt = self._next_seed_index()
+            if nxt is not None:
+                self.seed_playback_idx = nxt
                 self.transitions.append({"from": "seed_playback", "to": "seed_playback", "ok": True, "reason": f"next_video:{self.seed_playback_idx}"})
             else:
                 self.missing_transitions.append("seed_playback:end_of_captured_videos")
@@ -928,7 +1381,7 @@ class CaptureSessionScreen:
             if self.feed_idx + 1 < len(self.session.feed_sample):
                 self.feed_idx += 1
             return
-        frames = self.session.surfaces.get(self.state, [])
+        frames = self._frames_for(self.state)
         if self.page_idx + 1 < len(frames):
             self.page_idx += 1
 
