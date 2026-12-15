@@ -36,11 +36,16 @@ def _norm_platform(platform: str) -> str:
     return _PLATFORM_ALIASES.get((platform or "").strip().lower(), (platform or "").strip().lower())
 
 
+_OFF_LIMITS_NAMES = ("gta6", "gta 6", "grand theft auto")
+
+
 def _is_off_limits_brand(brand_key: str) -> bool:
     key = (brand_key or "").strip().lower()
     if not key:
         return True
-    return key in OFF_LIMITS_BRANDS or any(b.startswith(key) for b in OFF_LIMITS_BRANDS)
+    if key in OFF_LIMITS_BRANDS or (len(key) == 8 and any(key == b[:8] for b in OFF_LIMITS_BRANDS)):
+        return True
+    return any(tok in key for tok in _OFF_LIMITS_NAMES)
 
 
 def _brand_key(brand: str) -> str:

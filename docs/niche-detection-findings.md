@@ -114,3 +114,90 @@ The robot seeded `@robocosan_hololive` (10 verified watches) and then sampled 8 
    - Wire `extract_niche_signals` across `instagram.py`, `tiktok.py`, `youtube.py`, `search_stream.py`, `organic_feed.py`, `first_post.py`, `nichebench.py`, and `tools/nsf2_replay.py`.
 3. **Rank 3 — Reviewable auto-learned creators (`learned_creators.py`):**
    - Store candidates in `data/learned_creators.json`. Promote a creator handle to `approved` only after `3+` distinct clips match via static rules (never self-reinforced from learned handles), recording `promoted_at`, `source`, `matched_count`, and sample captions, with a `rejected` override list.
+
+---
+
+## 6. Saved-Screen Replay Results (Step 5)
+
+The script `tools/niche_detection_replay.py` replayed all four saved capture roots (`499` unique player screens across `73` directories). It compared the old `LEGACY_VTUBERS_TERMS` matcher against the new `creators.niche_reason` and `extract_niche_signals` matcher.
+
+| App | Surface | Unique items | Before hits | After hits | Gain | Regressions |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Instagram | Organic feed | 157 | 3 | 12 | +9 | 0 |
+| Instagram | Seed / stream | 39 | 11 | 36 | +25 | 0 |
+| TikTok | Organic feed | 119 | 3 | 3 | +0 | 0 |
+| TikTok | Seed / stream | 118 | 51 | 117 | +66 | 0 |
+| YouTube | Organic feed | 47 | 0 | 4 | +4 | 0 |
+| YouTube | Seed / stream | 19 | 6 | 19 | +13 | 0 |
+| **Total** | **All** | **499** | **74** | **191** | **+117** | **0** |
+
+The new matcher raised hits from `74/499` (`14.8%`) to `191/499` (`38.3%`). Organic feed hits rose from `6/323` to `19/323` (`+13`), with `0` regressions on items that matched before. We inspected all `117` new matches and found `0` false hits. Offline `tools/nichebench.py --no-local` passed `legacy(modeled) 9/9` with `0` regressions.
+
+### 20-Item Hand-Check Audit
+We audited all `13` new organic feed matches, `6` new seed matches across all three apps, and `5` hard negative screens (`20` sampled items shown below; `0` false hits):
+
+| # | App / Surface | Capture Screen | Creator / Display Name | Caption Snippet | Before | After Verdict | Match Reason / Note |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | YT / feed | `nsf2_yt_pre6/screen-0018-ocr.json` | `@SimpostingCh` | `This Superchat Is Slick It Caught Ina Off` | Off | **NICHE** | `fan:simpostingch` (+ `ina funny moments`) |
+| 2 | IG / feed | `pm_ig_seed_1749/screen-0049.json` | `hololiveid_official` / `hololive (Bahasa Indonesia)` | `[Anime] Galaksi Robo Sakti …` | Off | **NICHE** | `seed_handle:hololiveid_official` |
+| 3 | YT / feed | `pm_yt_seed_1803/screen-0146-ocr.json` | `@HoloShortClips` | `Biboo Shows Men's Worst Nightmare!!` | Off | **NICHE** | `fan_handle:holoshortclips` (+ `biboo`) |
+| 4 | IG / feed | `pm_ig_stream_1835/screen-0082.json` | `momenzuvt` / `Momenzu (モメンズ)` | `She asked for the map. The chest handed h…` | Off | **NICHE** | `fan:momenzuvt` |
+| 5 | IG / feed | `pm_ig_seed_1901/screen-0096.json` | `randomvtubersclip` / `Random Vtuber Clip` | `Miko Only Wanted to Sing! …` | Off | **NICHE** | `compound:vtuber` |
+| 6 | IG / feed | `r1_ig_b/screen-0063.json` | `momenzuvt` / `Momenzu (モメンズ)` | `Where did Kyoko's money go? Internal…` | Off | **NICHE** | `fan:momenzuvt` |
+| 7 | IG / feed | `r1_ig_b/screen-0077.json` | `hololiveproduction_en` / `hololive (English)` | `[New hologra‼] …` | Off | **NICHE** | `seed_handle:hololiveproduction_en` |
+| 8 | YT / feed | `r1_yt/screen-0046.json` | `@PebbleSonaa` | `I Challenged Biboo to Edit Her Own Clips...` | Off | **NICHE** | `fan:pebblesonaa` |
+| 9 | YT / feed | `r2b_yt/screen-0038.json` | `@Vadur` | `Raora's Gaming Side Chick` | Off | **NICHE** | `kw:raora` |
+| 10 | IG / seed | `pm_ig_seed_1730/screen-0035.json` | `hololiveproduction_en` / `hololive (English)` | `⚾ #hololiveDodgers ⚾ …` | Off | **NICHE** | `seed_handle:hololiveproduction_en` |
+| 11 | IG / seed | `pm_ig_seed_1730/screen-0048.json` | `hololiveproduction_en` / `hololive (English)` | `"I think I'm a bit tipsy... Can I…` | Off | **NICHE** | `seed_handle:hololiveproduction_en` |
+| 12 | TT / seed | `nsf2_tt_seed3/screen-0041.json` | `猫又おかゆ(本物)` | `猫又おかゆ(本物) · 2025-05-26 Reporting…` | Off | **NICHE** | `kw:猫又おかゆ` |
+| 13 | TT / seed | `nsf2_tt_seed3/screen-0042.json` | `猫又おかゆ(本物)` | `猫又おかゆ(本物) · 2025-05-25 I tried sing…` | Off | **NICHE** | `kw:猫又おかゆ` |
+| 14 | YT / seed | `pm_yt_seed_1803/screen-0044-ocr.json` | `@hololiveEnglish` | `The Smartest Milkmaids 2.0` | Off | **NICHE** | `seed_handle:hololiveenglish` |
+| 15 | YT / seed | `pm_yt_seed_1803/screen-0048-ocr.json` | `@hololiveEnglish` | `They won't leave me alone #prank` | Off | **NICHE** | `seed_handle:hololiveenglish` |
+| 16 | IG / feed | `nsf2_ig_pre3/screen-0023.json` | `mini_highlandcow` / `Grand Cru Miniature...` | `We are so excited to announce that…` | Off | Off-niche | Correct reject (cattle farm) |
+| 17 | IG / feed | `pm_ig_seed_1749/screen-0037.json` | `foreverafterinstantly` / `Luxury Wedding Cont...` | `From a white Christmas to the winter…` | Off | Off-niche | Correct reject (wedding) |
+| 18 | IG / seed | `pm_ig_stream_1757/screen-0059.json` | `hellobeacon` | `SOMETIMES YOU HAVE TO MAKE SOME …` | Off | Off-niche | Correct reject (Critical Role trap) |
+| 19 | IG / seed | `pm_ig_stream_1757/screen-0067.json` | `hellobeacon` | `NO, IT'S OKAY. She has a plan. ⚔️✨ …` | Off | Off-niche | Correct reject (Critical Role trap) |
+| 20 | IG / feed | `pm_ig_stream_1757/screen-0106.json` | `chelseabythe.sea` / `C H E L S E A` | `Christmas by the sea, the Nantucket...` | Off | Off-niche | Correct reject (holiday travel) |
+
+(Other new feed items beyond the 20-row sample—`r5_ig/screen-0041.json` `cooccur:kobo+zeta`, `r5_ig/screen-0045.json` `compound:vtuber`, `ig-feed-s11d/read-014.json` `seed_handle:hololiveproduction_en`, and `ig-feed-s11d/read-022.json` `compound:suzunatsuzuri`—plus hard negative screens `2kd_zeta`, `taotan cos`, and TT `:id/tv_upvote` reposts also scored with `0` false hits.)
+
+---
+
+## 7. Live Feed-Only Probe Verdicts (Step 6)
+
+### Instagram (`20261215-221026-732213-instagram-nd_ig_4`)
+We ran the live Instagram probe (`nd_ig_4`) on Infinix User 11 at `22:10` WIB with `--feed-only --sample-feed 10 --minutes 6`. The probe read `10` positions (`7` unique Reels) and extracted creator handles, display names, and audio lines without errors. All `7` sampled Reels came from non-niche lifestyle accounts, so the robot scored `0/7` niche with `0` false hits.
+
+| # | Creator | Display Name (`inline_follow_button`) | Audio | Caption Snippet | Robot Verdict | Human Verdict | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | `allegrairl` | `Allegra Kay \| Motherhood + Lifestyle` | `Meta AI` | `some things change & some things stay th …` | Off-niche | Off-niche | Correct reject |
+| 2 | `annaward__` | `Anna Ward` | `Olivia Rodrigo · honeybee` | `One month of married life .. #2026bride …` | Off-niche | Off-niche | Correct reject |
+| 3 | `thebeautyloverl` | `Beauty & Skincare` | `Auni · Twinkling Lights (Reimagined)` | `Flower Knows Snow Ballet Luminous …` | Off-niche | Off-niche | Correct reject |
+| 4 | `jasellenajar` | — | `Wham! · Last Christmas` | `A Christmas morning for the girls! ...... …` | Off-niche | Off-niche | Correct reject |
+| 5 | `nikimariephoto` | `Niki Marie Taylor` | `Laufey · Winter Wonderland` | `I’m about to become insufferable and I’m s …` | Off-niche | Off-niche | Correct reject |
+| 6 | `herdingthemoose` | `Bailey and Moose` | `Kelly Clarkson · Underneath the Tree` | `Seriously people! I can’t live without my mo …` | Off-niche | Off-niche | Correct reject |
+| 7 | `kenzzlauren` | `kenzie lauren` | `Martin Winch · Wicked Game` | `GIVEAWAY: WIN A VERMONT GETAWAY! …` | Off-niche | Off-niche | Correct reject (Vermont trap) |
+
+### TikTok (`20261215-221640-586676-tiktok-nd_tt_1`)
+We ran the live TikTok probe (`nd_tt_1`) on Infinix User 11 at `22:16` WIB with `--feed-only --sample-feed 10 --minutes 6`. The probe read `10` positions (`7` unique For You items) and extracted `:id/psc`, `:id/ptm`, `:id/vp6`, and `:id/be2` fields. The robot scored `2/7` niche with `0` false hits and `0` misses. Item #5 (`hololiveDreams English Account` / `hololivedreams_en_`) had a cut caption and glued brand words, so the legacy matcher would have missed it.
+
+| # | Creator (`title`) | Sound Handle (`psc`) | Music / Topic / Tag | Caption Snippet | Robot Verdict (Reason) | Human Verdict | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | `......................... ..` | — | `Ketawa Lebay by Ketawa Lebay` | `#miniso #store #unboxingvideo #haul #viralfyp` | Off-niche | Off-niche | Correct reject |
+| 2 | `Marvel Entertainment` | `marvel` | `Movie · Avengers: Doomsday` | `Letitia Wright dazzles at the World Premiere…` | Off-niche | Off-niche | Correct reject |
+| 3 | `mari ૮৹⋆ ˚｡⋆` | `eviiefaeriie` | `Lovesong - beabadoobee` / `doshua dances` | `the miniso at my mall is stupid… #chiikawa` | Off-niche | Off-niche | Correct reject |
+| 4 | `宮森求` | `fuckokokok` | Topic: `miko stay home` | `#Hololive #SakuraMiko See original` | **NICHE** (`compound:hololive`) | **NICHE** | Glued `#SakuraMiko` + `#Hololive` |
+| 5 | `hololiveDreams English Account` | `hololivedreams_en_` | `夢色ワンダー (Instrumental) - hololive IDOL PROJECT` | `A solo event focusing on individu…` | **NICHE** (`compound:hololive`) | **NICHE** | Legacy matcher missed (glued + cut caption) |
+| 6 | `Saturn ཁ ˖Ი..⋆` | `sweetlyricsm` | `December - Ariana Grande` | `Photo holiday menu looking real good …` | Off-niche | Off-niche | Correct reject |
+| 7 | `Sammy ☻` | — | `Avril Lavigne` | `time to go Jason & Lucia … #chrisandsammy` | Off-niche | Off-niche | Correct reject |
+
+### YouTube (`20261215-222627-862175-youtube-nd_yt_1`)
+We ran the live YouTube probe (`nd_yt_1`) on Infinix User 11 at `22:26` WIB with `--feed-only --sample-feed 10 --minutes 6`. VPN startup passed, but `robotapp/adb.py` stopped before UI sampling with `RuntimeError: com.google.android.youtube is not installed in user 11`. `dumpsys package` confirms YouTube is installed in User 11, and this cold-user launch error also occurred once on Instagram (`nd_ig_1`). We restored Infinix to User 0 (`Asia/Jakarta`, no active lock) after each probe. Offline replay (`tools/niche_detection_replay.py`) verified YouTube Shorts extraction and matching gains (`0/47` to `4/47` feed, `6/19` to `19/19` seed, `0` false hits).
+
+### Live Probe Summary
+
+| App | Probe Label | Outcome | Feed Score | False Hits | Notes |
+| :--- | :--- | :--- | :--- | ---: | :--- |
+| Instagram | `nd_ig_4` | `PASS` | `0/7` (`10` positions) | `0` | Extracted display names and audio live (`7` lifestyle items) |
+| TikTok | `nd_tt_1` | `PASS` | `2/7` (`10` positions) | `0` | Caught `#SakuraMiko` and glued `hololiveDreams English Account` |
+| YouTube | `nd_yt_1` | `RuntimeError` | `0/0` (blocked before feed) | `0` | `adb.py` `resolve-activity` failed on cold User 11 launch |

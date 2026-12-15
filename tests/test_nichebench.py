@@ -430,22 +430,23 @@ def test_live_probe_opens_via_poster_and_budgets_remaining_time(tmp_path, monkey
     assert report["cases"][0]["reason"] == "fewer than three distinct verified seed watches"
 
 
-def test_watch_evidence_handles_ig_collab_and_allowlisted_niche_credit():
-    assert not bench.creators.is_niche("hololiveproduction_en [New hologra!!]", "vtubers")
-    handle = "hololiveproduction_en"
+def test_watch_evidence_handles_ig_collab_and_allowlisted_niche_credit(monkeypatch):
+    monkeypatch.setattr(bench, "_allowed_seed_handles", lambda _p: {"plainseedcreator"})
+    assert not bench.creators.is_niche("plainseedcreator Morning coffee routine", "vtubers")
+    handle = "plainseedcreator"
     frames = [
         [
             Element(resource_id="com.instagram.android:id/clips_media_component",
-                    desc="Reel by hololiveproduction_en. Double tap to play or pause."),
+                    desc="Reel by plainseedcreator. Double tap to play or pause."),
             Element(resource_id="com.instagram.android:id/clips_author_username", text=handle),
-            Element(resource_id="com.instagram.android:id/clips_caption_text", text="[New hologra!!]"),
+            Element(resource_id="com.instagram.android:id/clips_caption_text", text="Morning coffee routine"),
         ],
         [
             Element(resource_id="com.instagram.android:id/clips_media_component",
                     desc="Reel by braceyourselfgames. Double tap to play or pause."),
             Element(resource_id="com.instagram.android:id/clips_author_username",
-                    text="braceyourselfgames and hololiveproduction_en"),
-            Element(resource_id="com.instagram.android:id/clips_caption_text", text="Excited for Bae!"),
+                    text="braceyourselfgames and plainseedcreator"),
+            Element(resource_id="com.instagram.android:id/clips_caption_text", text="Coffee with friends!"),
         ],
     ]
     current = [frames[0]]
