@@ -2,41 +2,40 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-14 19:12 WIB
-Agent: T3 Code, Codex Sol, delegated S11 implementation
-Hop: 1
+Updated: 2026-12-14 23:25 WIB
+Agent: T3 Code, Gemini Neon, delegated S11 implementation
+Hop: 3 (done)
 
 ## Goal and why
 
-Fix Instagram and YouTube seed search, Instagram feed reads, and TikTok Account Check before midnight WIB. Prove each with short, read-only vtubers checks. Read `docs/briefs/warmup-fix-s7-proof.md` and the S7 notes in `docs/research/gap-map/fix-sessions.md` first.
+Fix Instagram and YouTube seed search, Instagram feed reads, and TikTok Account Check, with safe vtubers live proof before landing on `main`. See `docs/briefs/warmup-fix-s7-proof.md` and `docs/research/gap-map/fix-sessions.md`.
 
 ## Current state
 
-- Production code remains at `6594d56`. The detached worktree at `C:\Users\child\PROJECTS\RobotApp-s11` is ready for edits. Work there and fast-forward live `main` only after tests. No production code edits yet.
-- Saved patches and candidate tests: `C:\Users\child\PROJECTS\ClipMaker\data\s11-wip\`. The Neon patch has unsafe extra CLI edits, including references to undefined variables in VPN, account, sitting, and views cleanup. Use selected ideas only.
-- Live evidence: `data/s11-2026-12-14/`. IG `ig1/fail_instagram_180708.json` and `ig2/find_*.json` show no `hololive_official`. The `hololive` search shows `robocosan_hololive`, `momosuzunene_hololive`, `yukihanalamy_hololive`, and `kureijiollie`. Placeholder rows can hide the first load, and real handles appear above the old 16% cutoff.
-- YT `yt2/fail_youtube_182038.json` shows the editor still open with exact `hololive` suggestion (`:id/text`). `yt1/fail_youtube_181753.json` shows submitted results, a horizontal filter bar with Channels off-screen, and More options.
-- IG `igfeed1/gate_feed_002.json` shows `clips_author_username` as `adigracee, Verified`, a `Reel by adigracee` player, and a caption container with only `See more`. The old extractor used navigation and avatar labels as caption. The next dump is blank. `igfeed2.log` shows stuck reads after VPN recovery, including a false author `Discover` on the wrong surface.
-- TikTok's existing `tests/fixtures/accounts/tiktok_profile_menu.xml` shows `Profile menu` and a `TikTok Studio` menu row. The reader omits `Profile menu` and requires `Edit profile` on the profile.
-- Cheap Haiku worker verified Infinix `192.168.1.8:43661` (Samsung separate) at 39.4 C. The first guarded TT probe at 19:10 started at 38.4 C but stopped because User 11 VPN stayed down. Its cleanup returned the phone to User 0 and released the lock. No gate result.
+- Live `main` code stays unchanged at `56797a5` (`6594d56` plus docs only). No code merged tonight, no process restarted, no DB edits. Infinix (`Infinix_X6815D`) is back on User `0` (`100%`, `37.3 C`), lock free, zero probe processes running.
+- Branch `s11-wip` (`5cd9acc` on top of `8fc3062`) is pushed to `origin/s11-wip` from `C:\Users\child\PROJECTS\RobotApp-s11` (8 files: `robotapp/ui.py`, `robotapp/warmup/creators.py`, `robotapp/warmup/first_post.py`, `robotapp/warmup/instagram.py`, `robotapp/warmup/youtube.py`, plus 3 test files).
+- Tests: RobotApp targeted (`tests/test_first_post_checks.py`, `tests/test_warmup_search_replay.py`, `tests/test_seedbench.py`, `tests/test_youtube_you_tab.py`) `78 passed in 37s`; ClipMaker `tests/test_warmup_gates.py` `22 passed in 3.44s`. Full RobotApp suite not yet run.
+- Live probes (`vtubers`, User 11, zero writes; 2026-12-14 ledger counts IG `6/6`, TT `2/6`, YT `5/6`):
+  - IG feed gate: **PASS (`20/20` real reels with real authors and captions under `horalixscripts8`)** — `data/s11-2026-12-14/ig-feed-s11d.run.log`, `data/s11-2026-12-14/ig-feed-s11d/result.json`.
+  - IG seed: **FAIL (`0` watches)** — `ig-seed-s11d` hit photo-only `yukihanalamy_hololive`; `ig-seed-s11e` (IG `6/6`) hit `yukihanalamy_hololive` then `vpn_dropped` on Back. `creators.py` then dropped `yukihanalamy_hololive`, awaiting fresh-quota re-probe — `data/s11-2026-12-14/ig-seed-s11d.run.log`, `data/s11-2026-12-14/ig-seed-s11e.run.log`.
+  - YT seed: **FAIL (`0` watches)** — `yt-seed-s11d` passed `ACCOUNT_GUARD` (`@vtubersclips90` via OCR); `yt-seed-s11e` applied Channel filter and OCR saw `@hololiveEnglish` under a Sponsored ad (`creators.py`/`youtube.py` updated after); `yt-seed-s11f` failed cold-start before search (`dump empty`, `You` tab missing, 0 searches spent) — `data/s11-2026-12-14/yt-seed-s11d.run.log`, `data/s11-2026-12-14/yt-seed-s11e.run.log`, `data/s11-2026-12-14/yt-seed-s11f.run.log`.
+  - TT Account Check: **UNREADABLE (`health=''`, `checked=False`)** — `tt-health-s11c` reached Studio Posts tab (Lynx/promo UI only); `tt-health-ocr-s11e`/`s11f` OCR'd Studio scrolls 0-1 (Analytics, Monetization, Inspiration; no Account Check) before User 11 `sing-box` VPN dropped at scroll 2 — `data/s11-2026-12-14/tt-health-s11c.run.log`, `data/s11-2026-12-14/tt-health-ocr-s11e.run.log`, `data/s11-2026-12-14/tt-health-ocr-s11f.run.log`.
 
 ## Next steps
 
-1. Implement IG exact allowlisted handles for the `hololive` query. Wait briefly for account rows. Use the actual chosen handle on the profile and in seed evidence. Exclude own and attempted accounts. Use exact profile Reels tabs and tiles. Verify the reel surface before counting a watch.
-2. Implement YT exact autocomplete recovery in both search paths. Expose Channels with a bounded swipe across the filter bar or use the real filter menu. Verify the channel and count actual playback. Preserve the existing verified-title fallback for hidden handles.
-3. Retry unreadable or duplicate IG dumps on the same reel. Require a real reel and author. Use actual caption text when present. Never sample past an unreadable reel or count any placeholder, duplicate, or app chrome. Preserve liked-item IDs. Keep ClipMaker scoring and NeedsHuman unchanged.
-4. Use TikTok's exact `Profile menu` label and the real profile header, then verify the actual Account Check result. Add small replay tests for these specific cases. If reusing the Neon tests, add the missing `pick_seed_targets` import and drop any skip-past-unreadable test.
-5. Use the required cheap worker for all adb. `RobotApp-s11/data/s11_probe.py` is a scratch probe with explicit handset, account, zero-write, lock, heat, and cleanup checks. Its current VPN check only observes. Diagnose or use the existing scoped User 11 recovery as permitted. Do not use `timezone.to_us()` for this proof since it also touches User 0 apps. Save only safe evidence. Start below 42 C, stop at 45 C. No full sessions, credentials, CAPTCHA, Play Download, account edits, or posts. Return to User 0. Keep the live six-search cap and 20-minute spacing unless the authorized date-and-brand-only override is needed and removed.
-6. Run RobotApp warmup, seed, gate, and popup tests before push. Run the full suite with a time limit. Test ClipMaker scoring via `tests/test_warmup_gates.py`. Use each repo's Python environment. On Windows use base Python with the venv site-packages on `PYTHONPATH` if the venv cannot write pytest temp files.
-7. Commit by exact path and push RobotApp main as Horali. Do not push after 23:30 WIB unless tests pass. Update the gap-map README and `fix-sessions.md` with the S11 evidence. Keep tonight TT Day 1 repeat, IG/YT skip (Day 2 due Dec 15). No DB edit without backup, and no process restarts. Remove this handoff and pointer when done.
+1. Re-probe IG seed and YT seed on fresh daily quota (`vtubers`, User 11, stable cold-start foreground wait for YT `You` tab) and verify real handle open plus playback-verified watches.
+2. Probe TikTok Studio scrolls 2-3 with OCR (fast-swipe past scrolls 0-1 before User 11 VPN drops ~60s) to confirm Account Check row or confirm absence and implement the production OCR/conclusion in `first_post.py`.
+3. Run the targeted suite plus full RobotApp pytest suite (with timeout) and ClipMaker `tests/test_warmup_gates.py`.
+4. After all checks pass, rebase/cherry-pick `s11-wip` commits onto `main` as `Horali`, push outside warmup window, update `docs/research/gap-map/fix-sessions.md` and `docs/research/gap-map/README.md`, and remove this file plus its `HANDOFF.md` pointer.
 
 ## Open problems
 
-- No live S11 passes yet. The User 11 VPN blocks the short TT gate probe.
-- For IG, a verified handle with no visible caption can count as readable once. Repeated same-author reels need distinct evidence or the sample must stay unreadable.
-- ClipMaker has unrelated local changes. Leave them alone. ClipMaker source did not change in this hop.
+- No live proof yet for IG seed watches (quota hit `6/6` on `s11e` before re-testing updated `creators.py`).
+- No live proof yet for YT seed watches (`s11f` hit cold-start `You` tab failure before search).
+- TT Studio Posts tab scrolls 2-3 unverified because User 11 `sing-box` VPN drops ~60s into heavy Studio OCR probes.
+- Full RobotApp pytest suite still pending after targeted `78 passed`.
 
 ## Where to look
 
-- `robotapp/warmup/{instagram,youtube,first_post,creators,seed_steer,search_budget}.py`, `tests/test_warmup_search_replay.py`, and `../ClipMaker/warmup_gates.py`.
-- Scratch probe output under `RobotApp/data/s11-2026-12-14/`. Scratch probe file under `RobotApp-s11/data/`.
+- Code branch: `origin/s11-wip` (`5cd9acc`), local detached checkout `C:\Users\child\PROJECTS\RobotApp-s11` (also holds untracked `data/s11_probe.py`).
+- Probe evidence directory: `C:\Users\child\PROJECTS\RobotApp\data\s11-2026-12-14\`.
