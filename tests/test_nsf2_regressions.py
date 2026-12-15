@@ -220,7 +220,7 @@ def test_ig_open_seed_accounts_selects_clickable_chip_and_records_miss_on_short_
 
     assert candidate is None
     assert screen.tapped_rows == [], "Must not blindly tap lookalike accounts"
-    misses = recent_seeded_handles("instagram", ledger_path=tmp_path / "recent_seed_misses.json")
+    misses = recent_seeded_handles("instagram", ledger_path=tmp_path / "instagram_seed_misses.json")
     assert "vestiazeta" in misses, "Lookalike-only miss must be recorded even when page 1 has rows=[]"
 
 
