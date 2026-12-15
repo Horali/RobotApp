@@ -9,7 +9,14 @@ Rules (conservative, fail closed):
 - Only live vtubers build-probe seed runs can count. Feed-only, diagnostic (non-build or
   search-stream) and simulated runs are listed but never counted.
 - A credited video counts only when a playback proof row backs it: verified, stable identity,
-  three distinct local crop hashes that match the saved crop files, and a niche re-check.
+  three distinct local crop hashes that match the saved crop files (production names only, never
+  a path that leaves the run dir), non-blank crops, a niche re-check and a seed creator that the
+  run itself opened from the real seed allowlist.
+- An attempt is eligible only with zero VPN drops, zero cleanup errors, a reservation in the ledger
+  for every search (same app, same query, inside the run time span) and at least 10 backed
+  distinct watches in EVERY search bucket.
+- Historical attempts are never dropped. Wasted searches over all attempts are reported
+  separately from the success of the latest window.
 - The latest THREE seed attempts per app form the window. A failed, unproven or missing
   attempt stays in the window. The bucket floor is the minimum over every search bucket;
   averages never compensate. Orphaned reservations in the window count as zero-yield buckets.
@@ -23,6 +30,7 @@ import json
 import re
 import sys
 from collections import Counter
+from fractions import Fraction
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -47,8 +55,9 @@ INTEGRITY = {
     "missing_report", "corrupt_report", "missing_evidence", "corrupt_evidence", "app_mismatch",
     "metrics_mismatch", "invalid_metric_events", "unbacked_credit", "duplicate_crop_evidence",
     "reservation_not_in_ledger", "unreserved_search", "search_count_mismatch", "ledger_unavailable",
-    "feed_niche_mismatch", "proof_tools_unavailable",
+    "feed_niche_mismatch", "proof_tools_unavailable", "reservation_mismatch", "reservation_out_of_run",
 }
+CROP_REL = re.compile(r"playback_crops/watch-\d{3,}-(start|middle|end)\.png")
 
 
 def _load(path: Path) -> tuple[Any, str]:
@@ -65,11 +74,20 @@ def _canon() -> tuple | None:
     try:
         from PIL import Image
         from robotapp.warmup.creators import is_niche
+        from robotapp.warmup.nichebench import _allowed_seed_handles
         from robotapp.warmup.playback_proof import analyze_crop_image
         from robotapp.warmup.seed_steer import norm_handle_strict
     except Exception:  # noqa: BLE001 - fail closed: nothing can be backed without the canon
         return None
-    return Image, analyze_crop_image, is_niche, norm_handle_strict
+    return Image, analyze_crop_image, is_niche, norm_handle_strict, _allowed_seed_handles
+
+
+def _instant(ts: Any) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(ts))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=WIB) if dt.tzinfo is None else dt.astimezone(WIB)
 
 
 def read_ledger(path: Path) -> tuple[list[dict], str, int]:
@@ -87,37 +105,37 @@ def read_ledger(path: Path) -> tuple[list[dict], str, int]:
             bad += 1
             continue
         ts = str(entry.get("ts") or "")
-        try:
-            dt = datetime.fromisoformat(ts)
-            dt = dt.replace(tzinfo=WIB) if dt.tzinfo is None else dt.astimezone(WIB)
-        except ValueError:
-            dt = None
+        dt = _instant(ts)
         rows.append({"app": app, "ts": ts, "dt": dt, "mode": entry.get("mode"), "ok": entry.get("ok"),
-                     "key": (app, ts, str(entry.get("query") or "").strip().casefold())})
+                     "key": (app, dt.isoformat() if dt else "bad:" + ts, str(entry.get("query") or "").strip().casefold())})
     return rows, ("partial" if bad else "ok"), bad
 
 
 def _crop_hash(run_dir: Path, frame: Any, canon: tuple) -> str | None:
-    image_mod, analyze, _, _ = canon
+    """Hash of one saved crop. Only the exact production name is read: no traversal, drive or link."""
     rel = frame.get("crop_path") if isinstance(frame, dict) else None
-    if not isinstance(rel, str) or not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+    if not isinstance(rel, str) or not CROP_REL.fullmatch(rel) or not rel.endswith(f"-{frame.get('stage')}.png"):
         return None
     path = run_dir / rel
     try:
-        if path.is_symlink() or not path.is_file() or run_dir.resolve() not in path.resolve().parents:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or run_dir.resolve() not in path.resolve().parents:
             return None
-        with image_mod.open(path) as img:
-            return analyze(img, stage="audit", ts=0.0).sha256
+        with canon[0].open(path) as img:
+            seen = canon[1](img, stage="audit", ts=0.0)
+        return seen.sha256 if seen.non_blank else None
     except Exception:  # noqa: BLE001 - undecodable crop is unbacked
         return None
 
 
-def _backed_proof(row: dict, run_dir: Path, canon: tuple) -> dict | None:
-    """Return {creator, hashes} when one playback_proof row is fully backed, else None."""
-    _, _, is_niche, norm_handle = canon
+def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | None:
+    """Return {creator, hashes, spent} when one playback_proof row is fully backed, else None."""
+    _, _, is_niche, norm_handle, _ = canon
+    spent = row.get("spent_s")
     ident, frames, pairs = row.get("start_identity"), row.get("frames"), row.get("pairs")
     vid = row.get("video_id")
     if row.get("verified") is not True or row.get("reason") != "verified_motion_and_identity":
+        return None
+    if row.get("app") != app or isinstance(spent, bool) or not isinstance(spent, (int, float)) or not spent > 0:
         return None
     if not isinstance(vid, str) or not vid or not isinstance(ident, list) or len(ident) != 2:
         return None
@@ -134,7 +152,7 @@ def _backed_proof(row: dict, run_dir: Path, canon: tuple) -> dict | None:
     hashes = [_crop_hash(run_dir, f, canon) for f in frames]
     if None in hashes or hashes != [f.get("sha256") for f in frames] or len(set(hashes)) != 3:
         return None
-    return {"creator": norm_handle(ident[0]), "hashes": hashes}
+    return {"creator": norm_handle(ident[0]), "hashes": hashes, "spent": float(spent)}
 
 
 def _sig(metrics: Any) -> tuple | None:
@@ -187,9 +205,40 @@ def _organic(rep: dict | None, start: datetime) -> tuple[dict | None, bool]:
             "source": fn.get("source") or "probe_feed_sample"}, mismatch
 
 
+def _exact_share_ge_90(events: list[dict]) -> bool:
+    """Niche dwell >= 90% of all dwell in exact decimal arithmetic (same dedupe rules as ``score``)."""
+    dwell: dict[str, list] = {}
+    extra = Fraction(0)
+    for e in events:
+        secs = Fraction(repr(float(e["seconds"]))) if e.get("kind") == "watch" else Fraction(0)
+        if secs == 0 or e.get("verified_playback") is not True or e.get("eligible") is not True:
+            continue
+        vid = str(e.get("video_id") or "").strip()
+        if not vid:
+            extra += secs
+            continue
+        slot = dwell.setdefault(vid, [secs, True])
+        slot[0], slot[1] = max(slot[0], secs), slot[1] and e.get("is_niche") is True
+    total = sum(s for s, _ in dwell.values()) + extra
+    return total > 0 and sum(s for s, n in dwell.values() if n) * 10 >= total * 9
+
+
+def _opened_handles(evs: list | None, app: str, canon: tuple) -> set[str]:
+    """Seed handles this run really opened: ok profile event, no wrong profile, on the real allowlist."""
+    allowed, norm, out = canon[4](app), canon[3], set()
+    for e in evs or []:
+        if isinstance(e, dict) and e.get("t") == "seed_profile" and e.get("ok") is True and not e.get("wrong_profile"):
+            got = norm(str(e.get("actual") or ""))
+            if got and got == norm(str(e.get("expected") or "")) and got in allowed:
+                out.add(got)
+    return out
+
+
 def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: Counter,
-                  ledger_status: str, canon: tuple | None) -> tuple[dict, dict]:
-    """Audit one run dir. Returns (record, {video_id: crop hashes}). Mutates ``ledger`` (matched keys)."""
+                  ledger_status: str, canon: tuple | None, end: datetime | None = None) -> tuple[dict, dict]:
+    """Audit one run dir. Returns (record, {video_id: crop hashes}). Mutates ``ledger`` (matched keys).
+
+    ``end`` is the start of the next run of the same app: a reservation must fall in [start, end)."""
     rep, rep_st = _load(run_dir / "report.json")
     ev, ev_st = _load(run_dir / "playback_evidence.json")
     evs, evs_st = _load(run_dir / "events.json")
@@ -205,6 +254,7 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
         problems.append("app_mismatch")
     needs_ev = kind in ("seed", "feed_only") or bool(rep and rep.get("vtubers_build_probe") is True)
     audited = claimed = None
+    exact_ge_90 = False
     seed_ids: set[str] = set()
     creators: set[str] = set()
     hashes_by_id: dict[str, list[str]] = {}
@@ -215,6 +265,8 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
         problems.append("corrupt_evidence")
     else:
         events, rows = ev["metric_events"], [r for r in ev["evidence"] if isinstance(r, dict)]
+        if len(rows) != len(ev["evidence"]):
+            problems.append("corrupt_evidence")
         try:
             claimed = score(events)
             stored = [ev.get("nsf2_metrics")] + ([rep.get("nsf2_metrics")] if rep else [])
@@ -225,17 +277,31 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
                 problems.append("proof_tools_unavailable")
             else:
                 for row in rows:
-                    if row.get("t") == "playback_proof" and row.get("video_id") not in backed:
-                        proof = _backed_proof(row, run_dir, canon)
-                        if proof:
+                    if row.get("t") == "playback_proof":
+                        proof = _backed_proof(row, run_dir, canon, app)
+                        if proof and (row["video_id"] not in backed or proof["spent"] > backed[row["video_id"]]["spent"]):
                             backed[row["video_id"]] = proof
+            opened = _opened_handles(evs, app, canon) if canon else set()
+
+            def real(e: dict) -> bool:
+                """Backed by proof, no longer than the proof watched, and a seed watch of an opened seed creator."""
+                p = backed.get(e.get("video_id"))
+                return bool(p) and e["seconds"] <= p["spent"] + 0.01 and (e.get("phase") != "seed" or p["creator"] in opened)
+
             # Unbacked watches keep their seconds as non-niche dwell, so they cannot raise the share.
-            audited = score([dict(e, is_niche=False) if e.get("kind") == "watch" and e.get("video_id")
-                             and e.get("video_id") not in backed else e for e in events])
+            events_a = [dict(e, is_niche=False) if e.get("kind") == "watch" and e.get("video_id") and not real(e) else e
+                        for e in events]
+            audited = score(events_a)
+            exact_ge_90 = _exact_share_ge_90(events_a)
             credited = {v for b in audited["per_search_buckets"] for v in b["video_ids"]}
             if audited["niche_watches"] != claimed["niche_watches"]:
                 problems.append("unbacked_credit")
-            seed_ids = {e.get("video_id") for e in events if e.get("kind") == "watch" and e.get("phase") == "seed"} & credited
+            seed_ids = {
+                e.get("video_id") for e in events
+                if e.get("kind") == "watch" and e.get("phase") == "seed"
+                and e.get("verified_playback") is True and e.get("eligible") is True
+                and e.get("full_watch") is True and e.get("is_niche") is True and real(e)
+            } & credited
             creators = {backed[v]["creator"] for v in seed_ids}
             hashes_by_id = {v: backed[v]["hashes"] for v in credited}
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -243,9 +309,14 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
         reserved = [r for r in rows if r.get("t") == "search_reserved"]
         recorded = [r for r in rows if r.get("t") == "search_recorded"]
         for r in reserved:
-            key = (app, str(r.get("ts") or ""), str(r.get("query") or "").strip().casefold())
+            at = _instant(r.get("ts"))
+            key = (app, at.isoformat() if at else "bad:" + str(r.get("ts")), str(r.get("query") or "").strip().casefold())
             if ledger_status not in ("ok", "partial"):
                 problems.append("ledger_unavailable")
+            elif ALIASES.get(str(r.get("app") or "").strip().lower()) != app:
+                problems.append("reservation_mismatch")
+            elif at is None or at < start or (end is not None and at >= end):
+                problems.append("reservation_out_of_run")
             elif ledger[key] > 0:
                 ledger[key] -= 1
             else:
@@ -264,22 +335,34 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
     cleanup = sum(1 for e in evs or [] if isinstance(e, dict) and e.get("t") == "cleanup_error")
     drop_events = sum(1 for e in evs or [] if isinstance(e, dict) and e.get("t") == "vpn_dropped")
     rep_drops = rep.get("vpn_drops") if rep else None
-    drops = max(drop_events, rep_drops) if isinstance(rep_drops, int) and not isinstance(rep_drops, bool) else (
-        drop_events if evs is not None else None)
+    rep_ok = isinstance(rep_drops, int) and not isinstance(rep_drops, bool) and rep_drops >= 0
+    case_drops = case.get("vpn_drops")
+    case_drops_ok = isinstance(case_drops, int) and not isinstance(case_drops, bool) and case_drops >= 0
+    drops = max(drop_events, rep_drops) if rep_ok else (drop_events if evs is not None else None)
+    if case_drops_ok and drops is not None:
+        drops = max(drops, case_drops)
+    buckets = [b["niche_watches"] for b in audited["per_search_buckets"]] if audited else []
     if kind == "seed":
-        if rep is not None and rep.get("seed_ok") is not True:
+        if rep is not None and (rep.get("seed_ok") is not True or case.get("passed") is False):
             problems.append("report_seed_failed")
         if audited is not None and not audited["searches"]:
             problems.append("no_search")
         elif len(seed_ids) < MIN_SEED_IDS:
             problems.append("fewer_than_3_seed_ids")
+        if buckets and min(buckets) < FLOOR_TARGET:
+            problems.append(f"bucket_below_{FLOOR_TARGET}")
         if evs is None:
             problems.append("events_unavailable")
+        elif not evs:
+            problems.append("empty_events")
         if stop_reasons:
             problems.append("stopped")
-        if cleanup:
+        if cleanup or "cleanup error" in str(case.get("reason") or "").lower():
             problems.append("cleanup_error")
-    buckets = [b["niche_watches"] for b in audited["per_search_buckets"]] if audited else []
+        if not rep_ok:
+            problems.append("vpn_drops_unavailable")
+        if drops:
+            problems.append("vpn_dropped")
     problems = list(dict.fromkeys(problems))
     record = {
         "type": "attempt", "name": run_dir.name, "app": app, "label": label, "ts": start.isoformat(),
@@ -294,7 +377,7 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
         "seed_ids": len(seed_ids), "creators": len(creators),
         "creator_ids": sorted(hashlib.sha256(c.encode()).hexdigest()[:8] for c in creators),
         "niche_watch_share": audited["niche_watch_share"] if audited else None,
-        "niche_watch_share_ge_90": bool(audited["niche_watch_share_ge_90"]) if audited else None,
+        "niche_watch_share_ge_90": exact_ge_90 if audited else None, "wasted_searches": None,
         "niche_watch_s": audited["niche_watch_s"] if audited else None,
         "all_watch_s": audited["all_watch_s"] if audited else None,
         "vpn_drops": drops, "cleanup_errors": cleanup if evs is not None else None,
@@ -307,6 +390,10 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
 def _finalize(rec: dict) -> None:
     """Set eligibility and the conservative per-attempt floor after all problems are known."""
     rec["eligible"] = rec["kind"] == "seed" and not rec["problems"]
+    searches = rec["searches"]
+    # Wasted = searches that did not buy a trusted bucket of >= 10 backed watches (all of them on an integrity failure).
+    rec["wasted_searches"] = None if rec["kind"] != "seed" or searches is None else (
+        searches if INTEGRITY & set(rec["problems"]) else sum(b < FLOOR_TARGET for b in rec["bucket_niche_watches"]))
     if rec["kind"] != "seed":
         rec["bucket_floor"] = None
     elif INTEGRITY & set(rec["problems"]) or not rec["bucket_niche_watches"]:
@@ -334,8 +421,10 @@ def audit(root: Path, ledger_path: Path, apps: tuple[str, ...] = APPS) -> dict:
     out_apps: dict[str, dict] = {}
     for app in apps:
         attempts, owners = [], {}
-        for start, path, label in sorted(runs[app], key=lambda r: (r[0], r[1].name)):
-            rec, hashes = audit_attempt(path, app, label, start, pool, ledger_status, canon)
+        ordered = sorted(runs[app], key=lambda r: (r[0], r[1].name))
+        for i, (start, path, label) in enumerate(ordered):
+            end = ordered[i + 1][0] if i + 1 < len(ordered) else None
+            rec, hashes = audit_attempt(path, app, label, start, pool, ledger_status, canon, end)
             attempts.append(rec)
             for vid, hs in hashes.items():
                 for h in hs:
@@ -365,6 +454,9 @@ def audit(root: Path, ledger_path: Path, apps: tuple[str, ...] = APPS) -> dict:
         floors = [r["bucket_floor"] for r in window] + [0] * in_window
         floor = min(floors) if window else None
         share = all(r["niche_watch_share_ge_90"] is True for r in window) if window else None
+        seeds = [r for r in attempts if r["kind"] == "seed"]
+        known = [r["searches"] for r in seeds if r["searches"] is not None]
+        drops = [r["vpn_drops"] for r in window]
         blockers = []
         if len(window) < WINDOW or len(eligible) < WINDOW:
             blockers.append(f"only {len(eligible)}/{WINDOW} eligible consecutive seed runs")
@@ -383,6 +475,12 @@ def audit(root: Path, ledger_path: Path, apps: tuple[str, ...] = APPS) -> dict:
             "window": [r["name"] for r in window], "eligible_in_window": len(eligible),
             "creators": len(creators) if window else None, "bucket_floor": floor,
             "niche_watch_share_ge_90_all": share, "orphans": len(orphans), "orphans_in_window": in_window,
+            # Absolute, never erased: every search any attempt or stray reservation spent, and how many bought nothing.
+            "searches_all_attempts": sum(known) + len(orphans),
+            "wasted_searches_all": sum(r["wasted_searches"] or 0 for r in seeds) + len(orphans),
+            "wasted_searches_window": sum(r["wasted_searches"] or 0 for r in window) + in_window,
+            "wasted_unknown_attempts": sum(r["wasted_searches"] is None for r in seeds),
+            "vpn_drops_window": None if not window or None in drops else sum(drops),
             "confirmed": not blockers, "blockers": blockers, "timeline": rows,
         }
     return {"root": str(root), "ledger": {"path": str(ledger_path), "status": ledger_status, "entries": len(entries),
@@ -411,7 +509,9 @@ def format_report(rep: dict) -> str:
         lines.append(f"{app}: confirmed={'YES' if a['confirmed'] else 'NO'} | eligible {a['eligible_in_window']}/{WINDOW}"
                      f" of last {len(a['window'])} seed | creators {_f(a['creators'])} | bucket floor {_f(a['bucket_floor'])}"
                      f" | share>=90 {_f(a['niche_watch_share_ge_90_all'])} | orphans {a['orphans']}"
-                     f" ({a['orphans_in_window']} in window) | attempts {a['attempts']}")
+                     f" ({a['orphans_in_window']} in window) | attempts {a['attempts']}"
+                     f" | wasted searches all {a['wasted_searches_all']}/{a['searches_all_attempts']}"
+                     f" window {a['wasted_searches_window']} | window drops {_f(a['vpn_drops_window'])}")
         if a["blockers"]:
             lines.append("  blockers: " + "; ".join(a["blockers"]))
         for r in a["timeline"]:

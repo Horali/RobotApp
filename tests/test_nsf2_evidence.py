@@ -20,7 +20,11 @@ from tools.nsf2_metrics import score  # noqa: E402
 
 WIB = timezone(timedelta(hours=7))
 BASE = datetime(2026, 12, 15, 10, 0, tzinfo=WIB)
-HOLO = ("gawrgura", "usadapekora", "houshoumarine")  # creator handles that pass the niche check
+# Real seed-allowlist handles per app (robotapp.warmup.nichebench._allowed_seed_handles).
+CREATORS = {"instagram": ("kureijiollie", "kobokanaeru", "moonahoshinova"),
+            "tiktok": ("gawrgura", "kobokanaeru", "hololive_official"),
+            "youtube": ("gawrgura", "usadapekora", "houshoumarine")}
+HOLO = CREATORS["instagram"]
 
 
 def _noise(seed: int) -> bytes:
@@ -38,9 +42,10 @@ class Env:
         self.ledger: list[dict] = []
         self.seed = 0
 
-    def add_run(self, app="instagram", minute=0, *, kind="seed", searches=(10,), creators=HOLO[:2], seed_s=30.0,
+    def add_run(self, app="instagram", minute=0, *, kind="seed", searches=(10,), creators=None, seed_s=30.0,
                 off_s=0.0, seed_ok=True, label="p", reserve=True, drops=0, extra_events=(), organic=(5, 8),
-                dup_first_watch=False) -> Path:
+                dup_first_watch=False, opened=True, events=None) -> Path:
+        creators = creators or CREATORS[app][:2]
         start = BASE + timedelta(minutes=minute)
         run = self.root / f"{start:%Y%m%d-%H%M%S-%f}-{app}-{label}{minute}"
         run.mkdir()
@@ -58,7 +63,7 @@ class Env:
                 vid, caption = f"{app}-{minute}-{i}-{j}", f"hololive clip {minute} {i} {j}"
                 events.append({"kind": "watch", "phase": "seed", "video_id": vid, "verified_playback": True,
                                "full_watch": True, "eligible": True, "is_niche": True, "seconds": seed_s})
-                rows.append(self._proof(run, vid, author, caption, f"{minute}-{i}-{j}"))
+                rows.append(self._proof(run, vid, app, author, caption, seed_s))
                 if dup_first_watch and (i, j) == (0, 0):
                     events.append(dict(events[-1]))
         if off_s:
@@ -81,28 +86,30 @@ class Env:
         self._write(run, "report.json", report)
         if kind != "diagnostic":
             self._write(run, "playback_evidence.json", evidence)
-        self._write(run, "events.json", list(extra_events))
+        profiles = [{"t": "seed_profile", "ok": True, "expected": c, "actual": c} for c in creators] if opened else []
+        self._write(run, "events.json", profiles + list(extra_events))
         self.write_ledger()
         return run
 
-    def _proof(self, run: Path, vid: str, author: str, caption: str, tag: str) -> dict:
+    def _proof(self, run: Path, vid: str, app: str, author: str, caption: str, spent: float) -> dict:
         from robotapp.warmup.playback_proof import analyze_crop_image
         from PIL import Image
 
         frames = []
+        (run / "playback_crops").mkdir(exist_ok=True)
+        n = len(list((run / "playback_crops").iterdir())) // 3 + 1
         for stage, ts in (("start", 0.0), ("middle", 5.0), ("end", 10.0)):
             self.seed += 1
             img = Image.frombytes("RGB", (48, 48), _noise(self.seed))
-            rel = f"playback_crops/watch-{tag}-{stage}.png"
-            (run / "playback_crops").mkdir(exist_ok=True)
+            rel = f"playback_crops/watch-{n:03d}-{stage}.png"
             img.save(run / rel)
             frames.append({"stage": stage, "ts": ts, "crop_path": rel,
                            "sha256": analyze_crop_image(img, stage=stage, ts=ts).sha256})
         ident = [author, caption]
-        return {"t": "playback_proof", "video_id": vid, "niche_hit": True, "verified": True,
-                "reason": "verified_motion_and_identity", "start_identity": ident, "middle_identity": ident,
-                "end_identity": ident, "identity_stable": True, "pairs": [{"passed": True}, {"passed": True}],
-                "frames": frames}
+        return {"t": "playback_proof", "video_id": vid, "app": app, "spent_s": spent, "niche_hit": True,
+                "verified": True, "reason": "verified_motion_and_identity", "start_identity": ident,
+                "middle_identity": ident, "end_identity": ident, "identity_stable": True,
+                "pairs": [{"passed": True}, {"passed": True}], "frames": frames}
 
     @staticmethod
     def _write(run: Path, name: str, data) -> None:
@@ -357,3 +364,133 @@ def test_cli_default_paths_are_the_worktree_data(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(ev, "ROOT", tmp_path)
     assert ev.main(["--root", str(tmp_path / "none"), "--ledger", str(tmp_path / "none.json")]) == 0
     assert "ledger missing" in capsys.readouterr().out
+
+
+def test_tampered_crop_path_blank_crop_and_inflated_dwell_rejected(env):
+    from PIL import Image
+    from robotapp.warmup.playback_proof import analyze_crop_image
+
+    runs = env.good_three()
+    # 1. Path traversal in crop_path
+    _edit(runs[0] / "playback_evidence.json",
+          lambda d: d["evidence"][1]["frames"][0].update(crop_path="../other/watch-001-start.png"))
+    # 2. Blank solid-color crop
+    blank_rel = "playback_crops/watch-001-start.png"
+    blank_img = Image.new("RGB", (48, 48), (128, 128, 128))
+    blank_img.save(runs[1] / blank_rel)
+    blank_sha = analyze_crop_image(blank_img, stage="start", ts=0.0).sha256
+    _edit(runs[1] / "playback_evidence.json",
+          lambda d: d["evidence"][1]["frames"][0].update(sha256=blank_sha))
+    # 3. Inflated watch seconds beyond proof spent_s
+    _edit(runs[2] / "playback_evidence.json", lambda d: d["evidence"][1].update(spent_s=5.0))
+    app = env.audit()
+    for idx in (0, 1, 2):
+        rec = _rec(app, idx)
+        assert "unbacked_credit" in rec["problems"] and rec["eligible"] is False
+    assert app["confirmed"] is False and app["wasted_searches_window"] == 3
+
+
+def test_unopened_or_wrong_seed_profile_rejected(env):
+    env.add_run(minute=0, opened=False)
+    run2 = env.add_run(minute=30)
+    _edit(run2 / "events.json", lambda d: [e.update(wrong_profile=True) for e in d if e.get("t") == "seed_profile"])
+    app = env.audit()
+    for idx in (0, 1):
+        rec = _rec(app, idx)
+        assert "unbacked_credit" in rec["problems"] and rec["eligible"] is False
+    assert app["confirmed"] is False
+
+
+def test_reservation_out_of_run_and_app_mismatch_rejected(env):
+    run0 = env.add_run(minute=0)
+    run1 = env.add_run(minute=30)
+    # Move run0's reservation timestamp into run1's time window -> out of run0
+    bad_ts = (BASE + timedelta(minutes=35)).isoformat()
+    _edit(run0 / "playback_evidence.json",
+          lambda d: [r.update(ts=bad_ts) for r in d["evidence"] if r.get("t") == "search_reserved"])
+    _edit(run1 / "playback_evidence.json",
+          lambda d: [r.update(app="tiktok") for r in d["evidence"] if r.get("t") == "search_reserved"])
+    app = env.audit()
+    assert "reservation_out_of_run" in _rec(app, 0)["problems"]
+    assert "reservation_mismatch" in _rec(app, 1)["problems"]
+    assert app["orphans"] >= 1 and app["confirmed"] is False
+
+
+def test_wasted_searches_and_vpn_drop_block_confirmation(env):
+    env.add_run(minute=0, searches=(14, 6), drops=1)
+    env.add_run(minute=30, searches=(10,))
+    env.add_run(minute=60, searches=(10,))
+    app = env.audit()
+    assert _rec(app, 0)["wasted_searches"] == 1
+    assert app["wasted_searches_all"] == 1 and app["wasted_searches_window"] == 1
+    assert app["searches_all_attempts"] == 4 and app["vpn_drops_window"] == 1
+    assert app["confirmed"] is False
+
+
+def test_real_nichebench_report_schema_compatibility(env):
+    from dataclasses import asdict
+    from PIL import Image
+    from robotapp.warmup.nichebench import CaseResult, score_session_metrics, summarize
+    from robotapp.warmup.playback_proof import PlaybackProofVerdict, analyze_crop_image
+
+    app_name = "tiktok"
+    creators = CREATORS[app_name][:2]
+    for m_idx, minute in enumerate((0, 30, 60)):
+        start = BASE + timedelta(minutes=minute)
+        run = env.root / f"{start:%Y%m%d-%H%M%S-%f}-{app_name}-real{m_idx}"
+        run.mkdir()
+        (run / "playback_crops").mkdir()
+        ts = (start + timedelta(seconds=5)).isoformat()
+        env.ledger.append({"ts": ts, "wib_date": ts[:10], "app": app_name, "query": "hololive",
+                           "mode": "build_probe", "ok": True})
+        metric_events = [{"kind": "search", "phase": "seed"}]
+        evidence_rows = [{"t": "search_reserved", "app": app_name, "search_index": 1,
+                          "phase": "seed", "query": "hololive", "ts": ts}]
+        for j in range(10):
+            author = creators[j % 2]
+            vid, caption = f"tt-{m_idx}-{j}", f"hololive live clip {m_idx} {j}"
+            frames = []
+            for st_idx, (stage, fts) in enumerate((("start", 0.0), ("middle", 12.0), ("end", 25.0))):
+                env.seed += 1
+                img = Image.frombytes("RGB", (48, 48), _noise(env.seed))
+                rel = f"playback_crops/watch-{j + 1:03d}-{stage}.png"
+                img.save(run / rel)
+                frames.append(analyze_crop_image(img, stage=stage, ts=fts, crop_path=rel).summary())
+            verdict = PlaybackProofVerdict(
+                verified=True, reason="verified_motion_and_identity", app=app_name, long_form=False,
+                start_identity=(author, caption), middle_identity=(author, caption),
+                end_identity=(author, caption), identity_stable=True, frames_captured=3,
+                pairs=[{"from": "start", "to": "middle", "passed": True},
+                       {"from": "middle", "to": "end", "passed": True}],
+                frame_summaries=frames,
+            )
+            evidence_rows.append({"t": "playback_proof", "video_id": vid, "requested_s": 25.0,
+                                  "spent_s": 25.0, "niche_hit": True, **verdict.to_dict()})
+            metric_events.append({"kind": "watch", "phase": "seed", "video_id": vid,
+                                  "verified_playback": True, "full_watch": True,
+                                  "eligible": True, "is_niche": True, "seconds": 25.0})
+        nsf2_metrics = score_session_metrics(metric_events)
+        result = CaseResult(
+            name=f"live_real{m_idx}", app=app_name, kind="seed", passed=True,
+            reason="three distinct verified seed watches", seeded_handles=list(creators),
+            verified_handles=list(creators), verified_seeds=10, niche_watch_s=250.0,
+            all_watch_s=250.0, feed_hits=4, feed_total=10, vpn_drops=0,
+        )
+        report = {
+            "mode": "live", "vtubers_build_probe": True, "seed_ok": True, "vpn_drops": 0,
+            "feed_niche": {"hits": 4, "total": 10}, "nsf2_metrics": nsf2_metrics,
+            "apps": summarize([result], [app_name]), "cases": [asdict(result)],
+        }
+        evidence_payload = {
+            "app": app_name, "vtubers_build_probe": True, "feed_only": False,
+            "metric_events": metric_events, "evidence": evidence_rows, "nsf2_metrics": nsf2_metrics,
+        }
+        events_log = [{"t": "seed_profile", "app": app_name, "expected": c, "actual": c, "ok": True}
+                      for c in creators]
+        env._write(run, "report.json", report)
+        env._write(run, "playback_evidence.json", evidence_payload)
+        env._write(run, "events.json", events_log)
+    env.write_ledger()
+    tt = ev.audit(env.root, env.ledger_path, ("tiktok",))["apps"]["tiktok"]
+    assert tt["confirmed"] is True and tt["eligible_in_window"] == 3 and tt["bucket_floor"] == 10
+    assert tt["creators"] == 2 and tt["vpn_drops_window"] == 0
