@@ -1,9 +1,9 @@
 # Niche detection: catch more niche clips
 
-Status: waiting
+Status: active
 Needs user: no
 Updated: 2026-12-15 22:28
-Agent: T3 Code, Antigravity gemini-pro-orchestrator-neon, thread mcp:4b7d4ef3 (no subagents)
+Agent: T3 Code, Antigravity ULTRA (antigravity_antigravity_4) gemini-pro-orchestrator-neon, thread mcp:4b7d4ef3, subagents allowed (phase 2)
 Touches: none (code goes on the NSF2 branch, see below)
 
 ## Goal and why
@@ -33,3 +33,12 @@ Proof (2026-12-15): in the Instagram run `pm_ig_seed_1901` the robot scored the 
 
 ## Done when
 `docs/niche-detection-findings.md` exists; the fixes are committed with unit tests; the replay shows more correct niche hits and zero new false hits on the hand-checked 20; one live feed-only probe per app (TT, IG; YT if it runs) shows the new verdicts. Then report to Queen Hora and wait.
+
+## Phase 2 (owner, 2026-12-16 00:20): FEED niche detection
+Phase 1 is done. Seed detection is now strong, but FEED detection is weak: replay TT feed `3/119`, IG feed `12/157`, YT feed `4/47`. A feed item often shows little text. Goal: catch far more niche FEED items on all 3 apps, with zero new false hits and no paid AI at run time.
+- You run on Antigravity ULTRA (unlimited plan). Subagents are ALLOWED now: use Neon/Hydrogen workers for code reading, saved-screen audits, research and code. Only YOU touch the phone, one probe at a time.
+- First audit the feed misses on the saved screens (all 4 roots plus the new `RobotApp-nsf2-fix/data/nichebench/*` and `RobotApp-nsf2-yt/data/nichebench/*` runs). For each missed niche feed item, find what signal exists: on-screen text by local OCR (captions burned into the video, cover text), sound or music name, hashtags hidden behind "more", creator avatar/handle on the profile, comments, the "because you watched" label, etc. Rank the signals by gain.
+- Build the top signals. Local OCR is allowed (it already runs for YT Shorts). Keep every rule from phase 1: no loosened gates, generic gaming words stay out, a 20-item hand check with 0 false hits, replay before/after.
+- Phone: the NSF2 fixes thread (`RobotApp-nsf2-fix`) has priority, then YouTube (`RobotApp-nsf2-yt`). Before a probe check that no probe runs. Heat: start under 43 C. Use `--feed-only` probes.
+- Work in `RobotApp-nsf2` on `explore/niche-seed-feed-2`; the other 2 branches merge yours. Commit small, push often. Update this file after each step.
+Done when: replay feed niche hits at least double on TT and IG with 0 new false hits, one live feed-only probe per app shows the gain, then report to Queen Hora.
