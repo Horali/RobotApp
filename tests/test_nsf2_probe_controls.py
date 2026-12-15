@@ -12,6 +12,7 @@ import pytest
 from robotapp.ui import Element
 from robotapp.warmup import nichebench as bench
 from robotapp.warmup.base import WarmupSpec
+from robotapp.warmup.probe_device import select_pinned_usb_serial
 from robotapp.warmup.search_budget import MAX_LIVE_SEARCHES_PER_DAY, record_live_search, summary
 from robotapp.warmup.seed_steer import live_search_allowed, reserve_live_search
 
@@ -133,8 +134,14 @@ def _setup_live_fakes(
             release=lambda: (lock_events.append("release"), events.append("release")) and True,
         ),
     )
+    def fake_open_pinned_usb(adb, guard, *, pinned_serial=bench.VTUBERS_USB_SERIAL, pinned_model=bench.MODEL, **_kw):
+        inventory = f"List of devices attached\n{serial} device model:{expected_model}\n"
+        chosen = select_pinned_usb_serial(inventory, pinned_serial=pinned_serial, pinned_model=pinned_model)
+        return make_phone(adb, chosen, guard)
+
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: serial)
     monkeypatch.setattr(bench, "AdbPhone", make_phone)
+    monkeypatch.setattr(bench, "open_pinned_usb_phone", fake_open_pinned_usb)
     monkeypatch.setattr(bench, "wake_screen_stealth", _wake)
     monkeypatch.setattr(bench, "restore_screen_timeout", _restore_timeout)
     monkeypatch.setattr(bench, "ensure_standby_active", lambda *_a, **_kw: None)

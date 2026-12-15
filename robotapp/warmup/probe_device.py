@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -39,6 +40,8 @@ log = logging.getLogger("robotapp")
 PINNED_USB_SERIAL = "0953925324001286"
 PINNED_MODEL = "Infinix_X6815D"
 PINNED_USER = 11
+_MDNS_USB_RE = re.compile(r"^adb-([A-Za-z0-9]+)-")
+_DESTRUCTIVE_SHELL_RE = re.compile(r"(?:^|[;&|\s])pm\s+(?:clear|uninstall)\b", re.I)
 PINNED_HANDLES = {
     "instagram": "horalixscripts8",
     "tiktok": "vtubersclips70",
@@ -148,8 +151,11 @@ def select_pinned_usb_serial(
 ) -> str:
     """Accept ONLY an unambiguous `adb devices -l` USB row for the exact pinned serial and model.
 
-    Fail closed on empty inventory, wireless rows, foreign rows, duplicate/conflicting rows,
-    forbidden models, missing model metadata, or non-`device` state.
+    Unrelated rows (other USB devices, wireless transports, or foreign phones) are ignored without
+    ever being contacted as long as the exact pinned USB row is uniquely present and unambiguous.
+    Fail closed on empty inventory, missing exact USB row (wireless-only, alias-only, foreign-only),
+    duplicate/conflicting rows for the pinned serial, contradictory alias identity, forbidden tokens,
+    missing/wrong model metadata, or non-`device` state.
     """
     want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
     rows = parse_devices_long_rows(inventory)
@@ -160,29 +166,54 @@ def select_pinned_usb_serial(
         )
 
     for row in rows:
-        if is_wifi_serial(row.serial):
-            raise SessionCutoff(
-                "device_guard",
-                f"wireless ADB transport {row.serial!r} rejected for strict build probe",
-            )
-        if row.has_forbidden_token or _is_forbidden_model(row.model):
-            raise SessionCutoff(
-                "device_guard",
-                f"forbidden foreign device {row.serial!r} ({row.model or 'unknown'}) rejected",
-            )
-        if row.serial != want_serial:
-            raise SessionCutoff(
-                "device_guard",
-                f"foreign USB device {row.serial!r} rejected; strict build probe requires {want_serial}",
-            )
+        alias = _MDNS_USB_RE.match(row.serial)
+        if alias and alias.group(1) == want_serial:
+            if (
+                row.has_forbidden_token
+                or row.has_conflicting_model
+                or (row.model and row.model != want_model)
+            ):
+                raise SessionCutoff(
+                    "device_guard",
+                    f"contradictory ADB identity for pinned USB {want_serial}: {row.serial!r} ({row.model or 'unknown'})",
+                )
 
-    if len(rows) != 1:
+    matching = [row for row in rows if row.serial == want_serial]
+    if not matching:
+        for row in rows:
+            if row.has_forbidden_token or _is_forbidden_model(row.model):
+                raise SessionCutoff(
+                    "device_guard",
+                    f"forbidden foreign device {row.serial!r} ({row.model or 'unknown'}) rejected",
+                )
+        for row in rows:
+            if is_wifi_serial(row.serial):
+                raise SessionCutoff(
+                    "device_guard",
+                    f"wireless ADB transport {row.serial!r} rejected for strict build probe",
+                )
         raise SessionCutoff(
             "device_guard",
-            f"conflicting ADB rows ({len(rows)}) for pinned USB {want_serial}",
+            f"foreign USB device {rows[0].serial!r} rejected; strict build probe requires {want_serial}",
         )
 
-    row = rows[0]
+    if len(matching) != 1:
+        raise SessionCutoff(
+            "device_guard",
+            f"conflicting ADB rows ({len(matching)}) for pinned USB {want_serial}",
+        )
+
+    row = matching[0]
+    if is_wifi_serial(row.serial):
+        raise SessionCutoff(
+            "device_guard",
+            f"wireless ADB transport {row.serial!r} rejected for strict build probe",
+        )
+    if row.has_forbidden_token or _is_forbidden_model(row.model):
+        raise SessionCutoff(
+            "device_guard",
+            f"forbidden foreign device {row.serial!r} ({row.model or 'unknown'}) rejected",
+        )
     if row.state != "device":
         raise SessionCutoff(
             "device_guard",
@@ -349,16 +380,36 @@ class PinnedUsbAdbPhone(AdbPhone):
             "reason": "Wi-Fi sync is disabled on pinned USB build probes",
         }
 
+    def _assert_safe_command(self, args: list[str]) -> None:
+        if not args:
+            return
+        head = str(args[0]).strip().lower()
+        if head == "uninstall":
+            raise SessionCutoff(
+                "device_guard",
+                "pinned USB build probe forbids clearing app data or uninstalling apps",
+            )
+        if head == "shell":
+            cmd = " ".join(str(a) for a in args[1:])
+            if _DESTRUCTIVE_SHELL_RE.search(cmd):
+                raise SessionCutoff(
+                    "device_guard",
+                    "pinned USB build probe forbids clearing app data or uninstalling apps",
+                )
+
     def _run(self, args: list[str], timeout: int = ADB_TIMEOUT, binary_path: Path | None = None) -> str:
         self._assert_pinned()
+        self._assert_safe_command(args)
         return super()._run(args, timeout=timeout, binary_path=binary_path)
 
     def _run_bytes(self, args: list[str], timeout: int = ADB_TIMEOUT) -> bytes:
         self._assert_pinned()
+        self._assert_safe_command(args)
         return super()._run_bytes(args, timeout=timeout)
 
     def _shell_via_socket(self, command: str, timeout: int = ADB_TIMEOUT) -> str | None:
         self._assert_pinned()
+        self._assert_safe_command(["shell", command])
         return super()._shell_via_socket(command, timeout=timeout)
 
     def _online_via_socket(self, timeout: float = 10.0) -> bool | None:
@@ -567,7 +618,7 @@ def _read_youtube_identity_only(worker) -> tuple[str | None, list[Element] | Non
         _, handle = worker._read_you_channel_and_handle()
         return handle, None, False
 
-    from .youtube import extract_youtube_handle
+    from .youtube import _check_youtube_signin_block, extract_youtube_handle
 
     poster._open_you()
     height = screen.size()[1]
@@ -579,6 +630,7 @@ def _read_youtube_identity_only(worker) -> tuple[str | None, list[Element] | Non
 
     for attempt in range(6):
         elements = screen.elements()
+        _check_youtube_signin_block(elements)
         _check_worker_environment(worker, elements)
         channel = poster._channel_in(elements, height)
         view_channel = next(

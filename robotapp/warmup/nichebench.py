@@ -42,6 +42,7 @@ from .playback_proof import (
     score_session_metrics,
     stable_watch_id,
 )
+from .probe_device import open_pinned_usb_phone, verify_probe_account
 from .replay_screen import (
     REPLAY_SCENARIOS, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
     build_vtubers_spec, load_xml_elements,
@@ -1438,17 +1439,35 @@ SEARCH_INPUT_IDS = {
     "tiktok": {"i3_", "i2t"},
     "youtube": {"search_edit_text"},
 }
+ALL_SEARCH_CONTROL_IDS = (
+    {cid for ids in SEARCH_INPUT_IDS.values() for cid in ids}
+    | {"search_tab", "menu_search", "search_button", "search_bar", "search_query"}
+)
+SEARCH_CONTROL_LABELS = re.compile(
+    r"^(?:search(?:\s+(?:youtube|tiktok|instagram|and\s+explore))?)$",
+    re.I,
+)
 
 
 class GuardedScreen:
     """Guard production screen operations, including direct poster and coordinate taps."""
 
-    def __init__(self, screen, verify, dump, allow_writes: bool, inspect=lambda _elements: None):
+    def __init__(
+        self,
+        screen,
+        verify,
+        dump,
+        allow_writes: bool,
+        inspect=lambda _elements: None,
+        *,
+        forbid_search: bool = False,
+    ):
         self.raw = screen
         self.verify = verify
         self.dump = dump
         self.allow_writes = allow_writes
         self.inspect = inspect
+        self.forbid_search = bool(forbid_search)
         self.permit_write = lambda _action: False
         self.current = []
 
@@ -1461,6 +1480,12 @@ class GuardedScreen:
         self.inspect(self.current)
         self.dump(self.current, force_ocr=force_ocr)
         return self.current
+
+    def _is_search_control(self, element: Element) -> bool:
+        control = element.resource_id.rsplit("/", 1)[-1]
+        if control in ALL_SEARCH_CONTROL_IDS:
+            return True
+        return any(SEARCH_CONTROL_LABELS.fullmatch(v.strip()) for v in (element.text, element.desc) if v)
 
     def _forbidden(self, element: Element) -> bool:
         labels = [v.strip() for v in (element.text, element.desc)]
@@ -1475,6 +1500,8 @@ class GuardedScreen:
         return bool(action and (not self.allow_writes or not self.permit_write(action)))
 
     def tap(self, element):
+        if self.forbid_search and self._is_search_control(element):
+            raise SessionCutoff("search_guard", "search control is forbidden in feed-only mode")
         if self._forbidden(element):
             raise SessionCutoff("write_guard", "refused a protected screen control")
         # Check the exact point passed to u2, including the humanizer's offset.
@@ -1483,8 +1510,11 @@ class GuardedScreen:
     def _check_point(self, x, y):
         for element in self.current:
             x1, y1, x2, y2 = element.bounds
-            if x1 <= x < x2 and y1 <= y < y2 and self._forbidden(element):
-                raise SessionCutoff("write_guard", "refused a protected coordinate")
+            if x1 <= x < x2 and y1 <= y < y2:
+                if self.forbid_search and self._is_search_control(element):
+                    raise SessionCutoff("search_guard", "search control coordinate is forbidden in feed-only mode")
+                if self._forbidden(element):
+                    raise SessionCutoff("write_guard", "refused a protected coordinate")
 
     def tap_xy(self, x, y, **kwargs):
         self._check_point(x, y)
@@ -1513,14 +1543,20 @@ class GuardedScreen:
         self.raw.hide_keyboard()
 
     def clear_field(self, **kwargs):
+        if self.forbid_search:
+            raise SessionCutoff("search_guard", "text input is forbidden in feed-only mode")
         self.elements()
         self.raw.clear_field(**kwargs)
 
     def type_text(self, text, **kwargs):
+        if self.forbid_search:
+            raise SessionCutoff("search_guard", "text input is forbidden in feed-only mode")
         self.elements()
         self.raw.type_text(text, **kwargs)
 
     def set_text(self, text):
+        if self.forbid_search:
+            raise SessionCutoff("search_guard", "text input is forbidden in feed-only mode")
         self.elements()
         self.raw.set_text(text)
 
@@ -1529,12 +1565,18 @@ class GuardedScreen:
 
 
 class ProbeDriver(WarmupSessionDriver):
-    def __init__(self, *args, verify, allow_writes=False, **kwargs):
+    def __init__(self, *args, verify, allow_writes=False, forbid_search=False, **kwargs):
         self.verify = verify
         self.allow_writes = allow_writes
+        self.forbid_search = bool(forbid_search)
         self.nsf2_long_session = False
         self.nsf2_verified_count = None
+        kwargs["shots_dir"] = None
         super().__init__(*args, **kwargs)
+
+    def shot(self, *_args, **_kwargs):
+        """Never save raw screenshots during guarded probes."""
+        return None
 
     def can_write(self, action):
         target = WRITE_TARGETS.get(action)
@@ -1545,6 +1587,8 @@ class ProbeDriver(WarmupSessionDriver):
         super().check_environment(elements)
 
     def submit_search(self):
+        if self.forbid_search:
+            raise SessionCutoff("search_guard", "search submission is forbidden in feed-only mode")
         # Enter can also submit a comment. Verify the focused search field before sending it.
         elements = self.screen.elements()
         try:
@@ -1580,10 +1624,10 @@ def probe_account(worker) -> str:
         _, handle = worker._read_you_channel_and_handle()
     else:
         handle = worker.poster._handle(expected=worker.spec.account_handle)
-        if hasattr(worker, "_return_to_foryou"):
-            worker._return_to_foryou()
     if norm_handle_strict(handle or "") != worker.spec.account_handle:
         raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+    if worker.spec.platform == "tiktok" and hasattr(worker, "_return_to_foryou"):
+        worker._return_to_foryou()
     return handle
 
 
@@ -1631,6 +1675,127 @@ def cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, event
             attempt("restore Jakarta time", lambda: timezone.set_zone(phone, timezone.JAKARTA))
 
 
+_RESIDUE_RESOURCE_SUFFIXES = (
+    ":id/search_edit_text",
+    ":id/action_bar_search_edit_text",
+    ":id/search_bar_text",
+    ":id/search_query",
+    ":id/i3_",
+    ":id/i2t",
+    ":id/filter_dialog_content",
+    ":id/profile_header_follow_button",
+    ":id/profile_tab_icon_view",
+    ":id/row_search_user_follow_button",
+)
+_RESIDUE_LABELS = frozenset({
+    "edit profile",
+    "edit channel",
+    "view channel",
+    "instagram home feed",
+    "search filters",
+})
+
+
+def _is_seed_or_search_residue(platform: str, elements: list[Element]) -> bool:
+    for el in elements:
+        if el.resource_id.endswith(_RESIDUE_RESOURCE_SUFFIXES):
+            return True
+        if platform == "youtube" and el.resource_id.endswith(":id/results"):
+            return True
+        for raw in (el.text, el.desc):
+            low = (raw or "").strip().casefold()
+            if low in _RESIDUE_LABELS:
+                return True
+        if platform == "tiktok" and el.selected and (el.text or el.desc).strip().casefold() == "following":
+            return True
+    return False
+
+
+def _has_confirmed_organic_feed_surface(platform: str, worker, elements: list[Element]) -> bool:
+    if has_ad(elements) or _is_seed_or_search_residue(platform, elements):
+        return False
+    if not is_real_video_player(platform, elements, long_form=False):
+        return False
+    if platform == "instagram":
+        for el in elements:
+            if el.selected and (el.text or el.desc).strip().casefold() in {"home", "search", "search and explore", "profile"}:
+                return False
+        return True
+    if platform == "tiktok":
+        return bool(hasattr(worker, "_on_foryou") and worker._on_foryou(elements))
+    if platform == "youtube":
+        return bool(hasattr(worker, "_seed_playing") and worker._seed_playing(elements, shorts=True))
+    return False
+
+
+def _tiktok_extra_meta(elements: list[Element]) -> tuple[str, str]:
+    post_time = next(
+        (strip_bidi(e.text).casefold() for e in elements if e.resource_id.endswith(":id/tv_post_time") and e.text),
+        "",
+    )
+    music_text = next(
+        (strip_bidi(e.text).casefold() for e in elements if e.resource_id.endswith(":id/ptm") and e.text),
+        "",
+    )
+    return post_time, music_text
+
+
+def _snapshot_ledger_state(ledger_path: Path, app: str) -> tuple[list[tuple], int]:
+    """Read actual ledger keys for `app` and total entry count; fail closed if existing file is corrupt."""
+    if not ledger_path.exists():
+        return [], 0
+    raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+    entries = raw.get("entries") if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise ValueError("search ledger entries must be a list")
+    app_entries = read_app_search_reservations(ledger_path, app)
+    return [_ledger_entry_key(entry) for entry in app_entries], len(entries)
+
+
+def _observe_ledger_and_event_searches(
+    ledger_path: Path,
+    app: str,
+    before_keys: list[tuple],
+    before_total: int,
+    events: list[dict],
+) -> tuple[dict, int, int, bool]:
+    """Compute actual observed searches from ledger diff + events (never fake zeros)."""
+    ledger_corrupt = False
+    added_ledger: list[dict] = []
+    extra_other_app = 0
+    try:
+        if ledger_path.exists():
+            raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+            entries = raw.get("entries") if isinstance(raw, dict) else raw
+            if not isinstance(entries, list):
+                ledger_corrupt = True
+            else:
+                after_app = read_app_search_reservations(ledger_path, app)
+                added_ledger, _ = _diff_ledger_entries(before_keys, after_app)
+                extra_other_app = max(0, len(entries) - before_total - len(added_ledger))
+    except (OSError, UnicodeDecodeError, ValueError):
+        ledger_corrupt = True
+
+    search_events = [ev for ev in events if ev.get("t") == "search"]
+    metric_events: list[dict] = []
+    unmatched_queries: list[str] = []
+    for entry in added_ledger:
+        metric_events.append({"kind": "search", "phase": "feed_only"})
+        unmatched_queries.append(str(entry.get("query") or "").strip().casefold())
+    for _ in range(extra_other_app):
+        metric_events.append({"kind": "search", "phase": "feed_only"})
+    for ev in search_events:
+        q = str(ev.get("query") or "").strip().casefold()
+        match_idx = next((i for i, rq in enumerate(unmatched_queries) if rq == q), None)
+        if match_idx is not None:
+            unmatched_queries.pop(match_idx)
+        else:
+            metric_events.append({"kind": "search", "phase": "feed_only"})
+
+    metrics = score_session_metrics(metric_events)
+    return metrics, len(added_ledger) + extra_other_app, len(search_events), ledger_corrupt
+
+
 def sample_probe_feed(
     worker,
     result: CaseResult,
@@ -1638,6 +1803,7 @@ def sample_probe_feed(
     *,
     deadline: datetime | None = None,
     now=lambda: datetime.now(WIB),
+    require_organic_surface: bool = False,
 ) -> None:
     """Read at most `limit` feed positions, including ads and repeats."""
     if not 0 <= limit <= 20:
@@ -1657,6 +1823,8 @@ def sample_probe_feed(
         return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
 
     if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
+        if require_organic_surface:
+            result.checkpoints["organic_feed_confirmed"] = False
         return
 
     items = []
@@ -1677,6 +1845,8 @@ def sample_probe_feed(
         positions_read += 1
         if has_ad(elements):
             continue
+        if require_organic_surface and not _has_confirmed_organic_feed_surface(gate.platform, worker, elements):
+            continue
         if gate.platform == "instagram":
             creator, caption = reel_metadata(elements)
         elif gate.platform == "tiktok" and worker._on_foryou(elements):
@@ -1685,10 +1855,23 @@ def sample_probe_feed(
             creator, caption = worker._extract_shorts_meta(elements)
         else:
             continue
-        if creator and real_feed_text(caption):
-            items.append({"id": stable_target_id(gate.platform, creator, caption), "text": f"{creator} {caption}"})
+        clean_creator = norm_handle_strict(creator)
+        if not clean_creator or not real_feed_text(caption):
+            continue
+        if require_organic_surface and norm_handle_strict(caption) == clean_creator:
+            continue
+        if gate.platform == "tiktok":
+            post_time, music_text = _tiktok_extra_meta(elements)
+            item_id = stable_watch_id(gate.platform, clean_creator, caption, post_time=post_time, music_text=music_text)
+        else:
+            item_id = stable_watch_id(gate.platform, clean_creator, caption)
+        if item_id:
+            items.append({"id": item_id, "text": f"{creator} {caption}"})
     score_feed(result, items, limit)
     result.checkpoints["feed_positions_read"] = positions_read
+    if require_organic_surface:
+        result.checkpoints["organic_feed_confirmed"] = bool(items)
+        result.checkpoints["feed_unique_ids"] = len({item["id"] for item in items})
 
 
 def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir: Path,
@@ -1714,6 +1897,14 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             raise ValueError("--feed-only cannot be combined with --search-stream")
         if not 1 <= sample_feed <= 20:
             raise ValueError("--feed-only requires sample_feed between 1 and 20")
+    if is_build_probe:
+        shared_resolved = SHARED_DATA.resolve()
+        wt_resolved = WORKTREE_DATA.resolve()
+        out_resolved = out_dir.resolve()
+        if shared_resolved != wt_resolved and (
+            out_resolved == shared_resolved or shared_resolved in out_resolved.parents
+        ):
+            raise ValueError("build probe cannot write under main RobotApp/data")
     check_probe_window(now())
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android/Sdk/platform-tools/adb.exe"
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
@@ -1728,6 +1919,9 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     seed_start = None
     reason = ""
     reads = 0
+    ledger_before_keys: list[tuple] = []
+    ledger_before_total = 0
+    ledger_path_used = default_ledger_path(WORKTREE_DATA if is_build_probe else SHARED_DATA)
 
     def dump(elements, *, force_ocr):
         nonlocal reads
@@ -1751,38 +1945,45 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         guard.check("start probe")
         data_root = WORKTREE_DATA if is_build_probe else SHARED_DATA
         ledger = default_ledger_path(data_root)
-        if not is_feed_only:
+        ledger_path_used = ledger
+        if is_feed_only:
+            try:
+                ledger_before_keys, ledger_before_total = _snapshot_ledger_state(ledger, app)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                raise SessionCutoff("search_guard", "search ledger unreadable in feed-only mode") from exc
+        else:
             try:
                 allowed, why = can_live_search(app, ledger_path=ledger, now=start)
             except (OSError, ValueError) as exc:
                 raise SessionCutoff("search_budget", "search ledger unavailable") from exc
             if not allowed and not is_build_probe:
                 raise SessionCutoff("search_budget", why)
-        serial = discover_serial(adb)
-        cache_path = data_root / "transports.json"
-        usb_serial = _extract_usb_serial(serial, cache_path)
+            if is_build_probe:
+                try:
+                    ledger_before_keys, ledger_before_total = _snapshot_ledger_state(ledger, app)
+                except (OSError, UnicodeDecodeError, ValueError) as exc:
+                    raise SessionCutoff("search_budget", "search ledger unavailable") from exc
         if is_build_probe:
-            if (
-                str(serial or "").upper().startswith(("SM_", "SM-"))
-                or usb_serial != VTUBERS_USB_SERIAL
-            ):
-                raise SessionCutoff("device_guard", f"vtubers build probe requires pinned USB {VTUBERS_USB_SERIAL}")
-        phone = AdbPhone(
-            adb,
-            serial,
-            guard,
-            usb_serial=VTUBERS_USB_SERIAL if is_build_probe else usb_serial,
-            expected_model=MODEL,
-            transport_cache=cache_path,
-        )
-        if is_build_probe:
-            phone_serial = str(getattr(phone, "serial", "") or "")
-            if (
-                phone_serial.upper().startswith(("SM_", "SM-"))
-                or getattr(phone, "expected_model", "") != MODEL
-                or (not is_wifi_serial(phone_serial) and phone_serial != VTUBERS_USB_SERIAL)
-            ):
-                raise SessionCutoff("device_guard", f"vtubers build probe requires {MODEL} USB {VTUBERS_USB_SERIAL}")
+            phone = open_pinned_usb_phone(
+                adb,
+                guard,
+                pinned_serial=VTUBERS_USB_SERIAL,
+                pinned_model=MODEL,
+                sleep=sleep,
+            )
+            serial = phone.serial
+        else:
+            serial = discover_serial(adb)
+            cache_path = data_root / "transports.json"
+            usb_serial = _extract_usb_serial(serial, cache_path)
+            phone = AdbPhone(
+                adb,
+                serial,
+                guard,
+                usb_serial=usb_serial,
+                expected_model=MODEL,
+                transport_cache=cache_path,
+            )
         guard.check("after discovery")
         battery = phone.battery()
         if battery.temperature_c >= 42.0 or battery.level < 26:
@@ -1848,7 +2049,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if not vpn_ready(status):
             raise SessionCutoff("vpn_guard", "User 11 VPN app or lockdown could not be verified")
         raw_screen = U2Screen.connect(serial, guard=guard, phone=phone)
-        screen = GuardedScreen(raw_screen, verify, dump, allow_writes, inspect)
+        screen = GuardedScreen(raw_screen, verify, dump, allow_writes, inspect, forbid_search=is_feed_only)
 
         def recover_vpn():
             verify()
@@ -1869,6 +2070,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if (spec.brand_id, spec.user) != (BRAND, USER):
             raise SessionCutoff("brand_guard", "invalid probe brand or Android user")
         driver = ProbeDriver(spec, phone, screen, events.append, verify=verify, allow_writes=allow_writes,
+                             forbid_search=is_feed_only,
                              search_ledger_path=ledger, wall_clock=now, sleep=guarded_sleep,
                              ensure_vpn=recover_vpn, vpn_check_interval_s=5.0)
         driver.nsf2_long_session = False
@@ -1879,7 +2081,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             verify()
             worker.poster._open()
             driver.check_environment(screen.elements())
-            driver.handle = probe_account(worker)
+            driver.handle = verify_probe_account(worker, expected_handle=spec.account_handle, expected_user=USER)
             if is_build_probe:
                 if (
                     (spec.brand_id, spec.user) != (BRAND, USER)
@@ -1905,7 +2107,9 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     }
                     driver.nsf2_long_session = (deadline - now()).total_seconds() > 360.0
             if is_feed_only:
-                sample_probe_feed(worker, result, sample_feed, deadline=deadline, now=now)
+                sample_probe_feed(
+                    worker, result, sample_feed, deadline=deadline, now=now, require_organic_surface=True,
+                )
             else:
                 spec.targets["watch_time_s"] = max(1, int((deadline - now()).total_seconds()) - (65 if sample_feed else 20))
                 feed_reserve_s = 65 if sample_feed else 0
@@ -1928,7 +2132,9 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     watch.score(result)
                     if spec.search_stream:
                         result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
-                sample_probe_feed(worker, result, sample_feed, deadline=deadline, now=now)
+                sample_probe_feed(
+                    worker, result, sample_feed, deadline=deadline, now=now, require_organic_surface=is_build_probe,
+                )
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, NeedsHuman) as exc:
         reason = getattr(exc, "reason_code", "") or type(exc).__name__
         events.append({"t": "probe_stopped", "reason": reason})
@@ -1956,6 +2162,25 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     result.checkpoints["swipes_retry_recovered"] = sum(bool(ev.get("moved")) for ev in retry_swipes)
 
     cleanup_failed = any(ev["t"] == "cleanup_error" for ev in events)
+    observed_metrics = None
+    if is_build_probe and (is_feed_only or watch is None or watch.nsf2_metrics is None):
+        observed_metrics, ledger_added, event_searches, ledger_corrupt = _observe_ledger_and_event_searches(
+            ledger_path_used, app, ledger_before_keys, ledger_before_total, events,
+        )
+        if is_feed_only:
+            result.checkpoints["feed_only_searches_observed"] = observed_metrics["searches"]
+            result.checkpoints["feed_only_ledger_added"] = ledger_added
+            result.checkpoints["feed_only_search_events"] = event_searches
+            if ledger_corrupt or observed_metrics["searches"] > 0 or ledger_added > 0 or event_searches > 0:
+                reason = reason or "search_guard"
+                events.append({
+                    "t": "probe_stopped",
+                    "reason": "search_guard",
+                    "observed_searches": observed_metrics["searches"],
+                    "ledger_added": ledger_added,
+                    "event_searches": event_searches,
+                    "ledger_corrupt": ledger_corrupt,
+                })
     if is_feed_only:
         result.passed = result.feed_total > 0 and not cleanup_failed and not reason
         seed_ok = False
@@ -1997,7 +2222,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         nsf2_metrics = (
             watch.nsf2_metrics
             if watch is not None and watch.nsf2_metrics is not None
-            else score_session_metrics([])
+            else (observed_metrics if observed_metrics is not None else score_session_metrics([]))
         )
         report["nsf2_metrics"] = nsf2_metrics
         evidence_payload = {

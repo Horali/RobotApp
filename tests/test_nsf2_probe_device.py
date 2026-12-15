@@ -45,6 +45,24 @@ def test_select_pinned_usb_accepts_only_exact_usb_row():
 
 
 @pytest.mark.parametrize(
+    "extra_row",
+    [
+        f"192.168.1.52:5555 device model:{PINNED_MODEL} transport_id:2",
+        f"adb-{PINNED_USB_SERIAL}-5g4Eab._adb-tls-connect._tcp device model:{PINNED_MODEL} transport_id:3",
+        "R5CY123456 device model:SM_S936B transport_id:1",
+        f"9999999999999999 device model:{PINNED_MODEL} transport_id:6",
+    ],
+)
+def test_select_pinned_usb_ignores_unrelated_rows_when_exact_pin_unambiguous(extra_row):
+    inventory = (
+        "List of devices attached\n"
+        f"{extra_row}\n"
+        f"{PINNED_USB_SERIAL} device product:X6815D-GL model:{PINNED_MODEL} device:Infinix-X6815D transport_id:4\n"
+    )
+    assert select_pinned_usb_serial(inventory) == PINNED_USB_SERIAL
+
+
+@pytest.mark.parametrize(
     "inventory,expected_fragment",
     [
         ("List of devices attached\n\n", "no connected"),
@@ -57,24 +75,18 @@ def test_select_pinned_usb_accepts_only_exact_usb_row():
             "wireless",
         ),
         (
-            "List of devices attached\n"
-            f"{PINNED_USB_SERIAL} device model:{PINNED_MODEL}\n"
-            f"192.168.1.52:5555 device model:{PINNED_MODEL}\n",
-            "wireless",
-        ),
-        (
             "List of devices attached\nR5CY123456 device model:SM_S936B transport_id:1\n",
-            "forbidden",
-        ),
-        (
-            "List of devices attached\n"
-            f"{PINNED_USB_SERIAL} device model:{PINNED_MODEL}\n"
-            "R5CY123456 device model:SM_S936B transport_id:1\n",
             "forbidden",
         ),
         (
             f"List of devices attached\n9999999999999999 device model:{PINNED_MODEL} transport_id:3\n",
             "foreign USB",
+        ),
+        (
+            "List of devices attached\n"
+            f"{PINNED_USB_SERIAL} device model:{PINNED_MODEL} transport_id:4\n"
+            f"adb-{PINNED_USB_SERIAL}-5g4Eab._adb-tls-connect._tcp device model:SM_S936B transport_id:5\n",
+            "contradictory",
         ),
         (
             "List of devices attached\n"
@@ -197,6 +209,25 @@ def test_pinned_phone_rejects_wireless_cache_and_disables_wifi_sync(tmp_path):
     assert exc_info.value.reason_code == "device_guard"
 
 
+def test_pinned_phone_forbids_pm_clear_and_uninstall(monkeypatch):
+    monkeypatch.setattr(
+        adb_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("destructive ADB command must not run")),
+    )
+    phone = PinnedUsbAdbPhone(Path("adb"), PINNED_USB_SERIAL, _ok_guard())
+    for cmd in (
+        "pm clear --user 11 com.instagram.android",
+        "pm uninstall --user 11 com.zhiliaoapp.musically",
+    ):
+        with pytest.raises(SessionCutoff) as exc_info:
+            phone.shell(cmd)
+        assert exc_info.value.reason_code == "device_guard"
+    with pytest.raises(SessionCutoff) as exc_info:
+        phone._run(["uninstall", "com.google.android.youtube"])
+    assert exc_info.value.reason_code == "device_guard"
+
+
 def test_pinned_phone_relink_retries_only_exact_usb_and_recovers(monkeypatch):
     # Stock Reconnector must never be invoked by PinnedUsbAdbPhone.
     monkeypatch.setattr(
@@ -246,6 +277,53 @@ def test_pinned_phone_relink_retries_only_exact_usb_and_recovers(monkeypatch):
     assert phone.transports == [PINNED_USB_SERIAL]
     assert inventory_polls[0] == 2
     assert not any("connect" in c or "mdns" in c or "tcpip" in c for c in calls)
+
+
+def test_pinned_phone_relink_ignores_unrelated_rows_and_rejects_contradictory_retry(monkeypatch):
+    monkeypatch.setattr(
+        rec_mod,
+        "Reconnector",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("Reconnector forbidden on pinned USB")),
+    )
+    now_t = [50.0]
+
+    def clock():
+        return now_t[0]
+
+    def sleep(dt):
+        now_t[0] += float(dt)
+
+    mixed_valid = (
+        "List of devices attached\n"
+        "R5CY123456 device model:SM_S936B transport_id:1\n"
+        f"192.168.1.52:5555 device model:{PINNED_MODEL} transport_id:2\n"
+        f"{PINNED_USB_SERIAL} device model:{PINNED_MODEL} transport_id:4\n"
+    )
+    contradictory = (
+        "List of devices attached\n"
+        f"{PINNED_USB_SERIAL} device model:{PINNED_MODEL} transport_id:4\n"
+        f"{PINNED_USB_SERIAL} offline model:{PINNED_MODEL} transport_id:5\n"
+    )
+    polls = [0]
+    shell_calls = [0]
+
+    def fake_run(cmd, **_kw):
+        if cmd[1:] == ["devices", "-l"]:
+            polls[0] += 1
+            return SimpleNamespace(returncode=0, stdout=contradictory if polls[0] == 1 else mixed_valid, stderr="")
+        assert cmd[1:3] == ["-s", PINNED_USB_SERIAL], f"contacted wrong device: {cmd}"
+        shell_calls[0] += 1
+        if shell_calls[0] == 1:
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"adb.exe: device offline")
+        return SimpleNamespace(returncode=0, stdout=b"11\n", stderr=b"")
+
+    monkeypatch.setattr(adb_mod.subprocess, "run", fake_run)
+    phone = PinnedUsbAdbPhone(
+        Path("adb"), PINNED_USB_SERIAL, _ok_guard(),
+        clock=clock, sleep=sleep, relink_poll_s=0.1, relink_max_attempts=3,
+    )
+    assert phone.current_user() == 11
+    assert polls[0] == 2
 
 
 def test_pinned_phone_relink_fails_closed_on_wireless_or_foreign_device(monkeypatch):
