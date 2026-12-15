@@ -1981,8 +1981,9 @@ def sample_probe_feed(
     feed_niche_watch_s = 0.0
     feed_off_skipped = 0
     watched_feed_ids: set[str] = set()
+    min_loop_s = 18.0 if gate.platform == "youtube" else 8.0
     for index in range(limit):
-        if deadline is not None and (deadline - now()).total_seconds() < 8.0:
+        if deadline is not None and (deadline - now()).total_seconds() < min_loop_s:
             break
         if index:
             gate.driver.check_environment()
@@ -2047,7 +2048,8 @@ def sample_probe_feed(
                 },
             }
             if watch_niche and bool(reason) and item_id not in watched_feed_ids:
-                rem_s = (deadline - now()).total_seconds() - 6.0 if deadline is not None else 60.0
+                watch_reserve_s = 28.0 if gate.platform == "youtube" else 6.0
+                rem_s = (deadline - now()).total_seconds() - watch_reserve_s if deadline is not None else 60.0
                 if rem_s >= 4.0:
                     try:
                         spent, full = gate.driver.watch_niche_item(

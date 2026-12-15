@@ -567,3 +567,102 @@ def test_open_channel_filter_retries_sticky_spinner_dropdown(tmp_path):
     assert screen.channels_taps == 2
     assert screen.stage == "filtered"
 
+
+def test_channel_shorts_tiles_rejects_home_video_sliver_and_miniplayer():
+    els = [
+        Element(
+            desc="DETROIT: BECOME HUMAN - 3 hours - play video",
+            bounds=(936, 1465, 1080, 2176),
+            clickable=True,
+        ),
+        Element(
+            resource_id=f"{YT}floaty_bar_controls_view",
+            desc="Minimized player",
+            bounds=(480, 1848, 1056, 2172),
+            clickable=True,
+        ),
+        Element(
+            desc="Short 1, 100 views - play Short",
+            bounds=(0, 1422, 358, 2019),
+            clickable=True,
+        ),
+        Element(
+            desc="Short covered by miniplayer, 100 views - play Short",
+            bounds=(722, 1422, 1080, 2019),
+            clickable=True,
+        ),
+    ]
+    tiles = YouTubeWarmup._channel_shorts_tiles(els, 1080, 2460, 1300)
+    assert [t.desc for t in tiles] == ["Short 1, 100 views - play Short"]
+
+
+def test_long_session_swipes_past_in_feed_sponsored_litho_ad(tmp_path):
+    class _AdInChainScreen:
+        def __init__(self):
+            self.state = "channel"
+            self.shorts_taps = 0
+            self.shorts_selected = False
+            self.idx = 0
+            self.swipes = 0
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.state == "channel":
+                els = [
+                    Element(text="Home", bounds=(48, 1110, 192, 1254), clickable=True, selected=not self.shorts_selected),
+                    Element(text="Shorts", bounds=(412, 1110, 628, 1254), clickable=True, selected=self.shorts_selected),
+                ]
+                if self.shorts_selected:
+                    els.append(Element(desc="Tile 0 - play Short", bounds=(0, 1422, 358, 2019), clickable=True))
+                else:
+                    els.append(Element(desc="Long stream - play video", bounds=(936, 1465, 1080, 2176), clickable=True))
+                return els
+            base = _blank_litho_shorts()
+            if not force_ocr:
+                return base
+            if self.idx == 0:
+                return base + _valid_ocr("Hololive clip 1 #hololive", "@hololiveEnglish")
+            if self.idx == 1:
+                return base + [
+                    Element(text="Sponsored · Hot Wheels", desc="Sponsored · Hot Wheels",
+                            resource_id="vision:ocr", bounds=(164, 1833, 564, 1875)),
+                ]
+            return base + _valid_ocr("Hololive clip 2 #hololive", "@hololiveEnglish")
+
+        def tap(self, el):
+            if el.says("Shorts"):
+                self.shorts_taps += 1
+                if self.shorts_taps >= 2:
+                    self.shorts_selected = True
+            elif "Tile 0" in (el.desc or ""):
+                self.state = "shorts"
+
+        def swipe_curve(self, _plan):
+            self.swipes += 1
+            self.idx += 1
+
+        def swipe_up(self):
+            self.swipes += 1
+            self.idx += 1
+
+        def press_back(self):
+            self.state = "channel"
+
+    screen = _AdInChainScreen()
+    clock = SimClock(start=0.0)
+    driver, _ = _make_yt_driver(screen, clock, tmp_path=tmp_path, watch_time_s=900, nsf2_long_session=True)
+    worker = YouTubeWarmup(driver)
+    verified_state = Nsf2VerifiedLoopState(driver, target=2)
+    watched = worker._watch_seed_channel_long_session(
+        "hololiveenglish",
+        "hololive English",
+        driver.clock() + 600,
+        verified_state=verified_state,
+        seen_clips=set(),
+    )
+    assert screen.shorts_taps == 2
+    assert watched == 2
+
+

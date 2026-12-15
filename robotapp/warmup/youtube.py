@@ -105,7 +105,7 @@ _LITHO_OVERLAY_REJECT = frozenset({
     "install",
 })
 _LITHO_AD_RE = re.compile(
-    r"\b(?:sponsored|paid partnership|advertisement|promoted|install|download|shop now|buy now|visit advertiser)\b"
+    r"\b(?:sponsored|paid partnership|advertisement|promoted|install|download|shop now|buy now|visit advertiser|visit site|skip ad)\b"
     r"|^ad(?:\s+\d+(?:\s+of\s+\d+)?)?$",
     re.IGNORECASE,
 )
@@ -749,14 +749,20 @@ class YouTubeWarmup:
 
         max_non_niche_skips = 6
         non_niche_skips = 0
+        consec_ads = 0
         for _ in range(max_chain):
             if (verified_state is not None and verified_state.exhausted()) or watch_left() < 1.5:
                 break
             cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
             self.driver.check_environment(cur)
-            cur = self._ensure_shorts_playing(cur)
+            cur, is_ad_frame = self._resolve_shorts_frame(cur)
             if cur is None:
+                if is_ad_frame and consec_ads < 3 and watch_left() >= 1.5:
+                    consec_ads += 1
+                    self.driver.swipe_next_feed_item()
+                    continue
                 break
+            consec_ads = 0
             creator, caption = self._extract_shorts_meta_with_ocr(cur)
             combined = f"{creator} {caption}".strip()
             sig = extract_niche_signals(
@@ -1024,15 +1030,45 @@ class YouTubeWarmup:
                         self._maybe_engage_watch(watch_els, tid, creator, title, est_left=est_left)
             self.poster._back_to_feed()
 
+    def _close_miniplayer(self, els: list[Element]) -> bool:
+        """Close a floating minimized YouTube player if it covers channel content."""
+        close_btn = next(
+            (
+                e for e in els
+                if e.enabled
+                and e.clickable
+                and (
+                    e.resource_id.endswith(":id/modern_miniplayer_close")
+                    or e.says("Close minimized player")
+                )
+            ),
+            None,
+        )
+        if close_btn is not None and self.driver.safe_tap(close_btn):
+            self.driver.sleep(0.8)
+            return True
+        return False
+
     def _back_to_channel(self, expected_handle: str) -> None:
         _, height = self.screen.size()
         for attempt in range(4):
             els = filter_app_elements(self.screen.elements())
+            has_channel_tabs = any(
+                height * 0.08 <= e.bounds[1] <= height * 0.72 and (e.says("Videos") or e.says("Shorts"))
+                for e in els
+            )
+            has_miniplayer = any(
+                e.resource_id.endswith((":id/floaty_bar_controls_view", ":id/modern_miniplayer_close"))
+                or e.says("Minimized player")
+                for e in els
+            )
+            if has_channel_tabs and has_miniplayer:
+                self._close_miniplayer(els)
+                return
             if not self._seed_playing(els, shorts=True) and not self._seed_playing(els, shorts=False):
-                if any(
-                    height * 0.08 <= e.bounds[1] <= height * 0.72 and (e.says("Videos") or e.says("Shorts"))
-                    for e in els
-                ) or (expected_handle and any(handles_equal(strip_bidi(e.text or e.desc), expected_handle) for e in els)):
+                if has_channel_tabs or (
+                    expected_handle and any(handles_equal(strip_bidi(e.text or e.desc), expected_handle) for e in els)
+                ):
                     return
             if attempt < 3:
                 self.screen.press_back()
@@ -1523,6 +1559,12 @@ class YouTubeWarmup:
     ) -> list[Element]:
         from .youtube_route import _element_overlaps_protected, _is_protected_control
 
+        miniplayer_boxes = [
+            e.bounds for e in els
+            if e.resource_id.endswith((":id/floaty_bar_controls_view", ":id/floaty_bar_time_bar_view"))
+            or e.says("Minimized player")
+        ]
+
         tiles: list[Element] = []
         for e in els:
             if not (e.enabled and e.clickable and is_safe_warmup_target(e)):
@@ -1535,6 +1577,7 @@ class YouTubeWarmup:
             if any(
                 bad in low
                 for bad in (
+                    "play video",
                     "subscribe",
                     "description",
                     "more actions",
@@ -1543,13 +1586,25 @@ class YouTubeWarmup:
                     "sponsored",
                     "install",
                     "download",
+                    "minimized player",
                 )
             ):
                 continue
             if _is_protected_control(e) or _element_overlaps_protected(e, els):
                 continue
+            if any(
+                e.bounds[0] < mb[2] and e.bounds[2] > mb[0] and e.bounds[1] < mb[3] and e.bounds[3] > mb[1]
+                for mb in miniplayer_boxes
+            ):
+                continue
+            tile_w = e.bounds[2] - e.bounds[0]
+            tile_h = e.bounds[3] - e.bounds[1]
             is_play_short = "play short" in low and e.area >= width * height * 0.015
-            is_portrait = e.area >= width * height * 0.03 and (e.bounds[3] - e.bounds[1]) > (e.bounds[2] - e.bounds[0])
+            is_portrait = (
+                e.area >= width * height * 0.03
+                and tile_h > tile_w
+                and width * 0.22 <= tile_w <= width * 0.55
+            )
             if is_play_short or is_portrait:
                 tiles.append(e)
         tiles.sort(key=lambda e: (e.bounds[1], e.bounds[0]))
@@ -1596,27 +1651,40 @@ class YouTubeWarmup:
         if seen_clips is None:
             seen_clips = set()
 
-        def channel_tab(name: str) -> Element | None:
+        def channel_tab(name: str, cur_els: list[Element] | None = None) -> Element | None:
+            pool = filter_app_elements(self.screen.elements()) if cur_els is None else cur_els
             return next(
                 (
-                    e for e in filter_app_elements(self.screen.elements())
+                    e for e in pool
                     if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says(name)
                 ),
                 None,
             )
 
-        shorts = channel_tab("Shorts")
+        def ensure_shorts_tab(cur_els: list[Element] | None = None) -> Element | None:
+            tab = channel_tab("Shorts", cur_els)
+            for _ in range(3):
+                if tab is None:
+                    return None
+                if tab.selected:
+                    return tab
+                if not self.driver.safe_tap(tab):
+                    return None
+                self.driver.sleep(1.5)
+                fresh = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(fresh)
+                tab = channel_tab("Shorts", fresh)
+            return tab if (tab is not None and tab.selected) else None
+
+        shorts = ensure_shorts_tab()
         if shorts is None or not self._seed_watch_left(deadline) or verified_state.exhausted():
             return 0
-        if not shorts.selected:
-            if not self.driver.safe_tap(shorts):
-                return 0
-            self.driver.sleep(1.5)
 
         watched = 0
         tried_tiles: set[tuple[str, tuple[int, int, int, int]]] = set()
         last_page_fp: tuple[tuple[str, tuple[int, int, int, int]], ...] | None = None
         stale_scrolls = 0
+        overlay_backs = 0
         max_non_niche_skips = 6
         non_niche_skips = 0
 
@@ -1625,6 +1693,26 @@ class YouTubeWarmup:
                 break
             els = filter_app_elements(self.screen.elements())
             self.driver.check_environment(els)
+            if self._close_miniplayer(els):
+                els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(els)
+            cur_shorts_tab = channel_tab("Shorts", els)
+            if cur_shorts_tab is not None and not cur_shorts_tab.selected:
+                cur_shorts_tab = ensure_shorts_tab(els)
+                if cur_shorts_tab is None:
+                    break
+                els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(els)
+            elif cur_shorts_tab is None and not any(
+                height * 0.08 <= e.bounds[1] <= height * 0.72 and any(e.says(tab) for tab in ("Videos", "Home", "Live"))
+                for e in els
+            ):
+                if overlay_backs < 2:
+                    overlay_backs += 1
+                    self.screen.press_back()
+                    self.driver.sleep(1.0)
+                    continue
+                break
             tab_bottom = max(
                 (
                     e.bounds[3]
@@ -1676,15 +1764,21 @@ class YouTubeWarmup:
             )
             consec_non_creator = 0
             consec_seen = 0
+            consec_ads = 0
             budget_exhausted = False
             for _ in range(max(25, verified_state.max_raw_attempts + 6)):
                 if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
                     break
                 cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
                 self.driver.check_environment(cur)
-                cur = self._ensure_shorts_playing(cur)
+                cur, is_ad_frame = self._resolve_shorts_frame(cur)
                 if cur is None:
+                    if is_ad_frame and consec_ads < 3 and self._seed_watch_left(deadline) > 0:
+                        consec_ads += 1
+                        self.driver.swipe_next_feed_item()
+                        continue
                     break
+                consec_ads = 0
                 creator, caption = self._extract_shorts_meta_with_ocr(cur)
                 combined = f"{creator} {caption}".strip()
                 sig = extract_niche_signals(
@@ -1787,10 +1881,7 @@ class YouTubeWarmup:
             self._back_to_channel(handle)
             if budget_exhausted or verified_state.exhausted():
                 break
-            cur_tab = channel_tab("Shorts")
-            if cur_tab is not None and not cur_tab.selected:
-                if self.driver.safe_tap(cur_tab):
-                    self.driver.sleep(1.2)
+            ensure_shorts_tab()
         return watched
 
     def _watch_seed_channel(
@@ -2654,17 +2745,44 @@ class YouTubeWarmup:
             return False
         return is_real_video_player("youtube", elements, long_form=not shorts)
 
-    def _ensure_shorts_playing(self, elements: list[Element]) -> list[Element] | None:
-        """Return playing elements, running one fail-closed OCR read for a blank Litho Shorts frame."""
+    def _resolve_shorts_frame(self, elements: list[Element]) -> tuple[list[Element] | None, bool]:
+        """Return ``(playing_elements, is_ad)`` with at most one OCR read for blank Litho Shorts."""
+        has_shorts_surface = any(
+            e.resource_id.endswith((":id/reel_watch_fragment_root", ":id/reel_player_page_container"))
+            for e in elements
+        ) and not any(
+            e.resource_id.endswith((":id/search_query", ":id/search_edit_text"))
+            for e in elements
+        )
         if self._seed_playing(elements, shorts=True):
-            return elements
+            return elements, False
+        if has_shorts_surface and any(
+            _LITHO_AD_RE.search(strip_bidi(v))
+            for e in elements
+            for v in (e.text, e.desc)
+            if v
+        ):
+            return None, True
         if not is_youtube_blank_litho_shorts_container(elements):
-            return None
+            return None, False
         try:
             ocr_els = filter_app_elements(self.screen.elements(force_ocr=True))
         except Exception:  # noqa: BLE001 - OCR may be unavailable
-            return None
-        return ocr_els if self._seed_playing(ocr_els, shorts=True) else None
+            return None, False
+        if self._seed_playing(ocr_els, shorts=True):
+            return ocr_els, False
+        is_ad = has_shorts_surface and any(
+            _LITHO_AD_RE.search(strip_bidi(v))
+            for e in ocr_els
+            for v in (e.text, e.desc)
+            if v
+        )
+        return None, is_ad
+
+    def _ensure_shorts_playing(self, elements: list[Element]) -> list[Element] | None:
+        """Return playing elements, running one fail-closed OCR read for a blank Litho Shorts frame."""
+        playing, _ = self._resolve_shorts_frame(elements)
+        return playing
 
     def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
         width, height = self.screen.size()
