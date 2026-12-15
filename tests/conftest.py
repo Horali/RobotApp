@@ -1,4 +1,4 @@
-"""Shared pytest safeguards: never let test runs pollute production `data/incidents/`."""
+"""Shared pytest safeguards for local state and external services."""
 
 from __future__ import annotations
 
@@ -10,6 +10,13 @@ from robotapp import incidents as incidents_mod
 from robotapp.config import REPO_ROOT
 
 _PROD_INCIDENTS = (REPO_ROOT / "data" / "incidents").resolve()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_local_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use a test-local phone lock, window override, and runtime data directory."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
+    monkeypatch.setenv("ROBOTAPP_DATA", str(tmp_path / "data"))
 
 
 @pytest.fixture(autouse=True)

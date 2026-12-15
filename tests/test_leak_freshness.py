@@ -46,7 +46,9 @@ def test_a_fresh_page_is_read() -> None:
     assert "?t=" in phone.urls[0]          # it asked for a live copy
 
 
-def test_a_cached_page_is_not_an_answer() -> None:
+def test_a_cached_page_is_not_an_answer(monkeypatch) -> None:
+    # This test uses accessibility text; the fake screenshot cannot supply OCR text.
+    monkeypatch.setattr("robotapp.leakcheck._ocr_trace_text", lambda screen: "")
     phone = Phone()
     old = time.time() - 3600                 # an hour old: the browser had it from before the network died
     screen = FakeScreen([el(PAGE.format(ts=f"{old:.3f}"))])
