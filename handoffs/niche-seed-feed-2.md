@@ -34,7 +34,8 @@ Make the vtubers warmup niche on IG, TT and YT with almost no live searches. Fee
 4. Report at 3/3 live or stuck after 5 tries on same failure.
 
 ## Open problems / decisions
-- No live NSF2 proof yet; 0/3 per app. No motion-verifiable watch yet.
+- Live proof so far: IG seed 1/3 passes (pm_ig_seed_1901); TT and YT 0/3. See the pm loop note above.
+- Owner phone review (2026-12-15 19:40), fix later: (1) niche watch is always exactly 38.0 s (robotic; vary it, often watch full); (2) open the feed tab with a refresh after the searches (TT: tap Home again, IG: re-tap Reels) before the feed sample; (3) sample_probe_feed only reads 10 items and swipes on, even on niche matches: it must dwell on niche matches like the real session; (4) 0 likes/follows because the loop ran without --allow-writes; vtubers has no write caps, so add it next run.
 - Simulated and hybrid metrics are never live evidence. Keep actual baseline 23+23+9=55 clear.
 - Keep evidence, every failure, stop conditions, hard guards, prior evidence and ledger entries. Never invent S11 credit. Never claim success before evidence.
 - Permanent link loss may prevent User0 cleanup; never rebind.
