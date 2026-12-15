@@ -456,3 +456,27 @@ def test_r5_ig_only_rotates_after_an_opt_in_lookalike_miss(tmp_path, monkeypatch
     assert (targets[0].handle != "vestiazeta") is expected_miss
     monkeypatch.delenv(instagram.IG_LOOKALIKE_ROTATION_ENV, raising=False)
     assert warmup._recent_seed_handles() == prior
+
+
+@pytest.mark.parametrize(("queries", "expected"), [
+    (["hololive", "nijisanji", "holostars"], ["nijisanji", "holostars"]),
+    (["hololive", "nijisanji"], ["nijisanji", "hololive"]),
+])
+def test_off_niche_reels_re_searches_rotate_queries(monkeypatch, queries, expected):
+    warmup, screen, driver = _warmup(watch_time_s=600)
+    warmup.spec.seed_and_steer = False
+    warmup.spec.test_mode = True
+    warmup.spec.niche_searches = 99
+    warmup.spec.search_queries = list(queries)
+    screen.screen_state = "reels"
+    seen: list[str] = []
+
+    def search(query, **_kwargs):
+        seen.append(query)
+        if len(seen) == 2:
+            driver.watch_s = 600
+
+    monkeypatch.setattr(warmup, "_search_steer", search)
+    monkeypatch.setattr(warmup, "_open_reels_tab", lambda: None)
+    warmup._reels_loop()
+    assert seen == expected

@@ -1047,6 +1047,7 @@ class InstagramWarmup:
                     re_searches += 1
                     off_streak = 0
                     re_q = queries[re_q_idx % len(queries)]
+                    re_q_idx += 1
                     self._search_steer(re_q, off_niche=False, max_reels=1 if self.spec.test_mode else 2)
                     self._open_reels_tab()
                     continue
