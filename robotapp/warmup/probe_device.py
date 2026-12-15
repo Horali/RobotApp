@@ -31,9 +31,9 @@ from .. import adb as adb_mod
 from ..adb import ADB_TIMEOUT, LINK_DEAD_LIMIT_S, AdbPhone
 from ..errors import NeedsHuman, NonRecoverableStop
 from ..reconnect import _is_forbidden_model, is_wifi_serial
-from ..ui import Element, ScreenTimeout, wait_for
+from ..ui import Element, ScreenTimeout, Signature, clear_blockers, find_exact, is_system_nav, wait_for
 from .base import SessionCutoff, filter_app_elements
-from .seed_steer import norm_handle_strict
+from .seed_steer import norm_handle_strict, strip_bidi
 
 log = logging.getLogger("robotapp")
 
@@ -456,7 +456,7 @@ class _PinnedTransportAdbPhone(AdbPhone):
         adb_port: int | None = None,
         persistent_socket: bool = False,
         relink_poll_s: float = 0.5,
-        relink_max_attempts: int = 4,
+        relink_max_attempts: int = 10,
         verify_identity_on_relink: bool = False,
     ) -> None:
         want_serial, want_model = _validate_pin_spec(pinned_serial, pinned_model)
@@ -810,7 +810,7 @@ def open_pinned_probe_phone(
     link_dead_limit_s: float = LINK_DEAD_LIMIT_S,
     persistent_socket: bool = False,
     relink_poll_s: float = 0.5,
-    relink_max_attempts: int = 4,
+    relink_max_attempts: int = 10,
     handshake_timeout_s: float = 10.0,
 ) -> _PinnedTransportAdbPhone:
     """Discover, construct, and hardware-verify a pinned USB or paired mDNS TLS phone."""
@@ -955,10 +955,99 @@ def _call_back_to_feed(poster, initial_elements: list[Element] | None = None) ->
         fn()
 
 
-def _read_instagram_identity_only(worker) -> tuple[str | None, list[Element] | None, bool]:
+_ANDROID_RES_ID_HANDLE_RE = re.compile(r"^@\d{5,}$")
+_STRICT_HANDLE_TOKEN_RE = re.compile(r"^@([A-Za-z0-9._]{2,32})$")
+_OCR_AT_HANDLE_RE = re.compile(r"@\s?([A-Za-z0-9._|-]{3,35})")
+_OCR_LOOKALIKE_TRANS = str.maketrans({"0": "o", "1": "l", "i": "l", "|": "l", "5": "s", "8": "b"})
+_TT_PROBE_PROFILE_SIG = Signature(
+    "tiktok probe profile",
+    any_of=("Edit profile", "Edit", "Followers", "Follower", "Profile menu", "Profile views", "Profile photo", "Share profile"),
+    none_of=("For You",),
+)
+
+
+def _ocr_fold_key(raw: str) -> str:
+    cleaned = norm_handle_strict(strip_bidi(raw or ""))
+    return cleaned.translate(_OCR_LOOKALIKE_TRANS)
+
+
+def _match_ocr_handle_in_header(
+    elements: list[Element],
+    *,
+    height: int,
+    max_y_frac: float,
+    expected_handle: str,
+    allow_bare: bool = False,
+) -> str | None:
+    """Confirm `expected_handle` from header OCR elements only (never fabricates a wrong handle)."""
+    want = norm_handle_strict(expected_handle)
+    if not want:
+        return None
+    want_key = _ocr_fold_key(want)
+    y_limit = height * max_y_frac
+    for el in filter_app_elements(elements):
+        if el.bounds[1] >= y_limit:
+            continue
+        for raw in (el.text, el.desc):
+            txt = strip_bidi(raw or "").strip()
+            if not txt:
+                continue
+            for match in _OCR_AT_HANDLE_RE.finditer(txt):
+                cand = match.group(1).strip("._|-")
+                if not cand or _ANDROID_RES_ID_HANDLE_RE.fullmatch(f"@{cand}"):
+                    continue
+                if norm_handle_strict(cand) == want or _ocr_fold_key(cand) == want_key:
+                    return f"@{want}"
+            if allow_bare:
+                for tok in re.findall(r"[A-Za-z0-9._]{3,32}", txt):
+                    if norm_handle_strict(tok) == want or _ocr_fold_key(tok) == want_key:
+                        return want
+    return None
+
+
+def _read_screen_ocr(worker, screen) -> list[Element]:
+    if hasattr(worker, "_with_optional_ocr"):
+        try:
+            _, ocr_els, _ = worker._with_optional_ocr(lambda _els: None)
+            if ocr_els:
+                return list(ocr_els)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        sig = inspect.signature(screen.elements)
+        if "force_ocr" in sig.parameters:
+            return list(screen.elements(force_ocr=True))
+    except Exception:  # noqa: BLE001
+        pass
+    return []
+
+
+def _extract_instagram_profile_handle(elements: list[Element], height: int, *, instagram_pkg: str, handle_re) -> str | None:
+    titles: set[str] = set()
+    for e in elements:
+        if e.resource_id == f"{instagram_pkg}:id/action_bar_title" and e.bounds[1] < height * 0.25:
+            title = strip_bidi(e.text or e.desc).strip()
+            if title and handle_re.fullmatch(title):
+                titles.add(title)
+    if titles:
+        return next(iter(titles)) if len(titles) == 1 else None
+    at_handles: set[str] = set()
+    for e in elements:
+        if e.bounds[1] >= height * 0.25:
+            continue
+        if is_system_nav(e) or (e.resource_id or "").startswith("com.android.systemui:"):
+            continue
+        txt = strip_bidi(e.text or "").strip()
+        if txt.startswith("@") and not _ANDROID_RES_ID_HANDLE_RE.fullmatch(txt) and handle_re.fullmatch(txt):
+            at_handles.add(txt)
+    return next(iter(at_handles)) if len(at_handles) == 1 else None
+
+
+def _read_instagram_identity_only(worker, *, expected_handle: str = "") -> tuple[str | None, list[Element] | None, bool]:
     """Read Instagram @handle on Profile (or read-only own story avatar) WITHOUT calling `_back_to_feed`."""
     poster = getattr(worker, "poster", None)
-    screen = getattr(worker, "screen", None) or getattr(getattr(worker, "driver", None), "screen", None)
+    driver = getattr(worker, "driver", None)
+    screen = getattr(worker, "screen", None) or getattr(driver, "screen", None)
     if poster is None:
         return None, None, False
     if not (hasattr(poster, "_tap_nav") and screen is not None and hasattr(screen, "elements")):
@@ -966,38 +1055,201 @@ def _read_instagram_identity_only(worker) -> tuple[str | None, list[Element] | N
 
     from ..post.instagram import INSTAGRAM, _HANDLE_PROFILE, _PROFILE_HANDLE
 
+    sleep_fn = getattr(driver, "sleep", None) if callable(getattr(driver, "sleep", None)) else time.sleep
+    own_story = getattr(poster, "_own_story_handle", None)
     elements: list[Element] | None = None
-    try:
-        if not poster._tap_nav("Profile"):
+
+    for attempt in range(2):
+        try:
+            tapped = poster._tap_nav("Profile")
+            if not tapped:
+                fallback_els = screen.elements()
+                _check_worker_environment(worker, fallback_els)
+                story_handle = own_story(fallback_els) if callable(own_story) else None
+                if story_handle is not None:
+                    return story_handle, None, True
+                if attempt == 0 and callable(getattr(screen, "tap", None)):
+                    try:
+                        clear_blockers(screen, fallback_els, ("Profile", "Home"), platform="instagram", allow_unknown_dismiss=False)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    sleep_fn(0.4)
+                    continue
+                return None, None, True
+            elements = wait_for(screen, _HANDLE_PROFILE, 12 if attempt == 0 else 10)
+            break
+        except ScreenTimeout:
             fallback_els = screen.elements()
             _check_worker_environment(worker, fallback_els)
-            own_story = getattr(poster, "_own_story_handle", None)
-            return (own_story(fallback_els) if callable(own_story) else None), None, True
-        elements = wait_for(screen, _HANDLE_PROFILE, 20)
-    except ScreenTimeout:
-        fallback_els = screen.elements()
-        _check_worker_environment(worker, fallback_els)
-        own_story = getattr(poster, "_own_story_handle", None)
-        return (own_story(fallback_els) if callable(own_story) else None), None, True
+            story_handle = own_story(fallback_els) if callable(own_story) else None
+            if story_handle is not None:
+                return story_handle, None, True
+            if attempt == 0 and callable(getattr(screen, "tap", None)):
+                try:
+                    clear_blockers(screen, fallback_els, ("Profile", "Edit profile"), platform="instagram", allow_unknown_dismiss=False)
+                except Exception:  # noqa: BLE001
+                    pass
+                sleep_fn(0.4)
+                continue
+            return None, None, True
+
+    if elements is None:
+        return None, None, True
 
     _check_worker_environment(worker, elements)
     height = screen.size()[1]
-    titles = {
-        title
-        for e in elements
-        if e.resource_id == f"{INSTAGRAM}:id/action_bar_title"
-        and e.bounds[1] < height * 0.25
-        and _PROFILE_HANDLE.fullmatch(title := (e.text or e.desc).strip())
-    }
-    handles = titles or {
-        text
-        for e in elements
-        if e.bounds[1] < height * 0.25
-        and (text := e.text.strip()).startswith("@")
-        and _PROFILE_HANDLE.fullmatch(text)
-    }
-    handle = next(iter(handles)) if len(handles) == 1 else None
+    handle = _extract_instagram_profile_handle(elements, height, instagram_pkg=INSTAGRAM, handle_re=_PROFILE_HANDLE)
+    if handle is None:
+        # Profile container matched before action_bar_title hydrated; allow one short settle re-read.
+        sleep_fn(0.6)
+        settled = screen.elements()
+        _check_worker_environment(worker, settled)
+        elements = settled
+        handle = _extract_instagram_profile_handle(settled, height, instagram_pkg=INSTAGRAM, handle_re=_PROFILE_HANDLE)
+    if handle is None and expected_handle:
+        ocr_els = _read_screen_ocr(worker, screen)
+        if ocr_els:
+            handle = _match_ocr_handle_in_header(
+                ocr_els, height=height, max_y_frac=0.25, expected_handle=expected_handle, allow_bare=True,
+            )
     return handle, elements, True
+
+
+def _is_tiktok_profile_tree(elements: list[Element]) -> bool:
+    if any(e.resource_id.endswith((":id/video_seek_bar", ":id/long_press_layout")) for e in elements):
+        return False
+    if find_exact(elements, "For You") is not None:
+        return False
+    for e in elements:
+        if e.resource_id.endswith((":id/ta5", ":id/t_3")):
+            raw = strip_bidi(e.text or "").strip()
+            if raw.startswith("@") and " " not in raw and not _ANDROID_RES_ID_HANDLE_RE.fullmatch(raw):
+                return True
+    return _TT_PROBE_PROFILE_SIG.matches(elements)
+
+
+def _extract_tiktok_profile_handle(elements: list[Element], height: int) -> str | None:
+    for e in elements:
+        if e.resource_id.endswith((":id/ta5", ":id/t_3")) and e.bounds[1] < height * 0.55:
+            raw = strip_bidi(e.text or "").strip()
+            if raw.startswith("@") and " " not in raw and not _ANDROID_RES_ID_HANDLE_RE.fullmatch(raw):
+                return raw
+    for e in filter_app_elements(elements):
+        if e.bounds[1] >= height * 0.48:
+            continue
+        if e.resource_id.endswith((":id/desc", ":id/tb5", ":id/r6y")):
+            continue
+        for val in (e.text, e.desc):
+            raw = strip_bidi(val or "").strip()
+            if _STRICT_HANDLE_TOKEN_RE.fullmatch(raw) and not _ANDROID_RES_ID_HANDLE_RE.fullmatch(raw):
+                return raw
+    return None
+
+
+def _read_tiktok_identity_only(worker, *, expected_handle: str = "") -> tuple[str | None, list[Element] | None, bool]:
+    """Verify TikTok @handle on Profile only, immune to For You 'Following' and '@2131829834' resource IDs."""
+    poster = getattr(worker, "poster", None)
+    driver = getattr(worker, "driver", None)
+    screen = getattr(worker, "screen", None) or getattr(driver, "screen", None)
+    if poster is None or screen is None or not hasattr(screen, "elements") or not hasattr(screen, "size"):
+        return _call_handle(worker.poster._handle, expected_handle), None, False
+    if not (hasattr(poster, "_tap_nav") or hasattr(screen, "tap")):
+        return _call_handle(worker.poster._handle, expected_handle), None, False
+
+    sleep_fn = getattr(driver, "sleep", None) if callable(getattr(driver, "sleep", None)) else time.sleep
+    height = screen.size()[1]
+
+    def _tap_profile(cur_els: list[Element]) -> bool:
+        matches = [
+            e
+            for e in cur_els
+            if not is_system_nav(e)
+            and not (e.resource_id or "").startswith("com.android.systemui:")
+            and e.enabled
+            and e.bounds[1] >= height * 0.85
+            and (e.says("Profile") or e.resource_id.endswith(":id/ose"))
+        ]
+        if matches and callable(getattr(screen, "tap", None)):
+            target = next((e for e in matches if e.clickable), matches[0])
+            screen.tap(target)
+            return True
+        tap_nav = getattr(poster, "_tap_nav", None)
+        if callable(tap_nav):
+            return bool(tap_nav("Profile"))
+        return False
+
+    elements = screen.elements()
+    _check_worker_environment(worker, elements)
+
+    for attempt in range(3):
+        if _is_tiktok_profile_tree(elements):
+            break
+        draft = find_exact(elements, "Save draft")
+        if draft is not None and callable(getattr(screen, "tap", None)):
+            screen.tap(draft)
+            sleep_fn(0.5)
+            elements = screen.elements()
+            _check_worker_environment(worker, elements)
+            continue
+        if not _tap_profile(elements):
+            if callable(getattr(screen, "tap", None)):
+                try:
+                    clear_blockers(screen, elements, ("Profile", "Home"), platform="tiktok", allow_unknown_dismiss=False)
+                except Exception:  # noqa: BLE001
+                    pass
+            if attempt == 1 and callable(getattr(screen, "press_back", None)):
+                screen.press_back()
+            sleep_fn(0.5)
+            elements = screen.elements()
+            _check_worker_environment(worker, elements)
+            continue
+        try:
+            elements = wait_for(screen, _TT_PROBE_PROFILE_SIG, 8.0)
+        except ScreenTimeout:
+            elements = screen.elements()
+        _check_worker_environment(worker, elements)
+        if _is_tiktok_profile_tree(elements):
+            break
+        if attempt == 1 and callable(getattr(screen, "press_back", None)):
+            screen.press_back()
+            sleep_fn(0.4)
+            elements = screen.elements()
+
+    if not _is_tiktok_profile_tree(elements):
+        return None, elements, True
+
+    handle = _extract_tiktok_profile_handle(elements, height)
+    if handle is None:
+        sleep_fn(0.6)
+        elements = screen.elements()
+        _check_worker_environment(worker, elements)
+        if _is_tiktok_profile_tree(elements):
+            handle = _extract_tiktok_profile_handle(elements, height)
+    if handle is None and expected_handle:
+        ocr_els = _read_screen_ocr(worker, screen)
+        if ocr_els:
+            handle = _match_ocr_handle_in_header(
+                ocr_els, height=height, max_y_frac=0.50, expected_handle=expected_handle, allow_bare=False,
+            )
+    return handle, elements, True
+
+
+def _extract_youtube_handle_robust(
+    elements: list[Element],
+    height: int,
+    *,
+    expected_handle: str = "",
+) -> str | None:
+    from .youtube import extract_youtube_handle
+
+    exact = extract_youtube_handle(elements, height)
+    if exact is not None:
+        return exact
+    if expected_handle:
+        return _match_ocr_handle_in_header(
+            elements, height=height, max_y_frac=0.60, expected_handle=expected_handle, allow_bare=False,
+        )
+    return None
 
 
 def _read_youtube_identity_only(
@@ -1019,7 +1271,7 @@ def _read_youtube_identity_only(
         _, handle = worker._read_you_channel_and_handle()
         return handle, None, False
 
-    from .youtube import _check_youtube_signin_block, extract_youtube_handle
+    from .youtube import _check_youtube_signin_block
 
     poster._open_you()
     height = screen.size()[1]
@@ -1028,6 +1280,7 @@ def _read_youtube_identity_only(
     yt_handle: str | None = None
     view_channel: Element | None = None
     header_bottom = height * 0.30
+    want = norm_handle_strict(expected_handle)
 
     for attempt in range(6):
         elements = screen.elements()
@@ -1041,9 +1294,20 @@ def _read_youtube_identity_only(
         ]
         view_channel = next((e for e in view_channels if e.clickable), None)
         header_bottom = max((e.bounds[3] for e in view_channels), default=height * 0.30)
-        yt_handle = extract_youtube_handle([e for e in elements if e.bounds[1] < header_bottom], height)
-        if channel is not None or yt_handle is not None or view_channel is not None:
+        yt_handle = _extract_youtube_handle_robust(
+            [e for e in elements if e.bounds[1] < header_bottom],
+            height,
+            expected_handle=want,
+        )
+        if yt_handle is not None:
             break
+        if (channel is not None or view_channel is not None) and attempt >= 1:
+            break
+        if (channel is not None or view_channel is not None) and attempt == 0:
+            # Give You tab one brief settle read for @handle hydration before navigating to View channel.
+            if driver is not None and hasattr(driver, "sleep"):
+                driver.sleep(1.0)
+            continue
         clear_dialog = getattr(poster, "_clear_dialog", None)
         if callable(clear_dialog) and clear_dialog(elements):
             continue
@@ -1055,7 +1319,6 @@ def _read_youtube_identity_only(
             except RuntimeError:
                 pass
 
-    want = norm_handle_strict(expected_handle)
     if yt_handle is None and (channel is not None or view_channel is not None):
         if view_channel is not None and driver is not None and driver.safe_tap(view_channel):
             driver.sleep(1.5)
@@ -1065,27 +1328,68 @@ def _read_youtube_identity_only(
                 try:
                     if hasattr(worker, "_with_optional_ocr"):
                         yt_handle, _, _ = worker._with_optional_ocr(
-                            lambda els: extract_youtube_handle(els, height)
-                            if any(e.says("Edit channel") for e in current)
+                            lambda els: _extract_youtube_handle_robust(els, height, expected_handle=want)
+                            if (any(e.says("Edit channel") for e in els) or any(e.says("Edit channel") for e in current))
                             else None,
                         )
                     elif any(e.says("Edit channel") for e in current):
-                        yt_handle = extract_youtube_handle(current, height)
+                        yt_handle = _extract_youtube_handle_robust(current, height, expected_handle=want)
                 finally:
                     screen.press_back()
                     driver.sleep(1.0)
                 elements = screen.elements()
+                if any(e.says("Edit channel") for e in filter_app_elements(elements)):
+                    screen.press_back()
+                    driver.sleep(0.8)
+                    elements = screen.elements()
                 _check_worker_environment(worker, elements)
         if (
             yt_handle is None or (want and norm_handle_strict(yt_handle) != want)
         ) and hasattr(worker, "_with_optional_ocr"):
             you_handle, _, _ = worker._with_optional_ocr(
-                lambda els: extract_youtube_handle([e for e in els if e.bounds[1] < header_bottom], height),
+                lambda els: _extract_youtube_handle_robust(
+                    [e for e in els if e.bounds[1] < header_bottom],
+                    height,
+                    expected_handle=want,
+                ),
             )
             if you_handle is not None and (
                 yt_handle is None or (want and norm_handle_strict(you_handle) == want)
             ):
                 yt_handle = you_handle
+        if yt_handle is None and driver is not None and hasattr(driver, "safe_tap"):
+            # Read-only last fallback: inspect active channel handle in the Accounts sheet, then close with Back.
+            accounts_btn = next(
+                (
+                    e
+                    for e in filter_app_elements(elements)
+                    if e.enabled
+                    and e.clickable
+                    and e.bounds[1] < height * 0.65
+                    and (e.says("Accounts") or e.says("Switch account"))
+                ),
+                None,
+            )
+            if accounts_btn is not None and driver.safe_tap(accounts_btn):
+                driver.sleep(1.2)
+                try:
+                    sheet_els = filter_app_elements(screen.elements())
+                    _check_worker_environment(worker, sheet_els)
+                    sheet_handles = [
+                        strip_bidi(e.text or e.desc).strip()
+                        for e in sheet_els
+                        if e.resource_id.endswith(":id/channel_handle")
+                        and strip_bidi(e.text or e.desc).strip().startswith("@")
+                    ]
+                    if want:
+                        yt_handle = next((h for h in sheet_handles if norm_handle_strict(h) == want), None)
+                    elif len(sheet_handles) == 1:
+                        yt_handle = sheet_handles[0]
+                finally:
+                    screen.press_back()
+                    driver.sleep(0.8)
+                elements = screen.elements()
+                _check_worker_environment(worker, elements)
 
     if channel is None and yt_handle is None:
         raise NonRecoverableStop(
@@ -1140,7 +1444,7 @@ def verify_probe_account(
     _check_worker_environment(worker)
 
     if platform == "instagram":
-        handle, profile_els, used_identity_only = _read_instagram_identity_only(worker)
+        handle, profile_els, used_identity_only = _read_instagram_identity_only(worker, expected_handle=want)
         if norm_handle_strict(handle or "") != want:
             raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
         if return_to_feed and used_identity_only and profile_els is not None:
@@ -1169,7 +1473,7 @@ def verify_probe_account(
         return str(handle)
 
     # TikTok: read Profile identity first; NEVER call `_return_to_foryou()` before exact match.
-    handle = _call_handle(worker.poster._handle, want)
+    handle, _tt_els, _used = _read_tiktok_identity_only(worker, expected_handle=want)
     if norm_handle_strict(handle or "") != want:
         raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
     if return_to_feed and hasattr(worker, "_return_to_foryou"):

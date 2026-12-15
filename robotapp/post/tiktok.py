@@ -156,7 +156,11 @@ GALLERY = Signature("tiktok gallery", any_of=("Videos", "Photos", "Select", "Nex
 EDITOR = _EditorSignature("tiktok editor", any_of=("Next", "Add sound", "Edit", "Sound"), none_of=_NOT_EDITOR)
 POST_SCREEN = Signature("tiktok post screen", any_of=("Add description", "Who can watch", "Post", "Describe your video"))
 UPLOADED = Signature("tiktok uploaded", any_of=("Video uploaded", "Your video is being uploaded", "Uploading", "Posting"))
-PROFILE = Signature("tiktok profile", any_of=("Edit profile", "Followers", "Following"))
+PROFILE = Signature(
+    "tiktok profile",
+    any_of=("Edit profile", "Edit", "Followers", "Follower", "Profile menu", "Profile views"),
+    none_of=("For You",),
+)
 SHARE_SHEET = Signature("tiktok share sheet", any_of=("Copy link", "Share to", "Save video", "Duet"))
 SHARE_ON_TIKTOK = Signature("tiktok share from another app", any_of=("Share on TikTok", "Share to TikTok"))
 
@@ -767,20 +771,72 @@ class TikTokPoster(PosterFlowMixin):
         log.info("tiktok: OCR saw no @%s (tokens: %s)", _bare(expected), re.findall(r"@\s?[\w.|]+", text or "")[:4])
         return None
 
+    @staticmethod
+    def _is_android_res_id_handle(raw: str) -> bool:
+        return bool(re.fullmatch(r"@\d{5,}", (raw or "").strip()))
+
+    @classmethod
+    def _is_profile_tree(cls, elements: list[Element]) -> bool:
+        if any(e.resource_id.endswith((":id/video_seek_bar", ":id/long_press_layout")) for e in elements):
+            return False
+        if find_exact(elements, "For You") is not None:
+            return False
+        for e in elements:
+            if e.resource_id.endswith((":id/ta5", ":id/t_3")):
+                raw = (e.text or "").strip()
+                if raw.startswith("@") and " " not in raw and not cls._is_android_res_id_handle(raw):
+                    return True
+        return PROFILE.matches(elements)
+
+    @classmethod
+    def _extract_profile_handle(cls, elements: list[Element]) -> str | None:
+        for element in elements:
+            if element.resource_id.endswith((":id/ta5", ":id/t_3")):
+                raw = (element.text or "").strip()
+                if raw.startswith("@") and " " not in raw and not cls._is_android_res_id_handle(raw):
+                    return raw
+        for element in elements:
+            if is_system_nav(element) or (element.resource_id or "").startswith("com.android.systemui:"):
+                continue
+            if element.resource_id.endswith((":id/desc", ":id/tb5", ":id/r6y")):
+                continue
+            for text in (element.text, element.desc):
+                raw = (text or "").strip()
+                if raw.startswith("@") and " " not in raw and not cls._is_android_res_id_handle(raw):
+                    return raw
+        return None
+
     def _handle_from_tree(self) -> str | None:
         home_els = self._take_cached_elements()
+        _, height = self.screen.size()
         try:
             self._cached_elements = home_els
             self._tap_nav("Profile")
-            elements = wait_for(self.screen, PROFILE, 20)
+            elements = wait_for(self.screen, PROFILE, 12)
         except ScreenTimeout:
             # The dialog below hides the whole profile, so the profile check times out under it.
             elements = self.screen.elements()
+        if not self._is_profile_tree(elements):
+            still_on_bottom_nav = any(
+                e.enabled
+                and not is_system_nav(e)
+                and not (e.resource_id or "").startswith("com.android.systemui:")
+                and e.says("Profile")
+                and e.bounds[1] >= height * 0.85
+                for e in elements
+            )
+            if still_on_bottom_nav:
+                try:
+                    self._cached_elements = elements
+                    self._tap_nav("Profile")
+                    elements = wait_for(self.screen, PROFILE, 10)
+                except ScreenTimeout:
+                    elements = self.screen.elements()
         for attempt in range(3):
-            for element in elements:
-                for text in (element.text, element.desc):
-                    if (text or "").startswith("@"):
-                        return text.strip()
+            if self._is_profile_tree(elements):
+                found = self._extract_profile_handle(elements)
+                if found:
+                    return found
             # 2026-12-02: a rehearsal that stopped at the Post screen leaves "Continue editing this
             # post?" over the profile; while it is up, the tree shows only the dialog. "Save draft"
             # keeps the old draft and posts nothing ("Edit" would reopen it).
@@ -795,6 +851,12 @@ class TikTokPoster(PosterFlowMixin):
                 self.screen.press_back()
                 time.sleep(0.3)
                 self._tap_nav("Profile")
+                try:
+                    elements = wait_for(self.screen, PROFILE, 6)
+                    continue
+                except ScreenTimeout:
+                    elements = self.screen.elements()
+                    continue
             else:
                 return None
             time.sleep(0.35)
@@ -811,13 +873,20 @@ class TikTokPoster(PosterFlowMixin):
         width, height = self.screen.size()
         cached = self._take_cached_elements()
         cur = cached if cached is not None else self.screen.elements()
-        for element in cur:
-            if is_system_nav(element) or (element.resource_id or "").startswith("com.android.systemui:"):
-                continue
-            if element.enabled and element.says(label) and element.bounds[1] >= height * 0.85:
-                self.screen.tap(element)
-                return True
-        return False
+        matches = [
+            element
+            for element in cur
+            if not is_system_nav(element)
+            and not (element.resource_id or "").startswith("com.android.systemui:")
+            and element.enabled
+            and element.says(label)
+            and element.bounds[1] >= height * 0.85
+        ]
+        if not matches:
+            return False
+        target = next((e for e in matches if e.clickable), matches[0])
+        self.screen.tap(target)
+        return True
 
     def _open_editor(self, spec: PostSpec) -> None:
         """Get the clip into TikTok's editor.
