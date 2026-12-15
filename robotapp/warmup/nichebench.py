@@ -2257,7 +2257,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     out = out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}"
     out.mkdir(parents=True, exist_ok=False)
     lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
-    screen = driver = watch = phone = None
+    screen = driver = worker = watch = phone = None
     switched = zone_changed = locked = False
     previous_timeout = None
     seed_start = None
@@ -2539,6 +2539,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             except AttributeError:
                 pass
         try:
+            if phone is not None and worker is not None and switched and hasattr(phone, "force_stop"):
+                try:
+                    with guard.cleanup():
+                        if current_user(phone) == USER:
+                            phone.force_stop(worker.package, user=USER)
+                except Exception:  # noqa: BLE001 - best effort to prevent PiP leak across runs
+                    pass
             if phone is not None and (switched or zone_changed or screen is not None):
                 if isinstance(phone, _PinnedTransportAdbPhone):
                     recover_probe_cleanup(
