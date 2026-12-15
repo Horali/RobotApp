@@ -154,23 +154,26 @@ def _setup_live_fakes(
     return shared, worktree, lock_events, events
 
 
-def test_cli_opt_in_required_for_over_6m_and_strict_booleans(tmp_path):
+def test_cli_opt_in_required_for_over_6m_and_strict_booleans(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, "SHARED_DATA", tmp_path / "main_data")
+    monkeypatch.setattr(bench, "WORKTREE_DATA", tmp_path / "wt_data")
+    out_dir = tmp_path / "out"
     with pytest.raises(SystemExit):
-        bench.main(["--live", "ig", "--minutes", "10", "--out-dir", str(tmp_path)])
+        bench.main(["--live", "ig", "--minutes", "10", "--out-dir", str(out_dir)])
     with pytest.raises(SystemExit):
         bench.main(["--vtubers-build-probe", "--app", "ig"])
     with pytest.raises(SystemExit):
-        bench.main(["--live", "ig", "--vtubers-build-probe", "--minutes", "nan", "--out-dir", str(tmp_path)])
+        bench.main(["--live", "ig", "--vtubers-build-probe", "--minutes", "nan", "--out-dir", str(out_dir)])
     with pytest.raises(SystemExit):
-        bench.main(["--live", "ig", "--vtubers-build-probe", "--minutes", "inf", "--out-dir", str(tmp_path)])
+        bench.main(["--live", "ig", "--vtubers-build-probe", "--minutes", "inf", "--out-dir", str(out_dir)])
     with pytest.raises(ValueError, match="duration"):
-        bench.run_live("instagram", minutes=10.0, sample_feed=0, label="bad", out_dir=tmp_path, allow_writes=False)
+        bench.run_live("instagram", minutes=10.0, sample_feed=0, label="bad", out_dir=out_dir, allow_writes=False)
     # Strict boolean enforcement: truthy non-bools never enable opt-in or feed_only.
     with pytest.raises(ValueError, match="strict boolean"):
-        bench.run_live("instagram", minutes=10.0, sample_feed=0, label="truthy", out_dir=tmp_path,
+        bench.run_live("instagram", minutes=10.0, sample_feed=0, label="truthy", out_dir=out_dir,
                        allow_writes=False, vtubers_build_probe=1)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="strict boolean"):
-        bench.run_live("instagram", minutes=4.0, sample_feed=5, label="truthy2", out_dir=tmp_path,
+        bench.run_live("instagram", minutes=4.0, sample_feed=5, label="truthy2", out_dir=out_dir,
                        allow_writes=False, vtubers_build_probe=True, feed_only="yes")  # type: ignore[arg-type]
 
 

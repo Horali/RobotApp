@@ -325,6 +325,11 @@ def test_live_probe_vpn_stop_releases_lock_and_restores_phone(tmp_path, monkeypa
             battery=lambda: SimpleNamespace(temperature_c=40.0, level=90),
         )
 
+    shared_dir = tmp_path / "shared_data"
+    shared_dir.mkdir(parents=True, exist_ok=True)
+    (shared_dir / "status.json").write_text(json.dumps({"state": "idle"}), encoding="utf-8")
+    monkeypatch.setattr(bench, "SHARED_DATA", shared_dir)
+    monkeypatch.setattr(bench, "WORKTREE_DATA", tmp_path / "wt_data")
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: lock)
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "fake")
@@ -337,7 +342,7 @@ def test_live_probe_vpn_stop_releases_lock_and_restores_phone(tmp_path, monkeypa
     monkeypatch.setattr(bench, "vpn_state", lambda _p, _user: {"up": True, "sfa_alive": False})
     monkeypatch.setattr(bench.timezone, "set_zone", lambda _p, zone: trace.append(("zone", zone)))
     monkeypatch.setattr(bench.U2Screen, "connect", lambda *_args, **_kw: pytest.fail("screen opened after VPN drop"))
-    report = bench.run_live("instagram", minutes=3, sample_feed=2, label="fake", out_dir=tmp_path,
+    report = bench.run_live("instagram", minutes=3, sample_feed=2, label="fake", out_dir=tmp_path / "out",
                             allow_writes=False, now=lambda: datetime(2026, 12, 15, 4, tzinfo=bench.WIB))
     assert trace == ["lock", ("switch", 11), ("zone", bench.timezone.NEW_YORK), "wake",
                      ("standby", 11), ("vpn startup", 25.0),
@@ -398,6 +403,11 @@ def test_live_probe_opens_via_poster_and_budgets_remaining_time(tmp_path, monkey
         def _run_seed_phase(self):
             calls.append(("watch_target", self.spec.targets["watch_time_s"]))
 
+    shared_dir = tmp_path / "shared_data"
+    shared_dir.mkdir(parents=True, exist_ok=True)
+    (shared_dir / "status.json").write_text(json.dumps({"state": "idle"}), encoding="utf-8")
+    monkeypatch.setattr(bench, "SHARED_DATA", shared_dir)
+    monkeypatch.setattr(bench, "WORKTREE_DATA", tmp_path / "wt_data")
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
     monkeypatch.setattr(bench, "discover_serial", lambda _adb: "0953925324001286")
@@ -414,7 +424,7 @@ def test_live_probe_opens_via_poster_and_budgets_remaining_time(tmp_path, monkey
     monkeypatch.setattr(bench, "sample_probe_feed", lambda *_args, **_kw: calls.append("sample_feed"))
     monkeypatch.setattr(bench, "default_ledger_path", lambda _p: tmp_path / "ledger.json")
 
-    report = bench.run_live("instagram", minutes=6, sample_feed=20, label="r1_ig_fix", out_dir=tmp_path,
+    report = bench.run_live("instagram", minutes=6, sample_feed=20, label="r1_ig_fix", out_dir=tmp_path / "out",
                             allow_writes=False, now=lambda: clock[0], sleep=lambda _s: None)
     assert calls == ["poster_open", "handle", ("watch_target", 360 - 35 - 65), "sample_feed", "detach"]
     assert report["cases"][0]["reason"] == "fewer than three distinct verified seed watches"
@@ -556,6 +566,7 @@ def test_run_live_pins_adb_phone_to_infinix_model_and_cache(tmp_path, monkeypatc
         )
 
     monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    monkeypatch.setattr(bench, "WORKTREE_DATA", tmp_path / "wt_data")
     (tmp_path / "status.json").write_text(json.dumps({"state": "idle"}), encoding="utf-8")
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
@@ -609,6 +620,7 @@ def test_run_live_aggregates_feed_swipe_checkpoints(tmp_path, monkeypatch):
             self.driver.emit({"t": "feed_swipe", "app": "youtube", "moved": True, "retry": False})
 
     monkeypatch.setattr(bench, "SHARED_DATA", tmp_path)
+    monkeypatch.setattr(bench, "WORKTREE_DATA", tmp_path / "wt_data")
     (tmp_path / "status.json").write_text(json.dumps({"state": "idle"}), encoding="utf-8")
     monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_kw: None, release=lambda: True))
     monkeypatch.setattr(bench, "can_live_search", lambda *_args, **_kw: (True, ""))
