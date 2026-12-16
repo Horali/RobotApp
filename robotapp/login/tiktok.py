@@ -771,19 +771,68 @@ class TikTokLogin:
                 job_id=job_id,
             )
 
-        self.screen.tap(logout_btn)
-        time.sleep(2.5)
+        # Wait briefly for scroll inertia to settle before tapping the bottom ComposeView row.
+        time.sleep(0.5)
+        cur_before_tap = self.screen.elements()
+        fresh_btn = find_exact(cur_before_tap, "Log out")
+        if fresh_btn is not None:
+            logout_btn = fresh_btn
+        settings_row_bounds = logout_btn.bounds
 
-        for _ in range(5):
+        def _is_logout_dialog(els: list[Element]) -> bool:
+            txt_all = _norm_screen_text(els)
+            if any(p in txt_all for p in ("are you sure", "log out?", "log out anyway", "save login info")):
+                return True
+            if find_exact(els, "Cancel") is not None and (
+                find_exact(els, "Log out") is not None or find_exact(els, "Log out anyway") is not None
+            ):
+                return True
+            return False
+
+        def _pick_dialog_logout(els: list[Element]) -> Element | None:
+            anyway = find_exact(els, "Log out anyway")
+            if anyway is not None:
+                return anyway
+            cands = [e for e in non_system_elements(els) if e.enabled and e.says("Log out")]
+            if not cands:
+                return None
+            # Prefer a dialog button whose bounds differ from the Settings row (ComposeView may keep Settings behind modal).
+            non_row = [e for e in cands if e.bounds != settings_row_bounds]
+            pool = non_row or cands
+            clickable = [e for e in pool if e.clickable]
+            return clickable[-1] if clickable else pool[-1]
+
+        self.screen.tap(logout_btn)
+        time.sleep(2.0)
+
+        retaps = 0
+        for _ in range(8):
+            self._dismiss_play_sheet()
             els = self.screen.elements()
-            txt = " ".join((e.text or "").lower() for e in els)
-            not_now = find_exact(els, "Not now")
-            confirm = find_exact(els, "Log out")
+            if WELCOME_BACK.matches(els) or LANDING.matches(els):
+                return AccountResult(
+                    ok=True,
+                    action="logout",
+                    app="tiktok",
+                    user=self.user,
+                    email=email,
+                    logged_in=False,
+                    dry_run=dry_run,
+                    stopped_on="tiktok_welcome_back" if WELCOME_BACK.matches(els) else "tiktok_logged_out",
+                    elapsed_s=time.monotonic() - t0,
+                )
+            txt = _norm_screen_text(els)
+            has_dialog = _is_logout_dialog(els)
+            has_settings = find_exact(els, "Settings and privacy") is not None
+            not_now = find_exact(els, "Not now") or find_exact(els, "Skip")
+            confirm = _pick_dialog_logout(els) if has_dialog else None
+
             if not_now is not None and ("save" in txt or confirm is None):
+                log.info("tiktok logout: dismissing Save login info prompt (%s)", not_now.text or not_now.desc)
                 self.screen.tap(not_now)
                 time.sleep(2.0)
                 continue
-            if confirm is not None:
+            if has_dialog and confirm is not None:
                 if dry_run:
                     return AccountResult(
                         ok=True,
@@ -796,9 +845,18 @@ class TikTokLogin:
                         stopped_on="tiktok_logout_dialog:Log out",
                         elapsed_s=time.monotonic() - t0,
                     )
+                log.info("tiktok logout: tapping dialog confirm (%s bounds=%s)", confirm.text or confirm.desc, confirm.bounds)
                 self.screen.tap(confirm)
                 break
-            time.sleep(1.0)
+            if has_settings and not has_dialog and retaps < 3:
+                row_btn = find_exact(els, "Log out")
+                if row_btn is not None:
+                    retaps += 1
+                    log.info("tiktok logout: still on Settings and privacy; re-tapping Log out row (%d/3)", retaps)
+                    self.screen.tap(row_btn)
+                    time.sleep(2.0)
+                    continue
+            time.sleep(1.2)
         else:
             raise stop_with_dump(
                 "TikTok logout confirmation dialog did not appear",
@@ -811,16 +869,24 @@ class TikTokLogin:
                 job_id=job_id,
             )
 
-        wait_out = time.monotonic() + 25.0
+        wait_out = time.monotonic() + 30.0
         while time.monotonic() < wait_out:
             time.sleep(1.5)
             self._dismiss_play_sheet()
             els = self.screen.elements()
             self._dismiss_google_onetap(els, package)
-            not_now = find_exact(els, "Not now")
-            if not_now is not None and "save" in " ".join((e.text or "").lower() for e in els):
+            txt = _norm_screen_text(els)
+            not_now = find_exact(els, "Not now") or find_exact(els, "Skip")
+            if not_now is not None and "save" in txt:
+                log.info("tiktok logout: dismissing post-confirm Save login info prompt")
                 self.screen.tap(not_now)
                 continue
+            if _is_logout_dialog(els):
+                follow_confirm = _pick_dialog_logout(els)
+                if follow_confirm is not None:
+                    log.info("tiktok logout: tapping second-stage dialog confirm")
+                    self.screen.tap(follow_confirm)
+                    continue
             if WELCOME_BACK.matches(els) or LANDING.matches(els) or HOME.matches(els):
                 if WELCOME_BACK.matches(els):
                     return AccountResult(
@@ -846,7 +912,7 @@ class TikTokLogin:
                     elapsed_s=time.monotonic() - t0,
                 )
         raise stop_with_dump(
-            "TikTok did not finish logging out within 25s",
+            "TikTok did not finish logging out within 30s",
             incidents_dir=self.incidents_dir,
             shots_dir=self.shots_dir,
             app="tiktok",

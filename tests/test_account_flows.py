@@ -1797,3 +1797,60 @@ def test_tiktok_tap_any_waits_through_transient_overlays_and_header_only_frames(
     tt._tap_any(("Use phone / email / username", "Log in with email"), package=TIKTOK_PKG)
     assert "Dismiss update dialog" in screen.taps
     assert "Use phone / email / username" in screen.taps
+
+
+def test_tiktok_v48_compose_logout_retries_settings_row_and_confirms_dialog(monkeypatch, tmp_path) -> None:
+    """TikTok v48.1.4 ComposeView uses desc='Log out' (text='') on Settings and privacy;
+    if tap #1 does not open the dialog yet, logout_account must NOT treat the Settings row
+    as the confirmation button — it must re-tap the row, dismiss Save login info, then confirm.
+    """
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    settings_compose = [
+        el("Settings and privacy", bounds=(288, 150, 792, 217)),
+        el("Login", desc="Login", bounds=(48, 1674, 249, 1821)),
+        el("", desc="Switch account", bounds=(24, 1821, 1056, 1998), clickable=False),
+        el("", desc="Log out", bounds=(24, 1998, 1056, 2175), clickable=False),
+    ]
+    save_sheet = settings_compose + [
+        el("", desc="Save login info?", bounds=(100, 1400, 980, 1500)),
+        el("", desc="Not now", bounds=(100, 1900, 980, 2020), clickable=True),
+    ]
+    confirm_sheet = settings_compose + [
+        el("Are you sure you want to log out?", bounds=(48, 1727, 1032, 1847)),
+        el("", desc="Log out", bounds=(0, 2004, 1080, 2160), clickable=True),
+        el("Cancel", desc="Cancel", bounds=(0, 2184, 1080, 2340), clickable=True),
+    ]
+    states = {
+        "profile": "tiktok_profile_tab.xml",
+        "menu": "tiktok_profile_menu.xml",
+        "settings": settings_compose,
+        "save_sheet": save_sheet,
+        "confirm_sheet": confirm_sheet,
+        "welcome_back": "tiktok_welcome_back.xml",
+    }
+    screen = ReplayScreen("profile", states, phone)
+    row_taps = {"count": 0}
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "profile" and label == "Profile menu":
+            scr.state = "menu"
+        elif scr.state == "menu" and label == "Settings and privacy":
+            scr.state = "settings"
+        elif scr.state == "settings" and label == "Log out":
+            row_taps["count"] += 1
+            # Simulate tap #1 swallowed during scroll settle; tap #2 opens Save login info!
+            if row_taps["count"] >= 2:
+                scr.state = "save_sheet"
+        elif scr.state == "save_sheet" and label == "Not now":
+            scr.state = "confirm_sheet"
+        elif scr.state == "confirm_sheet" and label == "Log out" and elem.bounds == (0, 2004, 1080, 2160):
+            scr.state = "welcome_back"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    res = tt.logout_account(TIKTOK_PKG, email="horalixscripts7@gmail.com", dry_run=False)
+    assert res.ok is True
+    assert res.logged_in is False
+    assert res.stopped_on == "tiktok_welcome_back"
+    assert row_taps["count"] == 2
