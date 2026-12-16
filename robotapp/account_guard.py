@@ -581,6 +581,12 @@ def _open_for_identity_check(
             return False
         return True
 
+    if platform == "instagram" and hasattr(poster, "_open"):
+        # InstagramPoster._open handles Meta's saved-profile chooser (guarded by _expect_handle),
+        # 90s cold starts, blocker dismissal, and immediately raises AbortPost on LOGIN screens.
+        poster._open()
+        return True
+
     wake_screen_stealth(phone, user_id=user)
     try:
         grant_all(phone, package, user)
@@ -598,7 +604,7 @@ def _open_for_identity_check(
             pass
     sleep(0.3)
     phone.start_app(package, user)
-    deadline = time.monotonic() + 45.0
+    deadline = time.monotonic() + 75.0
     home_sig = TT_HOME if platform == "tiktok" else (IG_HOME if platform == "instagram" else YT_HOME)
     while time.monotonic() < deadline:
         fore_pkg = ""
@@ -617,19 +623,25 @@ def _open_for_identity_check(
             continue
         if platform == "tiktok":
             if (TT_LANDING.matches(els) or TT_WELCOME_BACK.matches(els)) and not TT_HOME.matches(els):
+                log.info("account_guard: %s user %d shows logged-out screen", platform, user)
                 return False
             if hasattr(poster, "_handle_play_sheet") and poster._handle_play_sheet(els):
                 continue
         elif platform == "instagram":
             if (IG_LOGIN.matches(els) or IG_FORM.matches(els)) and not IG_HOME.matches(els):
-                return False
-            if any(e.says("Use another profile") for e in els) and not IG_HOME.matches(els):
+                log.info("account_guard: instagram user %d shows login screen", user)
                 return False
         elif platform == "youtube":
             low = " ".join((e.text or "") + " " + (e.desc or "") for e in els).lower()
             if "you're incognito" in low or "you\u2019re incognito" in low or "turn off incognito" in low:
+                log.info("account_guard: youtube user %d is in Incognito", user)
                 return False
         if home_sig.matches(els):
+            if hasattr(poster, "_dismiss_popups"):
+                try:
+                    poster._dismiss_popups(els)
+                except Exception:  # noqa: BLE001
+                    pass
             return True
         if hasattr(poster, "_clear_dialog"):
             try:
@@ -637,6 +649,7 @@ def _open_for_identity_check(
             except Exception:  # noqa: BLE001
                 pass
         sleep(1.0)
+    log.warning("account_guard: %s user %d did not reach HOME within 75s", platform, user)
     return False
 
 
@@ -735,7 +748,8 @@ def read_app_handle_readonly(
                 user=user,
                 sleep=sleep,
             )
-        except (AbortPost, NeedsHuman, ScreenTimeout):
+        except (AbortPost, NeedsHuman, ScreenTimeout) as exc:
+            log.info("account_guard: %s user %d open stopped (%s: %s)", clean_plat, user, type(exc).__name__, exc)
             return None, None
         if not opened:
             return None, None
@@ -748,7 +762,8 @@ def read_app_handle_readonly(
                 allow_yt_restart=False,
             )
             return handle, channel
-        except (AbortPost, NeedsHuman, ScreenTimeout):
+        except (AbortPost, NeedsHuman, ScreenTimeout) as exc:
+            log.info("account_guard: %s user %d identity read stopped (%s: %s)", clean_plat, user, type(exc).__name__, exc)
             return None, None
     finally:
         journal.close()
