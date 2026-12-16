@@ -81,7 +81,15 @@ def parse_devices_long(output: str) -> dict[str, dict[str, str]]:
     return found
 
 
-_FORBIDDEN_SERIAL_TOKENS: tuple[str, ...] = ("rrcy1032y6f", "sm_s936b", "sm-s936b", "samsung")
+_FORBIDDEN_SERIAL_TOKENS: tuple[str, ...] = (
+    "rrcy1032y6f",
+    "sm_s936b",
+    "sm-s936b",
+    "sm_",
+    "sm-",
+    "samsung",
+    "galaxy",
+)
 _FORBIDDEN_IPS: frozenset[str] = frozenset({"192.168.1.67"})
 
 
@@ -104,7 +112,7 @@ def _is_forbidden_target(target: str) -> bool:
 def _is_forbidden_model(model: str) -> bool:
     """True when `model` identifies the owner's personal Samsung or another disallowed device."""
     low = (model or "").strip().lower()
-    return low.startswith(("sm_", "sm-")) or "samsung" in low or "galaxy" in low
+    return any(tok in low for tok in ("sm_", "sm-", "samsung", "galaxy"))
 
 
 def _is_infinix_model(model: str) -> bool:
@@ -123,7 +131,11 @@ def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
         return [], ""
     if not isinstance(raw, dict):
         return [], ""
-    transports = [str(x).strip() for x in (raw.get("transports") or []) if str(x).strip()]
+    transports = [
+        str(x).strip()
+        for x in (raw.get("transports") or [])
+        if str(x).strip() and not _is_forbidden_target(str(x).strip())
+    ]
     model = str(raw.get("device_model") or "").strip()
     if _is_forbidden_model(model):
         # A forbidden model means the cache was written from the owner's Samsung: discard
@@ -144,7 +156,8 @@ def save_transport_cache(
         return
     try:
         existing, old_model = load_transport_cache(path)
-        merged = _dedupe([*transports, *existing])[:max_entries]
+        clean_inputs = [str(x).strip() for x in transports if str(x).strip() and not _is_forbidden_target(str(x).strip())]
+        merged = _dedupe([*clean_inputs, *existing])[:max_entries]
         clean_new = "" if _is_forbidden_model(device_model) else (device_model or "").strip()
         clean_old = "" if _is_forbidden_model(old_model) else old_model
         model = clean_new or clean_old
@@ -315,13 +328,14 @@ class Reconnector:
                 return False, ""
         else:
             # Missing `devices -l` row or metadata: fail closed.
+            if _is_forbidden_target(serial):
+                return False, ""
             if long_devs:
                 return False, ""
             if not (self.allow_shell_verify and usb_serial) or self.devices().get(serial) != "device":
                 return False, ""
         model = str(meta.get("model") or "").strip()
-        low = model.lower()
-        if _is_forbidden_model(model):
+        if _is_forbidden_target(serial) or _is_forbidden_model(model):
             return False, model
         _, cached_model = load_transport_cache(self.cache_path)
         exp = (expected_model or self.expected_model or cached_model).strip()
@@ -390,12 +404,30 @@ class Reconnector:
         cached_serials, cached_model = load_transport_cache(self.cache_path)
         exp_model = self.expected_model or cached_model
 
-        # Skip IPs known from mDNS to belong to OTHER phones (e.g. user's personal Samsung S25+).
+        # Skip IPs known from mDNS or `devices -l` to belong to OTHER/forbidden phones (even when usb_serial == "").
         other_phone_ips: set[str] = set(_FORBIDDEN_IPS)
-        if usb_serial:
-            for svc in self.mdns_services():
-                if usb_serial not in svc.name or _is_forbidden_target(svc.name):
-                    other_phone_ips.add(svc.address.split(":")[0])
+        inferred_usb = (usb_serial or "").strip()
+        if not inferred_usb:
+            for cand in (configured_serial, *cached_serials):
+                m = re.match(r"^adb-([A-Za-z0-9]+)-", (cand or "").strip())
+                if m and not _is_forbidden_target(m.group(1)):
+                    inferred_usb = m.group(1)
+                    break
+        for dev_serial, meta in self.devices_long().items():
+            if _is_forbidden_target(dev_serial) or _is_forbidden_model(str(meta.get("model") or "")):
+                host = dev_serial.split(":", 1)[0].strip()
+                if host:
+                    other_phone_ips.add(host)
+        for svc in self.mdns_services():
+            svc_ip = svc.address.split(":", 1)[0].strip()
+            if not svc_ip:
+                continue
+            if (
+                _is_forbidden_target(svc.name)
+                or _is_forbidden_target(svc.address)
+                or (inferred_usb and inferred_usb not in svc.name)
+            ):
+                other_phone_ips.add(svc_ip)
 
         excluded_addrs = set(exclude)
         arp_ips = [ip for ip in arp_hosts_fn(prefix) if ip not in other_phone_ips]

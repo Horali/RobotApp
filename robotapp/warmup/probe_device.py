@@ -758,6 +758,7 @@ def open_pinned_usb_phone(
     persistent_socket: bool = False,
     relink_poll_s: float = 0.5,
     relink_max_attempts: int = 10,
+    handshake_timeout_s: float = 10.0,
     discover_fn: Callable[..., str] | None = None,
     phone_cls: type[PinnedUsbAdbPhone] | None = None,
 ) -> PinnedUsbAdbPhone:
@@ -780,19 +781,28 @@ def open_pinned_usb_phone(
             f"strict build probe requires pinned USB {want_serial}, got {clean_serial!r}",
         )
     cls = phone_cls or PinnedUsbAdbPhone
-    phone = cls(
-        adb,
-        clean_serial,
-        guard,
-        pinned_serial=want_serial,
-        pinned_model=want_model,
-        clock=clock,
-        sleep=sleep,
-        link_dead_limit_s=link_dead_limit_s,
-        persistent_socket=persistent_socket,
-        relink_poll_s=relink_poll_s,
-        relink_max_attempts=relink_max_attempts,
-    )
+    ctor_kwargs: dict[str, object] = {
+        "pinned_serial": want_serial,
+        "pinned_model": want_model,
+        "clock": clock,
+        "sleep": sleep,
+        "link_dead_limit_s": link_dead_limit_s,
+        "persistent_socket": persistent_socket,
+        "relink_poll_s": relink_poll_s,
+        "relink_max_attempts": relink_max_attempts,
+    }
+    try:
+        cls_sig = inspect.signature(cls)
+        if "verify_identity_on_relink" in cls_sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in cls_sig.parameters.values()
+        ):
+            ctor_kwargs["verify_identity_on_relink"] = True
+    except (TypeError, ValueError):
+        ctor_kwargs["verify_identity_on_relink"] = True
+    phone = cls(adb, clean_serial, guard, **ctor_kwargs)
+    verify_fn = getattr(phone, "verify_hardware_identity", None)
+    if callable(verify_fn):
+        verify_fn(timeout=handshake_timeout_s)
     if (
         getattr(phone, "serial", "") != want_serial
         or getattr(phone, "expected_model", "") != want_model
@@ -986,13 +996,15 @@ def _match_ocr_handle_in_header(
     expected_handle: str,
     allow_bare: bool = False,
 ) -> str | None:
-    """Confirm `expected_handle` from header OCR elements only (never fabricates a wrong handle)."""
+    """Confirm `expected_handle` from header `vision:ocr` elements only (never plain a11y nodes)."""
     want = norm_handle_strict(expected_handle)
     if not want:
         return None
     want_key = _ocr_fold_key(want)
     y_limit = height * max_y_frac
     for el in filter_app_elements(elements):
+        if el.resource_id != "vision:ocr":
+            continue
         if el.bounds[1] >= y_limit:
             continue
         for raw in (el.text, el.desc):
@@ -1013,19 +1025,25 @@ def _match_ocr_handle_in_header(
 
 
 def _read_screen_ocr(worker, screen) -> list[Element]:
+    from ..adb import _is_fatal_adb_guard
+    from ..errors import AbortPost, RobotError
+    from .base import _is_fatal_stop
+
     if hasattr(worker, "_with_optional_ocr"):
         try:
             _, ocr_els, _ = worker._with_optional_ocr(lambda _els: None)
             if ocr_els:
                 return list(ocr_els)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_stop(exc) or _is_fatal_adb_guard(exc) or isinstance(exc, (AbortPost, RobotError)):
+                raise
     try:
         sig = inspect.signature(screen.elements)
         if "force_ocr" in sig.parameters:
             return list(screen.elements(force_ocr=True))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_stop(exc) or _is_fatal_adb_guard(exc) or isinstance(exc, (AbortPost, RobotError)):
+            raise
     return []
 
 
@@ -1263,6 +1281,11 @@ def _extract_youtube_handle_robust(
 ) -> str | None:
     from .youtube import extract_youtube_handle
 
+    # Always prefer unambiguous accessibility @handle first; never apply OCR lookalike folding to plain a11y nodes.
+    a11y_els = [e for e in elements if e.resource_id != "vision:ocr"]
+    exact_a11y = extract_youtube_handle(a11y_els, height)
+    if exact_a11y is not None:
+        return exact_a11y
     exact = extract_youtube_handle(elements, height)
     if exact is not None:
         return exact
@@ -1375,9 +1398,7 @@ def _read_youtube_identity_only(
                     driver.sleep(0.8)
                     elements = screen.elements()
                 _check_worker_environment(worker, elements)
-        if (
-            yt_handle is None or (want and norm_handle_strict(yt_handle) != want)
-        ) and hasattr(worker, "_with_optional_ocr"):
+        if yt_handle is None and hasattr(worker, "_with_optional_ocr"):
             you_handle, _, _ = worker._with_optional_ocr(
                 lambda els: _extract_youtube_handle_robust(
                     [e for e in els if e.bounds[1] < header_bottom],
@@ -1385,9 +1406,7 @@ def _read_youtube_identity_only(
                     expected_handle=want,
                 ),
             )
-            if you_handle is not None and (
-                yt_handle is None or (want and norm_handle_strict(you_handle) == want)
-            ):
+            if you_handle is not None:
                 yt_handle = you_handle
         if yt_handle is None and driver is not None and hasattr(driver, "safe_tap"):
             # Read-only last fallback: inspect ONLY the active channel handle in Accounts sheet, then close with Back.

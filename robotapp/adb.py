@@ -197,6 +197,7 @@ def _adb_read_shell_v2(sock: socket.socket) -> tuple[bytes, bytes, int]:
     stdout_chunks: list[bytes] = []
     stderr_chunks: list[bytes] = []
     exit_code = 0
+    saw_exit = False
     while True:
         try:
             hdr = _adb_read_exact(sock, 5)
@@ -210,7 +211,10 @@ def _adb_read_shell_v2(sock: socket.socket) -> tuple[bytes, bytes, int]:
             stderr_chunks.append(data)
         elif pkt_id == 3:
             exit_code = data[0] if data else 0
+            saw_exit = True
             break
+    if not saw_exit:
+        raise EOFError("shell,v2 stream closed before exit packet")
     return b"".join(stdout_chunks), b"".join(stderr_chunks), exit_code
 
 
@@ -225,7 +229,13 @@ def _is_fatal_adb_guard(exc: BaseException) -> bool:
 
 
 _MUTATING_ADB_SHELL_RE = re.compile(
-    r"(?:^|[;&|]\s*)(?:input|am|pm|wm|svc|rm|mv|cp|mkdir|chmod|chown|monkey|reboot|cmd\s+(?:statusbar|overlay|package\s+install)|settings\s+(?:--user\s+\d+\s+)?put)\b",
+    r"(?:^|[;&|]\s*)(?:"
+    r"input|am|pm|wm|svc|rm|mv|cp|mkdir|chmod|chown|monkey|reboot|appops|setprop|kill|pkill|"
+    r"sh\s+-c|"
+    r"cmd\s+(?:wifi|vpn|appops|notification|deviceidle|alarm|connectivity|statusbar|overlay|package\s+install)|"
+    r"settings\s+(?:--user\s+\d+\s+)?(?:put|delete)|"
+    r"content\s+(?:insert|update|delete|call)"
+    r")\b|(?:^|[^0-9&])>\s*[^&]",
     re.I,
 )
 
@@ -452,8 +462,8 @@ class AdbPhone:
         try:
             for off in range(0, len(wire), 32768):
                 chunk = wire[off:off + 32768]
-                sock.sendall(b"\x00" + len(chunk).to_bytes(4, "little") + chunk)
                 sent = True
+                sock.sendall(b"\x00" + len(chunk).to_bytes(4, "little") + chunk)
             deadline = time.monotonic() + timeout
             stderr_buf = bytearray()
             while True:
@@ -497,8 +507,8 @@ class AdbPhone:
         sentinel_b = f"\n{sentinel}:".encode("ascii")
         sent = False
         try:
-            sock.sendall(f"{command}; printf '\\n{sentinel}:%d\\n' $?\n".encode("utf-8"))
             sent = True
+            sock.sendall(f"{command}; printf '\\n{sentinel}:%d\\n' $?\n".encode("utf-8"))
             deadline = time.monotonic() + timeout
             while True:
                 idx = self._persistent_buf.find(sentinel_b)
@@ -547,9 +557,11 @@ class AdbPhone:
                 except (TimeoutError, socket.timeout) as exc:
                     # Never re-execute a timed-out command: it may already have run on the phone.
                     self._close_persistent()
-                    raise subprocess.TimeoutExpired(
-                        [str(self.adb), "-s", self.serial, "shell", command], timeout
-                    ) from exc
+                    cmd = [str(self.adb), "-s", self.serial, "shell", command]
+                    dead_s = self._mark_link_lost()
+                    if dead_s >= self.link_dead_limit_s:
+                        raise AdbLinkLostError(cmd, -1, f"timed out after {timeout}s", dead_s=dead_s) from exc
+                    raise subprocess.TimeoutExpired(cmd, timeout) from exc
                 except _AdbCommandDispatchedError as exc:
                     # Never re-execute a command whose bytes were already flushed to the shell socket.
                     self._close_persistent()
@@ -577,11 +589,13 @@ class AdbPhone:
         return sock
 
     def _shell_via_socket_once(self, command: str, timeout: float) -> str:
+        sent = False
         try:
             with self._socket_connect(timeout) as sock:
                 _adb_send_pkt(sock, f"host:transport:{self.serial}")
                 _adb_read_status(sock)
                 try:
+                    sent = True
                     _adb_send_pkt(sock, f"shell,v2:{command}")
                     _adb_read_status(sock)
                     out_b, err_b, code = _adb_read_shell_v2(sock)
@@ -590,18 +604,28 @@ class AdbPhone:
                         raise AdbError([str(self.adb), "-s", self.serial, "shell", command], code, (out + "\n" + err).strip())
                     return out
                 except _AdbSocketFail as exc:
+                    sent = False
                     if "unknown" not in str(exc).lower() and "unsupported" not in str(exc).lower():
                         raise
             with self._socket_connect(timeout) as sock:
                 _adb_send_pkt(sock, f"host:transport:{self.serial}")
                 _adb_read_status(sock)
+                sent = True
                 _adb_send_pkt(sock, f"shell:{command}")
                 _adb_read_status(sock)
                 return _adb_read_all(sock).decode("utf-8", "replace")
         except (TimeoutError, socket.timeout) as exc:
-            raise subprocess.TimeoutExpired(
-                [str(self.adb), "-s", self.serial, "shell", command], timeout
-            ) from exc
+            cmd = [str(self.adb), "-s", self.serial, "shell", command]
+            dead_s = self._mark_link_lost()
+            if dead_s >= self.link_dead_limit_s:
+                raise AdbLinkLostError(cmd, -1, f"timed out after {timeout}s", dead_s=dead_s) from exc
+            raise subprocess.TimeoutExpired(cmd, timeout) from exc
+        except (OSError, EOFError) as exc:
+            if sent and _is_mutating_shell_cmd(command):
+                raise _AdbCommandDispatchedError(
+                    f"adb socket dropped after mutating command dispatch: {exc}"
+                ) from exc
+            raise
 
     def _shell_via_socket(self, command: str, timeout: int = ADB_TIMEOUT) -> str | None:
         """Execute `command` over persistent ADB shell socket (fallback: `shell,v2`, then subprocess)."""
@@ -610,6 +634,12 @@ class AdbPhone:
             out = pers if pers is not None else self._shell_via_socket_once(command, float(timeout))
             self._mark_link_ok()
             return out
+        except _AdbCommandDispatchedError as exc:
+            cmd = [str(self.adb), "-s", self.serial, "shell", command]
+            dead_s = self._mark_link_lost()
+            if dead_s >= self.link_dead_limit_s:
+                raise AdbLinkLostError(cmd, 1, str(exc), dead_s=dead_s) from exc
+            raise AdbError(cmd, 1, str(exc)) from exc
         except _AdbSocketFail as exc:
             msg = str(exc)
             cmd = [str(self.adb), "-s", self.serial, "shell", command]
@@ -621,6 +651,11 @@ class AdbPhone:
                         out = pers if pers is not None else self._shell_via_socket_once(command, float(timeout))
                         self._mark_link_ok()
                         return out
+                    except _AdbCommandDispatchedError as exc2:
+                        dead_s = self._mark_link_lost()
+                        if dead_s >= self.link_dead_limit_s:
+                            raise AdbLinkLostError(cmd, 1, str(exc2), dead_s=dead_s) from exc2
+                        raise AdbError(cmd, 1, str(exc2)) from exc2
                     except _AdbSocketFail as exc2:
                         msg2 = str(exc2)
                         if _link_lost(msg2):
@@ -1160,6 +1195,7 @@ class AdbPhone:
             return ""
 
         last_adb_error: AdbError | None = None
+        start_adb_error: AdbError | None = None
         saw_clean_shell = False
 
         def _try_resolve(cmd: str) -> str:
@@ -1233,6 +1269,7 @@ class AdbPhone:
                 raise
             except AdbError as exc:
                 last_adb_error = exc
+                start_adb_error = exc
                 out = ""
             if _am_start_ok(out):
                 self._component_cache[cache_key] = component
@@ -1252,11 +1289,14 @@ class AdbPhone:
                     raise
                 except AdbError as exc:
                     last_adb_error = exc
+                    start_adb_error = exc
                     out = ""
                 if _am_start_ok(out):
                     return out
                 if attempt == 0:
                     time.sleep(1.0)
+        if start_adb_error is not None:
+            raise start_adb_error
         if not saw_clean_shell and last_adb_error is not None:
             raise last_adb_error
         raise RuntimeError(f"{package} is not installed in user {user}")

@@ -38,7 +38,7 @@ def test_vpn_state_retries_transient_empty_batch_under_tight_deadline(monkeypatc
     def flaky_batch(_phone, cmds, timeout=20):
         nonlocal calls
         calls += 1
-        assert timeout >= 2.5
+        assert 0 < timeout <= 1.5
         if calls == 1:
             return None  # simulate slow first Windows ADB round-trip
         return [USER11_VPN, SFA, "1", UID_LIST, UID_PS]
@@ -94,7 +94,7 @@ def test_recovery_foreground_floors_timeout_and_falls_back_to_top_resumed(monkey
 
     monkeypatch.setattr(vpn, "batch_shell", fake_batch)
     assert vpn.recovery_foreground(phone, 0.6) == ("com.zhiliaoapp.musically", 11)
-    assert seen_timeouts == [2.5]
+    assert len(seen_timeouts) == 1 and 0 < seen_timeouts[0] <= 0.6
 
     # NotificationShade in mCurrentFocus must NEVER be masked by topResumedActivity.
     monkeypatch.setattr(

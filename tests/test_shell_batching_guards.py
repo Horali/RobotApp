@@ -58,8 +58,10 @@ def test_permissions_vpn_timezone_spaces_and_guard0_batch_shell() -> None:
 
     sleeps: list[float] = []
     prev = spaces.wake_screen_stealth(phone, user_id=10, extend_timeout_ms=1_800_000, sleep=sleeps.append)
-    assert prev == "60000" and sleeps == [0.4]
-    assert any("cmd statusbar collapse" in c and "KEYCODE_MENU" in c for c in phone.calls)
+    assert prev == "60000"
+    # H-C17-2: collapse statusbar alone first and never chain KEYCODE_MENU/input swipe in the same command.
+    assert any(c.strip() == "cmd statusbar collapse" for c in phone.calls)
+    assert not any("cmd statusbar collapse" in c and "KEYCODE_MENU" in c for c in phone.calls)
     spaces.restore_screen_timeout(phone, 10, prev)
 
     before_g0 = len(phone.calls)

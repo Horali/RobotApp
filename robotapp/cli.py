@@ -824,7 +824,8 @@ def setup_vpn(
         # 2026-12-10: fail-closed! Never leave a US space with lockdown=false after an aborted rebuild.
         if not locked_up and user != 0 and phone is not None:
             try:
-                always_on(phone, user)
+                with _phone_cleanup(phone):
+                    always_on(phone, user)
                 log.warning("setup_vpn: restored fail-closed always-on lockdown on user %d after incomplete rebuild", user)
             except Exception:  # noqa: BLE001 - best effort; never mask original error
                 pass

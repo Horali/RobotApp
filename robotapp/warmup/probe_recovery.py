@@ -158,22 +158,39 @@ def _stop_user11_verified(
     now: Callable[[], datetime],
     sleep: Callable[[float], None],
 ) -> None:
-    """Stop User 11 and confirm via `cmd user list` when the phone exposes user running state."""
+    """Stop User 11 and confirm via `cmd user list` (fail closed if unreadable, empty, or unparseable)."""
+    from ..adb import _is_fatal_adb_guard
+
+    last_reason = f"User {PINNED_USER} remained running after stop-user"
     for attempt in range(3):
         _check_probe_window(now())
         phone.stop_user(PINNED_USER)
         try:
             listed = phone.shell("cmd user list", timeout=8) or ""
-        except Exception:  # noqa: BLE001 - stop_user already succeeded; best-effort verify
-            return
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
+            last_reason = f"could not verify User {PINNED_USER} stopped via cmd user list: {type(exc).__name__}"
+            if attempt < 2:
+                sleep(0.3)
+            continue
         if not listed.strip():
-            return
+            last_reason = f"cmd user list returned empty output while verifying User {PINNED_USER} stop"
+            if attempt < 2:
+                sleep(0.3)
+            continue
         users = adb_mod.parse_users(listed)
-        if not users or not any(u.id == PINNED_USER and u.running for u in users):
+        if not users:
+            last_reason = f"cmd user list output was unparseable while verifying User {PINNED_USER} stop"
+            if attempt < 2:
+                sleep(0.3)
+            continue
+        if not any(u.id == PINNED_USER and u.running for u in users):
             return
+        last_reason = f"User {PINNED_USER} remained running after stop-user"
         if attempt < 2:
             sleep(0.3)
-    raise RuntimeError(f"User {PINNED_USER} remained running after stop-user")
+    raise RuntimeError(last_reason)
 
 
 def _is_retryable_cleanup_exc(exc: BaseException) -> bool:

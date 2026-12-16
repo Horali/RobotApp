@@ -355,7 +355,8 @@ def classify_unknown(seen: list["Element"], *, keep_labels: tuple[str, ...] = ()
 
 
 def execute_known(screen: "Screen", match: PopupMatch, *, counts: Optional[dict[str, int]] = None,
-                  sleep: Callable[[float], None] = time.sleep, phone=None) -> Optional[str]:
+                  sleep: Callable[[float], None] = time.sleep, phone=None,
+                  seen: Optional[list["Element"]] = None) -> Optional[str]:
     """Do the matched rule's action. Returns what was done (for the log), or None when it hit its cap."""
     if match.limit_reached:
         return None
@@ -370,6 +371,7 @@ def execute_known(screen: "Screen", match: PopupMatch, *, counts: Optional[dict[
             match.rule.id in _DIRECT_ADB_TAP_RULE_IDS
             and target_phone is not None
             and match.element.bounds != (0, 0, 0, 0)
+            and _confirm_direct_adb_tap(target_phone, match.element, seen=seen)
         ):
             cx, cy = match.element.center
             target_phone.shell(f"input tap {cx} {cy}", timeout=10)
@@ -408,7 +410,13 @@ _APP_CONTENT_RES_PREFIXES: tuple[str, ...] = (
     "com.google.android.youtube",
 )
 _SYSTEM_DIALOG_RES_MARKERS: tuple[str, ...] = (
-    "android:id/",
+    "android:id/alerttitle",
+    "android:id/aerr_",
+    "android:id/parentpanel",
+    "android:id/button1",
+    "android:id/button2",
+    "android:id/resolver_list",
+    "android:id/message",
     "com.android.permissioncontroller:",
     "com.google.android.permissioncontroller:",
     "com.android.packageinstaller:",
@@ -420,16 +428,58 @@ _SYSTEM_DIALOG_RES_MARKERS: tuple[str, ...] = (
     "permission_deny_button",
     "permission_allow_button",
 )
+_SYSTEM_DIALOG_WINDOW_RE = re.compile(
+    r"Application Not Responding|Application Error|permissioncontroller|packageinstaller"
+    r"|com\.hoffnung|com\.transsion\.|ChooserActivity|ResolverActivity|UsbModeChooser|UsbResolver"
+    r"|\bandroid/|\bu\d+\s+android\b",
+    re.I,
+)
+
+
+def _has_explicit_system_dialog_marker(elements: Iterable["Element"]) -> bool:
+    for e in elements:
+        rid = (e.resource_id or "").strip().lower()
+        if rid and any(marker.lower() in rid for marker in _SYSTEM_DIALOG_RES_MARKERS):
+            return True
+    return False
+
+
+def _confirm_direct_adb_tap(target_phone, element: "Element", *, seen: Optional[list["Element"]] = None) -> bool:
+    """Confirm a real system/ANR/chooser/permission dialog before bypassing GuardedScreen with raw `input tap`."""
+    from .adb import AdbPhone, _is_fatal_adb_guard
+
+    el_rid = (element.resource_id or "").strip().lower()
+    if el_rid.startswith(_APP_CONTENT_RES_PREFIXES):
+        return False
+    focused_fn = getattr(target_phone, "focused_window", None)
+    focus = ""
+    if callable(focused_fn):
+        try:
+            focus = (focused_fn() or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
+            focus = ""
+    if focus:
+        return bool(_SYSTEM_DIALOG_WINDOW_RE.search(focus))
+    candidates = [element, *(seen or ())]
+    if _has_explicit_system_dialog_marker(candidates):
+        return True
+    if isinstance(target_phone, AdbPhone):
+        return False
+    if seen is not None:
+        return _is_system_dialog_tree(seen)
+    return True
 
 
 def _is_system_dialog_tree(seen: list["Element"]) -> bool:
-    """True unless the screen contains third-party app UI with zero Android system dialog markers."""
+    """True unless the screen contains third-party app UI with zero explicit Android system dialog markers."""
     has_app_ids = False
     for e in seen:
         rid = (e.resource_id or "").strip().lower()
         if not rid:
             continue
-        if any(marker in rid for marker in _SYSTEM_DIALOG_RES_MARKERS):
+        if any(marker.lower() in rid for marker in _SYSTEM_DIALOG_RES_MARKERS):
             return True
         if rid.startswith(_APP_CONTENT_RES_PREFIXES):
             has_app_ids = True
@@ -458,7 +508,7 @@ def auto_dismiss_system_popup(
     match = match_known(seen, platform=None, keep_labels=(), rules=sys_rules)
     if match is None:
         return None
-    done = execute_known(screen, match, sleep=sleep, phone=phone)
+    done = execute_known(screen, match, sleep=sleep, phone=phone, seen=seen)
     if done:
         snippet = screen_text(seen)[:160]
         log.warning("self-heal: dismissed system popup (%s) [screen=%r]", done, snippet)
@@ -472,7 +522,7 @@ def clear_blockers(screen: "Screen", seen: list["Element"], keep: tuple[str, ...
     """Close one pop-up: a known rule first, then the safe/deny classifier. Returns what was done."""
     match = match_known(seen, platform=platform, keep_labels=keep, counts=counts)
     if match is not None:
-        return execute_known(screen, match, counts=counts, sleep=sleep)
+        return execute_known(screen, match, counts=counts, sleep=sleep, seen=seen)
     decision = classify_unknown(seen, keep_labels=keep, allow_unknown_dismiss=allow_unknown_dismiss,
                                 back_if_deny_only=fallback_back)
     if decision is not None:

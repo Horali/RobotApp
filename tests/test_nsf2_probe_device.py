@@ -153,6 +153,11 @@ def test_discover_and_open_ignore_recovery_cache_and_never_infer_serial(monkeypa
 
     def fake_run(cmd, **_kw):
         cmds.append(list(cmd))
+        shell_cmd = " ".join(cmd[4:]) if len(cmd) >= 5 and cmd[3] == "shell" else ""
+        if shell_cmd == "getprop ro.serialno":
+            return SimpleNamespace(returncode=0, stdout=f"{PINNED_USB_SERIAL}\n", stderr="")
+        if shell_cmd == "getprop ro.product.model":
+            return SimpleNamespace(returncode=0, stdout=f"{PINNED_MODEL}\n", stderr="")
         return SimpleNamespace(returncode=0, stdout=VALID_USB_INVENTORY, stderr="")
 
     monkeypatch.setattr(adb_mod.subprocess, "run", fake_run)
@@ -162,7 +167,10 @@ def test_discover_and_open_ignore_recovery_cache_and_never_infer_serial(monkeypa
     assert phone.expected_model == PINNED_MODEL
     assert phone.transport_cache is None
     assert phone.transports == [PINNED_USB_SERIAL]
-    assert cmds == [["adb", "devices", "-l"]]
+    assert phone._verify_identity_on_relink is True
+    assert cmds[0] == ["adb", "devices", "-l"]
+    assert ["adb", "-s", PINNED_USB_SERIAL, "shell", "getprop ro.serialno"] in cmds
+    assert ["adb", "-s", PINNED_USB_SERIAL, "shell", "getprop ro.product.model"] in cmds
 
 
 def test_discover_fails_closed_when_only_wireless_exists_despite_cache(monkeypatch):

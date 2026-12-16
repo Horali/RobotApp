@@ -189,14 +189,25 @@ def test_u2_tap_back_swipe_and_size_recover_from_remote_disconnected(monkeypatch
     assert calls == ["click:100,200"]
     assert screen_post.device is live_dev
 
-    for action in ("back", "swipe", "size"):
-        screen = ui.U2Screen(dead_dev, guard=fake_guard(), serial="0953925324001286", phone=phone)
+    # C-N4: press_back and swipe_curve NEVER re-dispatch after post-dispatch RemoteDisconnected,
+    # yet still rebind `screen.device` to `live_dev` (and recover pre-dispatch when detached).
+    for action in ("back", "swipe"):
+        screen_pre = ui.U2Screen(dead_dev, guard=fake_guard(), serial="0953925324001286", phone=phone)
+        screen_pre._attached = False
         if action == "back":
-            screen.press_back()
-        elif action == "swipe":
-            screen.swipe_curve(ui.SwipePlan(points=((500, 1800), (500, 600)), duration_s=0.3, segment_steps=4))
-        elif action == "size":
-            assert screen.size() == (1080, 2460)
+            screen_pre.press_back()
+        else:
+            screen_pre.swipe_curve(ui.SwipePlan(points=((500, 1800), (500, 600)), duration_s=0.3, segment_steps=4))
+        screen_post = ui.U2Screen(dead_dev, guard=fake_guard(), serial="0953925324001286", phone=phone)
+        with pytest.raises(http.client.RemoteDisconnected):
+            if action == "back":
+                screen_post.press_back()
+            else:
+                screen_post.swipe_curve(ui.SwipePlan(points=((500, 1800), (500, 600)), duration_s=0.3, segment_steps=4))
+        assert screen_post.device is live_dev
+
+    screen_size = ui.U2Screen(dead_dev, guard=fake_guard(), serial="0953925324001286", phone=phone)
+    assert screen_size.size() == (1080, 2460)
     assert "press:back" in calls
     assert "swipe" in calls
 

@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .adb import AdbPhone, Phone, batch_shell
+from .adb import AdbError, AdbPhone, Phone, _is_fatal_adb_guard, batch_shell
 from .fake import FakePhone
 from .log import Secret
 
@@ -246,8 +246,6 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
         try:
             elements = screen.elements()
         except Exception as exc:  # noqa: BLE001 - transient u2 disconnect during import poll
-            from .adb import _is_fatal_adb_guard
-
             if _is_fatal_adb_guard(exc):
                 raise
             log.warning("sfa_import: screen read hiccup (%s); retrying", type(exc).__name__)
@@ -341,7 +339,9 @@ def sfa_import(phone: Phone, screen, url: str, user: int, emit=lambda event: Non
         ):
             try:
                 fore, _ = phone.fore_app()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_adb_guard(exc):
+                    raise
                 fore = ""
             if fore and fore not in (
                 SFA_PACKAGE,
@@ -382,6 +382,8 @@ def whitelist_doze(phone: Phone, package: str = SFA_PACKAGE) -> bool:
         phone.shell(f"dumpsys deviceidle whitelist +{package}", timeout=15)
         return True
     except Exception as exc:  # noqa: BLE001 - best effort; must not abort setup on transient adb issue
+        if _is_fatal_adb_guard(exc):
+            raise
         log.warning("could not Doze-whitelist %s: %s", package, exc)
         return False
 
@@ -396,6 +398,8 @@ def keep_active(phone: Phone, user: int, packages: tuple[str, ...] = (SFA_PACKAG
             phone.shell(f"am set-standby-bucket --user {int(user)} {package} active", timeout=15)
             done.append(package)
         except Exception as exc:  # noqa: BLE001 - an app that is not installed in this space, or a hiccup
+            if _is_fatal_adb_guard(exc):
+                raise
             log.info("standby bucket: %s in user %s not set: %s", package, user, str(exc)[:120])
     return done
 
@@ -406,7 +410,9 @@ def ensure_standby_active(phone: Phone, user: int, packages: tuple[str, ...] = (
     for package in filter(None, packages):
         try:
             bucket = phone.shell(f"am get-standby-bucket --user {int(user)} {package}", timeout=5).strip()
-        except Exception:  # noqa: BLE001 - best effort when the phone or package is unavailable
+        except Exception as exc:  # noqa: BLE001 - best effort when the phone or package is unavailable
+            if _is_fatal_adb_guard(exc):
+                raise
             continue
         if re.fullmatch(r"[0-9]+", bucket) and int(bucket) > 10:
             promote.append(package)
@@ -430,30 +436,35 @@ def clear_lockdown(phone: Phone, user: int) -> None:
     keep or restart the old broken tunnel and block or swallow the new import."""
     try:
         phone.settings_put("secure", "always_on_vpn_lockdown", "0", user)
-    except Exception:  # noqa: BLE001 - nothing to clear is fine
-        pass
+    except Exception as exc:  # noqa: BLE001 - nothing to clear is fine
+        if _is_fatal_adb_guard(exc):
+            raise
     try:
         phone.shell(f"settings delete --user {user} secure always_on_vpn_app")
-    except Exception:  # noqa: BLE001 - nothing to clear is fine
-        pass
+    except Exception as exc:  # noqa: BLE001 - nothing to clear is fine
+        if _is_fatal_adb_guard(exc):
+            raise
 
 
 def reset_sfa(phone: Phone, user: int) -> None:
     """Clear SFA's stored profiles and cached intents so only the newly imported profile exists."""
     try:
         phone.force_stop(SFA_PACKAGE, user)
-    except Exception:  # noqa: BLE001 - best effort before clearing
-        pass
+    except Exception as exc:  # noqa: BLE001 - best effort before clearing
+        if _is_fatal_adb_guard(exc):
+            raise
     phone.shell(f"pm clear --user {user} {SFA_PACKAGE}")
     try:
         phone.grant(SFA_PACKAGE, "android.permission.POST_NOTIFICATIONS", user)
-    except Exception:  # noqa: BLE001 - best effort (Android < 13 has no runtime POST_NOTIFICATIONS)
-        pass
+    except Exception as exc:  # noqa: BLE001 - best effort (Android < 13 has no runtime POST_NOTIFICATIONS)
+        if _is_fatal_adb_guard(exc):
+            raise
     for op in ("RUN_ANY_IN_BACKGROUND", "SYSTEM_ALERT_WINDOW"):
         try:
             phone.appops(SFA_PACKAGE, op, "allow", user)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
+        except Exception as exc:  # noqa: BLE001 - best effort
+            if _is_fatal_adb_guard(exc):
+                raise
     whitelist_doze(phone, SFA_PACKAGE)
 
 
@@ -470,8 +481,6 @@ def _probe_shell(phone: Phone, command: str, deadline: float | None, *, timeout:
     try:
         return phone.shell(command, timeout=timeout) or ""
     except Exception as exc:  # noqa: BLE001 - unverified evidence is handled by the caller
-        from .adb import _is_fatal_adb_guard
-
         if _is_fatal_adb_guard(exc):
             raise
         return ""
@@ -599,18 +608,23 @@ def vpn_state(phone: Phone, user: int, *, deadline: float | None = None) -> dict
     if user != 0:
         cmds.extend((uid_cmd, _UID_PS))
     remaining = None if deadline is None else (deadline - time.monotonic())
-    timeout = 15.0 if remaining is None else max(2.5, min(5.0, remaining))
-    batched = batch_shell(phone, cmds, timeout=timeout) if (remaining is None or remaining > 0) else None
-    if batched is None and isinstance(phone, AdbPhone) and (deadline is None or (deadline - time.monotonic()) > 0.2):
-        # One bounded retry prevents a single slow Windows ADB round-trip from reporting a false drop.
-        rem_retry = 3.5 if deadline is None else max(2.5, min(3.5, deadline - time.monotonic()))
-        batched = batch_shell(phone, cmds, timeout=rem_retry)
+    if remaining is not None and remaining <= 0:
+        batched = None
+    else:
+        timeout = 15.0 if remaining is None else min(5.0, remaining)
+        batched = batch_shell(phone, cmds, timeout=timeout)
+    if batched is None and isinstance(phone, AdbPhone):
+        rem_after = None if deadline is None else (deadline - time.monotonic())
+        if rem_after is None or rem_after > 0:
+            # One bounded retry prevents a single slow Windows ADB round-trip from reporting a false drop.
+            rem_retry = 3.5 if rem_after is None else min(3.5, rem_after)
+            batched = batch_shell(phone, cmds, timeout=rem_retry)
     if batched is not None or deadline is not None:
         if batched is not None:
             readings = batched
         else:
             rem_fb = 0.0 if deadline is None else (deadline - time.monotonic())
-            if rem_fb <= 0.2:
+            if rem_fb <= 0:
                 readings = [""] * len(cmds)
             else:
                 readings = [_probe_shell(phone, cmd, deadline, timeout=min(2.0, rem_fb)) for cmd in cmds]
@@ -618,16 +632,15 @@ def vpn_state(phone: Phone, user: int, *, deadline: float | None = None) -> dict
             isinstance(phone, AdbPhone)
             and user != 0
             and not any((r or "").strip() for r in readings)
-            and (deadline is None or (deadline - time.monotonic()) > 0.2)
         ):
-            rem_last = 3.5 if deadline is None else max(1.0, min(3.5, deadline - time.monotonic()))
-            retry_batched = batch_shell(phone, cmds, timeout=rem_last)
-            if retry_batched is not None:
-                readings = retry_batched
+            rem_last_avail = None if deadline is None else (deadline - time.monotonic())
+            if rem_last_avail is None or rem_last_avail > 0:
+                rem_last = 3.5 if rem_last_avail is None else min(3.5, rem_last_avail)
+                retry_batched = batch_shell(phone, cmds, timeout=rem_last)
+                if retry_batched is not None:
+                    readings = retry_batched
         connectivity, app, lockdown = readings[:3]
     else:
-        from .adb import _is_fatal_adb_guard
-
         try:
             connectivity = phone.shell(_VPN_CONNECTIVITY_CMD)
         except Exception as exc:  # noqa: BLE001 - an unreadable phone is not a working tunnel
@@ -673,6 +686,24 @@ def vpn_ready(state: dict[str, object]) -> bool:
                 and state.get("sfa_alive") is not False)
 
 
+def _am_start_ok(raw_out: str) -> bool:
+    """True only when `am start` returned non-empty output with no Android error/exception marker."""
+    low = (raw_out or "").strip().lower()
+    if not low:
+        return False
+    return not any(
+        bad in low
+        for bad in (
+            "error:",
+            "does not exist",
+            "unable to resolve",
+            "not running",
+            "securityexception",
+            "exception",
+        )
+    )
+
+
 def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) -> None:
     """Launch the existing task via its resolved launcher component within `timeout` during recovery."""
     if timeout <= 0:
@@ -689,9 +720,13 @@ def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) ->
         rem = min(timeout, deadline - time.monotonic())
         if rem <= 0:
             return
-        out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=rem).strip()
-        if "error:" not in out.lower() and "does not exist" not in out.lower():
-            return
+        try:
+            out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=rem).strip()
+            if _am_start_ok(out):
+                return
+        except AdbError as exc:
+            if _is_fatal_adb_guard(exc):
+                raise
         if isinstance(cache, dict):
             cache.pop(cache_key, None)
     rem = min(timeout, deadline - time.monotonic())
@@ -699,18 +734,20 @@ def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) ->
         return
     resolved = phone.shell(
         f"cmd package resolve-activity --brief --user {user} {package}",
-        timeout=max(1.5, min(rem, 2.5)),
+        timeout=min(rem, 2.5),
     )
     launcher = re.compile(rf"{re.escape(package)}/[\w.$]+")
     component = next((line for raw in resolved.splitlines() if launcher.fullmatch(line := raw.strip())), "")
     if not component:
         # Cold secondary users can fail resolve-activity briefly; fall back to explicit LAUNCHER intent.
-        intent_rem = max(1.5, deadline - time.monotonic())
+        intent_rem = deadline - time.monotonic()
+        if intent_rem <= 0:
+            return
         out = phone.shell(
             f"am start{wait} --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
             timeout=intent_rem,
         ).strip()
-        if out and "error:" not in out.lower() and "does not exist" not in out.lower() and "unable to resolve" not in out.lower():
+        if _am_start_ok(out):
             return
         raise RuntimeError(f"could not resolve launcher activity for {package} in user {user}")
     if isinstance(cache, dict):
@@ -718,11 +755,11 @@ def start_recovery_app(phone: Phone, package: str, user: int, timeout: float) ->
     rem = deadline - time.monotonic()
     if rem <= 0:
         return
-    out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=max(1.5, rem)).strip()
-    if "error:" in out.lower() or "does not exist" in out.lower():
+    out = phone.shell(f"am start{wait} --user {user} -n '{component}'", timeout=rem).strip()
+    if not _am_start_ok(out):
         if isinstance(cache, dict):
             cache.pop(cache_key, None)
-        raise RuntimeError(out)
+        raise RuntimeError(out or f"am start returned empty output for {component} in user {user}")
 
 
 def _parse_focus_window(raw: str) -> tuple[str, int] | None:
@@ -743,16 +780,17 @@ def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
     try:
         if not isinstance(phone, AdbPhone):
             return phone.fore_app()
-        started = time.monotonic()
-        # Windows ADB subprocess spawn over wireless debugging often exceeds 0.6 s; floor at 2.5 s.
-        eff_timeout = max(float(timeout), 2.5)
+        deadline = time.monotonic() + float(timeout)
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return None
         batched = batch_shell(
             phone,
             [
                 "dumpsys window displays | grep -m1 mCurrentFocus",
                 "dumpsys activity activities | grep -m1 topResumedActivity",
             ],
-            timeout=eff_timeout,
+            timeout=min(2.5, rem),
         )
         if batched is not None:
             focus_hit = _parse_focus_window(batched[0])
@@ -761,14 +799,12 @@ def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
             resumed_hit = _parse_focus_window(batched[1])
             if resumed_hit is not None:
                 return resumed_hit
-        rem = eff_timeout - (time.monotonic() - started)
-        if rem <= 0.2:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
             return None
-        focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=max(1.0, rem))
+        focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=min(1.0, rem))
         return _parse_focus_window(focus)
     except Exception as exc:  # noqa: BLE001 - the caller handles an unverified foreground
-        from .adb import _is_fatal_adb_guard
-
         if _is_fatal_adb_guard(exc):
             raise
         return None
@@ -931,28 +967,34 @@ def measure_vpn_upload_kbps(
     try:
         try:
             wake_screen_stealth(phone, user_id=user)
-        except Exception:  # noqa: BLE001 - best effort; minimal stubs may lack settings_get
-            pass
+        except Exception as exc:  # noqa: BLE001 - best effort; minimal stubs may lack settings_get
+            if _is_fatal_adb_guard(exc):
+                raise
         close_dlg = getattr(phone, "close_system_dialogs", None)
         if callable(close_dlg):
             try:
                 close_dlg()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_adb_guard(exc):
+                    raise
         try:
             phone.force_stop(CHROME, user)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
         try:
             phone.reverse_port(port, port)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
             return None
         open_url(phone, user, probe_url)
         if screen is not None:
             try:
                 dismiss_chrome_intro(screen, timeout_s=3.0)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_adb_guard(exc):
+                    raise
         started = time.monotonic()
         deadline = started + timeout_s
         reopened = False
@@ -971,25 +1013,29 @@ def measure_vpn_upload_kbps(
                 )
                 try:
                     wake_screen_stealth(phone, user_id=user)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_adb_guard(exc):
+                        raise
                 if callable(close_dlg):
                     try:
                         close_dlg()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_fatal_adb_guard(exc):
+                            raise
                 if screen is not None:
                     try:
                         els = screen.elements()
                         popups.auto_dismiss_system_popup(screen, els, phone=phone)
                         dismiss_chrome_intro(screen, timeout_s=1.5)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_fatal_adb_guard(exc):
+                            raise
                 try:
                     phone.reverse_port(port, port)
                     open_url(phone, user, probe_url)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_adb_guard(exc):
+                        raise
         res = box.get("result")
         if isinstance(res, dict):
             if res.get("ok"):
@@ -999,8 +1045,9 @@ def measure_vpn_upload_kbps(
         focus = ""
         try:
             focus = getattr(phone, "focused_window", lambda: "")() or ""
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
         log.warning(
             "vpn speed probe (user %d) produced no result (loaded=%s, focus=%r)",
             user,
@@ -1010,11 +1057,14 @@ def measure_vpn_upload_kbps(
         return 0.0 if box.get("loaded") else None
     finally:
         try:
-            phone.force_stop(CHROME, user)
-        except Exception:  # noqa: BLE001
-            pass
-        server.shutdown()
-        server.server_close()
+            server.shutdown()
+            server.server_close()
+        finally:
+            try:
+                phone.force_stop(CHROME, user)
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_adb_guard(exc):
+                    raise
 
 
 def ensure_vpn_speed(
@@ -1052,18 +1102,21 @@ def ensure_vpn_speed(
         })
         try:
             wake_screen_stealth(phone, user_id=user)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
         close_dlg = getattr(phone, "close_system_dialogs", None)
         if callable(close_dlg):
             try:
                 close_dlg()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_adb_guard(exc):
+                    raise
         try:
             phone.force_stop(CHROME, user)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
         kbps = probe()
         emit({
             "t": "info",
@@ -1089,6 +1142,8 @@ def ensure_vpn_speed(
     try:
         state = rebuild()
     except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
         emit({"t": "error", "name": "vpn speed rebuild", "user": user, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
         return False, kbps
     if isinstance(state, dict) and not state.get("up"):
@@ -1127,7 +1182,9 @@ def read_http_proxy(phone: Phone) -> str:
     for cmd in cmds:
         try:
             raw = (phone.shell(cmd, timeout=10) or "").strip()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
             continue
         if raw.lower() not in HTTP_PROXY_EMPTY:
             return raw
@@ -1148,8 +1205,9 @@ def assert_no_http_proxy(phone: Phone, *, clear: bool = False) -> str:
         ):
             try:
                 phone.shell(cmd, timeout=10)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_adb_guard(exc):
+                    raise
         remaining = read_http_proxy(phone)
         if not remaining:
             return ""
@@ -1166,7 +1224,9 @@ def active_tun_interfaces(phone: Phone) -> list[str]:
     for cmd in ("ip -o link show", "ip addr show"):
         try:
             out = phone.shell(cmd, timeout=10) or ""
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
             continue
         if not out.strip() or "permission denied" in out.lower():
             continue
@@ -1179,7 +1239,9 @@ def active_tun_interfaces(phone: Phone) -> list[str]:
     # Android 13 SELinux fallback: `/proc/net/dev` remains readable when netlink `ip` is denied.
     try:
         proc_dev = phone.shell("cat /proc/net/dev", timeout=10) or ""
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
         return found
     for line in proc_dev.splitlines():
         m = re.match(r"^\s*((?:tun|wg|ppp)\d+):", line)
@@ -1192,7 +1254,9 @@ def global_ipv6_addresses(phone: Phone) -> list[str]:
     """List global-scope IPv6 addresses assigned on the phone (excluding link-local fe80:: and loopback)."""
     try:
         out = phone.shell("ip -6 addr show scope global", timeout=10) or ""
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
         return []
     addrs: list[str] = []
     for line in out.splitlines():
@@ -1220,16 +1284,18 @@ def current_wifi_ssid(phone: Phone) -> str:
         if m:
             val = m.group(1).strip()
             return "" if val.lower() == "<unknown ssid>" else val
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
     try:
         out = phone.shell("dumpsys wifi | grep -m1 'mWifiInfo SSID:'", timeout=10) or ""
         m = re.search(r'SSID:\s*"?([^",\r\n]+)"?', out)
         if m:
             val = m.group(1).strip()
             return "" if val.lower() == "<unknown ssid>" else val
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
     return ""
 
 
@@ -1263,8 +1329,9 @@ def connect_router_ssid(
         clear_lockdown(phone, user)
         try:
             phone.force_stop(SFA_PACKAGE, user)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
 
     phone.shell("svc wifi enable", timeout=15)
     actual = current_wifi_ssid(phone)

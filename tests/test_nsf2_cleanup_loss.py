@@ -105,6 +105,9 @@ class FakePinnedPhoneState:
             return _ok(f"{self.getprop_model}\n")
         if shell_cmd == "am get-current-user":
             return _ok(f"{self.active_user}\n")
+        if shell_cmd == "cmd user list":
+            u11_state = "" if self.user11_stopped else " running"
+            return _ok(f"Users:\n\tUserInfo{{0:Owner:4c13}} running\n\tUserInfo{{11:US 1:410}}{u11_state}\n")
         if shell_cmd.startswith("am switch-user "):
             uid = int(shell_cmd.split()[-1])
             self.active_user = uid

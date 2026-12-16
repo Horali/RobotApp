@@ -832,7 +832,17 @@ class U2Screen:
                 import logging
 
                 logging.getLogger("robotapp").warning("ui.long_press: InputDriver failed (%s); falling back to u2", exc)
-        self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press"), retries=1)
+        self._run_u2_op(lambda: None, retries=1)
+        try:
+            self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.long_click(x, y, 1.0), "long press"), retries=0)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_transient_u2_error(exc):
+                try:
+                    self._rebind_u2(force=True, relink_phone=True)
+                except Exception as rebind_exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(rebind_exc):
+                        raise
+            raise
         jitter(400, 900)
 
     def _pick_visible_editable(self, index: int):
@@ -1164,7 +1174,17 @@ class U2Screen:
     def press_back(self) -> None:
         self.guard.check("press back")
         self._invalidate_frame_cache()
-        self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back"), retries=1)
+        self._run_u2_op(lambda: None, retries=1)
+        try:
+            self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back"), retries=0)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_transient_u2_error(exc):
+                try:
+                    self._rebind_u2(force=True, relink_phone=True)
+                except Exception as rebind_exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(rebind_exc):
+                        raise
+            raise
         jitter(250, 600)
 
     def hide_keyboard(self) -> None:
@@ -1193,8 +1213,8 @@ class U2Screen:
                 x1, y1 = plan.points[-1]
                 self.input_driver.swipe((x0, y0), (x1, y1), width=w, height=h, duration_s=plan.duration_s)
                 return
-            except Exception as exc:  # noqa: BLE001 - fall back to u2 swipePoints
-                if _is_fatal_guard_error(exc):
+            except Exception as exc:  # noqa: BLE001 - fall back to u2 swipePoints only before stroke dispatch
+                if _is_fatal_guard_error(exc) or getattr(exc, "_stroke_dispatched", False):
                     raise
                 import logging
 
@@ -1214,7 +1234,17 @@ class U2Screen:
             x1, y1 = plan.points[-1]
             _within(ACTION_TIMEOUT, lambda: self.device.swipe(x0, y0, x1, y1, plan.duration_s), "swipe")
 
-        self._run_u2_op(_do_swipe, retries=1)
+        self._run_u2_op(lambda: None, retries=1)
+        try:
+            self._run_u2_op(_do_swipe, retries=0)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_transient_u2_error(exc):
+                try:
+                    self._rebind_u2(force=True, relink_phone=True)
+                except Exception as rebind_exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(rebind_exc):
+                        raise
+            raise
 
     def swipe_up(self) -> None:
         self.guard.check("swipe the screen")
@@ -1226,8 +1256,8 @@ class U2Screen:
                 self.input_driver.feed_swipe(width=width, height=height)
                 jitter(900, 2600)
                 return
-            except Exception as exc:  # noqa: BLE001
-                if _is_fatal_guard_error(exc):
+            except Exception as exc:  # noqa: BLE001 - fall back to u2 only before stroke dispatch
+                if _is_fatal_guard_error(exc) or getattr(exc, "_stroke_dispatched", False):
                     raise
                 import logging
 
@@ -1247,8 +1277,8 @@ class U2Screen:
                 self.input_driver.swipe((x1, y1), (x2, y2), width=width, height=height, duration_s=dur)
                 jitter(400, 900)
                 return
-            except Exception as exc:  # noqa: BLE001
-                if _is_fatal_guard_error(exc):
+            except Exception as exc:  # noqa: BLE001 - fall back to u2 only before stroke dispatch
+                if _is_fatal_guard_error(exc) or getattr(exc, "_stroke_dispatched", False):
                     raise
                 import logging
 

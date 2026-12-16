@@ -259,9 +259,12 @@ class InputDriver:
         payload = "\n".join(lines) + "\n"
         dispatched = False
         try:
+            # Mark dispatched BEFORE writing: with `bufsize=1`, `write()` flushes lines to the
+            # daemon mid-call, so any broken pipe during write/flush may already have delivered
+            # touch bytes and must never trigger a retry or u2 fallback.
+            dispatched = True
             proc.stdin.write(payload)
             proc.stdin.flush()
-            dispatched = True
 
             box: dict[str, object] = {}
 
