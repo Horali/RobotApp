@@ -2,30 +2,36 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 18:56
+Updated: 2026-12-16 19:08
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 
 ## Goal and why
-Une's accounts use his Gmail on TikTok, Instagram and YouTube. Today `robotapp/login/tiktok.py` signup_account (~line 934) always goes "Use phone or email" (email + code). Add a Google path: the Gmail is added once BY HAND as the Android Google account of that user space; TikTok "Continue with Google" then picks that device account, so the robot never types a password. Instagram has NO Google sign-up (Facebook/email/phone only): keep email + code for IG with Gmail.
+Une's accounts use his Gmail on TikTok, Instagram and YouTube. Add a Google sign-in path to TikTok signup and login (`robotapp/login/tiktok.py`, `robotapp/cli.py`): Gmail is added once BY HAND in the space's Android Accounts; TikTok "Continue with Google" picks that verified device account without typing a password. Keep email + code for Instagram and `@devloop.store`/Gmail email flows.
 
-## Where to work
-Worktree `C:\Users\child\PROJECTS\RobotApp-ttgoogle`, branch `feat/tiktok-google-signin`, based on `origin/feat/devloop-email-codes` (it already holds the devloop/Gmail code readers; keep both working). Merge `origin/explore/nsf2-integration` in early so you build on the newest UI helpers.
+## Current state
+- Worktree `C:\Users\child\PROJECTS\RobotApp-ttgoogle`, branch `feat/tiktok-google-signin`.
+- Merged `origin/explore/nsf2-integration` (`85fb7f4`) -> commit `5cdf3e5` (clean `HANDOFF.md` + `cli.py` lock-list resolution).
+- Step 1 (code read) complete. Baseline `test_account_flows.py` + `test_login_flow.py` + `test_devloop_codes.py`: 77/77 pass.
+- Starting Step 2-3 implementation: `common.py` pre-check & method resolver, `tiktok.py` Google path & guards, `cli.py` + `registry.py` wiring.
 
-## Steps
-1. Read login/tiktok.py, login/devloop.py, the Gmail code reader, cli.py account commands, and the existing "Continue with Google" signature (tiktok.py ~45) and _dismiss_google_onetap (~1662).
-2. Add an account option (e.g. `--method google` or email type "google-signin" in the account record) for TikTok signup and login: tap "Continue with Google", pick the account chooser row whose email matches the expected Gmail (verify by text, never pick another account), accept consent screens, then the normal birthday/username steps. Stop and log on CAPTCHA, SMS, "verify it's you" or unknown screens.
-3. Add a check that the expected Google account exists in that user space before starting (read-only, e.g. dumpsys account for the user); if missing, stop with a clear message "add the Gmail by hand in Settings > Accounts of user N".
-4. Offline tests with saved UI dumps/fakes for: chooser with 1 and 2 accounts, wrong account guard, consent screen, existing account (login instead of signup), CAPTCHA stop.
-5. Live: only a DRY-RUN on User 11 (vtubers) that stops before the final create/confirm tap, and only if a Google account is already present in User 11. Never create a real account. If no Google account is in User 11, skip live and say so.
-6. Update docs (how to prepare a space for Google sign-in) and this file.
+## Next steps
+1. Implement `google_accounts_in_space`, `require_google_account_in_space`, `resolve_tiktok_auth_method` (`common.py`) and optional `email_type` in `registry.py`.
+2. Implement TikTok Google signup/login path in `tiktok.py` (chooser exact-email match, wrong-account guard, consent, birthday/nickname, existing-account login detection, CAPTCHA/SMS/verify-it's-you/unknown stops, safe `--dry-run`).
+3. Wire `--method` + record auto-detection in `cli.py` (skip password lookup and `ensure_gmail` auto-add; reject IG `--method google` and `@devloop.store`).
+4. Add offline tests with saved XML dumps/fakes (1 & 2 accounts, wrong-account guard, consent, existing account, CAPTCHA/SMS/verify-it's-you/unknown stops, missing Gmail pre-check, CLI wiring) and run full suite.
+5. Check User 11 Google accounts via cheap worker; run User 11 live `--dry-run` (with PhoneLock, `<43 C`) if present, else skip with clear reason.
+6. Update docs (`docs/android-account-ui.md` + space setup guide), push branch, update this file.
 
-## Done when
-Google path + guards built, offline tests green, full suite green, dry-run done or clearly skipped with reason, branch pushed.
+## Open problems
+- None yet.
 
-## Hard rules (owner, always)
-- Queen Hora is away: never ask questions; decide with the safest recommended option and write the choice in this file.
-- Never read or print secrets, .env values, tokens or passwords; never write them in files. Never type passwords or codes on a device; never solve a CAPTCHA (stop and log it). Never press Post/Share/Upload.
-- Phone: Infinix only (wireless serial adb-0953925324001286-5g4Eab._adb-tls-connect._tcp). Never touch User 0, the Samsung (SM_*, 192.168.1.67:*) or GTA 6 Clips. Live phone tests only in User 11 (vtubers test brand, brand a3fbbea9b9fb493bb1473577aa94ad95). Take the shared PhoneLock (robotapp/window.py, data/phone.lock in the RobotApp main checkout); wait for it, never break it. Your phone priority is LOWEST, after NSF2 YouTube, NSF2 fixes and niche image check. Start under 43 C, stop at 45 C. No phone use 05:30-10:00 WIB. Never uninstall apps or clear app data.
-- Laptop live tests: only vtubers Chameleon profiles; check the brand id before each launch; one laptop run at a time.
-- Git: work only in your worktree and branch. Stage files by name, `git commit -- <paths>`, Conventional Commits, no AI attribution lines, push often. Never merge to main (the PM lands work). Write this task file in the MAIN checkout of its repo and push it after each step.
-- Do not edit files owned by other live tasks (handoffs/nsf2-*.md, niche-*.md, laptop-warmup-parity.md).
+## Decisions and lessons
+- Method selection: `--method auto|email|google|google-signin` on `account login|signup|switch` and `login`; `auto` triggers Google only when account record marks `email_type`/`auth_method` as `google-signin` (preserves plain Gmail email+code).
+- Passwordless Google path: skip `resolve_secret` and `ensure_gmail` auto-add for TikTok Google sign-in; fail fast via read-only `dumpsys account` with `NeedsHuman(before_submit=True)` instructing `"add the Gmail by hand in Settings > Accounts of user N"`.
+- Safe `--dry-run`: stop before tapping the verified GMS chooser row or GMS `Continue`/consent button (plus before final nickname `Sign up`/`Confirm`), because GMS token exchange on TikTok Android can immediately create an account or sign in.
+- Never silently create an account during `login --method google` (stop with `NeedsHuman` if TikTok enters signup birthday/nickname); report `tiktok_google_existing_account` if `signup --method google` signs into an existing TikTok account.
+
+## Where to look
+- Worktree: `C:\Users\child\PROJECTS\RobotApp-ttgoogle` (`feat/tiktok-google-signin`)
+- Core files: `robotapp/login/tiktok.py`, `robotapp/login/common.py`, `robotapp/cli.py`, `robotapp/registry.py`, `docs/android-account-ui.md`
+- Hard rules: Infinix wireless serial `adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`, User 11 only (`vtubers`), PhoneLock lowest priority, `<43 C` start / `45 C` stop, no phone use `05:30-10:00 WIB`, never create real accounts, never merge to `main`.
