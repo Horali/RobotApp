@@ -70,34 +70,76 @@ def _read_live_write_elements(worker, fallback_elements: list[Element], platform
     return cur, False
 
 
-def _extract_live_author(worker, elements: list[Element], platform: str) -> str:
-    """Extract the currently visible creator handle from fresh player elements."""
-    creator = ""
+def _extract_live_authors(worker, elements: list[Element], platform: str) -> list[str]:
+    """Extract normalized live creator identifiers from fresh player elements."""
+    raw_candidates: list[str] = []
     if platform == "youtube":
         if callable(getattr(worker, "_extract_shorts_meta", None)):
             creator, _ = worker._extract_shorts_meta(elements)
+            if creator:
+                raw_candidates.append(creator)
         else:
             for e in elements:
                 txt = (e.text or "").strip()
                 if txt.startswith("@") and len(txt) > 1 and not e.says("Subscribe"):
-                    creator = txt
+                    raw_candidates.append(txt)
                     break
     elif platform == "tiktok":
+        creator = ""
         if callable(getattr(worker, "_extract_meta", None)):
             creator, _ = worker._extract_meta(elements)
+        else:
+            creator = next(
+                (e.text.strip() for e in elements if e.resource_id.endswith(":id/title") and e.text.strip()),
+                "",
+            )
+        from .niche_extract import extract_niche_signals
+
+        sig = extract_niche_signals("tiktok", elements, creator=creator)
+        if sig.primary_handle:
+            raw_candidates.append(sig.primary_handle)
+        if creator:
+            raw_candidates.append(creator)
     elif platform == "instagram":
         from .instagram import reel_metadata
 
         creator, _ = reel_metadata(elements)
-    return norm_handle(creator)
+        if creator:
+            raw_candidates.append(creator)
+    out: list[str] = []
+    for cand in raw_candidates:
+        norm = norm_handle(cand)
+        if norm and norm not in out:
+            out.append(norm)
+    return out
+
+
+def _extract_live_author(worker, elements: list[Element], platform: str) -> str:
+    """Extract the currently visible creator handle from fresh player elements."""
+    authors = _extract_live_authors(worker, elements, platform)
+    return authors[0] if authors else ""
+
+
+def _is_ad_or_live_overlay(worker, elements: list[Element]) -> bool:
+    """True when the active frame is an ad/sponsored promo or LIVE stream that must never be liked/followed."""
+    checker = getattr(worker, "_is_ad_or_live", None)
+    if callable(checker) and checker(elements):
+        return True
+    for el in elements:
+        if (el.resource_id or "").endswith((":id/desc", ":id/clips_caption_text", ":id/caption_text_view")):
+            continue
+        label = f"{el.text} {el.desc}".strip().lower()
+        if label in {"sponsored", "paid partnership", "advertisement", "ad", "live", "live now", "tap to watch live"}:
+            return True
+    return False
 
 
 def _author_matches(expected: str, live: str) -> bool:
-    """Return False only when a live creator handle is visible and disagrees with the watched creator."""
+    """Return True only when both expected and live creator handles are present and match."""
     want = norm_handle(expected)
     got = norm_handle(live)
     if not want or not got:
-        return True
+        return False
     if want == got:
         return True
     if len(want) >= 6 and len(got) >= 6 and SequenceMatcher(None, want, got).ratio() >= 0.88:
@@ -227,16 +269,16 @@ def maybe_like_current_niche_item(
     width, _ = worker.screen.size()
     platform = worker.spec.platform
     cur, _is_live = _read_live_write_elements(worker, elements, platform)
-    if not cur:
+    if not cur or _is_ad_or_live_overlay(worker, cur):
         return False
-    live_author = _extract_live_author(worker, cur, platform)
-    if live_author and is_own_account(live_author, own):
+    live_authors = _extract_live_authors(worker, cur, platform)
+    if any(is_own_account(cand, own) for cand in live_authors):
         return False
-    if not _author_matches(author_handle, live_author):
+    if not any(_author_matches(author_handle, cand) for cand in live_authors):
         log.warning(
             "niche_writes: skipping like on %s because active creator %r != expected %r",
             platform,
-            live_author,
+            live_authors[0] if live_authors else "",
             author_handle,
         )
         return False
@@ -294,17 +336,17 @@ def maybe_follow_inline_niche_creator(
 
     width, height = worker.screen.size()
     cur, _is_live = _read_live_write_elements(worker, elements, platform)
-    if not cur:
+    if not cur or _is_ad_or_live_overlay(worker, cur):
         return False
-    live_author = _extract_live_author(worker, cur, platform)
-    if live_author and is_own_account(live_author, own):
+    live_authors = _extract_live_authors(worker, cur, platform)
+    if any(is_own_account(cand, own) for cand in live_authors):
         return False
-    if not _author_matches(author_handle, live_author):
+    if not any(_author_matches(author_handle, cand) for cand in live_authors):
         log.warning(
             "niche_writes: skipping %s on %s because active creator %r != expected %r",
             action,
             platform,
-            live_author,
+            live_authors[0] if live_authors else "",
             author_handle,
         )
         return False

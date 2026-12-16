@@ -1238,7 +1238,11 @@ class YouTubeWarmup:
     def _back_to_channel(self, expected_handle: str) -> None:
         _, height = self.screen.size()
         for attempt in range(4):
-            els = filter_app_elements(self.screen.elements())
+            raw = self.screen.elements()
+            self.driver.check_environment(raw)
+            if getattr(self.driver, "recovered_focus", False):
+                raw = self.screen.elements()
+            els = filter_app_elements(raw)
             has_channel_tabs = any(
                 height * 0.08 <= e.bounds[1] <= height * 0.72 and (e.says("Videos") or e.says("Shorts"))
                 for e in els

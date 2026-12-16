@@ -2096,6 +2096,7 @@ def _is_ig_comments_sheet(elements: list[Element]) -> bool:
             ":id/row_comment_textview",
             ":id/comment_composer_parent",
             ":id/layout_comment_thread_edittext",
+            ":id/layout_comment_thread_edittext_multiline",
         ))
         for e in elements
     ):
@@ -2380,7 +2381,7 @@ def sample_probe_feed(
                             if full:
                                 from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
 
-                                write_author = creator or creator_ref
+                                write_author = creator_ref or creator
                                 maybe_like_current_niche_item(
                                     worker,
                                     elements,
