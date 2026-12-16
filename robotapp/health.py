@@ -17,6 +17,7 @@ Hard safety rules enforced here:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import subprocess
@@ -25,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator
 
-from .adb import ABORT_TEMP_C, MAX_TEMP_C, AdbError, AdbLinkLostError, AdbPhone, Battery, batch_shell
+from .adb import ABORT_TEMP_C, MAX_TEMP_C, AdbError, AdbLinkLostError, AdbPhone, Battery, _read_active_user, batch_shell
 from .errors import NonRecoverableStop
 
 log = logging.getLogger("robotapp")
@@ -83,7 +84,9 @@ _SYSTEM_ANR_FOCUS_DIALOG_RE = re.compile(
     r"(?:application\s+not\s+responding\s*:\s*(?:system|process\s+system|android|com\.android\.systemui|system\s*ui)\b"
     r"|u0\s+application\s+not\s+responding\b"
     r"|process\s+system\s+isn'?t\s+responding"
-    r"|system\s*ui\s+isn'?t\s+responding)",
+    r"|system\s*ui\s+isn'?t\s+responding"
+    r"|\bsystem\s+isn'?t\s+responding"
+    r"|\bandroid\s+isn'?t\s+responding)",
     re.I,
 )
 _ACTIVE_ANR_TRUE_RE = re.compile(r"\b(?:m?notresponding|showinganr)\s*=\s*true\b", re.I)
@@ -92,6 +95,8 @@ _ACTIVE_ANR_TEXT_RE = re.compile(
     r"(?:\banr\s+in\s+(?:system|android|com\.android\.systemui)\b"
     r"|process\s+system\s+isn'?t\s+responding"
     r"|system\s*ui\s+isn'?t\s+responding"
+    r"|\bsystem\s+isn'?t\s+responding"
+    r"|\bandroid\s+isn'?t\s+responding"
     r"|application\s+not\s+responding\s*:\s*(?:system|android|com\.android\.systemui)\b)",
     re.I,
 )
@@ -107,6 +112,12 @@ ROBOT_SPACE_RECLAIM_PACKAGES: tuple[str, ...] = (
     "com.android.chrome",
     "com.android.vending",
     "com.zhiliaoapp.musically",
+    "com.instagram.android",
+    "com.google.android.youtube",
+)
+_SOCIAL_UPLOAD_PACKAGES: tuple[str, ...] = (
+    "com.zhiliaoapp.musically",
+    "com.ss.android.ugc.trill",
     "com.instagram.android",
     "com.google.android.youtube",
 )
@@ -129,7 +140,7 @@ def _env_float(getter: Callable[[str, str | None], str | None], name: str, defau
         return default
     try:
         val = float(str(raw).strip())
-        return val if val >= 0.0 else default
+        return val if (math.isfinite(val) and val >= 0.0) else default
     except ValueError:
         return default
 
@@ -534,9 +545,12 @@ def parse_loadavg(raw: str) -> tuple[float | None, float | None, float | None]:
     if len(tokens) < 3:
         return None, None, None
     try:
-        return float(tokens[0]), float(tokens[1]), float(tokens[2])
+        v1, v5, v15 = float(tokens[0]), float(tokens[1]), float(tokens[2])
     except ValueError:
         return None, None, None
+    if not all(math.isfinite(v) and v >= 0.0 for v in (v1, v5, v15)):
+        return None, None, None
+    return v1, v5, v15
 
 
 def parse_uptime(raw: str) -> tuple[float | None, float | None, float | None]:
@@ -547,7 +561,7 @@ def parse_uptime(raw: str) -> tuple[float | None, float | None, float | None]:
     first = text.split()[0]
     try:
         secs = float(first)
-        if secs >= 0:
+        if math.isfinite(secs) and secs >= 0.0:
             hours = secs / 3600.0
             return secs, hours, hours / 24.0
     except ValueError:
@@ -585,15 +599,17 @@ def _parse_size_mb(token: str) -> float | None:
         return None
     try:
         if raw.endswith("G"):
-            return round(float(raw[:-1]) * 1024.0, 1)
-        if raw.endswith("M"):
-            return round(float(raw[:-1]), 1)
-        if raw.endswith("K"):
-            return round(float(raw[:-1]) / 1024.0, 1)
-        if raw.endswith("B"):
-            return round(float(raw[:-1]) / (1024.0 * 1024.0), 1)
-        # Raw numeric RSS from `ps` is in KiB.
-        return round(float(raw) / 1024.0, 1)
+            val = float(raw[:-1]) * 1024.0
+        elif raw.endswith("M"):
+            val = float(raw[:-1])
+        elif raw.endswith("K"):
+            val = float(raw[:-1]) / 1024.0
+        elif raw.endswith("B"):
+            val = float(raw[:-1]) / (1024.0 * 1024.0)
+        else:
+            # Raw numeric RSS from `ps` is in KiB.
+            val = float(raw) / 1024.0
+        return round(val, 1) if (math.isfinite(val) and val >= 0.0) else None
     except ValueError:
         return None
 
@@ -621,7 +637,7 @@ def parse_top_cpu_busy_pct(raw: str) -> float | None:
         return None
     total = float(m.group(1))
     idle = float(m.group(2))
-    if total <= 0:
+    if not (math.isfinite(total) and math.isfinite(idle)) or total <= 0.0 or idle < 0.0:
         return None
     return round(max(0.0, min(100.0, 100.0 * (total - idle) / total)), 1)
 
@@ -676,6 +692,8 @@ def parse_top_cpu(raw: str, *, limit: int = 5) -> tuple[list[ProcessStat], float
         try:
             cpu_val = float(cpu_tok)
         except ValueError:
+            continue
+        if not math.isfinite(cpu_val) or cpu_val < 0.0:
             continue
         user_tok = parts[col_map["user"]]
         res_mb = _parse_size_mb(parts[col_map["res"]]) if "res" in col_map and col_map["res"] < len(parts) else None
@@ -783,6 +801,7 @@ def evaluate_health(
     probe_errors: list[str] | None = None,
     config: HealthConfig | None = None,
     in_run: bool = False,
+    require_core_telemetry: bool = True,
 ) -> HealthSnapshot:
     """Evaluate raw read-only ADB outputs against `HealthConfig` thresholds."""
     cfg = config or DEFAULT_HEALTH_CONFIG
@@ -844,12 +863,28 @@ def evaluate_health(
     temp_c = float(battery.temperature_c) if battery is not None else None
     bat_lvl = int(battery.level) if battery is not None else None
     if temp_c is not None:
-        if temp_c >= cfg.max_temp_c:
+        if not math.isfinite(temp_c):
+            issues.append(f"temperature invalid ({temp_c})")
+            temp_c = None
+        elif temp_c >= cfg.max_temp_c:
             issues.append(f"temperature high ({temp_c:.1f} C >= {cfg.max_temp_c:g} C)")
         elif not in_run and temp_c >= cfg.warn_temp_c:
             warnings.append(f"phone warm ({temp_c:.1f} C >= {cfg.warn_temp_c:g} C)")
     if bat_lvl is not None and bat_lvl < cfg.min_battery_pct:
         issues.append(f"battery low ({bat_lvl}% < {cfg.min_battery_pct}%)")
+
+    if require_core_telemetry:
+        missing_core: list[str] = []
+        if mem_avail is None:
+            missing_core.append("mem_available_mb")
+        if l1 is None:
+            missing_core.append("loadavg_1m")
+        if temp_c is None:
+            missing_core.append("temperature_c")
+        if bat_lvl is None:
+            missing_core.append("battery_level")
+        if missing_core:
+            issues.append(f"missing core telemetry ({', '.join(missing_core)})")
 
     if errs:
         issues.append(f"health probe timed out/failed ({'; '.join(errs[:2])})")
@@ -928,7 +963,15 @@ def _is_fatal_health_exc(exc: BaseException) -> bool:
     return _is_fatal_adb_guard(exc)
 
 
-def _safe_shell_read(phone: Any, cmd: str, *, timeout: int, probe_errors: list[str], label: str) -> str:
+def _safe_shell_read(
+    phone: Any,
+    cmd: str,
+    *,
+    timeout: int,
+    probe_errors: list[str],
+    label: str,
+    allow_empty_grep: bool = False,
+) -> str:
     try:
         return phone.shell(cmd, timeout=timeout) or ""
     except (subprocess.TimeoutExpired, TimeoutError) as exc:
@@ -937,16 +980,42 @@ def _safe_shell_read(phone: Any, cmd: str, *, timeout: int, probe_errors: list[s
     except AdbLinkLostError:
         raise
     except AdbError as exc:
-        # `grep` exits 1 when 0 lines match (empty output, not an error).
-        if exc.code == 1 and not (exc.output or "").strip():
+        # Optional `grep` probes (focus/ANR) legitimately exit 1 when 0 lines match.
+        if allow_empty_grep and exc.code == 1 and not (exc.output or "").strip():
             return ""
-        if isinstance(phone, AdbPhone):
-            probe_errors.append(f"{label} adb error: {exc.code}")
+        probe_errors.append(f"{label} adb error: {exc.code}")
         return ""
     except Exception as exc:  # noqa: BLE001
         if _is_fatal_health_exc(exc):
             raise
+        probe_errors.append(f"{label} error: {type(exc).__name__}")
         return ""
+
+
+def _is_unconfigured_fake_phone(phone: Any) -> bool:
+    """True only for a `FakePhone` (including test subclasses like `ReplayPhone`) with no health mocks."""
+    from .fake import FakePhone
+
+    if not isinstance(phone, FakePhone):
+        return False
+    if phone.default:
+        return False
+    for pat, _ in phone.responses:
+        if pat.search(_CMD_MEMINFO) or pat.search(_CMD_LOADAVG) or pat.search(_CMD_BATTERY):
+            return False
+    return True
+
+
+def _read_battery_fallback(phone: Any, probe_errors: list[str]) -> Battery | None:
+    if not hasattr(phone, "battery"):
+        return None
+    try:
+        return phone.battery()
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_health_exc(exc):
+            raise
+        probe_errors.append(f"battery error: {type(exc).__name__}")
+        return None
 
 
 def _first_focus_line(raw: str) -> str:
@@ -977,6 +1046,7 @@ def read_health_snapshot(
     anr_raw = ""
     top_raw = ""
     running_users: list[int] = []
+    unconfigured_fake = _is_unconfigured_fake_phone(phone)
 
     if light:
         cmds = [_CMD_MEMINFO, _CMD_LOADAVG, _CMD_FOCUS]
@@ -989,6 +1059,8 @@ def read_health_snapshot(
             focus_raw = _first_focus_line(batched[2])
             if bat is None and len(batched) > 3:
                 bat = parse_battery_dump(batched[3])
+            if bat is None:
+                bat = _read_battery_fallback(phone, probe_errors)
         else:
             meminfo_raw = _safe_shell_read(phone, _CMD_MEMINFO, timeout=10, probe_errors=probe_errors, label="meminfo")
             loadavg_raw = _safe_shell_read(phone, _CMD_LOADAVG, timeout=10, probe_errors=probe_errors, label="loadavg")
@@ -1001,15 +1073,12 @@ def read_health_snapshot(
                     focus_raw = ""
             if not focus_raw:
                 focus_raw = _first_focus_line(
-                    _safe_shell_read(phone, _CMD_FOCUS, timeout=10, probe_errors=probe_errors, label="focus")
+                    _safe_shell_read(
+                        phone, _CMD_FOCUS, timeout=10, probe_errors=probe_errors, label="focus", allow_empty_grep=True
+                    )
                 )
-            if bat is None and hasattr(phone, "battery"):
-                try:
-                    bat = phone.battery()
-                except Exception as exc:  # noqa: BLE001
-                    if _is_fatal_health_exc(exc):
-                        raise
-                    bat = None
+            if bat is None:
+                bat = _read_battery_fallback(phone, probe_errors)
     else:
         # Keep fast status reads in one batch and run `top` separately so `top`'s display of
         # shell command lines can never collide with batch output or delay battery/user reads.
@@ -1027,13 +1096,8 @@ def read_health_snapshot(
             if bat is None and len(batched) > 6:
                 bat = parse_battery_dump(batched[6])
             top_raw = _safe_shell_read(phone, _CMD_TOP_CPU, timeout=15, probe_errors=probe_errors, label="top_cpu")
-            if bat is None and hasattr(phone, "battery"):
-                try:
-                    bat = phone.battery()
-                except Exception as exc:  # noqa: BLE001
-                    if _is_fatal_health_exc(exc):
-                        raise
-                    bat = None
+            if bat is None:
+                bat = _read_battery_fallback(phone, probe_errors)
         else:
             meminfo_raw = _safe_shell_read(phone, _CMD_MEMINFO, timeout=10, probe_errors=probe_errors, label="meminfo")
             loadavg_raw = _safe_shell_read(phone, _CMD_LOADAVG, timeout=10, probe_errors=probe_errors, label="loadavg")
@@ -1047,10 +1111,17 @@ def read_health_snapshot(
                     focus_raw = ""
             if not focus_raw:
                 focus_raw = _first_focus_line(
-                    _safe_shell_read(phone, _CMD_FOCUS, timeout=10, probe_errors=probe_errors, label="focus")
+                    _safe_shell_read(
+                        phone, _CMD_FOCUS, timeout=10, probe_errors=probe_errors, label="focus", allow_empty_grep=True
+                    )
                 )
             anr_raw = _safe_shell_read(
-                phone, _CMD_DUMPSYS_ANR, timeout=15, probe_errors=probe_errors, label="dumpsys_activity"
+                phone,
+                _CMD_DUMPSYS_ANR,
+                timeout=15,
+                probe_errors=probe_errors,
+                label="dumpsys_activity",
+                allow_empty_grep=True,
             )
             top_raw = _safe_shell_read(phone, _CMD_TOP_CPU, timeout=15, probe_errors=probe_errors, label="top_cpu")
             if hasattr(phone, "users"):
@@ -1060,13 +1131,18 @@ def read_health_snapshot(
                     if _is_fatal_health_exc(exc):
                         raise
                     running_users = []
-            if bat is None and hasattr(phone, "battery"):
-                try:
-                    bat = phone.battery()
-                except Exception as exc:  # noqa: BLE001
-                    if _is_fatal_health_exc(exc):
-                        raise
-                    bat = None
+            if bat is None:
+                bat = _read_battery_fallback(phone, probe_errors)
+
+    if not unconfigured_fake:
+        if parse_meminfo(meminfo_raw)["mem_available_mb"] is None and not any(
+            e.startswith("meminfo") for e in probe_errors
+        ):
+            probe_errors.append("meminfo unreadable")
+        if parse_loadavg(loadavg_raw)[0] is None and not any(e.startswith("loadavg") for e in probe_errors):
+            probe_errors.append("loadavg unreadable")
+    if bat is None and not any(e.startswith("battery") for e in probe_errors):
+        probe_errors.append("battery unreadable")
 
     return evaluate_health(
         meminfo_raw=meminfo_raw,
@@ -1080,6 +1156,7 @@ def read_health_snapshot(
         probe_errors=probe_errors,
         config=cfg,
         in_run=light,
+        require_core_telemetry=not unconfigured_fake,
     )
 
 
@@ -1141,17 +1218,20 @@ def dismiss_system_anr_safely(phone: Any, screen: Any = None, *, sleep: Callable
 
 def _upload_active(phone: Any, package: str, user: int) -> bool:
     """Fail-safe check: True when `package` has an active upload notification in `user`."""
-    if not hasattr(phone, "shell"):
+    if phone is None or not package or not hasattr(phone, "shell"):
         return False
     try:
-        from .upload_watch import read_upload_notifications
+        from .upload_watch import parse_upload_notifications
 
-        return bool(read_upload_notifications(phone, package, user).active)
+        dump = phone.shell("dumpsys notification --noredact", timeout=15)
     except Exception as exc:  # noqa: BLE001
         if _is_fatal_health_exc(exc):
             raise
-        # Fail safe on real phones if notification service cannot answer.
+        # Fail closed if notification service cannot answer.
+        return True
+    if not (dump or "").strip():
         return isinstance(phone, AdbPhone)
+    return bool(parse_upload_notifications(dump, package, user=user).active)
 
 
 def heal_robot_spaces(
@@ -1162,34 +1242,39 @@ def heal_robot_spaces(
     config: HealthConfig | None = None,
     screen: Any = None,
     protected_packages: Iterable[str] = (),
+    protected_users: Iterable[int] = (),
     in_run: bool = False,
+    dismiss_anr: bool = True,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
     """Allowed self-heal inside robot spaces ONLY (never stops or touches User 0 or User 999).
 
-    1. Stop idle running robot users (10-12) that are neither `target_user` nor the foreground user.
+    1. Stop idle running robot users (10-12) that are neither `target_user`, nor the foreground user,
+       nor protected/actively uploading.
     2. At preflight only (not mid-run), force-stop non-protected apps inside `target_user` when
        `target_user` is a robot space (never User 0, never SFA VPN, never active uploads).
-    3. If a system ANR dialog is currently focused, dismiss it with Wait/Back (never Close app).
+    3. If a system ANR dialog is currently focused and `dismiss_anr=True`, dismiss it with Wait/Back
+       (never Close app).
     """
     cfg = config or DEFAULT_HEALTH_CONFIG
     allowed_users = set(cfg.allowed_robot_users())
-    protected = set(NEVER_FORCE_STOP_PACKAGES) | {p for p in protected_packages if p}
+    caller_protected = {p for p in protected_packages if p}
+    protected = set(NEVER_FORCE_STOP_PACKAGES) | caller_protected
+    protected_user_set = {int(u) for u in protected_users if isinstance(u, int) and not isinstance(u, bool)}
     actions: list[str] = []
 
-    if snapshot.system_anr_focus:
+    if dismiss_anr and snapshot.system_anr_focus:
         way = dismiss_system_anr_safely(phone, screen=screen, sleep=sleep)
         if way:
             actions.append(f"dismiss_system_anr:{way}")
 
     active_user: int | None = None
-    if hasattr(phone, "current_user"):
-        try:
-            active_user = int(phone.current_user())
-        except Exception as exc:  # noqa: BLE001
-            if _is_fatal_health_exc(exc):
-                raise
-            active_user = None
+    try:
+        active_user = _read_active_user(phone)
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_health_exc(exc):
+            raise
+        active_user = None
 
     running = list(snapshot.running_users)
     if not running and hasattr(phone, "users"):
@@ -1200,29 +1285,44 @@ def heal_robot_spaces(
                 raise
             running = []
 
-    # 1. Stop idle robot users 10-12 (never User 0, never User 999, never target_user or active foreground user).
-    for uid in sorted(set(running)):
-        if uid == 0 or uid not in allowed_users:
-            continue
-        if target_user is not None and uid == target_user:
-            continue
-        if active_user is not None and uid == active_user:
-            continue
-        if hasattr(phone, "stop_user"):
-            try:
-                phone.stop_user(uid)
-                actions.append(f"stop_user:{uid}")
-                log.info("health self-heal: stopped idle robot space user %d", uid)
-            except Exception as exc:  # noqa: BLE001
-                if _is_fatal_health_exc(exc):
-                    raise
-                log.warning("health self-heal: could not stop idle robot space user %d: %s", uid, exc)
+    # 1. Stop idle robot users 10-12 (never User 0, never User 999, never target_user, never foreground
+    #    user, never when active_user is unreadable, never when protected/uploading).
+    if active_user is None:
+        log.warning("health self-heal: active foreground user unreadable; refusing to stop any robot space")
+    else:
+        upload_check_pkgs = tuple(dict.fromkeys((*_SOCIAL_UPLOAD_PACKAGES, *sorted(caller_protected))))
+        for uid in sorted(set(running)):
+            if uid <= 0 or uid == 999 or uid not in allowed_users:
+                continue
+            if target_user is not None and uid == target_user:
+                continue
+            if uid == active_user:
+                continue
+            if uid in protected_user_set:
+                log.info("health self-heal: keeping protected robot space user %d running", uid)
+                continue
+            if caller_protected and not protected_user_set:
+                log.info("health self-heal: unscoped protected_packages active; refusing stop_user:%d", uid)
+                continue
+            if any(_upload_active(phone, pkg, uid) for pkg in upload_check_pkgs):
+                log.info("health self-heal: keeping robot space user %d running (active upload)", uid)
+                continue
+            if hasattr(phone, "stop_user"):
+                try:
+                    phone.stop_user(uid)
+                    actions.append(f"stop_user:{uid}")
+                    log.info("health self-heal: stopped idle robot space user %d", uid)
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_health_exc(exc):
+                        raise
+                    log.warning("health self-heal: could not stop idle robot space user %d: %s", uid, exc)
 
     # 2. Force-stop non-essential apps inside the robot's OWN target space ONLY (never User 0).
     if (
         not in_run
         and target_user is not None
-        and target_user != 0
+        and target_user > 0
+        and target_user != 999
         and target_user in allowed_users
         and hasattr(phone, "force_stop")
     ):
@@ -1261,6 +1361,7 @@ def preflight_health_check(
     emit: Callable[[dict[str, object]], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     protected_packages: Iterable[str] = (),
+    protected_users: Iterable[int] = (),
     allow_heal: bool = True,
     readonly: bool = False,
     always_emit: bool = False,
@@ -1283,6 +1384,7 @@ def preflight_health_check(
                     config=cfg,
                     screen=screen,
                     protected_packages=protected_packages,
+                    protected_users=protected_users,
                     in_run=False,
                     sleep=sleep,
                 )
@@ -1368,6 +1470,7 @@ class InRunHealthGuard:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         protected_packages: Iterable[str] = (),
+        protected_users: Iterable[int] = (),
     ) -> None:
         self.phone = phone
         self.target_user = target_user
@@ -1377,6 +1480,7 @@ class InRunHealthGuard:
         self.clock = clock
         self.sleep = sleep
         self.protected_packages: set[str] = {p for p in protected_packages if p}
+        self.protected_users: set[int] = {int(u) for u in protected_users if isinstance(u, int) and not isinstance(u, bool)}
         self.system_anr_count: int = 0
         self.system_anr_events: list[dict[str, object]] = []
         self.periodic_checks: int = 0
@@ -1477,7 +1581,9 @@ class InRunHealthGuard:
                         config=self.config,
                         screen=self.screen,
                         protected_packages=self.protected_packages,
+                        protected_users=self.protected_users,
                         in_run=True,
+                        dismiss_anr=False,
                         sleep=self.sleep,
                     )
                     self.healed_actions.extend(step_healed)
@@ -1541,6 +1647,7 @@ def attach_in_run_health_guard(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     protected_packages: Iterable[str] = (),
+    protected_users: Iterable[int] = (),
 ) -> Iterator[InRunHealthGuard]:
     """Attach an `InRunHealthGuard` to `phone` and `screen` for one run and restore on exit."""
     prev_phone_guard = getattr(phone, "health_guard", None) if phone is not None else None
@@ -1554,6 +1661,7 @@ def attach_in_run_health_guard(
         clock=clock,
         sleep=sleep,
         protected_packages=protected_packages,
+        protected_users=protected_users,
     )
     if phone is not None:
         try:

@@ -158,8 +158,13 @@ class FakePhone:
         assert level and temp
         return Battery(int(level.group(1)), int(temp.group(1)) / 10.0, status.group(1) if status else "?")
 
+    def read_current_user(self, *, timeout: float = 15.0) -> int | None:
+        out = (self.shell("am get-current-user", timeout=int(timeout)) or "").strip()
+        return int(out) if out.isdigit() else None
+
     def current_user(self) -> int:
-        return int(self.shell("am get-current-user"))
+        parsed = self.read_current_user()
+        return parsed if parsed is not None else 0
 
     def max_users(self) -> int:
         m = re.search(r"(\d+)", self.shell("pm get-max-users"))

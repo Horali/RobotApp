@@ -268,7 +268,11 @@ def read_upload_notifications(phone, package: str, user: int | None = None) -> U
         return UploadStatus()
     try:
         dump = phone.shell("dumpsys notification --noredact", timeout=15)
-    except Exception:  # noqa: BLE001 - unreadable notification service must not abort an upload wait
+    except Exception as exc:  # noqa: BLE001 - unreadable notification service must not abort an upload wait
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         return UploadStatus()
     return parse_upload_notifications(dump or "", package, user=user)
 
