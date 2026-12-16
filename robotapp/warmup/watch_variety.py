@@ -19,7 +19,7 @@ from ..ui import Element
 from . import rules
 from .base import filter_app_elements, is_safe_warmup_target
 from .plan import action_probability, is_own_account, norm_handle, parse_duration_s, plan_long_watch_s
-from .watched_memory import WatchedVideoMemory
+from .watched_memory import WatchedVideoMemory, extract_card_creator_and_title
 
 log = logging.getLogger("robotapp")
 
@@ -58,6 +58,31 @@ _UNIT_TO_DAYS: dict[str, float] = {
     "yr": 365.0,
     "yrs": 365.0,
 }
+_YT_WATCH_NOISE_TITLE_RE = re.compile(
+    r"^(?:\d+\s+(?:hour|minute|second)s?(?:\s+\d+\s+(?:minute|second)s?)*\s+of\s+\d+|"
+    r"go to channel\b|subscribe\b|tap to watch\b|play video\b|pause video\b|close\b|share\b)",
+    re.IGNORECASE,
+)
+_YT_WATCH_NOISE_CREATOR_RE = re.compile(r"^(?:tap to watch\b|go to channel\b|action menu\b|more options\b)", re.IGNORECASE)
+_YT_SUBSCRIBE_PREFIX_RE = re.compile(r"^subscribe\s+to\s+", re.IGNORECASE)
+
+
+def clean_youtube_watch_meta(title: str, creator: str, card_label: str = "") -> tuple[str, str]:
+    """Replace YouTube watch-page chrome noise (seekbar timestamps, 'Go to channel') with card metadata."""
+    card_creator, card_title = extract_card_creator_and_title(card_label)
+    raw_card_title = ""
+    if card_label and " - " in card_label:
+        raw_card_title = card_label.split(" - ", 1)[0].strip()
+    clean_t = " ".join((title or "").strip().split())
+    if not clean_t or _YT_WATCH_NOISE_TITLE_RE.match(clean_t):
+        clean_t = raw_card_title or card_title or card_label.strip()
+
+    clean_c = " ".join((creator or "").strip().split())
+    if clean_c:
+        clean_c = _YT_SUBSCRIBE_PREFIX_RE.sub("", clean_c).strip().rstrip(".")
+    if not clean_c or _YT_WATCH_NOISE_CREATOR_RE.match(clean_c):
+        clean_c = card_creator
+    return clean_t, clean_c
 
 
 def parse_age_days(label: str) -> float | None:

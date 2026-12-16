@@ -59,6 +59,7 @@ from .seed_steer import (
 )
 from .watch_variety import (
     MAX_CONSECUTIVE_WATCHED_SKIPS,
+    clean_youtube_watch_meta,
     niche_like_probability,
     open_youtube_channel_older_upload,
     plan_deep_scrolls,
@@ -1168,7 +1169,7 @@ class YouTubeWarmup:
             watch_els = filter_app_elements(self.screen.elements())
             self.driver.check_environment(watch_els)
             title, creator = self._extract_watch_meta(watch_els)
-            title = title or card_label
+            title, creator = clean_youtube_watch_meta(title, creator, card_label)
             self.driver.record_watched_video(creator=creator, title=title, card_label=card_label)
             if not is_own_account(creator, self.spec.own_handles):
                 combined = f"{title} {creator}".strip()

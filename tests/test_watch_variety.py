@@ -10,6 +10,7 @@ from robotapp.fake import FakePhone, fake_warmup_guard
 from robotapp.ui import Element
 from robotapp.warmup.base import WarmupSessionDriver, WarmupSpec
 from robotapp.warmup.watch_variety import (
+    clean_youtube_watch_meta,
     niche_like_probability,
     open_youtube_channel_older_upload,
     parse_age_days,
@@ -235,4 +236,26 @@ def test_niche_like_probability_lifts_end_watched_niche_only_and_blocks_off_nich
         assert niche_like_probability(driver, 4, 50.0) == expected_floor
         # Still 0.0 when remaining likes target is 0 (respects day1_max & daily target).
         assert niche_like_probability(driver, 0, 50.0) == 0.0
+
+
+def test_clean_youtube_watch_meta_replaces_seekbar_and_subscribe_chrome_with_card_meta() -> None:
+    card = (
+        "Koseki Bijou Hilarious HoloAdvent Moment - 16 minutes, 40 seconds - "
+        "Go to channel Limbs Clips - Limbs Clips - 45K views - 2 days ago - play video"
+    )
+    title, creator = clean_youtube_watch_meta(
+        "0 minutes 38 seconds of 16 minutes 40 seconds",
+        "Limbs Clips",
+        card,
+    )
+    assert title == "Koseki Bijou Hilarious HoloAdvent Moment"
+    assert creator == "Limbs Clips"
+
+    title2, creator2 = clean_youtube_watch_meta(
+        "Go to channel",
+        "Subscribe to hololive ホロライブ - VTuber Group.",
+        "Hololive 5th Fes Highlights - 12 minutes, 10 seconds - Go to channel hololive - play video",
+    )
+    assert title2 == "Hololive 5th Fes Highlights"
+    assert creator2 == "hololive ホロライブ - VTuber Group"
 
