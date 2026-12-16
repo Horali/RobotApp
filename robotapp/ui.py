@@ -1049,6 +1049,22 @@ class U2Screen:
                     raise
         try:
             _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), f"send {label} keys")
+        except TimeoutError:
+            # A late system ANR popup can block FastInputIME/send_keys; dismiss popups and retry one atomic set_text.
+            from .adb import AdbLinkLostError
+            from .errors import NeedsHuman, NonRecoverableStop
+            from .window import LockHeld, OutsideWindow
+
+            recovered_after = self._recover_text_focus(index)
+            if recovered_after is not None:
+                try:
+                    _within(ACTION_TIMEOUT, lambda tf=recovered_after: tf.set_text(text), f"set {label}")
+                    return
+                except (OutsideWindow, LockHeld, NeedsHuman, NonRecoverableStop, AdbLinkLostError):
+                    raise
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         except Exception as exc:  # noqa: BLE001
             if _is_focus_error(exc):
                 raise FocusLostError(f"text field lost focus while writing {label}: {exc}") from exc
