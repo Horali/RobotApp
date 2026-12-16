@@ -419,7 +419,15 @@ def test_c3_watch_evidence_records_structured_niche_signals_for_backed_proof(tmp
         _tt_el("ptm", text="SSS - Hololive Idol Project", bounds=(48, 1975, 760, 2020)),
     ]
     screen = FakeScreen(elements=els)
-    driver = WarmupSessionDriver(spec, phone, screen, lambda _e: None, clock=clock.now, sleep=clock.sleep)
+    driver = WarmupSessionDriver(
+        spec,
+        phone,
+        screen,
+        lambda _e: None,
+        clock=clock.now,
+        sleep=clock.sleep,
+        wall_clock=lambda: datetime(2026, 12, 16, 1, 0, tzinfo=bench.WIB),
+    )
     worker = SimpleNamespace(
         driver=driver,
         spec=spec,

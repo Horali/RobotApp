@@ -73,6 +73,7 @@ def test_cli_warmup_as_day_rejects_non_test_brand(tmp_path: Path, monkeypatch: p
     )
     monkeypatch.setenv(BRAND_FILES_DIR_ENV, str(brands_dir))
     monkeypatch.setenv("ROBOTAPP_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("ROBOTAPP_BUILD_MODE", "1")
     spec_file = tmp_path / "spec.json"
     body = _spec_payload(speed_id, user=10, day_index=3)
     body["caps"] = {"test_brand": True}  # spoofed in spec JSON must NOT bypass brand file
@@ -95,6 +96,7 @@ def test_cli_warmup_as_day_allows_test_brand_and_applies_day_clamps(
     )
     monkeypatch.setenv(BRAND_FILES_DIR_ENV, str(brands_dir))
     monkeypatch.setenv("ROBOTAPP_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("ROBOTAPP_BUILD_MODE", "1")
     spec_file = tmp_path / "spec.json"
     spec_file.write_text(json.dumps(_spec_payload(VTUBERS_BRAND_ID, day_index=4)), encoding="utf-8")
 
@@ -109,6 +111,7 @@ def test_cli_warmup_as_day_allows_test_brand_and_applies_day_clamps(
 
 def test_cli_warmup_as_day_rejects_day_below_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ROBOTAPP_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("ROBOTAPP_BUILD_MODE", "1")
     spec_file = tmp_path / "spec.json"
     spec_file.write_text(json.dumps(_spec_payload(VTUBERS_BRAND_ID, day_index=2)), encoding="utf-8")
     assert main(["--fake", "warmup", "--file", str(spec_file), "--as-day", "0"]) == EXIT_ERROR
