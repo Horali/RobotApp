@@ -171,8 +171,13 @@ class WarmupSpec:
             raise RobotError("warmup spec missing user (Android space id): refusing to guess")
         user = int(body["user"])
         brand_id = str(body.get("brand_id") or "").strip()
-        if brand_id in OFF_LIMITS_BRANDS:
-            raise RobotError(f"refusing warmup for off-limits brand {brand_id}")
+        brand_name = str(body.get("brand") or "").strip()
+        if (
+            brand_id in OFF_LIMITS_BRANDS
+            or brand_files.is_off_limits_ref(brand_id)
+            or brand_files.is_off_limits_ref(brand_name)
+        ):
+            raise RobotError(f"refusing warmup for off-limits brand {brand_id or brand_name!r}")
         if user == 0 and brand_id != G2G_BRAND_ID:
             raise RobotError(f"refusing User 0 warmup for non-G2G brand {brand_id!r}")
 
@@ -204,7 +209,9 @@ class WarmupSpec:
                 targets[key] = min(targets.get(key, 0), int(cap))
         brand_file_raw = str(body.get("brand_file") or "").strip()
         brand_file = Path(brand_file_raw) if brand_file_raw else None
-        if brand_file is not None and brand_file.is_file():
+        if brand_file is not None:
+            if not brand_file.is_file():
+                raise RobotError(f"brand_file not found: {brand_file}")
             try:
                 brand_files.register_brand_file(brand_file)
             except brand_files.BrandFileError as exc:
@@ -532,7 +539,7 @@ class WarmupSessionDriver:
         if not (caps.get("test_brand") and caps.get("uncapped")):
             return False
         dev_user = (doc.get("device") or {}).get("phone_space_user")
-        return dev_user is None or int(dev_user) == int(self.spec.user)
+        return dev_user is not None and int(dev_user) == int(self.spec.user)
 
     def brand_ref(self) -> str:
         return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
@@ -762,10 +769,11 @@ class WarmupSessionDriver:
         if flag.writes_blocked(now_dt):
             return self._refuse(action, "recovery_blocked")
         factor = flag.factor(now_dt)
+        uncapped_ok = factor > 0.0 and self._is_uncapped_brand_session()
         bcaps = brand_files.brand_caps(self.spec.brand_id) if self.spec.brand_id else {}
         base_writes = bcaps.get("max_writes_per_session") or int(rules.rule("max_writes_per_session"))
         max_writes = scale_cap(int(base_writes), factor)
-        if self.writes >= max_writes and not self._is_uncapped_brand_session():
+        if self.writes >= max_writes and not uncapped_ok:
             return self._refuse(action, "session_cap")
         base_comments = (
             bcaps["max_comments_per_session"]
@@ -773,7 +781,7 @@ class WarmupSessionDriver:
             else int(rules.rule("max_comments_per_session"))
         )
         max_comments = scale_cap(int(base_comments), factor)
-        if action == "comment" and self.comments >= max_comments and not self._is_uncapped_brand_session():
+        if action == "comment" and self.comments >= max_comments and not uncapped_ok:
             return self._refuse(action, "comment_cap")
         if action == "save" and self.saves + 1 > math.floor(self.likes * float(rules.rule("save_like_ratio"))):
             return self._refuse(action, "save_ratio")
