@@ -1971,6 +1971,31 @@ def _observe_ledger_and_event_searches(
     return metrics, len(added_ledger) + extra_other_app, len(search_events), ledger_corrupt
 
 
+def _is_ig_comments_sheet(elements: list[Element]) -> bool:
+    """True when Instagram has a comments bottom sheet open (never match bare 'Reply' inside a Reel caption)."""
+    if any(
+        e.resource_id.endswith((
+            ":id/row_comment_textview",
+            ":id/comment_composer_parent",
+            ":id/layout_comment_thread_edittext",
+        ))
+        for e in elements
+    ):
+        return True
+    has_reply = any(
+        e.clickable
+        and (e.text or "").strip().casefold() == "reply"
+        and not e.resource_id.endswith((":id/clips_caption_text", ":id/caption_text_view"))
+        for e in elements
+    )
+    has_sheet_cue = any(
+        (e.text or "").strip().casefold() in {"comments", "add a comment..."}
+        or "add a comment" in (e.text or "").casefold()
+        for e in elements
+    )
+    return has_reply and has_sheet_cue
+
+
 def sample_probe_feed(
     worker,
     result: CaseResult,
@@ -2047,10 +2072,7 @@ def sample_probe_feed(
                 and worker._is_ad_or_live(elements)
             ):
                 continue
-            if gate.platform == "instagram" and any(
-                e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
-                for e in elements
-            ):
+            if gate.platform == "instagram" and _is_ig_comments_sheet(elements):
                 gate.screen.press_back()
                 gate.driver.sleep(0.8)
                 elements = gate.read()
@@ -2111,18 +2133,12 @@ def sample_probe_feed(
                 and (
                     enriched.caption_expanded
                     or enriched.ocr_used
-                    or any(
-                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
-                        for e in elements
-                    )
+                    or _is_ig_comments_sheet(elements)
                 )
             ):
                 try:
                     live_after = filter_app_elements(gate.screen.elements()) if is_live_phone else elements
-                    if any(
-                        e.says("Reply") or e.resource_id.endswith((":id/row_comment_textview", ":id/comment_composer_parent"))
-                        for e in live_after
-                    ):
+                    if _is_ig_comments_sheet(live_after):
                         gate.screen.press_back()
                         gate.driver.sleep(0.8)
                         live_after = filter_app_elements(gate.screen.elements())
@@ -2595,7 +2611,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             except AttributeError:
                 pass
         try:
-            if phone is not None and worker is not None and switched and hasattr(phone, "force_stop"):
+            if locked and phone is not None and worker is not None and switched and hasattr(phone, "force_stop"):
                 try:
                     check_probe_window(now())
                     with guard.cleanup():
