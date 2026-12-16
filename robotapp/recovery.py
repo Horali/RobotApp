@@ -62,6 +62,20 @@ POSTING_WORDS = ("caption", "details", "upload short", "create", "edit", "post n
                  "cover", "audience", "next", "draft", "profile", "add sound", "post")
 
 
+# User-generated feed content nodes (video captions, music tickers, author names) cannot be OS/app CAPTCHA walls.
+_USER_CONTENT_IDS = (
+    ":id/desc",
+    ":id/title",
+    ":id/ptm",
+    ":id/psc",
+    ":id/clips_caption_text",
+    ":id/clips_caption_component",
+    ":id/clips_caption_text_view",
+    ":id/caption_text_view",
+    ":id/clips_author_username",
+)
+
+
 def screen_words(seen: list[Element]) -> str:
     return popups.screen_text(seen)
 
@@ -139,7 +153,8 @@ def detect_non_recoverable(
         return None
     if "challengeactivity" in focus_low or "checkpoint" in focus_low:
         return "brand", "captcha", "app challenge/checkpoint screen is in front"
-    words = screen_words(seen)
+    non_content = [e for e in seen if not e.resource_id.endswith(_USER_CONTENT_IDS)]
+    words = screen_words(non_content)
     if _has(words, CAPTCHA_WORDS):
         return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"
     if _has(words, PASSWORD_WORDS):

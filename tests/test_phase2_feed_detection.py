@@ -1020,11 +1020,11 @@ def test_caption_expand_tap_point_exact_coordinates_and_tt_truncated_regex() -> 
     tt_newline_short_prefix = _tt_el("desc", text="Line 1\nxy…more", bounds=(48, 1750, 780, 1850), clickable=True)
     assert caption_expand_tap_point("tiktok", tt_newline_short_prefix) == (128, 1826)
 
-    # 3. TT …more | See original (left of "| See original")
+    # 3. TT …more | See original (left of "| See original", avoiding See original right side)
     tt_see_orig = _tt_el("desc", text="Texto en español aquí…more | See original", bounds=(48, 1750, 820, 1850), clickable=True)
-    assert caption_expand_tap_point("tiktok", tt_see_orig) == (563, 1826)
+    assert caption_expand_tap_point("tiktok", tt_see_orig) == (434, 1826)
     tt_see_orig_wide = _tt_el("desc", text="Texto en español aquí…more | See original", bounds=(48, 1750, 920, 1850), clickable=True)
-    assert caption_expand_tap_point("tiktok", tt_see_orig_wide) == (635, 1826)
+    assert caption_expand_tap_point("tiktok", tt_see_orig_wide) == (510, 1826)
 
     # 4. IG "See more" (left)
     ig_see_more = Element(text="See more", bounds=(48, 1920, 448, 1980), clickable=True)
@@ -1507,3 +1507,193 @@ def test_extract_meta_methods_work_on_simple_namespace_stubs() -> None:
         Element(resource_id="vision:ocr", text="Nice short title", desc="Nice short title", bounds=(50, 1995, 500, 2040)),
     ]
     assert YouTubeWarmup._extract_shorts_meta(stub, yt_els) == ("@PlainChannel", "Nice short title")
+
+
+def test_tt_cqd_exact_tap_points_and_see_original_avoidance() -> None:
+    """Real Infinix TikTok :id/cqd bounds keep taps dead-center on …more and away from See original."""
+    desc_plain = _tt_el(
+        "desc",
+        text="the miniso at my mall is stupid and never has them #chiikawa #chiikawapl…\u2060more",
+        bounds=(36, 1881, 840, 1989),
+        clickable=True,
+    )
+    cqd_plain = _tt_el("cqd", text="", bounds=(724, 1935, 840, 1989), clickable=False)
+    tx, ty = caption_expand_tap_point("tiktok", desc_plain, [desc_plain, cqd_plain])
+    assert 724 <= tx <= 840
+    assert 1935 <= ty <= 1989
+
+    desc_orig = _tt_el(
+        "desc",
+        text="#ピングーdanced to “#ビビデバ” for us〜✨…\u2060more\u2060 \u2060|\u2060 \u2060See original",
+        bounds=(36, 2073, 840, 2181),
+        clickable=True,
+    )
+    cqd_orig = _tt_el("cqd", text="", bounds=(370, 2127, 840, 2181), clickable=False)
+    tx2, ty2 = caption_expand_tap_point("tiktok", desc_orig, [desc_orig, cqd_orig])
+    assert 370 <= tx2 <= 486, f"expected tap on …more left of See original, got {tx2}"
+    assert 2127 <= ty2 <= 2181
+
+
+def test_optional_write_guard_does_not_abort_probe_while_heat_still_propagates() -> None:
+    """GuardedScreen write_guard on optional expand tap degrades cleanly, while heat cutoff propagates."""
+    from robotapp.warmup.base import SessionCutoff
+
+    desc = _tt_el("desc", text="Check out this clip …more", bounds=(36, 1881, 840, 1989), clickable=True)
+    els = [
+        _tt_el("player_view", bounds=(0, 0, 1080, 2400)),
+        _tt_el("title", text="plainuser", bounds=(36, 1780, 420, 1840)),
+        desc,
+        _tt_el("cqd", bounds=(724, 1935, 840, 1989), clickable=False),
+        Element(resource_id="com.zhiliaoapp.musically:id/like", desc="Like video. 12", bounds=(920, 1300, 1050, 1420)),
+    ]
+
+    class _GuardRefuseScreen:
+        current = els
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr: bool = False) -> list[Element]:
+            return els
+
+        def tap_xy(self, x: int, y: int) -> None:
+            raise SessionCutoff("write_guard", "refused a coordinate without a visible target")
+
+    res = enrich_feed_niche(
+        "tiktok",
+        _GuardRefuseScreen(),
+        els,
+        brand="vtubers",
+        creator="plainuser",
+        caption="Check out this clip …more",
+        sleep=lambda _s: None,
+        allow_tap_expand=True,
+        allow_ocr=False,
+    )
+    assert res.reason == ""
+
+    class _HeatCutoffScreen(_GuardRefuseScreen):
+        def tap_xy(self, x: int, y: int) -> None:
+            raise SessionCutoff("heat", "battery >= 45 C")
+
+    with pytest.raises(SessionCutoff, match="45 C"):
+        enrich_feed_niche(
+            "tiktok",
+            _HeatCutoffScreen(),
+            els,
+            brand="vtubers",
+            creator="plainuser",
+            caption="Check out this clip …more",
+            sleep=lambda _s: None,
+            allow_tap_expand=True,
+            allow_ocr=False,
+        )
+
+
+def test_ig_multinode_caption_and_phase2_zero_hash_vtuber_additions() -> None:
+    """Multi-node IG captions join cleanly, and new VTuber roots keep 0 false hits and frozen SHA256."""
+    from robotapp.warmup.instagram import _reel_caption
+    from robotapp.warmup import seedbench
+
+    cap_els = [
+        Element(resource_id=f"{IG_PKG}:id/clips_caption_component", bounds=(30, 1900, 860, 2140)),
+        Element(text="Big collab announcement tonight!", bounds=(36, 1910, 800, 1980)),
+        Element(text="#hololive #vtuber #clips", bounds=(36, 1990, 760, 2060)),
+        Element(text="See less", bounds=(36, 2070, 220, 2120)),
+    ]
+    joined = _reel_caption(cap_els, "plainuser")
+    assert "Big collab announcement tonight!" in joined
+    assert "#hololive #vtuber #clips" in joined
+    assert "See less" not in joined
+
+    assert creators.niche_terms("vtubers") == set(seedbench.FROZEN_VTUBERS_TERMS)
+    assert seedbench.FROZEN_VTUBERS_SHA256 == "8b57d8da3dc9aed256c1e5d89b114932e4c546f68fe6dfce75e6ea19b1310679"
+    for pos in ("hologra", "holoearth", "holotori", "holoflowglow", "samekosaba", "niminightmare", "dooby3d", "mintfantome", "shigureui"):
+        assert creators.is_niche(pos, "vtubers", creator_handle=pos), pos
+    for trap in (
+        "#HoloGraphic nails",
+        "hologram display",
+        "marine aqua skincare routine",
+        "Noel Chloe Christmas outfit",
+        "Elizabeth and Amelia vlog",
+        "hanging out with bae Gigi",
+    ):
+        assert not creators.is_niche(trap, "vtubers"), trap
+
+
+def test_tt_tako_more_skip_expanded_cqd_hide_and_caption_puzzle_guard() -> None:
+    """Live nd2_tt_1 fixes: skip Tako ' more', collapse expanded :id/cqd Hide below desc, keep real CAPTCHAs fatal."""
+    from robotapp.fake import FakePhone
+    from robotapp.recovery import detect_non_recoverable
+
+    # 1. Real nd2_tt_1/screen-0018 Tako button (" more" without ellipsis or :id/cqd) -> do not tap
+    tako_desc = _tt_el(
+        "desc",
+        text="hello kitty cafe #moodboard #nostalgia #aesthetic #2010s #hellokitty more",
+        bounds=(36, 2058, 840, 2166),
+        clickable=True,
+    )
+    assert find_caption_expand_target("tiktok", [tako_desc], (1080, 2460)) is None
+
+    # 2. Real nd2_tt_1/screen-0029 expanded :id/cqd Hide sits right below expanded :id/desc.y2 (2112..2166)
+    before_els = [
+        _tt_el("desc", text="How to make a porkbelly ice cream\n…\u2060more", bounds=(36, 2058, 840, 2166), clickable=True),
+        _tt_el("cqd", bounds=(724, 2112, 840, 2166), clickable=False),
+    ]
+    after_els = [
+        _tt_el(
+            "desc",
+            text="How to make a porkbelly ice cream\n\n#porkbellycat #catsoftiktok #devonrex #fyp #猫 ",
+            bounds=(36, 1876, 840, 2112),
+            clickable=True,
+        ),
+        _tt_el("cqd", bounds=(747, 2112, 840, 2166), clickable=True),
+    ]
+    collapse_screen = _ScriptedFeedScreen([after_els])
+    _collapse_expanded_caption(
+        "tiktok", collapse_screen, before_els, after_els, after_els, (1080, 2460), lambda _s: None, expanded=True,
+    )
+    assert collapse_screen.tap_xys == [(793, 2139)]
+
+    # 3. Video caption containing "puzzle" must not false-stop as CAPTCHA, while real CAPTCHA still stops
+    phone = FakePhone(guard=fake_guard())
+    caption_only = [_tt_el("desc", text="Hatsune Miku mystery puzzle collection", bounds=(36, 1900, 840, 2080))]
+    assert detect_non_recoverable(phone, caption_only, "tiktok") is None
+    real_captcha = [Element(text="Drag the slider to fit the puzzle", bounds=(40, 400, 900, 500))]
+    hit = detect_non_recoverable(phone, real_captcha, "tiktok")
+    assert hit is not None and hit[:2] == ("brand", "captcha")
+
+
+def test_ig_expanded_caption_sheet_extracts_full_text_search_pill_and_closes_via_back() -> None:
+    """Real nd2_ig_1/screen-0036 layout: XML caption + 'Search · ...' pill extracted, sheet closed via press_back."""
+    before_els = [
+        _ig_el("clips_video_container", desc="Reel by kitsuiakira. Double tap to play or pause.", bounds=(0, 108, 1080, 2196)),
+        _ig_el("clips_author_username", text="kitsuiakira", desc="kitsuiakira", bounds=(156, 1947, 424, 2001)),
+        _ig_el("inline_follow_button", text="Follow", desc="Follow Kiichan .... 狐井アキラ", bounds=(442, 1934, 645, 2020)),
+        _ig_el("clips_caption_component", bounds=(48, 2037, 924, 2124)),
+        Element(desc="i love u ♡ …", bounds=(48, 2053, 924, 2124), clickable=True),
+    ]
+    sheet_els = [
+        _ig_el("clips_media_component", desc="Reel by kitsuiakira. Double tap to play or pause.", bounds=(0, 108, 1080, 2196)),
+        _ig_el("clips_video_container", desc="Reel by kitsuiakira. Double tap to play or pause.", bounds=(218, 108, 862, 1171)),
+        _ig_el("clips_author_username", text="kitsuiakira", desc="kitsuiakira", bounds=(171, 1147, 424, 1201)),
+        _ig_el("inline_follow_button", text="Follow", desc="Follow Kiichan .... 狐井アキラ", bounds=(442, 1134, 645, 1220)),
+        Element(text="kitsuiakira said i love u ♡\n\n(original by tubby nugget)", bounds=(75, 1274, 581, 1426), clickable=True),
+        Element(text="Search · Kiichan original VTuber songs", desc="Search · Kiichan original VTuber songs", bounds=(120, 1617, 833, 1674)),
+        _ig_el("layout_comment_thread_edittext_multiline", text="What do you think of this?", bounds=(168, 2220, 918, 2328), clickable=True),
+    ]
+
+    sig = extract_niche_signals("instagram", sheet_els, creator="kitsuiakira", caption="i love u ♡ …")
+    assert "(original by tubby nugget)" in sig.caption
+    assert sig.search_topic == "Kiichan original VTuber songs"
+    assert sig.landscape is False
+    assert sig.truncated is False
+    assert creators.niche_reason(sig.text, "vtubers", creator_handle=sig.primary_handle) in ("kw:vtuber", "compound:vtuber")
+
+    # Closing the sheet must press Back (not tap upper scrim) and stop once clips_caption_component returns
+    screen = _ScriptedFeedScreen([before_els])
+    _collapse_expanded_caption(
+        "instagram", screen, before_els, sheet_els, sheet_els, (1080, 2460), lambda _s: None, expanded=True,
+    )
+    assert screen.back_calls == 1
+    assert screen.tap_xys == []
