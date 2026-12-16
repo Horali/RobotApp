@@ -365,3 +365,52 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 ### 5. Review highlights (details in `docs/nsf2-review.md`)
 - `explore/nsf2-fixes` (`781fe0d`, `0edc2d8`) closed **`C-C10-1`**, **`C-C3-2`**, **`H-C10-1`**, **`H-C10-2`**, **`H-C10-7`**, **`M-C10-1`**, **`M-C10-2`**, and **`M-C10-6(a)`**, and downgraded **`C-C3-1`** and **`H-C3-2`** to MEDIUM (`M-C11-2` / Reply match). Minor residual edge case on TikTok `:id/vxb` restart-to-`0.0` tracked as `M-C11-3`.
 - `explore/nsf2-youtube` (`7b3147e`) narrowed OCR `"puzzle"` handling inside active short-video players without closing `C-N1`; new findings **`H-C11-1`** (`recovery.py:152` `mCurrentFocus=null` line-0 bug hiding `ChallengeActivity` on line 1) and **`M-C11-1`** (overly broad `:id/view_pager` suffix + empty-id WebView overlay gap) logged in `docs/nsf2-review.md`.
+
+---
+
+## Cycle 12 — 2026-12-16 15:24–15:52 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 12 Tip SHA | Status in Cycle 12 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `3572208` | `fd2f2fa` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `0edc2d8` | `cdc1dd5` | 3-way merge -> `430d6a1` (3 conflict files resolved; 2 new commits: `db8b175`, `cdc1dd5`) |
+| `origin/explore/nsf2-youtube` | `7b3147e` | `84f3005` | Merged cleanly -> `9d73f4e` (0 conflicts; `1a239ed`, `84f3005`, syncs of `cdc1dd5`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `d867885` | `f524583` | 3-way merge -> `7a3b285` (3 conflict files resolved; 3 new commits: `28b100d`, `fa8feaf`, `f524583`) |
+
+### 2. Conflicts and resolutions (6 conflict files across 2 merges)
+1. **Merge of `origin/explore/nsf2-fixes` (`cdc1dd5` -> `430d6a1`, 3 files):**
+   - **`robotapp/ui.py:767-807` (`U2Screen.tap_xy`):** Both branches removed tap retry (`C1`); kept `HEAD`'s stronger pre-dispatch `_run_u2_op(lambda: None, retries=1)` + `_rebind_u2(force=True, relink_phone=True)` + `_is_fatal_guard_error(rebind_exc)`.
+   - **`robotapp/warmup/first_post.py:528-575` (`refresh_feed_tab`):** Kept `db8b175`'s `_return_to_foryou()` / `_already_on_home_feed()` / `_in_target_app()` flow and preserved `HEAD`'s `if getattr(driver, "recovered_focus", False):` re-read after `driver.check_environment(app)` in all branches.
+   - **`tests/test_nsf2_yt_shorts_ocr.py:242`:** Kept `HEAD`'s `assert 36.0 * 0.7 - 1.0 <= driver.watch_s <= 36.0 * 1.3 + 1.0` (matches `explore/nsf2-youtube` `dda29e9`).
+2. **Merge of `origin/explore/niche-image-check` (`f524583` -> `7a3b285`, 3 files):**
+   - **`robotapp/ui.py:623-634, 1061-1206`:** Preserved `def _invalidate_frame_cache()` before `def _read_elements_once()`, called `self._invalidate_frame_cache()` on every mutating action (`_read_elements_once`, `tap_xy`, `long_press`, `type_text`, `type_secret`, `set_text`, `clear_field`, `press_back`, `hide_keyboard`, `swipe_curve`, `swipe_up`, `drag`), and kept `HEAD`'s `self.guard.check(...)` + `_run_u2_op(..., retries=1)` + `_is_fatal_guard_error(exc)`.
+   - **`robotapp/warmup/first_post.py:11-21`:** Combined imports from both branches cleanly (`AdbLinkLostError`, `NonRecoverableStop`, `RobotError`, `FakePhone`, `LockHeld`, `OutsideWindow`, `_is_fatal_stop`).
+   - **`robotapp/warmup/nichebench.py:2133-2246` (`sample_probe_feed`):** Kept `HEAD`'s `try:` loop (TikTok `_is_ad_or_live`, IG `_is_ig_comments_sheet` + back-out, `allow_heavy_enrich`, `watch_niche` block) and applied `fa8feaf`'s clean captionless `image_dhash` IDs (no `"image:"` leakage into `effective_caption`/`text`).
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`13f464d` / `fd2f2fa` vs `7a3b285`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result: **`2164 passed, 3 failed, 0 skipped, 0 errors`** (`2167` total, duration `22m 01s`) — **down from `18` failures in Cycle 11 to `3` failures!**
+- **Delta since Cycle 11 (`2137 passed, 18 failed`):** `+12` new tests added (`+8` `test_niche_image.py`, `+2` `test_nsf2_yt_shorts_ocr.py`, `+2` `test_nsf2_batch_c_resilience.py`) AND **`15` prior failures FIXED**:
+  - `explore/nsf2-fixes`: **`0` failures** (all `13` prior failures fixed in `db8b175` + `cdc1dd5`!).
+  - `explore/nsf2-youtube`: **`0` failures** (both prior `H-C3-4` OCR test failures fixed in `1a239ed`!).
+  - `explore/nsf2-robustness` & `explore/niche-image-check`: **`0` failures**.
+  - `explore/niche-seed-feed-2`: **`3` failures** — the ONLY remaining failures in the entire 2,167-test suite (`tests/test_nsf2_route_integration.py` failing after `test_nsf2_cleanup_integration.py:57` reloads `nichebench`).
+
+### 5. Review highlights (details in `docs/nsf2-review.md`)
+- Verified closed: `C1` (`tap_xy` no-retry), `H-C3-4`, `M-C10-3`, `M-C10-4`, Cycle 10 `niche-image-check` LOW notes, `_recover_focus_and_os_overlays` fatal stops, and `H-C3-2` caption `"Reply"`.
+- Verified partial / new HIGH findings for PM dispatch (full details and line numbers in `docs/nsf2-review.md`):
+  - `explore/niche-image-check` (`0` CRITICALs): `H-N3 #2` (`nsf2_evidence.py:324-335` `phase=="search_stream"` inside `kind=="seed"`), `H-C10-5` (`niche_image.py:1077-1171` `vision:ocr` & YT Shorts Litho `resource_id=""` captions), `H-C10-3` (`niche_image.py:1211-1236,1315-1341` multi-line `ChallengeActivity` + ANR/system overlays + `mLastResumedActivity`), `M-C10-5` (`cli.py:2522-2527,2575` plain `NeedsHuman` swallowed & `stop.kind` `AttributeError`).
+  - `explore/nsf2-fixes`: `H-C12-1` (`nichebench.py:1843-1855` `_mkdir_with_retry` uncreated path on final `FileExistsError`), `H-C12-2` (`nichebench.py:2276` & `tiktok.py:421` bare `except Exception` swallowing fatal stops), `C-C3-2` residual (`base.py:1019-1033` fail-open on empty `dumpsys notification`), `H-N2` residual (`first_post.py:535-628` fail-open empty `fore_app()` & Launcher strand), plus `M-C12-1` (`_is_ig_comments_sheet` `:id/layout_comment_thread_edittext` typo).
+  - `explore/nsf2-youtube`: `H-C12-3` (`youtube.py:2685-2807` `_open_channel_filter` zero `check_environment()`/deadline checks + broad `com.google.android.gms:` + no GMS Help check on `"Search filters"`), `H-C3-1` (`base.py:923` `timeout=1.0` `mCurrentFocus`).
