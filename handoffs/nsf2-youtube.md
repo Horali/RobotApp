@@ -2,8 +2,8 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 13:40
-Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
+Updated: 2026-12-16 14:00
+Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
 ## Goal and why
@@ -15,13 +15,13 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 3. `yt_fx_15` / `16`: mid-watch `U2Screen.detach()` stalled `PlaybackProofObserver` 30–45s/clip (`efec4c6`); hot start (>40 C) throttled dumps & opened Recents before OCR (`07a7fbc` + cool <38.5 C).
 4. `yt_fx_19` (seed verified **7/9** Shorts on `hololiveenglish`, `168.6s`, `len_from_ui=9/9`, `feed_refreshed=true`): organic feed Short caption `"mr puzzles got the moves lol"` in `vision:ocr` false-triggered `CAPTCHA_WORDS` (`"puzzle"`). Fixed across all 3 platforms in `7b3147e` while keeping all real CAPTCHA checks active.
 
-## Live proof streak (target: 3/3 in a row, branch `7b3147e`)
-1. Prior verified runs: `yt_fx_18` (**4 verified**, `passed=true`), `yt_fx_19` (**7 verified**, only hit caption `"puzzle"` false-CAPTCHA in feed).
-2. Fresh 3/3 streak on `7b3147e`: launching `yt_fx_20` (1/3), then `yt_fx_21` (2/3), `yt_fx_22` (3/3).
+## Live proof streak (target: 3/3 in a row, branch `8ec4d22`)
+1. **Run 1/3 PASS (`yt_fx_20`):** `seed_ok=true`, `passed=true`, 4 distinct verified seed watches (7/7 UI lengths, `avg_pct=0.957`, `115.5s` verified / `220.1s` runner niche watch, `100%` share) on `hololiveenglish`, `feed_refreshed=true`, `organic_feed_confirmed=true`, `0` VPN drops.
+2. Queuing `yt_fx_21` (2/3), then `yt_fx_22` (3/3), then Cycle 10 review fixes (`C-C10-2`, `H-C10-8`) + 1 final live check.
 
-## Current state (2026-12-16 13:40)
-- Branch `explore/nsf2-youtube` (`7b3147e`) is clean, up to date with `niche-seed-feed-2` and `nsf2-fixes`, pushed to `Horali` (147/147 tests pass).
-- Queuing `yt_fx_20` (1/3) now.
+## Current state (2026-12-16 14:00)
+- Branch `explore/nsf2-youtube` (`8ec4d22`) merged `origin/explore/nsf2-fixes` (`0edc2d8`), pushed to `Horali`.
+- Phone cooling toward `<38.5 C` (`73%` battery, lock free); launching `yt_fx_21` (2/3) via `data/run_yt_probe.ps1`.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
