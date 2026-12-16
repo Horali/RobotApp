@@ -910,7 +910,9 @@ def test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds(monkeypatch)
         return [Element(text="@hololiveEnglish", desc="@hololiveEnglish", resource_id="vision:ocr", bounds=(170, 876, 496, 920))], 10.0
 
     monkeypatch.setattr(vs, "ocr_frame", fake_ocr)
+    from robotapp.fake import fake_warmup_guard
     scr = object.__new__(U2Screen)
+    scr.guard = fake_warmup_guard()
     scr._sync_serial = lambda: "0953925324001286"
     scr.phone = type("P", (), {"adb": "adb.exe"})()
     out = scr._ocr_elements(y_range=(0.40, 0.94))
@@ -1001,6 +1003,27 @@ def test_detect_non_recoverable_ignores_bare_puzzle_in_shorts_ocr_caption_but_ke
     non_player = [Element(text="Complete the puzzle", desc="Complete the puzzle", resource_id="vision:ocr", bounds=(80, 900, 900, 980))]
     hit2 = detect_non_recoverable(phone, non_player, "youtube")
     assert hit2 is not None and hit2[1] == "captcha"
+
+
+def test_extract_shorts_meta_canonicalizes_ocr_punctuation_and_hashtag_spacing():
+    def _cap(text: str) -> tuple[str, str]:
+        els = [
+            Element(text="@OuroKronii", desc="@OuroKronii", resource_id="vision:ocr", bounds=(168, 1856, 435, 1906)),
+            Element(text=text, desc=text, resource_id="vision:ocr", bounds=(45, 1955, 860, 2004)),
+        ]
+        return _meta_worker()._extract_shorts_meta(els)
+
+    assert _cap("【Ouro Kroni】 To Cook Is To Suffer My De ..") == (
+        "@OuroKronii",
+        "[Ouro Kroni] To Cook Is To Suffer My De",
+    )
+    assert _cap("【Ouro Kroni]】 To Cook Is To Suffer My De ..") == _cap("【Ouro Kroni] To Cook Is To Suffer My De ...")
+    assert _cap("Chuchuchu chuwa~#RISING酸 #biboo") == _cap("Chuchuchu chuwa~ #RISING酸 #biboo")
+    assert _cap("Where do I apply?!? #prank#funny") == _cap("Where do I apply?! #prank #funny")
+    assert _cap("The bread never lies @") == _cap("The bread never lies")
+    # Distinct titles remain distinct.
+    assert _cap("Hololive clip Part 1") != _cap("Hololive clip Part 2")
+
 
 
 
