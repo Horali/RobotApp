@@ -1096,12 +1096,13 @@ class PlaybackProofObserver:
                     return
                 middle_attempted = True
                 # Restore base_sleep during guarded capture so no guard can recurse into observed_sleep.
+                prev_sleep = driver.sleep
                 driver.sleep = base_sleep
                 try:
                     capture_stage("middle")
                     middle_state = read_state_safe("middle")
                 finally:
-                    driver.sleep = observed_sleep
+                    driver.sleep = prev_sleep
 
             def observed_sleep(chunk: float) -> None:
                 nonlocal slept_s
@@ -1138,12 +1139,12 @@ class PlaybackProofObserver:
             driver.sleep = observed_sleep
             try:
                 spent = watch_fn(seconds)
+                if start_ok and seconds > 0 and not middle_attempted:
+                    capture_middle()
             finally:
                 driver.sleep = base_sleep
                 driver._playback_proof_active = prev_proof_active
 
-            if start_ok and seconds > 0 and not middle_attempted:
-                capture_middle()
             if start_ok and len(frames) == 2:
                 gap = self.clock() - frames[-1].ts
                 if gap < self.min_gap_s + 0.1:

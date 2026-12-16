@@ -149,6 +149,33 @@ def _valid_image_reason(raw: Any, is_vtuber_tag: Any) -> bool:
     return callable(is_vtuber_tag) and bool(is_vtuber_tag(tag))
 
 
+def _proof_niche_inputs(row: dict, ident: list[str]) -> tuple[str, str, str]:
+    """Collect verified identity text, creator handle, and optional structured signals from a proof row."""
+    parts: list[str] = [ident[0], ident[1]]
+    sig = row.get("niche_signals") if isinstance(row.get("niche_signals"), dict) else {}
+    sources = (sig, row)
+    for key in ("display_name", "audio", "search_topic"):
+        for src in sources:
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+    for key in ("handles", "extra"):
+        for src in sources:
+            vals = src.get(key)
+            if isinstance(vals, list):
+                for item in vals:
+                    if isinstance(item, str) and item.strip():
+                        parts.append(item.strip())
+    ocr_parts: list[str] = []
+    for src in sources:
+        val = src.get("ocr_text")
+        if isinstance(val, str) and val.strip():
+            ocr_parts.append(val.strip())
+    deduped = list(dict.fromkeys(parts))
+    ocr_text = " ".join(dict.fromkeys(ocr_parts))
+    return " ".join(deduped), ident[0], ocr_text
+
+
 def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | None:
     """Return {creator, hashes, spent} when one playback_proof row is fully backed, else None."""
     _, _, is_niche, norm_handle, _, strip_bidi = canon[:6]
@@ -170,7 +197,10 @@ def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | No
         return None
     if not isinstance(frames, list) or len(frames) != 3 or {f.get("stage") for f in frames if isinstance(f, dict)} != STAGES:
         return None
-    text_backed = bool(is_niche(" ".join(ident), "vtubers"))
+    niche_text, creator_handle, ocr_text = _proof_niche_inputs(row, ident)
+    text_backed = bool(
+        is_niche(niche_text, "vtubers", creator_handle=creator_handle, ocr_text=ocr_text)
+    )
     image_backed = _valid_image_reason(row.get("image_reason"), is_vtuber_tag)
     if row.get("niche_hit") is not True or not (text_backed or image_backed):
         return None

@@ -524,12 +524,34 @@ def _ocr_fuzzy_hit(ocr_text: str, entry: dict[str, Any]) -> str:
     return ""
 
 
+_OFF_LIMITS_BRAND_TOKENS: tuple[str, ...] = (
+    "gta6",
+    "gta 6",
+    "gta6clips",
+    "gta 6 clips",
+    "grand theft auto",
+)
+
+
+def _is_off_limits_brand(brand: str) -> bool:
+    """True when ``brand`` matches an off-limits brand id, 8-hex key, or GTA 6 Clips identifier."""
+    raw = (brand or "").strip().lower()
+    if not raw:
+        return False
+    if raw in OFF_LIMITS_BRANDS or any(raw == b[:8] or raw.startswith(b[:8]) for b in OFF_LIMITS_BRANDS):
+        return True
+    spaced = " ".join(re.sub(r"[^a-z0-9]+", " ", raw).split())
+    glued = spaced.replace(" ", "")
+    return any(
+        tok in raw or tok in spaced or tok.replace(" ", "") in glued
+        for tok in _OFF_LIMITS_BRAND_TOKENS
+    )
+
+
 def _brand_entry(brand: str) -> dict[str, Any] | None:
     """Find a brand by full id, 8-hex key, or a known name (case-insensitive). Off-limits brands -> None."""
     raw = (brand or "").strip().lower()
-    if not raw:
-        return None
-    if raw in OFF_LIMITS_BRANDS or any(raw == b[:8] for b in OFF_LIMITS_BRANDS):
+    if not raw or _is_off_limits_brand(raw):
         return None
     if raw in BRANDS:
         return BRANDS[raw]
@@ -551,7 +573,10 @@ def niche_terms(brand: str, extra_keywords: set[str] | list[str] | None = None) 
     Known brand: its creators + keywords + ``extra_keywords``, minus the generic gaming words unless the
     brand is a gaming brand (a Fortnite clip is not niche for G2G sports or vtubers: TT-NICHE-1).
     Unknown brand (a new batch brand not yet listed): ``extra_keywords`` as they are.
+    Off-limits brands always return an empty set.
     """
+    if _is_off_limits_brand(brand):
+        return set()
     extra = {" ".join(str(k).lower().split()) for k in (extra_keywords or []) if str(k).strip()}
     entry = _brand_entry(brand)
     if entry is None:
@@ -680,6 +705,8 @@ def niche_reason(
     ocr_text: str = "",
 ) -> str:
     """Return a concise match reason when ``text`` belongs to ``brand``'s niche, else empty string."""
+    if _is_off_limits_brand(brand):
+        return ""
     if not (text or "").strip() and not (creator_handle or "").strip() and not (ocr_text or "").strip():
         return ""
     entry = _brand_entry(brand)

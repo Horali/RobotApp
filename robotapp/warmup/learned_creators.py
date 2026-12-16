@@ -10,6 +10,7 @@ human can review or add handles to ``rejected``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from datetime import datetime
@@ -18,6 +19,8 @@ from typing import Any
 
 from ..window import WIB
 from .plan import OFF_LIMITS_BRANDS, norm_handle
+
+log = logging.getLogger("robotapp")
 
 DEFAULT_LEARNED_CREATORS_PATH = Path(__file__).resolve().parents[2] / "data" / "learned_creators.json"
 _PLATFORM_ALIASES = {
@@ -59,19 +62,36 @@ def _empty_store() -> dict[str, Any]:
     return {"version": 1, "brands": {}}
 
 
-def _read_store(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return _empty_store()
+def _read_store(path: Path) -> tuple[dict[str, Any], bool]:
+    """Read store JSON. Returns ``(store, ok)``; ``ok=False`` means an existing file is unreadable/corrupt."""
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return _empty_store()
-    if not isinstance(parsed, dict):
-        return _empty_store()
-    brands = parsed.get("brands")
-    if not isinstance(brands, dict):
-        return _empty_store()
-    return {"version": int(parsed.get("version") or 1), "brands": brands}
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _empty_store(), True
+    except (OSError, UnicodeDecodeError) as exc:
+        log.warning("learned_creators: cannot read %s (%s); refusing to overwrite", path, type(exc).__name__)
+        return _empty_store(), False
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        log.warning("learned_creators: corrupt JSON in %s (%s); refusing to overwrite", path, type(exc).__name__)
+        return _empty_store(), False
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("brands"), dict):
+        log.warning("learned_creators: invalid store structure in %s; refusing to overwrite", path)
+        return _empty_store(), False
+    raw_ver = parsed.get("version")
+    if raw_ver is not None:
+        if isinstance(raw_ver, bool):
+            log.warning("learned_creators: invalid store version in %s; refusing to overwrite", path)
+            return _empty_store(), False
+        try:
+            version = int(raw_ver)
+        except (TypeError, ValueError):
+            log.warning("learned_creators: invalid store version in %s; refusing to overwrite", path)
+            return _empty_store(), False
+    else:
+        version = 1
+    return {"version": version, "brands": parsed["brands"]}, True
 
 
 def _write_store(path: Path, data: dict[str, Any]) -> None:
@@ -115,7 +135,9 @@ def load_learned_handles(
     if _is_off_limits_brand(key):
         return set()
     target = path or DEFAULT_LEARNED_CREATORS_PATH
-    store = _read_store(target)
+    store, ok = _read_store(target)
+    if not ok:
+        return set()
     bucket = store.get("brands", {}).get(key)
     if not isinstance(bucket, dict):
         return set()
@@ -168,7 +190,9 @@ def observe_matched_clip(
     date_str = today or datetime.now(WIB).strftime("%Y-%m-%d")
     need = max(1, int(min_clips))
     try:
-        store = _read_store(target)
+        store, ok = _read_store(target)
+        if not ok:
+            return False
         bucket = _ensure_brand_bucket(store, key)
         if clean_handle in _rejected_set(bucket):
             return False

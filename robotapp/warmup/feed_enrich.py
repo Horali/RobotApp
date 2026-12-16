@@ -34,8 +34,50 @@ _PERMANENT_BLOCK_RE = re.compile(
 _OPTIONAL_WRITE_RE = re.compile(r"^(?:follow|subscribe|like|comment|save|send)\b", re.I)
 _SEARCH_LABEL_RE = re.compile(r"^search(?:\s+(?:youtube|tiktok|instagram|and\s+explore))?$", re.I)
 _AD_OR_SEARCH_RE = re.compile(
-    r"^(?:sponsored\b|paid partnership\b|advertisement\b|skip ads?\b|ad(?:\s+\d+\s+of\s+\d+)?$)",
+    r"^(?:sponsored\b|paid partnership\b|advertisement\b|promoted\b|"
+    r"shop now\b|install(?:\s+(?:now|app|free|on\s+google\s+play))?$|"
+    r"live now\b|watch live\b|tap to watch live\b|"
+    r"skip ads?\b|ad(?:\s+\d+\s+of\s+\d+)?$)",
     re.I,
+)
+_AD_OR_LIVE_NON_CAPTION_RE = re.compile(
+    r"\b(?:sponsored|paid partnership|advertisement|promoted|shop now|live now|watch live|tap to watch live)\b",
+    re.I,
+)
+_CAPTION_NODE_IDS = (
+    ":id/desc",
+    ":id/title",
+    ":id/clips_caption_text",
+    ":id/clips_caption_text_view",
+    ":id/caption_text_view",
+    ":id/reel_main_title",
+    ":id/reel_player_title",
+)
+_BLOCKING_FOCUS_TOKENS: tuple[str, ...] = (
+    "com.android.systemui",
+    "notificationshade",
+    "statusbar",
+    "keyguard",
+    "bouncer",
+    "lockscreen",
+    "permissioncontroller",
+    "packageinstaller",
+    "resolveractivity",
+    "chooseractivity",
+    "usbdebugging",
+    "application not responding",
+    "not responding",
+    "challengeactivity",
+    "checkpoint",
+    "captcha",
+    "loginactivity",
+    "signin",
+    "authactivity",
+    "twofactor",
+    "securitycheck",
+    "com.android.vending",
+    "xoslauncher",
+    "android/com.android.internal",
 )
 _FORBIDDEN_CONTROL_IDS = frozenset(
     {
@@ -127,10 +169,69 @@ def _has_ad_or_search(elements: list[Element]) -> bool:
     for el in elements:
         if el.resource_id.endswith(_SEARCH_RESIDUE_IDS):
             return True
+        is_caption_node = el.resource_id.endswith(_CAPTION_NODE_IDS)
         for raw in (el.text, el.desc):
             val = _clean(raw)
-            if val and _AD_OR_SEARCH_RE.match(val):
+            if not val:
+                continue
+            if _AD_OR_SEARCH_RE.match(val):
                 return True
+            if (
+                not is_caption_node
+                and (bool(el.resource_id) or len(val) <= 48)
+                and _AD_OR_LIVE_NON_CAPTION_RE.search(val)
+            ):
+                return True
+    return False
+
+
+def _focused_window_is_blocking(screen: Any, *, expected_package: str | None = None) -> bool:
+    """True when ``screen`` or its phone reports a SystemUI/dialog/non-target focused window."""
+    fw_fn = None
+    for obj in (
+        screen,
+        getattr(screen, "raw", None),
+        getattr(screen, "phone", None),
+        getattr(getattr(screen, "raw", None), "phone", None),
+    ):
+        if obj is None:
+            continue
+        cand = getattr(obj, "focused_window", None)
+        if callable(cand):
+            fw_fn = cand
+            break
+    if fw_fn is None:
+        return False
+    try:
+        focus = str(fw_fn() or "").strip()
+    except _FATAL_STOP:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed if focused window cannot be verified
+        return True
+    if not focus:
+        return False
+    low = focus.lower()
+    if low.endswith("=null"):
+        return True
+    if any(tok in low for tok in _BLOCKING_FOCUS_TOKENS):
+        return True
+    if expected_package and ("/" in focus or "window{" in low) and expected_package.lower() not in low:
+        return True
+    return False
+
+
+def _has_blocking_systemui_or_focus(
+    screen: Any,
+    raw_els: list[Element],
+    *,
+    has_unfiltered_raw: bool,
+    expected_package: str | None = None,
+) -> bool:
+    """True when a SystemUI/blocking overlay is visible in raw elements or the focused window."""
+    if niche_image._has_blocking_systemui_overlay(raw_els):
+        return True
+    if not has_unfiltered_raw:
+        return _focused_window_is_blocking(screen, expected_package=expected_package)
     return False
 
 
@@ -438,6 +539,8 @@ def _same_creator(a: str, b: str, *, allow_empty_after: bool = True) -> bool:
 
 def _tap_point_safe(screen: Any, raw_elements: list[Element], x: int, y: int, target: Element | None = None) -> bool:
     """Tap ``(x, y)`` via ``tap_xy`` when available, else ``tap(target)``, strictly guarded."""
+    if niche_image._has_blocking_systemui_overlay(raw_elements):
+        return False
     if not point_is_safe_to_tap(screen, raw_elements, x, y):
         return False
     if hasattr(screen, "tap_xy"):
@@ -661,11 +764,14 @@ def enrich_feed_niche(
     remaining_items: int = 1,
     expected_user: int | None = None,
     expected_package: str | None = None,
+    raw_elements: list[Element] | None = None,
 ) -> EnrichedFeedResult:
     """Enrich an unmatched feed item via settle, safe caption expand, and selective local OCR."""
     plat = (platform or "").strip().lower()
     screen_size = screen.size() if screen is not None and hasattr(screen, "size") else (1080, 2460)
-    raw_els = list(getattr(screen, "current", None) or elements)
+    screen_current = getattr(screen, "current", None)
+    has_unfiltered_raw = raw_elements is not None or screen_current is not None
+    raw_els = list(raw_elements) if raw_elements is not None else list(screen_current or elements)
     app_els = filter_app_elements(elements)
     cur_creator = _clean(creator)
     cur_caption = _clean(caption)
@@ -723,6 +829,7 @@ def enrich_feed_niche(
             settle_els = filter_app_elements(settle_raw)
             if (
                 settle_els
+                and not niche_image._has_blocking_systemui_overlay(settle_raw)
                 and not _has_ad_or_search(settle_els)
                 and is_real_video_player(plat, settle_els, long_form=False)
             ):
@@ -737,6 +844,7 @@ def enrich_feed_niche(
                     )
                     sig = merge_niche_signals(sig, s_sig)
                     raw_els = settle_raw
+                    has_unfiltered_raw = True
                     app_els = settle_els
                     cur_creator = s_creator or cur_creator
                     cur_caption = s_caption or cur_caption
@@ -769,6 +877,15 @@ def enrich_feed_niche(
         and allow_tap_expand
         and _supports_live_taps(screen)
         and _has_time_budget(deadline, now, min_s=expand_min_s)
+        and bool(app_els)
+        and not _has_ad_or_search(app_els)
+        and is_real_video_player(plat, app_els, long_form=False)
+        and not _has_blocking_systemui_or_focus(
+            screen,
+            raw_els,
+            has_unfiltered_raw=has_unfiltered_raw,
+            expected_package=expected_package,
+        )
         and is_caption_truncated(plat, cur_caption or sig.caption, app_els)
     ):
         target = find_caption_expand_target(plat, app_els, screen_size)
@@ -786,6 +903,7 @@ def enrich_feed_niche(
                         exp_els = filter_app_elements(exp_raw)
                         if (
                             exp_els
+                            and not niche_image._has_blocking_systemui_overlay(exp_raw)
                             and not _has_ad_or_search(exp_els)
                             and is_real_video_player(plat, exp_els, long_form=False)
                         ):

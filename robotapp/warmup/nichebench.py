@@ -31,7 +31,7 @@ from ..ui import Element, U2Screen
 from ..vpn import ensure_standby_active, vpn_ready, vpn_state
 from ..window import BUILD_MODE_ENV, LockHeld, OutsideWindow, PhoneLock, WIB, WindowGuard
 from . import creators
-from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
+from .base import SessionCutoff, WarmupSessionDriver, _is_fatal_stop, filter_app_elements
 from .feed_enrich import enrich_feed_niche
 from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health, refresh_feed_tab
 from .instagram import InstagramWarmup, reel_authors, reel_metadata
@@ -74,6 +74,7 @@ from .youtube import YouTubeWarmup, extract_youtube_handle
 ROOT = Path(__file__).resolve().parents[2]
 SHARED_DATA = ROOT.with_name("RobotApp") / "data"
 WORKTREE_DATA = ROOT / "data"
+PROBE_LEARNED_CREATORS_PATH = WORKTREE_DATA / "probe_learned_creators.json"
 S11_NAME = "s11-2026-12-14"
 BRAND = "a3fbbea9b9fb493bb1473577aa94ad95"
 USER = 11
@@ -446,6 +447,8 @@ class WatchEvidence:
             else:
                 post_time, music_text = "", ""
             niche_text = ""
+            ocr_text = ""
+            niche_signals: dict[str, object] = {}
             if identity is not None:
                 sig = extract_niche_signals(
                     worker.spec.platform,
@@ -455,9 +458,24 @@ class WatchEvidence:
                     screen_size=screen.size() if hasattr(screen, "size") else (1080, 2460),
                 )
                 niche_text = sig.text or " ".join(identity)
+                ocr_text = sig.ocr_text
+                if sig.display_name:
+                    niche_signals["display_name"] = sig.display_name
+                if sig.audio:
+                    niche_signals["audio"] = sig.audio
+                if sig.search_topic:
+                    niche_signals["search_topic"] = sig.search_topic
+                if sig.handles:
+                    niche_signals["handles"] = list(sig.handles)
+                if sig.extra:
+                    niche_signals["extra"] = list(sig.extra)
+                if sig.ocr_text:
+                    niche_signals["ocr_text"] = sig.ocr_text
             return {
                 "identity": identity,
                 "niche_text": niche_text,
+                "ocr_text": ocr_text,
+                "niche_signals": niche_signals,
                 "extra_authors": extra_authors,
                 "post_time": post_time,
                 "music_text": music_text,
@@ -540,6 +558,7 @@ class WatchEvidence:
                             start_state.get("niche_text") or " ".join(identity),
                             "vtubers",
                             creator_handle=identity[0],
+                            ocr_text=str(start_state.get("ocr_text") or ""),
                         )
                     )
                     if identity is not None
@@ -554,6 +573,8 @@ class WatchEvidence:
                     "niche_hit": niche_hit,
                     **verdict.to_dict(),
                 }
+                if identity is not None and start_state.get("niche_signals"):
+                    ev_row["niche_signals"] = dict(start_state["niche_signals"])
                 if item_image_reason:
                     ev_row["image_reason"] = item_image_reason
                 self.playback_evidence.append(ev_row)
@@ -805,18 +826,46 @@ class WatchEvidence:
                     self.pending = None
             emit(event)
 
+        def _capture_attr(obj, name: str) -> tuple[bool, bool, object]:
+            in_dict = hasattr(obj, "__dict__") and name in obj.__dict__
+            return in_dict, hasattr(obj, name), getattr(obj, name, None)
+
+        self._detached = False
+        self._saved_hooks: list[tuple[str, tuple[bool, bool, object]]] = [
+            ("watch_slice_loop", _capture_attr(driver, "watch_slice_loop")),
+            ("emit", _capture_attr(driver, "emit")),
+        ]
         driver.watch_slice_loop = observe_watch
         driver.emit = observe_event
         if self.require_playback_proof:
             orig_begin_item = getattr(driver, "begin_item", None)
             if callable(orig_begin_item):
+                self._saved_hooks.append(("begin_item", _capture_attr(driver, "begin_item")))
+
                 def observe_begin_item(*args, **kwargs):
                     flush_pending()
                     sync_search_reservations()
                     return orig_begin_item(*args, **kwargs)
 
                 driver.begin_item = observe_begin_item
+            self._saved_hooks.append(("nsf2_verified_count", _capture_attr(driver, "nsf2_verified_count")))
             driver.nsf2_verified_count = self.verified_count
+
+    def detach(self) -> None:
+        """Restore original driver hooks so post-seed feed watches never mutate seed evidence."""
+        if self._detached:
+            return
+        self._detached = True
+        driver = self.worker.driver
+        for name, (in_dict, present, value) in self._saved_hooks:
+            if in_dict:
+                setattr(driver, name, value)
+            elif hasattr(driver, "__dict__") and name in driver.__dict__:
+                driver.__dict__.pop(name, None)
+            elif present:
+                setattr(driver, name, value)
+            elif hasattr(driver, name):
+                delattr(driver, name)
 
     def verified_count(self) -> int:
         """Return current strict full unique credited watch count without granting pending credit."""
@@ -1755,7 +1804,13 @@ class ProbeDriver(WarmupSessionDriver):
         self.nsf2_long_session = False
         self.nsf2_verified_count = None
         kwargs["shots_dir"] = None
-        kwargs.setdefault("learned_creators_path", None)
+        spec_arg = args[0] if len(args) > 0 else kwargs.get("spec")
+        phone_arg = args[1] if len(args) > 1 else kwargs.get("phone")
+        if kwargs.get("learned_creators_path") is None:
+            if isinstance(phone_arg, AdbPhone) and not getattr(spec_arg, "test_mode", False):
+                kwargs["learned_creators_path"] = PROBE_LEARNED_CREATORS_PATH
+            else:
+                kwargs["learned_creators_path"] = None
         super().__init__(*args, **kwargs)
 
     def shot(self, *_args, **_kwargs):
@@ -1842,17 +1897,21 @@ def _is_recoverable_infra_exc(exc: BaseException) -> bool:
 
 def _mkdir_with_retry(path: Path, *, attempts: int = 4, sleep=time.sleep) -> Path:
     """Create `path`, retrying transient Windows PermissionError (`WinError 5`) from AV/indexer locks."""
-    for attempt in range(max(1, attempts)):
+    total_attempts = max(1, int(attempts))
+    base = path.name
+    for attempt in range(total_attempts):
         try:
             path.mkdir(parents=True, exist_ok=False)
             return path
         except PermissionError:
-            if attempt + 1 >= attempts:
+            if attempt + 1 >= total_attempts:
                 raise
             sleep(0.25 * (attempt + 1))
         except FileExistsError:
-            path = path.with_name(f"{path.name}-{attempt + 1}")
-    return path
+            if attempt + 1 >= total_attempts:
+                raise
+            path = path.with_name(f"{base}-{attempt + 1}")
+    raise FileExistsError(f"could not create unique directory for {path}")
 
 
 def _write_text_with_retry(path: Path, content: str, *, attempts: int = 4, sleep=time.sleep) -> None:
@@ -2283,8 +2342,9 @@ def sample_probe_feed(
                                 fresh_els = filter_app_elements(gate.screen.elements())
                                 if fresh_els:
                                     elements = fresh_els
-                            except Exception:  # noqa: BLE001
-                                pass
+                            except Exception as exc:  # noqa: BLE001
+                                if _is_fatal_stop(exc):
+                                    raise
                         try:
                             spent, full = gate.driver.watch_niche_item(
                                 elements,
@@ -2609,7 +2669,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         driver = ProbeDriver(spec, phone, screen, events.append, verify=verify, allow_writes=allow_writes,
                              forbid_search=is_feed_only,
                              search_ledger_path=ledger, wall_clock=now, sleep=guarded_sleep,
-                             ensure_vpn=recover_vpn, vpn_check_interval_s=5.0)
+                             ensure_vpn=recover_vpn, vpn_check_interval_s=5.0,
+                             learned_creators_path=out / "learned_creators.json")
         driver.nsf2_long_session = False
         screen.permit_write = driver.can_write
         worker = RUNNERS[app](driver)
@@ -2683,9 +2744,14 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 finally:
                     spec.must_finish_by = deadline
                     result.seed_time = max(0.0, (now() - seed_start).total_seconds())
-                    watch.score(result)
-                    if spec.search_stream:
-                        result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
+                    try:
+                        watch.score(result)
+                        if spec.search_stream:
+                            result.checkpoints["verified_search_stream_watches"] = len(watch.stream_verified)
+                    finally:
+                        detach = getattr(watch, "detach", None)
+                        if callable(detach):
+                            detach()
                 sample_probe_feed(
                     worker,
                     result,
@@ -2714,15 +2780,21 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 pass
         try:
             if locked and phone is not None and worker is not None and switched and hasattr(phone, "force_stop"):
+                in_window = True
                 try:
                     check_probe_window(now())
-                    with guard.cleanup():
-                        if current_user(phone) == USER:
-                            phone.force_stop(worker.package, user=USER)
                 except OutsideWindow:
-                    pass
-                except Exception:  # noqa: BLE001 - best effort to prevent PiP leak across runs
-                    pass
+                    in_window = False
+                if in_window:
+                    try:
+                        with guard.cleanup():
+                            if current_user(phone) == USER:
+                                phone.force_stop(worker.package, user=USER)
+                    except Exception as exc:  # noqa: BLE001 - best effort to prevent PiP leak across runs
+                        if isinstance(exc, AdbLinkLostError) and isinstance(phone, _PinnedTransportAdbPhone):
+                            pass  # fall through so recover_probe_cleanup() can reconnect and restore User 0
+                        elif _is_fatal_stop(exc):
+                            raise
             if phone is not None and (switched or zone_changed or screen is not None):
                 if isinstance(phone, _PinnedTransportAdbPhone):
                     try:
@@ -2745,20 +2817,23 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                 else:
                     cleanup_probe(phone, screen, switched, previous_timeout, zone_changed, events, sleep)
         finally:
-            if phone is not None:
-                closer = getattr(phone, "close", None)
-                if callable(closer):
+            try:
+                if phone is not None:
+                    closer = getattr(phone, "close", None)
+                    if callable(closer):
+                        try:
+                            closer()
+                        except Exception as exc:  # noqa: BLE001 - never block PhoneLock.release() on close errors
+                            if _is_fatal_stop(exc):
+                                raise
+            finally:
+                held_fn = getattr(lock, "held_by_me", None)
+                if locked or (callable(held_fn) and held_fn()):
                     try:
-                        closer()
-                    except Exception:  # noqa: BLE001
-                        pass
-            held_fn = getattr(lock, "held_by_me", None)
-            if locked or (callable(held_fn) and held_fn()):
-                try:
-                    if lock.release() is False:
-                        raise RuntimeError("phone lock was not released")
-                except (RuntimeError, OSError) as exc:
-                    events.append({"t": "cleanup_error", "action": "release phone lock", "error": type(exc).__name__})
+                        if lock.release() is False:
+                            raise RuntimeError("phone lock was not released")
+                    except (RuntimeError, OSError) as exc:
+                        events.append({"t": "cleanup_error", "action": "release phone lock", "error": type(exc).__name__})
 
     first_swipes = [ev for ev in events if ev.get("t") == "feed_swipe" and not ev.get("retry")]
     retry_swipes = [ev for ev in events if ev.get("t") == "feed_swipe" and ev.get("retry")]

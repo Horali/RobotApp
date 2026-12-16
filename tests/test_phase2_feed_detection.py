@@ -1540,7 +1540,7 @@ def test_optional_write_guard_does_not_abort_probe_while_heat_still_propagates()
 
     desc = _tt_el("desc", text="Check out this clip …more", bounds=(36, 1881, 840, 1989), clickable=True)
     els = [
-        _tt_el("player_view", bounds=(0, 0, 1080, 2400)),
+        _tt_el("player_view", desc="Video", bounds=(0, 0, 1080, 2400)),
         _tt_el("title", text="plainuser", bounds=(36, 1780, 420, 1840)),
         desc,
         _tt_el("cqd", bounds=(724, 1935, 840, 1989), clickable=False),
@@ -1655,9 +1655,12 @@ def test_tt_tako_more_skip_expanded_cqd_hide_and_caption_puzzle_guard() -> None:
     )
     assert collapse_screen.tap_xys == [(793, 2139)]
 
-    # 3. Video caption containing "puzzle" must not false-stop as CAPTCHA, while real CAPTCHA still stops
+    # 3. Video caption containing "puzzle" inside an active player must not false-stop as CAPTCHA, while real CAPTCHA still stops
     phone = FakePhone(guard=fake_guard())
-    caption_only = [_tt_el("desc", text="Hatsune Miku mystery puzzle collection", bounds=(36, 1900, 840, 2080))]
+    caption_only = [
+        _tt_el("player_view", desc="Video", bounds=(0, 0, 1080, 2400)),
+        _tt_el("desc", text="Hatsune Miku mystery puzzle collection", bounds=(36, 1900, 840, 2080)),
+    ]
     assert detect_non_recoverable(phone, caption_only, "tiktok") is None
     real_captcha = [Element(text="Drag the slider to fit the puzzle", bounds=(40, 400, 900, 500))]
     hit = detect_non_recoverable(phone, real_captcha, "tiktok")
