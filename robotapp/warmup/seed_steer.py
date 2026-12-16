@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
 from ..config import Settings
 from ..ui import Element
+from ..window import build_mode
 from .creators import platform_seed_allowlist, seed_creators
 from .plan import is_own_account
 from .search_budget import (
@@ -33,6 +34,76 @@ _T = TypeVar("_T")
 MAX_SEED_PHASE_S = 330.0  # 5.5 min hard cap so seed phase stays <= 6.0 min
 # YouTube seed phase also watches 2 long-form videos at 3-5.5 min each (YT-WATCH-1, Recipe:370) plus 3 Shorts.
 MAX_YT_SEED_PHASE_S = 900.0  # 15 min hard cap for the YouTube seed phase
+NSF2_LONG_SESSION_TARGET_VERIFIED = 10
+NSF2_MAX_ZERO_YIELD_ATTEMPTS = 5
+NSF2_MAX_RAW_WATCH_ATTEMPTS = 24
+
+
+def nsf2_verified_watch_count(driver: WarmupSessionDriver) -> int | None:
+    """Return strict opt-in verified watch count when the driver exposes ``nsf2_verified_count``."""
+    callback = getattr(driver, "nsf2_verified_count", None)
+    if not callable(callback):
+        return None
+    return max(0, int(callback()))
+
+
+@dataclass
+class Nsf2VerifiedLoopState:
+    """Track verified-credit progress and bounded zero-yield exits for opt-in NSF2 long sessions."""
+
+    driver: WarmupSessionDriver
+    target: int = NSF2_LONG_SESSION_TARGET_VERIFIED
+    max_zero_yield: int = NSF2_MAX_ZERO_YIELD_ATTEMPTS
+    max_raw_attempts: int = NSF2_MAX_RAW_WATCH_ATTEMPTS
+    raw_full_watches: int = 0
+    zero_yield_streak: int = 0
+    last_verified: int | None = None
+
+    def __post_init__(self) -> None:
+        self.last_verified = nsf2_verified_watch_count(self.driver)
+
+    @property
+    def uses_verified_callback(self) -> bool:
+        return callable(getattr(self.driver, "nsf2_verified_count", None))
+
+    def verified_count(self) -> int | None:
+        return nsf2_verified_watch_count(self.driver)
+
+    def target_reached(self) -> bool:
+        count = self.verified_count()
+        if count is not None:
+            return count >= self.target
+        return self.raw_full_watches >= self.target
+
+    def exhausted(self) -> bool:
+        if self.target_reached():
+            return True
+        if not self.uses_verified_callback:
+            return False
+        return (
+            self.zero_yield_streak >= self.max_zero_yield
+            or self.raw_full_watches >= self.max_raw_attempts
+        )
+
+    def remaining_needed(self) -> int:
+        count = self.verified_count()
+        if count is not None:
+            return max(0, self.target - count)
+        return max(0, self.target - self.raw_full_watches)
+
+    def record_full_watch(self) -> bool:
+        """Record one completed full watch attempt and return True if the loop should stop."""
+        self.raw_full_watches += 1
+        count = self.verified_count()
+        if count is None:
+            return self.raw_full_watches >= self.target
+        prev = 0 if self.last_verified is None else self.last_verified
+        if count > prev:
+            self.zero_yield_streak = 0
+        else:
+            self.zero_yield_streak += 1
+        self.last_verified = count
+        return self.exhausted()
 
 _PHRASE_TAILS_RE = re.compile(
     r"(?:\s+(?:funny\s+moments|best\s+moments|moments|clips|highlights|expedia\s+stream|travel|stream|videos|karaoke|compilation|gameplay|debut))+$",
@@ -208,7 +279,20 @@ def run_seed_phase(
     spec = driver.spec
     start = driver.clock()
     remaining_watch = float(spec.targets.get("watch_time_s") or 0) - driver.watch_s
-    deadline = start + min(max_phase_s, max(0.0, remaining_watch))
+    long_session = getattr(driver, "nsf2_long_session", False) is True
+    if remaining_watch <= 0:
+        deadline = start
+    else:
+        phase_cap_s = max(0.0, max_phase_s)
+        if long_session:
+            phase_cap_s = max(phase_cap_s, min(1800.0, remaining_watch + max_phase_s))
+        deadline = start + phase_cap_s
+        must_finish_by = getattr(spec, "must_finish_by", None)
+        if must_finish_by is not None:
+            now_dt = driver.wall_clock()
+            if now_dt is not None:
+                hard_left_s = max(0.0, (must_finish_by - now_dt).total_seconds())
+                deadline = min(deadline, start + hard_left_s)
     own_handles = spec.own_handles | {spec.account_handle}
     excluded = attempted_handles | {norm_handle_strict(handle) for handle in own_handles}
     search_ledger = driver.search_ledger_path
@@ -254,6 +338,8 @@ def run_seed_phase(
                 "seeded_handles": [chosen], "seed_phase_s": round(driver.clock() - start, 2),
             })
             return True
+        if long_session:
+            break
     driver.emit({
         "t": "seed_phase_done", "app": spec.platform, "ok": False,
         "seeded_handles": [], "seed_phase_s": round(driver.clock() - start, 2),
@@ -263,6 +349,43 @@ def run_seed_phase(
 
 def _is_fake_phone(phone: object) -> bool:
     return getattr(phone, "serial", "") == "fake:5555"
+
+
+_VTUBERS_BRAND_ID = "a3fbbea9b9fb493bb1473577aa94ad95"
+_VTUBERS_USER = 11
+_VTUBERS_MODEL = "Infinix_X6815D"
+_VTUBERS_HANDLES = {
+    "instagram": "horalixscripts8",
+    "tiktok": "vtubersclips70",
+    "youtube": "vtubersclips90",
+}
+
+
+def _vtubers_build_probe_exempt(phone: object, app: str) -> tuple[bool, str]:
+    """Verify strict vtubers build-probe conditions; never trust job JSON flags."""
+    if not build_mode():
+        return False, ""
+    try:
+        norm_app = normalize_app(app)
+    except ValueError:
+        return False, ""
+    expected_handle = _VTUBERS_HANDLES.get(norm_app)
+    if not expected_handle:
+        return False, ""
+    if getattr(phone, "expected_model", "") != _VTUBERS_MODEL:
+        return False, ""
+    if str(getattr(phone, "serial", "") or "").upper().startswith(("SM_", "SM-")):
+        return False, ""
+    probe = getattr(phone, "_vtubers_build_probe", None)
+    if not isinstance(probe, dict) or probe.get("build_probe") is not True:
+        return False, ""
+    if probe.get("brand_id") != _VTUBERS_BRAND_ID or probe.get("user") != _VTUBERS_USER:
+        return False, ""
+    if probe.get("app") != norm_app:
+        return False, ""
+    if not handles_equal(str(probe.get("handle") or ""), expected_handle):
+        return False, ""
+    return True, f"vtubers build probe ({norm_app}: @{expected_handle})"
 
 
 def live_search_allowed(
@@ -277,9 +400,15 @@ def live_search_allowed(
         return (True, "offline")
     resolved = ledger_path or default_ledger_path(Settings().data_dir)
     try:
-        return can_live_search(app, ledger_path=resolved, now=now)
+        allowed, reason = can_live_search(app, ledger_path=resolved, now=now)
     except (OSError, ValueError):
         return False, "search ledger unavailable"
+    if allowed:
+        return True, reason
+    exempt, exempt_reason = _vtubers_build_probe_exempt(phone, app)
+    if exempt:
+        return True, f"{exempt_reason}; {reason}"
+    return False, reason
 
 
 def reserve_live_search(
@@ -301,10 +430,64 @@ _AD_LABEL = re.compile(
     r"^(?:sponsored\b|paid partnership\b|advertisement\b|skip ads?\b|ad(?:\s+\d+(?:\s+of\s+\d+)?)?$)",
     re.IGNORECASE,
 )
+_YT_SHORTS_BLANK_REJECT_LABELS = frozenset({
+    "i'm not interested in this ad.",
+    "i'm interested in this ad.",
+    "sponsored",
+    "paid partnership",
+    "skip ad",
+    "skip ads",
+    "install",
+    "download",
+    "shop now",
+    "visit advertiser",
+    "paused",
+    "video paused",
+    "loading",
+    "loading...",
+    "buffering",
+    "please wait",
+    "image attachment",
+})
+_YT_SHORTS_OCR_ACTION_LABELS = frozenset({"like", "dislike", "comment", "comments", "share", "remix"})
+_YT_SHORTS_OCR_COUNTER_RE = re.compile(r"^\d+(?:\.\d+)?[kmb]?$", re.IGNORECASE)
+_YT_SHORTS_OCR_HANDLE_RE = re.compile(
+    r"@[A-Za-z0-9._-]{3,}|@(?=[\w.-]*[^\W_])[^\x00-\x7f][\w.-]+"
+)
+_YT_SHORTS_BLANK_FORBIDDEN_IDS = frozenset({
+    "immersive_live_preview_player",
+    "reel_playback_loading_spinner",
+    "search_query",
+    "search_edit_text",
+    "reel_play_pause_button",
+})
+_YT_SHORTS_CONTAINER_IDS = frozenset({"reel_watch_player", "reel_player_overlay_root", "reel_time_bar"})
 _IG_REEL_SURFACES = (":id/clips_viewer_container", ":id/clips_media_component", ":id/clips_video_container")
 _IG_REEL_ACTIONS = (":id/clips_author_username", ":id/like_button", ":id/comment_button")
 _TT_VIDEO_SURFACES = (":id/player_view", ":id/video_container_area", ":id/long_press_layout")
 _TT_VIDEO_ACTIONS = ("like video.", "read or add comments.", "share video.", "sound:")
+
+
+def _blank_litho_labels(elements: list[Element]) -> set[str]:
+    return {
+        value.strip().lower()
+        for el in elements
+        for value in (el.text, el.desc)
+        if value and value.strip()
+    }
+
+
+def is_youtube_blank_litho_shorts_container(elements: list[Element]) -> bool:
+    """True for the Infinix YouTube Shorts Litho player surface whose accessibility labels are all blank."""
+    ids = {el.resource_id.rsplit("/", 1)[-1] for el in elements if el.resource_id}
+    if not _YT_SHORTS_CONTAINER_IDS <= ids:
+        return False
+    if ids & _YT_SHORTS_BLANK_FORBIDDEN_IDS:
+        return False
+    labels = _blank_litho_labels(elements)
+    if any(_AD_LABEL.match(label) for label in labels):
+        return False
+    return not bool(labels & _YT_SHORTS_BLANK_REJECT_LABELS)
 
 
 def is_real_video_player(app: str, elements: list[Element], *, long_form: bool = False) -> bool:
@@ -337,25 +520,74 @@ def is_real_video_player(app: str, elements: list[Element], *, long_form: bool =
             return False
         if labels & {"image attachment", "please wait"}:
             return False
+        reel_boxes = [
+            el for el in elements
+            if el.area > 0 and el.resource_id.endswith((":id/reel_recycler", ":id/reel_player_page_container"))
+        ]
+        if reel_boxes and all(
+            el.bounds[0] >= 250 and (el.bounds[2] - el.bounds[0]) <= 520
+            for el in reel_boxes
+        ):
+            return False
         if any(el.resource_id.endswith(":id/reel_play_pause_button") for el in elements):
             return any(
                 el.enabled and el.resource_id.endswith(":id/reel_play_pause_button") and el.says("Pause video")
                 for el in elements
             )
-        if not {"reel_watch_player", "reel_player_overlay_root", "reel_time_bar"} <= ids:
+        if not _YT_SHORTS_CONTAINER_IDS <= ids:
             return False
+        a11y_labels = {
+            value.strip().lower()
+            for el in elements
+            if el.resource_id != "vision:ocr"
+            and not el.resource_id.endswith((":id/title", ":id/desc", ":id/clips_caption_text"))
+            for value in (el.text, el.desc)
+            if value.strip()
+        }
         action = any(
             label == "like this video" or label.startswith("like this video ")
             or (label.startswith("view ") and "comment" in label)
             or label in {"save", "share this video", "remix"} or label.startswith("remix this short")
-            for label in labels
+            for label in a11y_labels
         )
         organic = any(
             label in {"remix", "subscribed"}
             or label.startswith(("remix this short", "go to channel ", "subscribe to ", "channel @"))
-            for label in labels
+            for label in a11y_labels
         )
-        return action and organic
+        has_ocr = any(el.resource_id == "vision:ocr" for el in elements)
+        if not has_ocr:
+            return action and organic
+        all_labels = _blank_litho_labels(elements)
+        if any(_AD_LABEL.match(label) for label in all_labels) or (all_labels & _YT_SHORTS_BLANK_REJECT_LABELS):
+            return False
+        ocr_els = [el for el in elements if el.resource_id == "vision:ocr"]
+        ocr_labels = {
+            value.strip().lower()
+            for el in ocr_els
+            for value in (el.text, el.desc)
+            if value and value.strip()
+        }
+        ocr_action = bool(ocr_labels & _YT_SHORTS_OCR_ACTION_LABELS) or any(
+            _YT_SHORTS_OCR_COUNTER_RE.match(value.strip())
+            and el.bounds[0] >= 780
+            for el in ocr_els
+            for value in (el.text, el.desc)
+            if value and value.strip()
+        )
+        height = max((el.bounds[3] for el in elements if el.bounds), default=0)
+        ocr_organic = any(
+            (el.bounds[1] >= 1100 or (height > 0 and el.bounds[1] >= height * 0.45))
+            and (
+                bool(_YT_SHORTS_OCR_HANDLE_RE.search(value.strip()))
+                or value.strip().lower() in {"subscribe", "subscribed", "remix"}
+                or value.strip().lower().startswith(("subscribe to ", "remix this short"))
+            )
+            for el in ocr_els
+            for value in (el.text, el.desc)
+            if value and value.strip()
+        )
+        return (action or ocr_action) and (organic or ocr_organic)
 
     pause = bool(labels & {"pause", "pause video"})
     if app == "instagram":
@@ -382,6 +614,7 @@ def find_with_ocr_fallback(
     finder: Callable[[list[Element]], _T | None],
     *,
     filter_fn: Callable[[list[Element]], list[Element]] | None = None,
+    ocr_filter_fn: Callable[[list[Element]], list[Element]] | None = None,
 ) -> tuple[_T | None, list[Element], bool]:
     """Run `finder` on normal accessibility elements first, falling back to `force_ocr=True` on miss."""
     raw = screen.elements()
@@ -393,7 +626,8 @@ def find_with_ocr_fallback(
         raw_ocr = screen.elements(force_ocr=True)
     except TypeError:
         return None, els, False
-    ocr_els = filter_fn(raw_ocr) if filter_fn else list(raw_ocr)
+    use_ocr_filter = ocr_filter_fn if ocr_filter_fn is not None else filter_fn
+    ocr_els = use_ocr_filter(raw_ocr) if use_ocr_filter else list(raw_ocr)
     ocr_hit = finder(ocr_els)
     return ocr_hit, ocr_els, ocr_hit is not None
 

@@ -82,8 +82,15 @@ def close_play_sheet(
         except Exception:  # noqa: BLE001
             elements = None
     button = dismiss_control(elements)
+    used_back = button is None
     if button is not None:
-        screen.tap(button)
+        try:
+            screen.tap(button)
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "reason_code", "") != "write_guard":
+                raise
+            screen.press_back()
+            used_back = True
     else:
         screen.press_back()
     sleep(0.35)
@@ -95,5 +102,5 @@ def close_play_sheet(
                 phone.start_app(package, user)
             except Exception as exc:  # noqa: BLE001
                 log.info("play sheet: could not resume %s (%s)", package, type(exc).__name__)
-    log.info("play sheet closed (%s)", "dismiss control" if button is not None else "back")
+    log.info("play sheet closed (%s)", "back" if used_back else "dismiss control")
     return True

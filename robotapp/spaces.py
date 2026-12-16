@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from .adb import AndroidUser, Phone, batch_shell
+from .adb import AndroidUser, Phone, _is_fatal_adb_guard, batch_shell
 
 log = logging.getLogger("robotapp")
 
@@ -114,29 +114,78 @@ def clean_automation_traces(
     return _clean(phone, user_id=user_id, uninstall_packages=uninstall_packages)
 
 
-def _keyguard_showing(phone: Phone) -> bool:
-    """True when Android's lock screen / keyguard or notification shade is still covering the display."""
-    try:
-        focus = (phone.focused_window() or "").lower()
-    except Exception:  # noqa: BLE001
-        focus = ""
-    if any(marker in focus for marker in ("keyguard", "notificationshade", "lockscreen", "bouncer")):
-        return True
-    try:
-        policy = phone.shell("dumpsys window policy", timeout=10) or ""
-    except Exception:  # noqa: BLE001
+_KEYGUARD_POLICY_TRUE_MARKERS = (
+    "isstatusbarkeyguard=true",
+    "iskeyguardshowing=true",
+    "mshowinglockscreen=true",
+    "mdreaminglockscreen=true",
+)
+_KEYGUARD_POLICY_FALSE_MARKERS = (
+    "isstatusbarkeyguard=false",
+    "iskeyguardshowing=false",
+    "mshowinglockscreen=false",
+)
+_KEYGUARD_FOCUS_MARKERS = ("keyguard", "lockscreen", "bouncer")
+
+
+def _policy_indicates_keyguard(policy_txt: str) -> bool:
+    """True only on keyguard-specific `dumpsys window policy` lines (never generic `showing=true`)."""
+    for raw_line in (policy_txt or "").splitlines():
+        line = raw_line.strip().lower()
+        if not line:
+            continue
+        if any(marker in line for marker in _KEYGUARD_POLICY_TRUE_MARKERS):
+            return True
+        if "keyguard" in line and "showing=true" in line:
+            return True
+    return False
+
+
+def _policy_explicitly_unlocked(policy_txt: str) -> bool:
+    """True when `dumpsys window policy` explicitly reports keyguard is off and no keyguard line is true."""
+    if _policy_indicates_keyguard(policy_txt):
         return False
-    low = policy.lower()
-    return any(
-        marker in low
-        for marker in (
-            "isstatusbarkeyguard=true",
-            "iskeyguardshowing=true",
-            "mshowinglockscreen=true",
-            "mdreaminglockscreen=true",
-            "showing=true",
-        )
-    )
+    low = (policy_txt or "").lower()
+    return any(marker in low for marker in _KEYGUARD_POLICY_FALSE_MARKERS)
+
+
+def _kg_state(focus_txt: str, policy_txt: str) -> tuple[bool, bool]:
+    """Return `(needs_collapse_or_unlock, is_locked_keyguard)` for `(focus_txt, policy_txt)`."""
+    f_low = (focus_txt or "").lower()
+    is_focus_kg = any(marker in f_low for marker in _KEYGUARD_FOCUS_MARKERS)
+    is_policy_kg = _policy_indicates_keyguard(policy_txt)
+    if is_focus_kg or is_policy_kg:
+        return True, True
+    if "notificationshade" in f_low:
+        # NotificationShade can host either an unlocked shade or Infinix's sticky lockscreen;
+        # treat as unlocked shade whenever policy explicitly reports keyguard is off.
+        return True, not _policy_explicitly_unlocked(policy_txt)
+    return False, False
+
+
+def _read_keyguard_state(phone: Phone, *, timeout: float = 10.0) -> tuple[str, str]:
+    try:
+        focus = phone.focused_window() or ""
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
+        focus = ""
+    if any(marker in focus.lower() for marker in _KEYGUARD_FOCUS_MARKERS):
+        return focus, ""
+    try:
+        policy = phone.shell("dumpsys window policy", timeout=timeout) or ""
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
+        policy = ""
+    return focus, policy
+
+
+def _keyguard_showing(phone: Phone, *, timeout: float = 10.0) -> bool:
+    """True when Android's lock screen / keyguard or notification shade is still covering the display."""
+    focus, policy = _read_keyguard_state(phone, timeout=timeout)
+    needs_action, _ = _kg_state(focus, policy)
+    return needs_action
 
 
 def wake_screen_stealth(
@@ -145,15 +194,42 @@ def wake_screen_stealth(
     *,
     extend_timeout_ms: int | None = None,
     sleep=time.sleep,
+    deadline: float | None = None,
+    clock=time.monotonic,
 ) -> str | None:
     """Wake the display WITHOUT `svc power stayon true` (keeps `stay_on_while_plugged_in=0` always).
 
     Optionally extends `screen_off_timeout` for the sitting and returns the previous timeout value so
-    the caller can restore it in `finally` via `restore_screen_timeout`. Also checks if a secondary
-    space's keyguard / NotificationShade stayed up after `wm dismiss-keyguard` (seen 2026-12-10 on
-    Infinix X6815D Space 12) and retries swipe-up + collapse until unlocked.
+    the caller can restore it in `finally` via `restore_screen_timeout`. Always collapses the status bar
+    alone first and re-checks keyguard state before ever issuing a lockscreen swipe-up so unlocked
+    notification shades never cause blind swipes on underlying apps.
     """
     previous_timeout: str | None = None
+
+    def _rem() -> float | None:
+        if deadline is None:
+            return None
+        return float(deadline) - float(clock())
+
+    def _timeout(cap: float) -> float | None:
+        rem = _rem()
+        if rem is None:
+            return cap
+        if rem <= 0.0:
+            return None
+        return min(cap, rem)
+
+    def _sleep_bounded(seconds: float) -> bool:
+        rem = _rem()
+        if rem is not None:
+            if rem <= 0.0:
+                return False
+            seconds = min(seconds, rem)
+        if seconds > 0.0:
+            sleep(seconds)
+        rem_after = _rem()
+        return rem_after is None or rem_after > 0.0
+
     cmds: list[str] = []
     if extend_timeout_ms is not None and extend_timeout_ms > 0:
         cmds.append(f"settings --user {user_id} get system screen_off_timeout")
@@ -164,75 +240,133 @@ def wake_screen_stealth(
         "dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'",
         "dumpsys window policy",
     ])
-    batched = batch_shell(phone, cmds, timeout=15)
+    init_to = _timeout(15.0)
+    if init_to is None:
+        return previous_timeout
+    batched = batch_shell(phone, cmds, timeout=init_to)
     if batched is not None:
         idx = 2 if (extend_timeout_ms is not None and extend_timeout_ms > 0) else 0
         if idx and batched[0].strip().isdigit():
             previous_timeout = batched[0].strip()
 
-        def _kg_up(focus_txt: str, policy_txt: str) -> bool:
-            f_low, p_low = focus_txt.lower(), policy_txt.lower()
-            return any(m in f_low for m in ("keyguard", "notificationshade", "lockscreen", "bouncer")) or any(
-                m in p_low
-                for m in (
-                    "isstatusbarkeyguard=true",
-                    "iskeyguardshowing=true",
-                    "mshowinglockscreen=true",
-                    "mdreaminglockscreen=true",
-                    "showing=true",
-                )
-            )
-
         focus_out, policy_out = batched[idx + 2], batched[idx + 3]
         for _ in range(3):
-            if not _kg_up(focus_out, policy_out):
+            needs_action, _ = _kg_state(focus_out, policy_out)
+            if not needs_action:
+                break
+            to = _timeout(10.0)
+            if to is None:
                 break
             try:
-                phone.shell(
-                    "cmd statusbar collapse ; input swipe 540 1900 540 600 250 ; "
-                    "input keyevent KEYCODE_MENU ; wm dismiss-keyguard",
-                    timeout=10,
-                )
+                phone.shell("cmd statusbar collapse", timeout=to)
             except Exception as exc:  # noqa: BLE001 - best effort
-                log.warning("could not dismiss keyguard: %s", exc)
-            sleep(0.4)
+                if _is_fatal_adb_guard(exc):
+                    raise
+                log.warning("could not collapse statusbar: %s", exc)
+            to = _timeout(10.0)
+            if to is None:
+                break
             recheck = batch_shell(
                 phone,
                 ["dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", "dumpsys window policy"],
-                timeout=10,
+                timeout=to,
             )
             if recheck is None:
                 break
             focus_out, policy_out = recheck[0], recheck[1]
+            needs_action, is_locked = _kg_state(focus_out, policy_out)
+            if not needs_action or not is_locked:
+                break
+            for command in (
+                "input swipe 540 1900 540 600 250",
+                "input keyevent KEYCODE_MENU",
+                "wm dismiss-keyguard",
+            ):
+                to = _timeout(10.0)
+                if to is None:
+                    return previous_timeout
+                try:
+                    phone.shell(command, timeout=to)
+                except Exception as exc:  # noqa: BLE001 - best effort
+                    if _is_fatal_adb_guard(exc):
+                        raise
+                    log.warning("could not dismiss keyguard (%s): %s", command, exc)
+            if not _sleep_bounded(0.4):
+                break
+            to = _timeout(10.0)
+            if to is None:
+                break
+            recheck_after = batch_shell(
+                phone,
+                ["dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", "dumpsys window policy"],
+                timeout=to,
+            )
+            if recheck_after is None:
+                break
+            focus_out, policy_out = recheck_after[0], recheck_after[1]
         return previous_timeout
 
     if extend_timeout_ms is not None and extend_timeout_ms > 0:
+        if _timeout(10.0) is None:
+            return previous_timeout
         try:
             raw = phone.settings_get("system", "screen_off_timeout", user_id).strip()
             if raw.isdigit():
                 previous_timeout = raw
             phone.settings_put("system", "screen_off_timeout", str(int(extend_timeout_ms)), user_id)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
-    for command in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
-        try:
-            phone.shell(command, timeout=10)
         except Exception as exc:  # noqa: BLE001 - best effort
+            if _is_fatal_adb_guard(exc):
+                raise
+    for command in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
+        to = _timeout(10.0)
+        if to is None:
+            return previous_timeout
+        try:
+            phone.shell(command, timeout=to)
+        except Exception as exc:  # noqa: BLE001 - best effort
+            if _is_fatal_adb_guard(exc):
+                raise
             log.warning("could not wake the screen (%s): %s", command, exc)
     for _ in range(3):
-        if not _keyguard_showing(phone):
+        to = _timeout(10.0)
+        if to is None:
+            break
+        focus_out, policy_out = _read_keyguard_state(phone, timeout=to)
+        needs_action, _ = _kg_state(focus_out, policy_out)
+        if not needs_action:
+            break
+        to = _timeout(10.0)
+        if to is None:
+            break
+        try:
+            phone.shell("cmd statusbar collapse", timeout=to)
+        except Exception as exc:  # noqa: BLE001 - best effort
+            if _is_fatal_adb_guard(exc):
+                raise
+            log.warning("could not collapse statusbar: %s", exc)
+        to = _timeout(10.0)
+        if to is None:
+            break
+        focus_out, policy_out = _read_keyguard_state(phone, timeout=to)
+        needs_action, is_locked = _kg_state(focus_out, policy_out)
+        if not needs_action or not is_locked:
             break
         for command in (
-            "cmd statusbar collapse",
             "input swipe 540 1900 540 600 250",
             "input keyevent KEYCODE_MENU",
             "wm dismiss-keyguard",
         ):
+            to = _timeout(10.0)
+            if to is None:
+                return previous_timeout
             try:
-                phone.shell(command, timeout=10)
+                phone.shell(command, timeout=to)
             except Exception as exc:  # noqa: BLE001 - best effort
+                if _is_fatal_adb_guard(exc):
+                    raise
                 log.warning("could not dismiss keyguard (%s): %s", command, exc)
-        sleep(0.4)
+        if not _sleep_bounded(0.4):
+            break
     return previous_timeout
 
 

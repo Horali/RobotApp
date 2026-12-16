@@ -616,28 +616,145 @@ def bring_app_to_front(phone, package: str | None, user: int) -> None:
         phone.start_app(package, user)
 
 
-def wake_if_asleep(phone) -> bool:
-    """[NFP] Wake the display when it is off before a poster opens its app (a dark screen reads as "no home screen").
+_SECURE_KEYGUARD_MARKERS = (
+    "keyguard_pin",
+    "keyguard_password",
+    "keyguard_pattern",
+    "bouncer",
+    "passwordentry",
+    "pinentry",
+)
+_LOCKSCREEN_RIDS = (
+    "com.android.systemui:id/faceunlock_view",
+    "com.android.systemui:id/keyguard_",
+    "com.android.systemui:id/lock_icon",
+)
+_SHADE_RIDS = (
+    "com.android.systemui:id/notification_panel",
+    "com.android.systemui:id/notification_stack_scroller",
+    "com.android.systemui:id/quick_settings_panel",
+    "com.android.systemui:id/scrim_behind",
+)
 
-    2026-12-13 bench: with the screen off the dump shows only the lock-screen notifications and the poster waited
-    90 s for a home screen that could not appear. The check is one cheap `dumpsys` read; it never wakes a screen
-    that is already on. Best effort: never raises.
+
+def dismiss_system_shade_or_keyguard(
+    phone,
+    elements=None,
+    *,
+    user: int = 0,
+    package: str = "",
+) -> bool:
+    """Collapse an unlocked SystemUI notification shade or wake a non-PIN secondary-space keyguard.
+
+    Returns True when a recovery action was taken. Raises NonRecoverableStop on secure PIN/bouncer
+    or locked User 0 keyguard. Re-raises all fatal ADB/window/lock stops.
     """
-    try:
-        out = (phone.shell("dumpsys power | grep -E 'mWakefulness=|Display Power: state='", timeout=10) or "").lower()
-    except Exception:  # noqa: BLE001
-        return False
-    if not any(m in out for m in ("wakefulness=asleep", "wakefulness=dozing", "state=off", "state=doze")):
-        return False
-    log.info("the screen was off before opening the app: waking it")
-    try:
-        from ..spaces import wake_screen_stealth
+    from ..adb import _is_fatal_adb_guard
+    from ..errors import NeedsHuman, NonRecoverableStop
+    from ..spaces import _kg_state, _read_keyguard_state, wake_screen_stealth
 
-        wake_screen_stealth(phone)
+    has_shade_el = False
+    has_kg_el = False
+    if elements is not None:
+        all_rids = [(getattr(e, "resource_id", "") or "").lower() for e in elements if getattr(e, "resource_id", "")]
+        if any(m in rid for rid in all_rids for m in _SECURE_KEYGUARD_MARKERS):
+            raise NonRecoverableStop(
+                "screen locked with PIN/pattern/bouncer",
+                scope="phone",
+                kind="needs_human",
+            )
+        has_own_app = bool(package) and any(rid.startswith(f"{package.lower()}:") for rid in all_rids)
+        if not has_own_app:
+            has_kg_el = any(rid.startswith(_LOCKSCREEN_RIDS) for rid in all_rids)
+            has_shade_el = any(rid in _SHADE_RIDS for rid in all_rids)
+            if not has_shade_el and any(rid.startswith("com.android.systemui:") for rid in all_rids):
+                labels = " ".join(
+                    f"{getattr(e, 'text', '')} {getattr(e, 'desc', '')}".lower()
+                    for e in elements
+                )
+                if any(
+                    tok in labels
+                    for tok in ("wireless debugging", "tap to turn off", "clear all", "manage notifications")
+                ):
+                    has_shade_el = True
+        if not has_shade_el and not has_kg_el:
+            return False
+
+    try:
+        focus, policy = _read_keyguard_state(phone, timeout=5.0)
     except Exception as exc:  # noqa: BLE001
-        log.warning("could not wake the screen: %s", exc)
+        if _is_fatal_adb_guard(exc) or isinstance(exc, (NonRecoverableStop, NeedsHuman)):
+            raise
+        focus, policy = "", ""
+
+    focus_low = (focus or "").lower()
+    if any(tok in focus_low for tok in ("bouncer", "keyguardpin", "keyguardpassword", "keyguardpattern")):
+        raise NonRecoverableStop(
+            "screen locked with PIN/pattern/bouncer",
+            scope="phone",
+            kind="needs_human",
+        )
+    needs_action, is_locked = _kg_state(focus, policy)
+    if not needs_action and not has_shade_el and not has_kg_el:
+        return False
+
+    if is_locked or (has_kg_el and not has_shade_el and not needs_action):
+        if user == 0:
+            raise NonRecoverableStop(
+                "refusing automatic lockscreen unlock on User 0",
+                scope="phone",
+                kind="needs_human",
+            )
+        log.info("dismiss_system_shade_or_keyguard: waking secondary space %d keyguard", user)
+        try:
+            wake_screen_stealth(phone, user_id=user, deadline=time.monotonic() + 12.0)
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc) or isinstance(exc, (NonRecoverableStop, NeedsHuman)):
+                raise
+            log.warning("could not dismiss keyguard on user %d: %s", user, exc)
+            return False
+        return True
+
+    log.info("dismiss_system_shade_or_keyguard: collapsing notification shade over %s", package or "app")
+    try:
+        phone.shell("cmd statusbar collapse", timeout=5)
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc) or isinstance(exc, (NonRecoverableStop, NeedsHuman)):
+            raise
+        log.warning("could not collapse statusbar: %s", exc)
         return False
     return True
+
+
+def wake_if_asleep(phone, *, user: int = 0) -> bool:
+    """[NFP] Wake the display when off and collapse any covering notification shade/keyguard before opening an app.
+
+    2026-12-13 bench: with the screen off the dump shows only lock-screen notifications and the poster waited
+    90 s for a home screen that could not appear. 2026-12-17 dry run: an unlocked Notification Shade over an
+    awake screen caused the same 90 s stall on TikTok `_open()`.
+    """
+    from ..adb import _is_fatal_adb_guard
+    from ..errors import NeedsHuman, NonRecoverableStop
+
+    try:
+        out = (phone.shell("dumpsys power | grep -E 'mWakefulness=|Display Power: state='", timeout=10) or "").lower()
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc) or isinstance(exc, (NonRecoverableStop, NeedsHuman)):
+            raise
+        return False
+    if any(m in out for m in ("wakefulness=asleep", "wakefulness=dozing", "state=off", "state=doze")):
+        log.info("the screen was off before opening the app: waking it")
+        try:
+            from ..spaces import wake_screen_stealth
+
+            wake_screen_stealth(phone, user_id=user, deadline=time.monotonic() + 12.0)
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc) or isinstance(exc, (NonRecoverableStop, NeedsHuman)):
+                raise
+            log.warning("could not wake the screen: %s", exc)
+            return False
+        return True
+    return dismiss_system_shade_or_keyguard(phone, None, user=user)
 
 
 def heal_vpn_interval(

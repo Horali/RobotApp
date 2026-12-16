@@ -6,9 +6,16 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+import re
 
+from ..adb import AdbLinkLostError, AdbPhone
+from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..ui import Element
-from .base import WarmupSessionDriver, filter_app_elements, is_already_liked
+from ..window import LockHeld, OutsideWindow
+from . import niche_image
+from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements, is_already_liked
+from .feed_enrich import _has_ad_or_search
+from .niche_extract import extract_niche_signals
 from .plan import AVG_FEED_ITEM_S, action_probability, is_own_account, norm_handle, stable_target_id
 from .seed_steer import is_real_video_player, reserve_live_search
 
@@ -100,20 +107,86 @@ def _watch_item(
     watch_left: float,
     metadata: Callable[[list[Element]], tuple[str, str]],
     like_button: Callable[[list[Element]], Element | None],
+    *,
+    deadline: datetime | None = None,
 ) -> tuple[str, bool] | None:
-    kind = driver.clip_kind(f"{creator} {caption}".strip())
-    item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
+    sig = extract_niche_signals(
+        driver.spec.platform,
+        elements,
+        creator=creator,
+        caption=caption,
+        screen_size=driver.screen.size(),
+    )
+    match_creator = sig.primary_handle or creator
+    kind = driver.clip_kind(sig.text or f"{creator} {caption}".strip(), creator=match_creator)
+    img_reason = ""
+    own_handles = set(driver.spec.own_handles) | ({driver.spec.account_handle} if driver.spec.account_handle else set())
+    if (
+        kind != "niche"
+        and watch_left >= 10.0
+        and niche_image.is_image_check_enabled()
+        and isinstance(driver.phone, AdbPhone)
+        and not driver.spec.test_mode
+        and niche_image.supports_brand(driver.brand_ref())
+        and elements
+        and not _has_ad_or_search(elements)
+        and not is_own_account(creator, own_handles)
+        and not is_own_account(match_creator, own_handles)
+        and is_real_video_player(driver.spec.platform, elements, long_form=False)
+    ):
+        try:
+            img_res = niche_image.check_live_screen_niche(
+                driver.screen,
+                brand=driver.brand_ref(),
+                platform=driver.spec.platform,
+                expected_user=driver.spec.user,
+                expected_package=driver.app_package or None,
+                raw_elements=list(getattr(driver.screen, "current", None) or elements),
+                deadline=deadline or driver.spec.must_finish_by,
+                now=driver.wall_clock,
+            )
+            if img_res.matched and img_res.reason:
+                img_reason = img_res.reason
+                kind = driver.clip_kind(
+                    sig.text or f"{creator} {caption}".strip(),
+                    creator=match_creator,
+                    image_reason=img_reason,
+                )
+        except (SessionCutoff, NeedsHuman, NonRecoverableStop, RobotError, OutsideWindow, LockHeld, AdbLinkLostError):
+            raise
+        except Exception:  # noqa: BLE001 - best-effort fail-closed image check
+            pass
+    niche = kind == "niche"
+    min_s = 1.0 if driver.spec.test_mode else 3.0
     try:
-        niche = kind == "niche"
-        dwell = max(3.0, item["est_len_s"]) if niche else min(watch_left, driver.rng.uniform(1.5, 3.0))
-        if not 1.5 <= dwell <= watch_left:
-            return None
-        item["mode"] = "full" if niche else "quick_skip"
-        spent = driver.watch_slice_loop(dwell)
+        if niche:
+            if watch_left < min_s:
+                return None
+            spent, full = driver.watch_niche_item(
+                elements, limit_s=watch_left, min_watch_s=min_s, keep_open=True, image_reason=img_reason,
+            )
+            if spent <= 0:
+                return None
+        else:
+            item = driver.begin_item(
+                kind, texts=[f"{e.text} {e.desc}" for e in elements], image_reason=img_reason,
+            )
+            dwell = min(watch_left, driver.rng.uniform(1.5, 3.0))
+            if not 1.5 <= dwell <= watch_left:
+                return None
+            item["mode"] = "quick_skip"
+            spent = driver.watch_slice_loop(dwell)
+            full = False
         driver.videos_seen += 1
         driver.off_niche_videos += int(kind == "off")
-        full = niche and spent >= dwell
         tid = stable_target_id(driver.spec.platform, creator, caption)
+        if niche and match_creator:
+            driver.observe_niche_clip(
+                creator=match_creator,
+                caption=caption,
+                niche_text=sig.text,
+                clip_id=tid,
+            )
         likes_left = driver.remaining("likes") if full else 0
         if (
             likes_left and tid and driver.watch_s >= driver.spec.engage_after_s
@@ -122,8 +195,11 @@ def _watch_item(
             and not driver.has_engaged("like", tid)
             and driver.rng.random() < action_probability(likes_left, max(1.0, watch_left / AVG_FEED_ITEM_S), driver.spec.test_mode)
         ):
-            current = filter_app_elements(driver.screen.elements())
-            driver.check_environment(current)
+            raw_cur = driver.screen.elements()
+            driver.check_environment(raw_cur)
+            if getattr(driver, "recovered_focus", False):
+                raw_cur = driver.screen.elements()
+            current = filter_app_elements(raw_cur)
             if is_real_video_player(driver.spec.platform, current) and metadata(current) == (creator, caption):
                 button = like_button(current)
                 if button is not None and not is_already_liked(button) and driver.can_write("like") and driver.safe_tap(button):
@@ -142,6 +218,7 @@ def run_search_stream(
     like_button: Callable[[list[Element]], Element | None],
     fallback: Callable[[str], bool] | None = None,
     deadline: datetime | None = None,
+    verify_item: Callable[[list[Element], str, str, GridTile], bool] | None = None,
 ) -> bool:
     """Watch from the grid until the plan ends, the grid is lost, or the budget blocks a search."""
     app = driver.spec.platform
@@ -156,9 +233,11 @@ def run_search_stream(
         return min(left, (finish_by - driver.wall_clock()).total_seconds()) if finish_by else left
 
     def read() -> list[Element]:
-        elements = filter_app_elements(driver.screen.elements())
-        driver.check_environment(elements)
-        return elements
+        raw = driver.screen.elements()
+        driver.check_environment(raw)
+        if getattr(driver, "recovered_focus", False):
+            raw = driver.screen.elements()
+        return filter_app_elements(raw)
 
     def read_grid() -> list[GridTile] | None:
         tiles = read_tiles(read())
@@ -186,6 +265,7 @@ def run_search_stream(
 
         state = SearchStreamDrift()
         watched_query = False
+        open_misses = 0
         for _ in range(80):
             if watch_left() < 1.5:
                 return watched_any
@@ -222,22 +302,42 @@ def run_search_stream(
                 playing = is_real_video_player(app, elements)
                 if not playing:
                     break
+                open_misses = 0
                 creator, caption = metadata(elements)
+                if verify_item is not None and not verify_item(elements, creator, caption, tile):
+                    break
                 clip_id = stable_target_id(app, creator, caption) if caption else ""
                 if clip_id in state.watched_clips:
                     break
-                result = _watch_item(driver, elements, creator, caption, watch_left(), metadata, like_button)
+                result = _watch_item(
+                    driver,
+                    elements,
+                    creator,
+                    caption,
+                    watch_left(),
+                    metadata,
+                    like_button,
+                    deadline=finish_by,
+                )
                 if result is None:
                     return watched_any
                 kind, full = result
                 if clip_id:
                     state.watched_clips.add(clip_id)
-                # Swipes may land on other grid cards. Use an exposed caption to identify them.
+                # Swipes may land on other grid cards. Match exposed captions or creator handles on tiles.
                 title = _normalized(caption)
-                if len(title) >= 8:
-                    state.watched_tiles.update(
-                        candidate.key for candidate in tiles if title in candidate.label
-                    )
+                creator_alnum = re.sub(r"[^a-z0-9]+", "", (creator or "").casefold())
+                creator_stems = {creator_alnum} if len(creator_alnum) >= 5 else set()
+                if creator_alnum.endswith("official") and len(creator_alnum) - 8 >= 5:
+                    creator_stems.add(creator_alnum[:-8])
+                if len(title) >= 8 or creator_stems:
+                    for candidate in tiles:
+                        if len(title) >= 8 and title in candidate.label:
+                            state.watched_tiles.add(candidate.key)
+                        elif creator_stems:
+                            cand_alnum = re.sub(r"[^a-z0-9]+", "", candidate.label)
+                            if any(stem in cand_alnum for stem in creator_stems):
+                                state.watched_tiles.add(candidate.key)
                 if not watched_query:
                     driver.emit_search(query, ok=True)
                     watched_any = watched_query = True
@@ -258,9 +358,14 @@ def run_search_stream(
             else:
                 return watched_any
 
-            # Back once to the grid. If playback failed to open, the grid may still be visible.
-            tiles = None if playing else read_tiles(elements)
-            if tiles is None:
+            # Back once to the grid. If playback failed to open, wait for scroll animations to settle first.
+            if not playing:
+                open_misses += 1
+                if open_misses >= 3 and watched_query:
+                    break
+                driver.sleep(0.8)
+                tiles = read_grid()
+            else:
                 driver.screen.press_back()
                 driver.sleep(1.0)
                 tiles = read_grid()
@@ -268,4 +373,6 @@ def run_search_stream(
                 return watched_any
         else:
             return watched_any
+        if getattr(driver, "nsf2_long_session", False) is True:
+            break
     return watched_any

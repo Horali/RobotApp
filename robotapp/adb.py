@@ -110,6 +110,7 @@ class Phone(Protocol):
     def pull(self, remote: str, local: Path) -> None: ...
     def reverse_port(self, device_port: int, host_port: int) -> str: ...
     def screencap(self, local: Path) -> None: ...
+    def screencap_bytes(self, timeout: int = ADB_TIMEOUT) -> bytes: ...
     def users(self) -> list[AndroidUser]: ...
     def battery(self) -> Battery: ...
     def current_user(self) -> int: ...
@@ -137,11 +138,17 @@ def _link_lost(text: str) -> bool:
     return (
         "device offline" in t
         or ("device '" in t and "not found" in t)
+        or "device not found" in t
         or "error: closed" in t
         or "no devices/emulators found" in t
         or "device unauthorized" in t
         or "protocol fault" in t
         or "device still authorizing" in t
+        or "broken pipe" in t
+        or "connection reset" in t
+        or "daemon not running" in t
+        or "cannot connect to daemon" in t
+        or "remote end closed" in t
     )
 
 
@@ -190,6 +197,7 @@ def _adb_read_shell_v2(sock: socket.socket) -> tuple[bytes, bytes, int]:
     stdout_chunks: list[bytes] = []
     stderr_chunks: list[bytes] = []
     exit_code = 0
+    saw_exit = False
     while True:
         try:
             hdr = _adb_read_exact(sock, 5)
@@ -203,8 +211,41 @@ def _adb_read_shell_v2(sock: socket.socket) -> tuple[bytes, bytes, int]:
             stderr_chunks.append(data)
         elif pkt_id == 3:
             exit_code = data[0] if data else 0
+            saw_exit = True
             break
+    if not saw_exit:
+        raise EOFError("shell,v2 stream closed before exit packet")
     return b"".join(stdout_chunks), b"".join(stderr_chunks), exit_code
+
+
+def _is_fatal_adb_guard(exc: BaseException) -> bool:
+    """True for control/safety/window/link-loss exceptions that ADB helpers must never swallow."""
+    from .errors import NeedsHuman, NonRecoverableStop
+    from .window import LockHeld, OutsideWindow
+
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, OutsideWindow, LockHeld, NeedsHuman, NonRecoverableStop, AdbLinkLostError)):
+        return True
+    return bool(getattr(exc, "reason_code", ""))
+
+
+_MUTATING_ADB_SHELL_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:"
+    r"input|am|pm|wm|svc|rm|mv|cp|mkdir|chmod|chown|monkey|reboot|appops|setprop|kill|pkill|"
+    r"sh\s+-c|"
+    r"cmd\s+(?:wifi|vpn|appops|notification|deviceidle|alarm|connectivity|statusbar|overlay|package\s+install)|"
+    r"settings\s+(?:--user\s+\d+\s+)?(?:put|delete)|"
+    r"content\s+(?:insert|update|delete|call)"
+    r")\b|(?:^|[^0-9&])>\s*[^&]",
+    re.I,
+)
+
+
+def _is_mutating_shell_cmd(command: str) -> bool:
+    return bool(_MUTATING_ADB_SHELL_RE.search((command or "").strip()))
+
+
+class _AdbCommandDispatchedError(OSError):
+    """Raised when a persistent ADB socket breaks AFTER shell command bytes were sent."""
 
 
 def _phone_supports_batch_shell(phone) -> bool:
@@ -230,7 +271,9 @@ def _phone_supports_batch_shell(phone) -> bool:
     try:
         probe_out = phone.shell("echo __RB_PROBE_A__ ; echo __RB_PROBE_B__", timeout=10) or ""
         supported = "__RB_PROBE_A__" in probe_out and "__RB_PROBE_B__" in probe_out
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
         supported = False
     try:
         setattr(phone, "_batch_shell_supported", supported)
@@ -249,7 +292,9 @@ def batch_shell(phone, commands: list[str], timeout: int = 20) -> list[str] | No
     joined = " ; ".join(p for cmd, m in zip(commands, markers) for p in (cmd, f"echo {m}"))
     try:
         raw = phone.shell(joined, timeout=timeout) or ""
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _is_fatal_adb_guard(exc):
+            raise
         return None
     out: list[str] = []
     rest = raw
@@ -413,35 +458,42 @@ class AdbPhone:
         # Use a newline between command and printf so trailing comments or subshells still run the sentinel.
         wire = f"{command}\nprintf '\\n{sentinel}:%d\\n' $?\n".encode("utf-8")
         sock.settimeout(timeout)
-        for off in range(0, len(wire), 32768):
-            chunk = wire[off:off + 32768]
-            sock.sendall(b"\x00" + len(chunk).to_bytes(4, "little") + chunk)
-        deadline = time.monotonic() + timeout
-        stderr_buf = bytearray()
-        while True:
-            idx = self._persistent_buf.find(sentinel_b)
-            if idx >= 0:
-                nl = self._persistent_buf.find(b"\n", idx + len(sentinel_b))
-                if nl >= 0:
-                    payload = bytes(self._persistent_buf[:idx])
-                    code_raw = bytes(self._persistent_buf[idx + len(sentinel_b):nl]).strip()
-                    del self._persistent_buf[:nl + 1]
-                    text = payload.decode("utf-8", "replace")
-                    code = int(code_raw) if code_raw.isdigit() else 0
-                    if check_exit and code != 0:
-                        err_text = bytes(stderr_buf).decode("utf-8", "replace")
-                        combined = (text + "\n" + err_text).strip() if err_text else text.strip()
-                        raise AdbError([str(self.adb), "-s", self.serial, "shell", command], code, combined)
-                    return text
-            hdr = self._read_exact_deadline(sock, 5, deadline, timeout)
-            pkt_id, pkt_len = hdr[0], int.from_bytes(hdr[1:5], "little")
-            data = self._read_exact_deadline(sock, pkt_len, deadline, timeout) if pkt_len > 0 else b""
-            if pkt_id == 1:
-                self._persistent_buf.extend(data)
-            elif pkt_id == 2:
-                stderr_buf.extend(data)
-            elif pkt_id == 3:
-                raise EOFError("persistent adb shell exited")
+        sent = False
+        try:
+            for off in range(0, len(wire), 32768):
+                chunk = wire[off:off + 32768]
+                sent = True
+                sock.sendall(b"\x00" + len(chunk).to_bytes(4, "little") + chunk)
+            deadline = time.monotonic() + timeout
+            stderr_buf = bytearray()
+            while True:
+                idx = self._persistent_buf.find(sentinel_b)
+                if idx >= 0:
+                    nl = self._persistent_buf.find(b"\n", idx + len(sentinel_b))
+                    if nl >= 0:
+                        payload = bytes(self._persistent_buf[:idx])
+                        code_raw = bytes(self._persistent_buf[idx + len(sentinel_b):nl]).strip()
+                        del self._persistent_buf[:nl + 1]
+                        text = payload.decode("utf-8", "replace")
+                        code = int(code_raw) if code_raw.isdigit() else 0
+                        if check_exit and code != 0:
+                            err_text = bytes(stderr_buf).decode("utf-8", "replace")
+                            combined = (text + "\n" + err_text).strip() if err_text else text.strip()
+                            raise AdbError([str(self.adb), "-s", self.serial, "shell", command], code, combined)
+                        return text
+                hdr = self._read_exact_deadline(sock, 5, deadline, timeout)
+                pkt_id, pkt_len = hdr[0], int.from_bytes(hdr[1:5], "little")
+                data = self._read_exact_deadline(sock, pkt_len, deadline, timeout) if pkt_len > 0 else b""
+                if pkt_id == 1:
+                    self._persistent_buf.extend(data)
+                elif pkt_id == 2:
+                    stderr_buf.extend(data)
+                elif pkt_id == 3:
+                    raise EOFError("persistent adb shell exited")
+        except (OSError, EOFError) as exc:
+            if sent and _is_mutating_shell_cmd(command) and not isinstance(exc, (TimeoutError, socket.timeout)):
+                raise _AdbCommandDispatchedError(f"persistent adb shell dropped after command dispatch: {exc}") from exc
+            raise
 
     def _persistent_run_raw_locked(self, command: str, timeout: float, *, check_exit: bool = True) -> str:
         if self._persistent_v2:
@@ -453,33 +505,40 @@ class AdbPhone:
         self._persistent_seq += 1
         sentinel = f"__ROBOT_DONE_{os.getpid()}_{self._persistent_seq}__"
         sentinel_b = f"\n{sentinel}:".encode("ascii")
-        sock.sendall(f"{command}; printf '\\n{sentinel}:%d\\n' $?\n".encode("utf-8"))
-        deadline = time.monotonic() + timeout
-        while True:
-            idx = self._persistent_buf.find(sentinel_b)
-            if idx >= 0:
-                nl = self._persistent_buf.find(b"\n", idx + len(sentinel_b))
-                if nl >= 0:
-                    payload = bytes(self._persistent_buf[:idx]).rstrip(b"\r")
-                    code_raw = bytes(self._persistent_buf[idx + len(sentinel_b):nl]).strip()
-                    del self._persistent_buf[:nl + 1]
-                    text = payload.decode("utf-8", "replace").replace("\r\n", "\n")
-                    if text and self._persistent_seq > 1:
-                        lines = text.splitlines()
-                        if lines and (lines[0].endswith(":/ $ ") or lines[0].endswith(":/ # ")):
-                            text = "\n".join(lines[1:])
-                    code = int(code_raw) if code_raw.isdigit() else 0
-                    if check_exit and code != 0:
-                        raise AdbError([str(self.adb), "-s", self.serial, "shell", command], code, text.strip())
-                    return text
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise TimeoutError(f"persistent adb shell timed out after {timeout:.0f}s")
-            sock.settimeout(rem)
-            chunk = sock.recv(16384)
-            if not chunk:
-                raise EOFError("persistent adb shell closed by peer")
-            self._persistent_buf.extend(chunk)
+        sent = False
+        try:
+            sent = True
+            sock.sendall(f"{command}; printf '\\n{sentinel}:%d\\n' $?\n".encode("utf-8"))
+            deadline = time.monotonic() + timeout
+            while True:
+                idx = self._persistent_buf.find(sentinel_b)
+                if idx >= 0:
+                    nl = self._persistent_buf.find(b"\n", idx + len(sentinel_b))
+                    if nl >= 0:
+                        payload = bytes(self._persistent_buf[:idx]).rstrip(b"\r")
+                        code_raw = bytes(self._persistent_buf[idx + len(sentinel_b):nl]).strip()
+                        del self._persistent_buf[:nl + 1]
+                        text = payload.decode("utf-8", "replace").replace("\r\n", "\n")
+                        if text and self._persistent_seq > 1:
+                            lines = text.splitlines()
+                            if lines and (lines[0].endswith(":/ $ ") or lines[0].endswith(":/ # ")):
+                                text = "\n".join(lines[1:])
+                        code = int(code_raw) if code_raw.isdigit() else 0
+                        if check_exit and code != 0:
+                            raise AdbError([str(self.adb), "-s", self.serial, "shell", command], code, text.strip())
+                        return text
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError(f"persistent adb shell timed out after {timeout:.0f}s")
+                sock.settimeout(rem)
+                chunk = sock.recv(16384)
+                if not chunk:
+                    raise EOFError("persistent adb shell closed by peer")
+                self._persistent_buf.extend(chunk)
+        except (OSError, EOFError) as exc:
+            if sent and _is_mutating_shell_cmd(command) and not isinstance(exc, (TimeoutError, socket.timeout)):
+                raise _AdbCommandDispatchedError(f"persistent adb shell dropped after command dispatch: {exc}") from exc
+            raise
 
     def _shell_via_persistent(self, command: str, timeout: float) -> str | None:
         if "\n" in command or "\r" in command:
@@ -498,9 +557,19 @@ class AdbPhone:
                 except (TimeoutError, socket.timeout) as exc:
                     # Never re-execute a timed-out command: it may already have run on the phone.
                     self._close_persistent()
-                    raise subprocess.TimeoutExpired(
-                        [str(self.adb), "-s", self.serial, "shell", command], timeout
-                    ) from exc
+                    cmd = [str(self.adb), "-s", self.serial, "shell", command]
+                    dead_s = self._mark_link_lost()
+                    if dead_s >= self.link_dead_limit_s:
+                        raise AdbLinkLostError(cmd, -1, f"timed out after {timeout}s", dead_s=dead_s) from exc
+                    raise subprocess.TimeoutExpired(cmd, timeout) from exc
+                except _AdbCommandDispatchedError as exc:
+                    # Never re-execute a command whose bytes were already flushed to the shell socket.
+                    self._close_persistent()
+                    cmd = [str(self.adb), "-s", self.serial, "shell", command]
+                    dead_s = self._mark_link_lost()
+                    if dead_s >= self.link_dead_limit_s:
+                        raise AdbLinkLostError(cmd, 1, str(exc), dead_s=dead_s) from exc
+                    raise AdbError(cmd, 1, str(exc)) from exc
                 except (OSError, EOFError):
                     self._close_persistent()
                     if attempt == 0 and was_open:
@@ -520,11 +589,13 @@ class AdbPhone:
         return sock
 
     def _shell_via_socket_once(self, command: str, timeout: float) -> str:
+        sent = False
         try:
             with self._socket_connect(timeout) as sock:
                 _adb_send_pkt(sock, f"host:transport:{self.serial}")
                 _adb_read_status(sock)
                 try:
+                    sent = True
                     _adb_send_pkt(sock, f"shell,v2:{command}")
                     _adb_read_status(sock)
                     out_b, err_b, code = _adb_read_shell_v2(sock)
@@ -533,18 +604,28 @@ class AdbPhone:
                         raise AdbError([str(self.adb), "-s", self.serial, "shell", command], code, (out + "\n" + err).strip())
                     return out
                 except _AdbSocketFail as exc:
+                    sent = False
                     if "unknown" not in str(exc).lower() and "unsupported" not in str(exc).lower():
                         raise
             with self._socket_connect(timeout) as sock:
                 _adb_send_pkt(sock, f"host:transport:{self.serial}")
                 _adb_read_status(sock)
+                sent = True
                 _adb_send_pkt(sock, f"shell:{command}")
                 _adb_read_status(sock)
                 return _adb_read_all(sock).decode("utf-8", "replace")
         except (TimeoutError, socket.timeout) as exc:
-            raise subprocess.TimeoutExpired(
-                [str(self.adb), "-s", self.serial, "shell", command], timeout
-            ) from exc
+            cmd = [str(self.adb), "-s", self.serial, "shell", command]
+            dead_s = self._mark_link_lost()
+            if dead_s >= self.link_dead_limit_s:
+                raise AdbLinkLostError(cmd, -1, f"timed out after {timeout}s", dead_s=dead_s) from exc
+            raise subprocess.TimeoutExpired(cmd, timeout) from exc
+        except (OSError, EOFError) as exc:
+            if sent and _is_mutating_shell_cmd(command):
+                raise _AdbCommandDispatchedError(
+                    f"adb socket dropped after mutating command dispatch: {exc}"
+                ) from exc
+            raise
 
     def _shell_via_socket(self, command: str, timeout: int = ADB_TIMEOUT) -> str | None:
         """Execute `command` over persistent ADB shell socket (fallback: `shell,v2`, then subprocess)."""
@@ -553,17 +634,28 @@ class AdbPhone:
             out = pers if pers is not None else self._shell_via_socket_once(command, float(timeout))
             self._mark_link_ok()
             return out
+        except _AdbCommandDispatchedError as exc:
+            cmd = [str(self.adb), "-s", self.serial, "shell", command]
+            dead_s = self._mark_link_lost()
+            if dead_s >= self.link_dead_limit_s:
+                raise AdbLinkLostError(cmd, 1, str(exc), dead_s=dead_s) from exc
+            raise AdbError(cmd, 1, str(exc)) from exc
         except _AdbSocketFail as exc:
             msg = str(exc)
             cmd = [str(self.adb), "-s", self.serial, "shell", command]
             if _link_lost(msg):
                 self._mark_link_lost()
-                if self._relink():
+                if self._relink_rounds():
                     try:
                         pers = self._shell_via_persistent(command, float(timeout))
                         out = pers if pers is not None else self._shell_via_socket_once(command, float(timeout))
                         self._mark_link_ok()
                         return out
+                    except _AdbCommandDispatchedError as exc2:
+                        dead_s = self._mark_link_lost()
+                        if dead_s >= self.link_dead_limit_s:
+                            raise AdbLinkLostError(cmd, 1, str(exc2), dead_s=dead_s) from exc2
+                        raise AdbError(cmd, 1, str(exc2)) from exc2
                     except _AdbSocketFail as exc2:
                         msg2 = str(exc2)
                         if _link_lost(msg2):
@@ -621,17 +713,28 @@ class AdbPhone:
 
     # -- plumbing ----------------------------------------------------------------------------------
     def _run(self, args: list[str], timeout: int = ADB_TIMEOUT, binary_path: Path | None = None) -> str:
+        def _run_subproc(cmd: list[str], *, out_fh=None):
+            try:
+                if out_fh is not None:
+                    return subprocess.run(cmd, stdout=out_fh, stderr=subprocess.PIPE, timeout=timeout)
+                return subprocess.run(cmd, capture_output=True, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                dead_s = self._mark_link_lost()
+                if dead_s >= self.link_dead_limit_s:
+                    raise AdbLinkLostError(cmd, -1, f"timed out after {timeout}s", dead_s=dead_s) from exc
+                raise
+
         command = [str(self.adb), "-s", self.serial, *args]
         if binary_path is not None:  # screencap: write the bytes straight to the file
             with binary_path.open("wb") as fh:
-                done = subprocess.run(command, stdout=fh, stderr=subprocess.PIPE, timeout=timeout)
+                done = _run_subproc(command, out_fh=fh)
             err_text = done.stderr.decode("utf-8", "replace")
             if done.returncode != 0 and _link_lost(err_text):
                 self._mark_link_lost()
                 if self._relink_rounds():
                     command = [str(self.adb), "-s", self.serial, *args]
                     with binary_path.open("wb") as fh:
-                        done = subprocess.run(command, stdout=fh, stderr=subprocess.PIPE, timeout=timeout)
+                        done = _run_subproc(command, out_fh=fh)
                     err_text = done.stderr.decode("utf-8", "replace")
             if done.returncode != 0:
                 if _link_lost(err_text):
@@ -641,7 +744,7 @@ class AdbPhone:
                 raise AdbError(command, done.returncode, err_text)
             self._mark_link_ok()
             return ""
-        done = subprocess.run(command, capture_output=True, timeout=timeout)
+        done = _run_subproc(command)
         out = done.stdout.decode("utf-8", "replace")
         err = done.stderr.decode("utf-8", "replace")
         if done.returncode != 0 and _link_lost(out + err):
@@ -651,7 +754,7 @@ class AdbPhone:
             self._mark_link_lost()
             if self._relink_rounds():
                 command = [str(self.adb), "-s", self.serial, *args]
-                done = subprocess.run(command, capture_output=True, timeout=timeout)
+                done = _run_subproc(command)
                 out = done.stdout.decode("utf-8", "replace")
                 err = done.stderr.decode("utf-8", "replace")
         if done.returncode != 0:
@@ -673,11 +776,14 @@ class AdbPhone:
         already given up ("device not found"). A command that failed with "not found" never reached the
         phone, so trying again after another round cannot repeat an action.
         """
-        for _ in range(self.RELINK_ROUNDS):
+        for round_idx in range(self.RELINK_ROUNDS):
+            t0 = float(self._clock())
             if self._relink():
                 return True
             if self.link_dead_exceeded():
                 break
+            if round_idx + 1 < self.RELINK_ROUNDS and (float(self._clock()) - t0) < 1.0:
+                self._sleep(min(1.0, 0.4 * (round_idx + 1)))
         return False
 
     def _relink(self, wait_s: float = 9.0) -> bool:
@@ -867,10 +973,29 @@ class AdbPhone:
         self.guard.check("open a port back to the laptop")
         return self._run(["reverse", f"tcp:{device_port}", f"tcp:{host_port}"], timeout=30)
 
+    def _run_bytes(self, args: list[str], timeout: int = ADB_TIMEOUT) -> bytes:
+        """Run one binary ADB command with no internal relink/retry (fail closed on link loss)."""
+        command = [str(self.adb), "-s", self.serial, *args]
+        done = subprocess.run(command, capture_output=True, timeout=timeout)
+        if done.returncode != 0:
+            err_text = done.stderr.decode("utf-8", "replace")
+            if _link_lost(err_text):
+                dead_s = self._mark_link_lost()
+                if dead_s >= self.link_dead_limit_s:
+                    raise AdbLinkLostError(command, done.returncode, err_text, dead_s=dead_s)
+            raise AdbError(command, done.returncode, err_text)
+        self._mark_link_ok()
+        return bytes(done.stdout)
+
     def screencap(self, local: Path) -> None:
         self.guard.check("take a screenshot")
         local.parent.mkdir(parents=True, exist_ok=True)
         self._run(["exec-out", "screencap", "-p"], binary_path=local)
+
+    def screencap_bytes(self, timeout: int = ADB_TIMEOUT) -> bytes:
+        """Capture PNG screenshot bytes in memory through the existing guarded ADB transport."""
+        self.guard.check("take a screenshot")
+        return self._run_bytes(["exec-out", "screencap", "-p"], timeout=timeout)
 
     # -- facts -------------------------------------------------------------------------------------
     def users(self) -> list[AndroidUser]:
@@ -886,9 +1011,14 @@ class AdbPhone:
             raise AdbError(["dumpsys", "battery"], 1, out)
         return Battery(int(level.group(1)), int(temp.group(1)) / 10.0, status.group(1) if status else "?")
 
+    def read_current_user(self, *, timeout: float = 15.0) -> int | None:
+        """Return the active foreground Android user id, or None if ADB output is unreadable."""
+        out = (self.shell("am get-current-user", timeout=timeout) or "").strip()
+        return int(out) if out.isdigit() else None
+
     def current_user(self) -> int:
-        out = self.shell("am get-current-user").strip()
-        return int(out) if out.isdigit() else 0
+        parsed = self.read_current_user()
+        return parsed if parsed is not None else 0
 
     def max_users(self) -> int:
         out = self.shell("pm get-max-users").strip()
@@ -911,6 +1041,8 @@ class AdbPhone:
         ):
             try:
                 out = self.shell(cmd, timeout=20)
+            except AdbLinkLostError:
+                raise
             except AdbError:
                 out = ""
             m = re.search(r"u(\d+)\s+([\w.]+)/", out)
@@ -926,6 +1058,8 @@ class AdbPhone:
         """None when the app is not installed: `grep` finds nothing and adb exits 1, which is an answer too."""
         try:
             out = self.shell(f"dumpsys package {package} | grep -m1 versionName")
+        except AdbLinkLostError:
+            raise
         except AdbError:
             return None
         m = re.search(r"versionName=(\S+)", out)
@@ -964,9 +1098,17 @@ class AdbPhone:
         """The window in front (`mCurrentFocus`), read with plain adb: works when uiautomator2 cannot."""
         try:
             out = self.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=20)
+        except AdbLinkLostError:
+            raise
         except AdbError:
             return ""
-        return out.strip().splitlines()[0] if out.strip() else ""
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if not lines:
+            return ""
+        for ln in lines:
+            if not ln.lower().endswith("=null"):
+                return ln
+        return lines[0]
 
     def close_system_dialogs(self) -> str:
         """Close system pop-ups (USB chooser, ANR box, notification shade) with adb only.
@@ -989,17 +1131,20 @@ class AdbPhone:
                 try:
                     cur_user = self.current_user()
                     self.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=15)
-                except Exception:  # noqa: BLE001 - best effort; still send dialog dismiss below
-                    pass
+                except Exception as exc:  # noqa: BLE001 - best effort; still send dialog dismiss below
+                    if _is_fatal_adb_guard(exc):
+                        raise
             if "notificationshade" in low_focus or "statusbar" in low_focus:
                 try:
                     self.shell("cmd statusbar collapse", timeout=5)
-                except Exception:  # noqa: BLE001 - best effort; KEYCODE_BACK follows
-                    pass
+                except Exception as exc:  # noqa: BLE001 - best effort; KEYCODE_BACK follows
+                    if _is_fatal_adb_guard(exc):
+                        raise
             try:
                 self.shell("input keyevent KEYCODE_BACK", timeout=10)
-            except Exception:  # noqa: BLE001 - keep checking on the next iteration
-                pass
+            except Exception as exc:  # noqa: BLE001 - keep checking on the next iteration
+                if _is_fatal_adb_guard(exc):
+                    raise
             time.sleep(1.0)
         return "; ".join(closed)
 
@@ -1018,35 +1163,143 @@ class AdbPhone:
         `resolve-activity` answers nothing and the app looked "not installed" (a login in a fresh space
         failed that way, 2026-11-21). Wait for it, nudging with `pm install-existing`.
         """
+        def _am_start_ok(raw_out: str) -> bool:
+            low = (raw_out or "").strip().lower()
+            if not low:
+                return False
+            return not any(
+                bad in low
+                for bad in ("error:", "does not exist", "unable to resolve", "not running", "securityexception")
+            )
+
         self.guard.check("open an app")
         cache_key = (int(user), package)
         component = self._component_cache.get(cache_key, "")
         if component:
             try:
                 out = self.shell(f"am start --user {user} -n '{component}'", timeout=30).strip()
-                if "error:" not in out.lower() and "does not exist" not in out.lower():
+                if _am_start_ok(out):
                     return out
-            except Exception:  # noqa: BLE001 - invalidate cache and re-resolve below
-                pass
+            except Exception as exc:  # noqa: BLE001 - invalidate cache and re-resolve below
+                if _is_fatal_adb_guard(exc):
+                    raise
             self._component_cache.pop(cache_key, None)
             component = ""
 
-        deadline = time.monotonic() + 15
+        def _parse_component(raw_out: str) -> str:
+            prefix = f"{package}/"
+            for line in (raw_out or "").splitlines():
+                val = line.strip()
+                if val.startswith(prefix) and " " not in val and len(val) > len(prefix):
+                    return val
+            return ""
+
+        last_adb_error: AdbError | None = None
+        start_adb_error: AdbError | None = None
+        saw_clean_shell = False
+
+        def _try_resolve(cmd: str) -> str:
+            nonlocal last_adb_error, saw_clean_shell
+            try:
+                raw = self.shell(cmd, timeout=30)
+                saw_clean_shell = True
+                return _parse_component(raw)
+            except AdbLinkLostError:
+                raise
+            except AdbError as exc:
+                last_adb_error = exc
+                return ""
+
+        deadline = time.monotonic() + 25
         delay = 0.25
         while time.monotonic() < deadline and not component:
-            out = self.shell(f"cmd package resolve-activity --brief --user {user} {package}", timeout=30)
-            component = next((line.strip() for line in out.splitlines() if "/" in line and " " not in line.strip()), "")
+            for resolve_cmd in (
+                f"cmd package resolve-activity --brief --user {user} {package}",
+                f"cmd package resolve-activity --brief --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER {package}",
+            ):
+                component = _try_resolve(resolve_cmd)
+                if component:
+                    break
             if not component:
-                try:
-                    self.shell(f"pm install-existing --user {user} {package}", timeout=30)
-                except Exception:  # noqa: BLE001 - the nudge is best effort
-                    pass
+                if int(user) != 0:
+                    try:
+                        self.shell(f"pm install-existing --user {user} {package}", timeout=30)
+                    except Exception as exc:  # noqa: BLE001 - the nudge is best effort
+                        if _is_fatal_adb_guard(exc):
+                            raise
                 time.sleep(delay)
                 delay = min(1.5, delay * 1.8)
-        if not component:
-            raise RuntimeError(f"{package} is not installed in user {user}")
-        self._component_cache[cache_key] = component
-        return self.shell(f"am start --user {user} -n '{component}'", timeout=30).strip()
+
+        verified_installed_cold = False
+        if not component and int(user) != 0:
+            # Cold secondary users can fail resolve-activity briefly even when active Packages confirms installed=true.
+            try:
+                pkg_dump = self.shell(f"dumpsys package {package}", timeout=30)
+                saw_clean_shell = True
+            except AdbLinkLostError:
+                raise
+            except AdbError as exc:
+                last_adb_error = exc
+                pkg_dump = ""
+            active_dump = pkg_dump.split("Hidden system packages:", 1)[0]
+            user_line_re = re.compile(rf"^\s*User\s+{int(user)}:[^\n]*$", re.M | re.I)
+            for match in user_line_re.finditer(active_dump):
+                line = match.group(0)
+                if re.search(r"\binstalled=true\b", line, re.I) and not re.search(r"\bhidden=true\b", line, re.I):
+                    verified_installed_cold = True
+                    break
+            if not verified_installed_cold:
+                try:
+                    listed = self.shell(f"pm list packages --user {user} {package}", timeout=20)
+                    saw_clean_shell = True
+                    if any(line.strip() == f"package:{package}" for line in listed.splitlines()):
+                        verified_installed_cold = True
+                except AdbLinkLostError:
+                    raise
+                except AdbError as exc:
+                    last_adb_error = exc
+            if verified_installed_cold:
+                component = _try_resolve(f"cmd package resolve-activity --brief --user 0 {package}")
+
+        if component:
+            try:
+                out = self.shell(f"am start --user {user} -n '{component}'", timeout=30).strip()
+                saw_clean_shell = True
+            except AdbLinkLostError:
+                raise
+            except AdbError as exc:
+                last_adb_error = exc
+                start_adb_error = exc
+                out = ""
+            if _am_start_ok(out):
+                self._component_cache[cache_key] = component
+                return out
+            self._component_cache.pop(cache_key, None)
+            verified_installed_cold = True
+
+        if verified_installed_cold:
+            for attempt in range(2):
+                try:
+                    out = self.shell(
+                        f"am start --user {user} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}",
+                        timeout=30,
+                    ).strip()
+                    saw_clean_shell = True
+                except AdbLinkLostError:
+                    raise
+                except AdbError as exc:
+                    last_adb_error = exc
+                    start_adb_error = exc
+                    out = ""
+                if _am_start_ok(out):
+                    return out
+                if attempt == 0:
+                    time.sleep(1.0)
+        if start_adb_error is not None:
+            raise start_adb_error
+        if not saw_clean_shell and last_adb_error is not None:
+            raise last_adb_error
+        raise RuntimeError(f"{package} is not installed in user {user}")
 
     def install_existing(self, package: str, user: int) -> str:
         self.guard.check("install an app into a user")

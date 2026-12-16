@@ -591,10 +591,10 @@ class InstagramPoster(PosterFlowMixin):
         log.warning("instagram: no audio could be added; posting without it")
 
     def _open(self) -> None:
-        from .base import wake_if_asleep
+        from .base import dismiss_system_shade_or_keyguard, wake_if_asleep
         from .permissions import grant_all
 
-        wake_if_asleep(self.phone)
+        wake_if_asleep(self.phone, user=self.user)
 
         grant_all(self.phone, self.package, self.user)   # no permission dialogs mid-flow (2026-11-30)
         if self.already_open:
@@ -612,6 +612,7 @@ class InstagramPoster(PosterFlowMixin):
         self.phone.start_app(self.package, self.user)
         deadline = time.monotonic() + 90
         stable = 0
+        shade_tries = 0
         home_taps = 0
         away = 0
         self._chooser_taps = 0
@@ -619,6 +620,14 @@ class InstagramPoster(PosterFlowMixin):
         step_idx = 0
         while time.monotonic() < deadline:
             elements = self._safe_elements()
+            if not HOME.matches(elements) and shade_tries < 3 and dismiss_system_shade_or_keyguard(
+                self.phone, elements, user=self.user, package=self.package
+            ):
+                shade_tries += 1
+                stable = 0
+                step_idx = 0
+                time.sleep(0.5)
+                continue
             try:
                 fore_pkg, _fore_user = self.phone.fore_app()
             except Exception:  # noqa: BLE001

@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
 from datetime import datetime, timezone
 
-from ..errors import NeedsHuman
-from .base import SessionCutoff, filter_app_elements
+from ..adb import AdbLinkLostError, AdbPhone
+from ..errors import NeedsHuman, NonRecoverableStop, RobotError
+from ..fake import FakePhone
+from ..window import LockHeld, OutsideWindow
+from .base import SessionCutoff, _is_fatal_stop, filter_app_elements
+from .feed_enrich import _has_ad_or_search, enrich_feed_niche
 from .instagram import reel_metadata
-from .plan import norm_handle, stable_target_id
+from .niche_extract import extract_niche_signals
+from .plan import is_own_account, norm_handle, stable_target_id
 
 log = logging.getLogger("robotapp")
 
 S11_GATE_REPAIRS_ENV = "ROBOTAPP_S11_GATE_REPAIRS"
 
 FEED_TABS = {"instagram": "Reels", "tiktok": "For You", "youtube": "Shorts"}
+REFRESH_BOTTOM_TABS = {
+    "tiktok": (("Home",), (":id/nav_home",)),
+    "instagram": (("Reels",), (":id/clips_tab",)),
+    "youtube": (("Shorts",), ()),
+}
 IG_STATUS_ROWS = (
     "removed content", "what can't be recommended", "features you can't use", "monetization",
 )
@@ -34,6 +45,20 @@ VIDEO_TILE = re.compile(r"^(?:(?:reel|video)(?: by| at|,|:)|play video\b)", re.I
 
 def _words(text: str) -> str:
     return " ".join(text.casefold().replace("\u2019", "'").split())
+
+
+def _captionless_image_token(elements, image_reason: str, image_dhash: str = "") -> str:
+    """Stable per-clip ID basis for captionless image-rescued items without leaking image_reason into text."""
+    clean_hash = (image_dhash or "").strip()
+    if clean_hash:
+        return f"img:{clean_hash}"
+    parts = [
+        f"{getattr(e, 'resource_id', '')}|{getattr(e, 'text', '')}|{getattr(e, 'desc', '')}|{getattr(e, 'bounds', '')}"
+        for e in (elements or ())
+        if getattr(e, "text", "") or getattr(e, "desc", "") or getattr(e, "resource_id", "")
+    ]
+    digest = hashlib.sha256(f"{image_reason}|{'#'.join(parts)}".encode("utf-8")).hexdigest()[:16]
+    return f"img:{digest}"
 
 
 def _tiktok_studio_state(elements) -> str:
@@ -184,19 +209,124 @@ class PhoneGateReader:
             return []
 
         repair_ig = self.platform == "instagram" and self._gate_repairs
+        live_enrich = isinstance(getattr(self.worker, "phone", None), AdbPhone) and not getattr(
+            self.worker.spec, "test_mode", False
+        )
+        brand_ref = self.driver.brand_ref() if hasattr(self.driver, "brand_ref") else ""
+        extra_kw = getattr(self.worker.spec, "niche_keywords", None)
+        learned_handles = getattr(self.driver, "_learned_handles", None)
+        deadline = getattr(self.worker.spec, "must_finish_by", None)
+        wall_clock = getattr(self.driver, "wall_clock", None)
 
         def read_item():
             elements = self.read()
-            if self.platform == "tiktok" and not self.worker._on_foryou(elements):
+            if not elements:
                 return None
+            if _has_ad_or_search(elements):
+                return None
+            if self.platform == "tiktok":
+                if not self.worker._on_foryou(elements):
+                    return None
+                if hasattr(self.worker, "_tiktok_live_kind") and self.worker._tiktok_live_kind(elements):
+                    return None
+                if hasattr(self.worker, "_is_ad_or_live") and self.worker._is_ad_or_live(elements):
+                    return None
+            spec_obj = getattr(self.worker, "spec", None)
+            own_handles = set(getattr(spec_obj, "own_handles", ()) or ())
+            if getattr(spec_obj, "account_handle", ""):
+                own_handles.add(str(spec_obj.account_handle))
             if repair_ig:
                 creator, caption = reel_metadata(elements)
-                if not creator or not caption:
+                if not creator or (own_handles and is_own_account(creator, own_handles)):
                     return None
-                key = stable_target_id(self.platform, creator, caption)
-                return {"id": key, "text": f"{creator} {caption}"}
-            key, text = self.metadata(elements)
-            return {"id": key, "text": text} if key else None
+                enriched = enrich_feed_niche(
+                    self.platform,
+                    self.screen,
+                    elements,
+                    brand=brand_ref,
+                    creator=creator,
+                    caption=caption,
+                    extra_keywords=extra_kw,
+                    learned_handles=learned_handles,
+                    sleep=self.driver.sleep,
+                    allow_tap_expand=live_enrich,
+                    allow_ocr=live_enrich,
+                    allow_image_check=None if live_enrich else False,
+                    deadline=deadline,
+                    now=wall_clock,
+                    expected_user=getattr(getattr(self.worker, "spec", None), "user", None),
+                    expected_package=getattr(self.driver, "app_package", None) or None,
+                )
+                creator = enriched.creator or creator
+                sig = enriched.signals
+                image_reason = enriched.reason if enriched.source == "local_image" else ""
+                image_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
+                caption = enriched.caption or caption or (
+                    (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip())
+                    if enriched.reason
+                    else ""
+                )
+                if not creator or (not caption and not image_reason):
+                    return None
+                id_caption = caption or _captionless_image_token(enriched.elements or elements, image_reason, image_dhash)
+                key = stable_target_id(self.platform, creator, id_caption)
+                text = f"{creator} {caption}".strip()
+                return {
+                    "id": key,
+                    "text": text,
+                    "creator": sig.primary_handle or creator,
+                    "niche_text": sig.text or text,
+                    "ocr_text": sig.ocr_text,
+                    "image_reason": image_reason,
+                }
+            if self.platform == "youtube":
+                raw_creator, raw_caption = self.worker._extract_shorts_meta(elements)
+            else:
+                raw_creator, raw_caption = self.worker._extract_meta(elements)
+            if not raw_creator or (own_handles and is_own_account(raw_creator, own_handles)):
+                return None
+            enriched = enrich_feed_niche(
+                self.platform,
+                self.screen,
+                elements,
+                brand=brand_ref,
+                creator=raw_creator,
+                caption=raw_caption,
+                extra_keywords=extra_kw,
+                learned_handles=learned_handles,
+                sleep=self.driver.sleep,
+                allow_tap_expand=live_enrich,
+                allow_ocr=live_enrich,
+                allow_image_check=None if live_enrich else False,
+                deadline=deadline,
+                now=wall_clock,
+                expected_user=getattr(getattr(self.worker, "spec", None), "user", None),
+                expected_package=getattr(self.driver, "app_package", None) or None,
+            )
+            sig = enriched.signals
+            final_creator = enriched.creator or raw_creator
+            image_reason = enriched.reason if enriched.source == "local_image" else ""
+            image_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
+            final_caption = enriched.caption or raw_caption or (
+                (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip())
+                if enriched.reason
+                else ""
+            )
+            if not final_creator or (not final_caption and not image_reason):
+                return None
+            id_caption = final_caption or _captionless_image_token(
+                enriched.elements or elements, image_reason, image_dhash,
+            )
+            key = stable_target_id(self.platform, final_creator, id_caption)
+            text = f"{final_creator} {final_caption}".strip()
+            return {
+                "id": key,
+                "text": text,
+                "creator": sig.primary_handle or final_creator,
+                "niche_text": sig.text or text,
+                "ocr_text": sig.ocr_text,
+                "image_reason": image_reason,
+            }
 
         def advance():
             self.driver.check_environment()
@@ -353,10 +483,205 @@ def collect(worker, expected_likes: list[str]) -> dict:
     for name, check in checks.items():
         try:
             value = check()
-        except (NeedsHuman, SessionCutoff):
+        except (NeedsHuman, SessionCutoff, NonRecoverableStop, RobotError, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # the other readers can still provide evidence
             log.info("first-post %s read failed (%s)", name, type(exc).__name__)
             value = None
         evidence[name] = {"value": value, "checked_at": datetime.now(timezone.utc).isoformat()}
     return evidence
+
+
+def _find_bottom_refresh_tab(elements, labels: tuple[str, ...], id_suffixes: tuple[str, ...], height: int):
+    app = filter_app_elements(elements)
+    lo_y = height * 0.82
+    hi_y = height * 0.96
+    for el in app:
+        if not el.enabled or not (lo_y <= el.center[1] <= hi_y):
+            continue
+        if any(el.says(lbl) for lbl in labels) or (id_suffixes and el.resource_id.endswith(id_suffixes)):
+            return el
+    return None
+
+
+def _bottom_tab_selected(tab, app_elements) -> bool:
+    if tab.selected:
+        return True
+    x1, y1, x2, y2 = tab.bounds
+    return any(
+        el.selected and x1 <= el.center[0] <= x2 and y1 <= el.center[1] <= y2
+        for el in app_elements
+    )
+
+
+def _feed_surface_fp(worker, platform: str, app_elements, height: int) -> tuple[str, ...]:
+    if platform == "youtube":
+        creator, caption = worker._extract_shorts_meta(app_elements)
+    else:
+        creator, caption = worker._extract_meta(app_elements)
+    if creator or caption:
+        return (norm_handle(creator), " ".join((caption or "").casefold().split()))
+    return tuple(
+        sorted(
+            f"{e.text}|{e.desc}"
+            for e in app_elements
+            if (e.text or e.desc) and e.center[1] < height * 0.82
+        )
+    )
+
+
+def _has_refresh_spinner(elements: list[Element], width: int, height: int) -> bool:
+    """Return True when a top-center pull-to-refresh spinner is still loading a refreshed feed."""
+    for e in elements:
+        if not e.enabled:
+            continue
+        x1, y1, x2, y2 = e.bounds
+        w, h = x2 - x1, y2 - y1
+        if w <= 0 or h <= 0 or y1 < 0 or y2 > height * 0.35:
+            continue
+        rid = (e.resource_id or "").lower()
+        if any(tok in rid for tok in ("progress", "spinner", "loading")) and w <= width * 0.35 and h <= height * 0.12:
+            return True
+        if (
+            not e.clickable
+            and not e.text
+            and not e.desc
+            and not rid
+            and width * 0.06 <= w <= width * 0.18
+            and abs(w - h) <= 14
+            and abs(((x1 + x2) / 2.0) - (width / 2.0)) <= width * 0.08
+            and height * 0.04 <= y1
+            and y2 <= height * 0.28
+        ):
+            return True
+    return False
+
+
+def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
+    """Return to feed after searches and tap/re-tap the bottom feed tab to refresh recommendations."""
+    driver = worker.driver
+    screen = worker.screen
+    platform = worker.spec.platform
+    cfg = REFRESH_BOTTOM_TABS.get(platform)
+    if cfg is None:
+        return False
+    labels, id_suffixes = cfg
+    width, height = screen.size()
+
+    app_pkg = str(getattr(worker, "package", "") or getattr(driver, "app_package", "") or "")
+
+    def _in_target_app() -> bool:
+        if not app_pkg or isinstance(driver.phone, FakePhone) or not hasattr(driver.phone, "fore_app"):
+            return True
+        try:
+            fore = driver.phone.fore_app()
+            pkg = fore[0] if isinstance(fore, (tuple, list)) and len(fore) >= 1 else ""
+            usr = fore[1] if isinstance(fore, (tuple, list)) and len(fore) >= 2 else None
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_stop(exc):
+                raise
+            return False
+        if isinstance(driver.phone, AdbPhone):
+            return bool(pkg) and pkg == app_pkg and usr == worker.spec.user
+        return bool(pkg) and pkg == app_pkg and (usr is None or usr == worker.spec.user)
+
+    def _read_checked() -> list[Element]:
+        raw = screen.elements()
+        driver.check_environment(raw)
+        if getattr(driver, "recovered_focus", False):
+            raw = screen.elements()
+        return filter_app_elements(raw)
+
+    def _already_on_home_feed(els: list[Element]) -> bool:
+        return bool(
+            platform == "tiktok"
+            and callable(getattr(worker, "_on_foryou", None))
+            and worker._on_foryou(els)
+        )
+
+    driver.check_environment()
+    if platform == "tiktok" and callable(getattr(worker, "_return_to_foryou", None)):
+        worker._return_to_foryou()
+        app = _read_checked()
+        if not _in_target_app():
+            driver.check_environment(screen.elements())
+            if getattr(driver, "recovered_focus", False):
+                app = filter_app_elements(screen.elements())
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
+        if tab is None and not _already_on_home_feed(app) and _in_target_app():
+            worker.poster._back_to_feed()
+            app = _read_checked()
+            if not _in_target_app():
+                driver.check_environment(screen.elements())
+                if getattr(driver, "recovered_focus", False):
+                    app = filter_app_elements(screen.elements())
+            tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
+    else:
+        worker.poster._back_to_feed()
+        app = _read_checked()
+        if not _in_target_app():
+            driver.check_environment(screen.elements())
+            if getattr(driver, "recovered_focus", False):
+                app = filter_app_elements(screen.elements())
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
+
+    for _ in range(3):
+        if tab is not None or not app or _already_on_home_feed(app) or not _in_target_app():
+            break
+        screen.press_back()
+        driver.sleep(1.0)
+        if not _in_target_app():
+            driver.check_environment(screen.elements())
+            if getattr(driver, "recovered_focus", False) and _in_target_app():
+                app = filter_app_elements(screen.elements())
+                tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+                if tab is not None:
+                    break
+            tab = None
+            break
+        app = _read_checked()
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+    if tab is None or not _in_target_app():
+        driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+        return False
+
+    already_selected = _bottom_tab_selected(tab, app) or (
+        platform == "tiktok" and callable(getattr(worker, "_on_foryou", None)) and worker._on_foryou(app)
+    )
+    if not already_selected:
+        if not driver.safe_tap(tab):
+            driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+            return False
+        driver.sleep(1.5)
+        app = _read_checked()
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
+        if tab is None:
+            driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+            return False
+
+    before_fp = _feed_surface_fp(worker, platform, app, height)
+    if not driver.safe_tap(tab):
+        driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
+        return False
+    driver.sleep(wait_s)
+    after_app = _read_checked()
+    for _ in range(3):
+        if not _has_refresh_spinner(after_app, width, height):
+            break
+        driver.sleep(1.0)
+        after_app = _read_checked()
+
+    if platform == "tiktok":
+        for_you = next(
+            (e for e in after_app if e.enabled and e.says("For You") and 0 < e.center[1] < height * 0.24),
+            None,
+        )
+        if for_you is not None and not for_you.selected:
+            if driver.safe_tap(for_you):
+                driver.sleep(1.5)
+                after_app = _read_checked()
+
+    after_fp = _feed_surface_fp(worker, platform, after_app, height)
+    changed = bool(before_fp and after_fp and before_fp != after_fp)
+    driver.emit({"t": "feed_refresh", "app": platform, "ok": True, "changed": changed})
+    return True

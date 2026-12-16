@@ -257,27 +257,41 @@ class InputDriver:
         if proc is None or proc.poll() is not None or proc.stdin is None or proc.stdout is None:
             raise RuntimeError("input driver daemon is not running")
         payload = "\n".join(lines) + "\n"
-        proc.stdin.write(payload)
-        proc.stdin.flush()
+        dispatched = False
+        try:
+            # Mark dispatched BEFORE writing: with `bufsize=1`, `write()` flushes lines to the
+            # daemon mid-call, so any broken pipe during write/flush may already have delivered
+            # touch bytes and must never trigger a retry or u2 fallback.
+            dispatched = True
+            proc.stdin.write(payload)
+            proc.stdin.flush()
 
-        box: dict[str, object] = {}
+            box: dict[str, object] = {}
 
-        def _read_line() -> None:
-            try:
-                box["line"] = proc.stdout.readline()
-            except BaseException as exc:  # noqa: BLE001
-                box["err"] = exc
+            def _read_line() -> None:
+                try:
+                    box["line"] = proc.stdout.readline()
+                except BaseException as exc:  # noqa: BLE001
+                    box["err"] = exc
 
-        reader = threading.Thread(target=_read_line, daemon=True)
-        reader.start()
-        reader.join(timeout_s)
-        if reader.is_alive():
-            raise TimeoutError(f"input driver reply timed out after {timeout_s:.1f}s")
-        if "err" in box:
-            raise box["err"]  # type: ignore[misc]
-        line = str(box.get("line") or "").strip()
-        if not line:
-            raise RuntimeError("input driver closed stdout unexpectedly")
+            reader = threading.Thread(target=_read_line, daemon=True)
+            reader.start()
+            reader.join(timeout_s)
+            if reader.is_alive():
+                raise TimeoutError(f"input driver reply timed out after {timeout_s:.1f}s")
+            if "err" in box:
+                raise box["err"]  # type: ignore[misc]
+            line = str(box.get("line") or "").strip()
+            if not line:
+                raise RuntimeError("input driver closed stdout unexpectedly")
+            return line
+        except Exception as exc:  # noqa: BLE001
+            if dispatched:
+                try:
+                    setattr(exc, "_stroke_dispatched", True)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         return line
 
     def _stop_locked(self) -> None:
@@ -341,11 +355,13 @@ class InputDriver:
                 try:
                     reply = self._send_raw_locked(lines, timeout_s=est_s)
                     if reply != "OK":
-                        raise RuntimeError(f"input driver rejected stroke: {reply!r}")
+                        err = RuntimeError(f"input driver rejected stroke: {reply!r}")
+                        setattr(err, "_stroke_dispatched", True)
+                        raise err
                     return
-                except Exception:
+                except Exception as exc:
                     self._stop_locked()
-                    if attempt:
+                    if attempt or getattr(exc, "_stroke_dispatched", False):
                         raise
             relink = getattr(self.phone, "_relink", None)
             if callable(relink):

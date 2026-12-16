@@ -27,7 +27,7 @@ from typing import Any, Callable, Generic, Literal, TypeVar
 from . import incidents, popups
 from .adb import ABORT_TEMP_C, AdbLinkLostError, Battery, batch_shell
 from .errors import AbortPost, NonRecoverableStop, StepFailed
-from .ui import Element, Signature
+from .ui import Element, Signature, _is_fatal_guard_error
 
 log = logging.getLogger("robotapp")
 
@@ -60,6 +60,77 @@ LOGGED_OUT_WORDS = ("log in to continue", "sign in to continue", "you are logged
 # Screens a normal post passes through: a "log in" footer on them is not a logged-out account.
 POSTING_WORDS = ("caption", "details", "upload short", "create", "edit", "post now", "share", "select",
                  "cover", "audience", "next", "draft", "profile", "add sound", "post")
+
+
+# User-generated feed content nodes (TikTok/IG player captions, music tickers, author names).
+# Never include generic `:id/title` or `:id/desc` unconditionally: modals across apps use those IDs.
+_USER_CONTENT_IDS = (
+    ":id/ptm",
+    ":id/psc",
+    ":id/clips_caption_text",
+    ":id/clips_caption_component",
+    ":id/clips_caption_text_view",
+    ":id/caption_text_view",
+    ":id/clips_author_username",
+)
+_TIKTOK_CAPTION_IDS = (
+    "com.zhiliaoapp.musically:id/desc",
+    "com.ss.android.ugc.trill:id/desc",
+)
+# Active short-form player containers whose captions/OCR pixels contain user-generated text.
+_ACTIVE_SHORT_VIDEO_IDS = (
+    ":id/reel_player_page_container",
+    ":id/clips_video_container",
+    ":id/clips_viewer_view_pager",
+    ":id/view_pager",
+    "com.zhiliaoapp.musically:id/long_press_layout",
+    "com.zhiliaoapp.musically:id/player_view",
+    "com.zhiliaoapp.musically:id/video_seek_bar",
+    "com.ss.android.ugc.trill:id/long_press_layout",
+    "com.ss.android.ugc.trill:id/player_view",
+    "com.ss.android.ugc.trill:id/video_seek_bar",
+)
+_MODAL_DIALOG_MARKERS = (
+    "android:id/alerttitle",
+    "android:id/parentpanel",
+    "android:id/message",
+    "android:id/contentpanel",
+    "android:id/buttonpanel",
+    ":id/dialog",
+    ":id/alert_title",
+    ":id/alert_dialog",
+    "webview",
+    "challenge",
+)
+_OCR_VIDEO_CAPTCHA_WORDS = tuple(w for w in CAPTCHA_WORDS if w != "puzzle") + (
+    "fit the puzzle",
+    "slide the puzzle",
+    "drag the puzzle",
+    "solve the puzzle",
+    "complete the puzzle",
+    "puzzle piece",
+)
+
+
+def _has_modal_dialog_container(seen: list[Element]) -> bool:
+    """True when the tree contains an OS/app modal alert, dialog, webview, or challenge container."""
+    return any(
+        any(marker in (e.resource_id or "").lower() for marker in _MODAL_DIALOG_MARKERS)
+        for e in seen
+    )
+
+
+def _has_active_short_video_player(seen: list[Element]) -> bool:
+    """True when accessibility shows an active short-form video player with no modal/alert/challenge container."""
+    has_player = any(e.resource_id.endswith(_ACTIVE_SHORT_VIDEO_IDS) for e in seen)
+    if not has_player:
+        return False
+    return not _has_modal_dialog_container(seen)
+
+
+def _is_player_caption_node(e: Element) -> bool:
+    rid = e.resource_id or ""
+    return rid == "vision:ocr" or rid.endswith(_USER_CONTENT_IDS) or rid in _TIKTOK_CAPTION_IDS
 
 
 def screen_words(seen: list[Element]) -> str:
@@ -109,13 +180,17 @@ def detect_non_recoverable(
             m_st = re.search(r"status:\s*(\d+)", out_bat)
             if m_lvl and m_tmp:
                 battery = Battery(int(m_lvl.group(1)), int(m_tmp.group(1)) / 10.0, m_st.group(1) if m_st else "?")
-            focus_low = (batched[1].splitlines()[0] if batched[1].strip() else "").lower()
+            focus_lines = [ln.strip() for ln in batched[1].splitlines() if ln.strip()]
+            non_null_focus = [ln for ln in focus_lines if not ln.lower().endswith("=null")]
+            focus_low = " ".join(non_null_focus or focus_lines).lower()
         else:
             try:
                 battery = phone.battery()
             except AdbLinkLostError as exc:
                 return "phone", "adb_lost", f"no ADB link worked for {int(exc.dead_s)} s across all transports"
-            except Exception:  # noqa: BLE001 - a transient dead adb link is Guard 0.5's job
+            except Exception as exc:  # noqa: BLE001 - a transient dead adb link is Guard 0.5's job
+                if _is_fatal_guard_error(exc):
+                    raise
                 if getattr(phone, "link_dead_exceeded", lambda: False)():
                     dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
                     return "phone", "adb_lost", f"no ADB link worked for {int(dead_s)} s across all transports"
@@ -123,12 +198,16 @@ def detect_non_recoverable(
             if check_screen:
                 try:
                     focus_low = (getattr(phone, "focused_window", lambda: "")() or "").lower()
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                     focus_low = ""
     elif check_screen:
         try:
             focus_low = (getattr(phone, "focused_window", lambda: "")() or "").lower()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
             focus_low = ""
     if battery is not None:
         if battery.level < min_battery:
@@ -139,14 +218,22 @@ def detect_non_recoverable(
         return None
     if "challengeactivity" in focus_low or "checkpoint" in focus_low:
         return "brand", "captcha", "app challenge/checkpoint screen is in front"
-    words = screen_words(seen)
-    if _has(words, CAPTCHA_WORDS):
-        return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"
-    if _has(words, PASSWORD_WORDS):
+    all_words = screen_words(seen)
+    if _has_active_short_video_player(seen):
+        # Only bare "puzzle" in active player captions/OCR is exempted (and never when a modal dialog is up).
+        # Password, 2FA, logged-out, and all other CAPTCHA phrases remain checked across every node.
+        ui_words = screen_words([e for e in seen if not _is_player_caption_node(e)])
+        caption_words = screen_words([e for e in seen if _is_player_caption_node(e)])
+        if _has(ui_words, CAPTCHA_WORDS) or _has(caption_words, _OCR_VIDEO_CAPTCHA_WORDS):
+            return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"
+    else:
+        if _has(all_words, CAPTCHA_WORDS):
+            return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"
+    if _has(all_words, PASSWORD_WORDS):
         return "brand", "password", "a password prompt is on screen"
-    if _has(words, CODE_WORDS):
+    if _has(all_words, CODE_WORDS):
         return "brand", "2fa", "a verification code is asked for"
-    if _has(words, LOGGED_OUT_WORDS) and not _has(words, POSTING_WORDS):
+    if _has(all_words, LOGGED_OUT_WORDS) and not _has(all_words, POSTING_WORDS):
         return "brand", "logged_out", "the account is logged out"
     return None
 
@@ -214,7 +301,9 @@ class RecoveryEngine:
     def _elements(self) -> list[Element]:
         try:
             return list(self.ctx.screen.elements())
-        except Exception:  # noqa: BLE001 - an unreadable screen is what Guard 0.5 is for
+        except Exception as exc:  # noqa: BLE001 - an unreadable screen is what Guard 0.5 is for
+            if _is_fatal_guard_error(exc):
+                raise
             return []
 
     def _note(self, stage: str, action: str, recovered: bool, **extra: Any) -> None:
@@ -237,8 +326,9 @@ class RecoveryEngine:
         for command in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
             try:
                 self.ctx.phone.shell(command)
-            except Exception:  # noqa: BLE001 - best effort
-                pass
+            except Exception as exc:  # noqa: BLE001 - best effort
+                if _is_fatal_guard_error(exc):
+                    raise
 
     def _guard0(self, seen: list[Element]) -> None:
         found = detect_non_recoverable(self.ctx.phone, seen, self.ctx.platform,
@@ -261,8 +351,9 @@ class RecoveryEngine:
                 fresh = self.ctx.cool_down()
                 if fresh is not None:
                     self.ctx.screen = fresh
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
             self._note("guard0", "heat cool_down", True)
             recheck = detect_non_recoverable(self.ctx.phone, seen, self.ctx.platform,
                                              min_battery=self.ctx.min_battery, max_temp_c=self.ctx.max_temp_c)
@@ -279,15 +370,19 @@ class RecoveryEngine:
         phone, ctx = self.ctx.phone, self.ctx
         try:
             online = phone.online()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
             online = False
         if not online:
-            relink = getattr(phone, "_relink", None)
+            relink = getattr(phone, "_relink_rounds", None) or getattr(phone, "_relink", None)
             recovered_link = False
             if callable(relink):
                 try:
                     recovered_link = bool(relink())
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
                     recovered_link = False
             if not recovered_link and getattr(phone, "link_dead_exceeded", lambda: False)():
                 dead_s = float(getattr(phone, "link_dead_seconds", lambda: 120.0)())
@@ -296,37 +391,45 @@ class RecoveryEngine:
                 raise NonRecoverableStop(why, scope="phone", kind="adb_lost")
             try:
                 phone.close_system_dialogs()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
             self._note("0.5", "adb reconnect", recovered_link)
         if ctx.reconnect_screen is not None:
             try:
                 fresh = ctx.reconnect_screen()
                 if fresh is not None:
                     ctx.screen = fresh
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         self._wake()
         try:
             user = phone.current_user()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
             user = ctx.user
         if user != ctx.user:
             try:
                 phone.switch_user(ctx.user)
                 self._note("0.5", f"switch to user {ctx.user}", True)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         try:
             package, _ = phone.fore_app()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
             package = ""
         if package and package != ctx.package and package not in EXPECTED_OVERLAYS:
             try:
                 phone.start_app(ctx.package, ctx.user)
                 self._note("0.5", f"bring {ctx.package} forward", True)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         return self._elements()
 
     def stage_2a(self, step: Step, seen: list[Element]) -> bool:
@@ -337,7 +440,7 @@ class RecoveryEngine:
         if match.limit_reached:
             self._note("2a", f"{match.rule.id}: limit reached", False, rule=match.rule.id)
             return False
-        done = popups.execute_known(self.ctx.screen, match, counts=self.ctx.popup_counts, sleep=self.ctx.sleep)
+        done = popups.execute_known(self.ctx.screen, match, counts=self.ctx.popup_counts, sleep=self.ctx.sleep, seen=seen)
         self._note("2a", f"{match.rule.id}: {match.action}", done is not None, rule=match.rule.id)
         if match.after == "leave_play":
             if self.ctx.leave_play is not None:
@@ -346,13 +449,15 @@ class RecoveryEngine:
                 try:
                     self.ctx.phone.force_stop("com.android.vending", self.ctx.user)
                     self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
         elif match.after == "resume_app":
             try:
                 self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         return done is not None
 
     def stage_2b(self, step: Step, seen: list[Element]) -> bool:
@@ -378,7 +483,9 @@ class RecoveryEngine:
     def _app_in_front(self) -> bool:
         try:
             package, _ = self.ctx.phone.fore_app()
-        except Exception:  # noqa: BLE001 - if the phone cannot say, rely on the screen signature
+        except Exception as exc:  # noqa: BLE001 - if the phone cannot say, rely on the screen signature
+            if _is_fatal_guard_error(exc):
+                raise
             return True
         if not package:
             return True
@@ -395,7 +502,9 @@ class RecoveryEngine:
         for _ in range(2):
             try:
                 self.ctx.screen.press_back()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
                 break
             self.ctx.sleep(1.2)
             if (check_target is None or self._matches(check_target, self._elements())) and self._app_in_front():
@@ -403,16 +512,18 @@ class RecoveryEngine:
                 return True
         try:
             self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
         if (check_target is None or self._matches(check_target, self._elements())) and self._app_in_front():
             self._note("2c", "resume app", True)
             return True
         if step.restart_from_home is not None:
             try:
                 step.restart_from_home()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
             matched = (check_target is None or self._matches(check_target, self._elements())) and self._app_in_front()
             self._note("2c", "restart from home", matched)
             if matched:
@@ -422,8 +533,9 @@ class RecoveryEngine:
             self.ctx.pre_post_restarts += 1
             try:
                 self.ctx.restart_app()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
             self._note("2c", "one pre-post restart", True)
             return True
         return False
@@ -434,18 +546,29 @@ class RecoveryEngine:
         self._wake()
         try:
             if not self.ctx.phone.online():
-                relink = getattr(self.ctx.phone, "_relink", None)
+                relink = getattr(self.ctx.phone, "_relink_rounds", None) or getattr(self.ctx.phone, "_relink", None)
                 if callable(relink):
-                    relink()
-                repaired = True
-        except Exception:  # noqa: BLE001
-            pass
+                    repaired = bool(relink()) or repaired
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
         if self.ctx.user != 0 and self.ctx.ensure_vpn is not None:
             try:
-                self.ctx.ensure_vpn()
-                repaired = True
-            except Exception:  # noqa: BLE001
-                pass
+                vpn_res = self.ctx.ensure_vpn()
+                if vpn_res is not False:
+                    repaired = True
+                    if self.ctx.package:
+                        try:
+                            raw_fore = self.ctx.phone.fore_app()
+                            fore_pkg = raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")
+                            if fore_pkg != self.ctx.package:
+                                self.ctx.phone.start_app(self.ctx.package, self.ctx.user)
+                        except Exception as exc:  # noqa: BLE001
+                            if _is_fatal_guard_error(exc):
+                                raise
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         self._note("2d", "environment", repaired)
         return repaired
 
@@ -493,7 +616,9 @@ class StepRunner(Generic[T]):
         """Read screen elements, triggering Guard 0.5 transport/screen reconnect on transient u2 drops."""
         try:
             return list(self.ctx.screen.elements())
-        except Exception:  # noqa: BLE001 - transient uiautomator2 drop is Guard 0.5's job
+        except Exception as exc:  # noqa: BLE001 - transient uiautomator2 drop is Guard 0.5's job
+            if _is_fatal_guard_error(exc):
+                raise
             return engine.guard_transport()
 
     def _settle(
@@ -593,6 +718,8 @@ class StepRunner(Generic[T]):
                 engine._note("guard0", "adb_lost", False)
                 raise NonRecoverableStop(why, scope="phone", kind="adb_lost") from exc
             except Exception as exc:  # noqa: BLE001 - a recoverable step error is retried, never a press
+                if _is_fatal_guard_error(exc):
+                    raise
                 if getattr(self.ctx.phone, "link_dead_exceeded", lambda: False)():
                     dead_s = float(getattr(self.ctx.phone, "link_dead_seconds", lambda: 120.0)())
                     why = f"no ADB link worked for {int(dead_s)} s across all transports"
@@ -636,8 +763,13 @@ class StepRunner(Generic[T]):
                     result = step.action()
                 except (NonRecoverableStop, StepFailed, AbortPost):
                     raise
-                except Exception:  # noqa: BLE001 - counted as a lost attempt, the loop decides next
-                    pass
+                except AdbLinkLostError as exc:
+                    why = f"no ADB link worked for {int(exc.dead_s)} s across all transports"
+                    engine._note("guard0", "adb_lost", False)
+                    raise NonRecoverableStop(why, scope="phone", kind="adb_lost") from exc
+                except Exception as exc:  # noqa: BLE001 - counted as a lost attempt, the loop decides next
+                    if _is_fatal_guard_error(exc):
+                        raise
                 seen = self._settle(engine, step, step.expect_after, step.settle_after_s)
         if engine.attempts:
             engine._save(step, "recovered", "recovery ran", trigger="screen")

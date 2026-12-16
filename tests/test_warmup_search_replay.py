@@ -265,7 +265,15 @@ def test_ocr_fallback_recovers_missing_search_and_tabs(
 ) -> None:
     c = SimClock()
     p = ReplayPhone(app, c)
-    sp = build_vtubers_spec(app, queries=["hololive"], day_index=1, watch_time_s=600)
+    # Day-1 YouTube prioritizes long-form Videos before Shorts, so use the
+    # standard 1200s YouTube Day-1 budget (matching the other YT replay tests)
+    # to leave budget for 3 full Shorts after long-form previews.
+    sp = build_vtubers_spec(
+        app,
+        queries=["hololive"],
+        day_index=1,
+        watch_time_s=1200 if app == "youtube" else 600,
+    )
     s = XmlReplayScreen(
         app,
         clock=c,

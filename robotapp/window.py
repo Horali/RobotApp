@@ -380,20 +380,34 @@ def _pid_alive(pid: int) -> bool:
     if os.name == "nt":
         # os.kill(pid, 0) would TERMINATE the process on Windows, so ask the kernel instead.
         import ctypes
+        from ctypes import wintypes
 
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        ERROR_ACCESS_DENIED = 5
         STILL_ACTIVE = 259
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        open_process.restype = wintypes.HANDLE
+        handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
-            return False
+            # Low-integrity .venv Python receives ERROR_ACCESS_DENIED when checking a live
+            # Medium-integrity process; never treat access-denied as a dead holder (prevents lock theft).
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        get_exit_code = kernel32.GetExitCodeProcess
+        get_exit_code.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        get_exit_code.restype = wintypes.BOOL
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = (wintypes.HANDLE,)
+        close_handle.restype = wintypes.BOOL
         try:
-            code = ctypes.c_ulong()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
+            code = wintypes.DWORD()
+            if not get_exit_code(handle, ctypes.byref(code)):
+                # Fail safe: treat an unreadable exit status on a live handle as alive (never steal lock).
+                return True
             return code.value == STILL_ACTIVE
         finally:
-            kernel32.CloseHandle(handle)
+            close_handle(handle)
     try:
         os.kill(pid, 0)
     except OSError:
@@ -508,8 +522,15 @@ class PhoneLock:
                         return None
                     # Stale: replace it in one step (write a temp file, then move it over the old one).
                     tmp = target.parent / f"{target.name}.{os.getpid()}.tmp"
-                    tmp.write_text(info.to_json(), encoding="utf-8")
-                    os.replace(tmp, target)
+                    try:
+                        tmp.write_text(info.to_json(), encoding="utf-8")
+                        os.replace(tmp, target)
+                    except OSError:
+                        try:
+                            tmp.unlink()
+                        except OSError:
+                            pass
+                        raise
                     self.path = target
                     self._cleanup_stale_other_paths(target)
                     return info
@@ -536,16 +557,27 @@ class PhoneLock:
     def release(self) -> bool:
         """Give the lock back. Only the holder may release it; returns False when it was not ours."""
         released = False
+        still_present = False
         for candidate in self._candidate_paths():
             current = self._read_at(candidate)
             if current is None or current.holder != self.holder or current.pid != self.pid:
                 continue
-            try:
-                candidate.unlink()
-                released = True
-            except FileNotFoundError:
-                pass
-        return released
+            unlinked = False
+            for attempt in range(3):
+                try:
+                    candidate.unlink()
+                    released = True
+                    unlinked = True
+                    break
+                except FileNotFoundError:
+                    unlinked = True
+                    break
+                except OSError:
+                    if attempt < 2:
+                        time.sleep(0.15)
+            if not unlinked:
+                still_present = True
+        return released and not still_present
 
     def held_by_me(self) -> bool:
         current = self.read()

@@ -879,3 +879,191 @@ def test_watch_seed_channel_skips_channel_header_subscribe_and_picks_portrait_sh
         "Prank clip #2 #hololive - play Short",
         "Live stage clip #3 #hololive - play Short",
     ]
+
+
+def test_seed_channel_opens_channel_filter_when_tall_sponsored_blocks_view_channel(monkeypatch) -> None:
+    """yt_fx_36 screen-0032: a tall Sponsored card above View Channel must trigger _open_channel_filter."""
+    clock = SimClock()
+    search_header = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+    ]
+    unfiltered_with_ad = [
+        *search_header,
+        Element(desc="Sponsored - Crunchyroll", bounds=(0, 276, 1080, 1645), clickable=True),
+        Element(desc="Subscribe to hololive English.", bounds=(36, 1957, 528, 2077), clickable=True),
+        Element(desc="View Channel", bounds=(552, 1957, 1044, 2077), clickable=True),
+    ]
+    filtered_channels = [
+        *search_header,
+        Element(desc="Subscribe to hololive English.", bounds=(36, 460, 528, 580), clickable=True),
+        Element(desc="View Channel", bounds=(552, 460, 1044, 580), clickable=True),
+        Element(text="@hololiveEnglish", resource_id="vision:ocr", bounds=(288, 360, 620, 410), clickable=True),
+    ]
+
+    class AdAboveViewChannelScreen(XmlReplayScreen):
+        def __init__(self) -> None:
+            super().__init__("youtube", clock=clock, start_screen="results_top")
+            self._size = (1080, 2460)
+            self.filtered = False
+            self.opened_channel = False
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.opened_channel:
+                return [
+                    Element(desc="hololive English, Verified", bounds=(312, 541, 1032, 730)),
+                    Element(text="@hololiveEnglish", bounds=(313, 748, 963, 796)),
+                    Element(desc="Shorts", bounds=(100, 1157, 260, 1247), clickable=True),
+                ]
+            return list(filtered_channels if self.filtered else unfiltered_with_ad)
+
+        def tap(self, element):
+            if self.filtered and (element.says("View Channel") or element.says("@hololiveEnglish")):
+                self.opened_channel = True
+
+    screen = AdAboveViewChannelScreen()
+    yt = runner(clock, screen, watch_time=600)
+    filter_calls: list[int] = []
+    monkeypatch.setattr(yt, "_open_search_edit", lambda allow_existing_query=False: True)
+    monkeypatch.setattr(yt, "_search_results", lambda _q: list(unfiltered_with_ad))
+
+    def fake_open_filter(_els, _h):
+        filter_calls.append(1)
+        screen.filtered = True
+        return True
+
+    monkeypatch.setattr(yt, "_open_channel_filter", fake_open_filter)
+    monkeypatch.setattr(yt, "_watch_seed_channel", lambda *_a, **_k: 3)
+    target = SeedTarget(query="hololive", handle="hololiveenglish", verified_title="hololive English")
+    assert yt._seed_channel(target, seed_deadline_t=clock.now() + 180.0) is True
+    assert filter_calls == [1]
+    assert yt._seeded_handles == ["hololiveenglish"]
+
+
+def test_open_search_edit_backs_out_of_toolbarless_sponsored_feed() -> None:
+    """yt_fx_38 screen-0023: when a full-screen Sponsored feed hides Search, press Back and retry."""
+    clock = SimClock()
+    hidden_toolbar = [
+        Element(resource_id="com.google.android.youtube:id/view_pager", bounds=(0, 0, 1080, 2340)),
+        Element(desc="Sponsored - Google AI Pro", bounds=(0, 2172, 1080, 2340), clickable=True),
+    ]
+    with_search = [
+        Element(desc="Search", bounds=(828, 108, 954, 252), clickable=True),
+        Element(desc="Home", bounds=(0, 2196, 270, 2340), clickable=True),
+    ]
+    search_open = [
+        Element(text="Search YouTube", resource_id="com.google.android.youtube:id/search_edit_text", bounds=(168, 132, 672, 228), clickable=True),
+    ]
+
+    class _FullscreenAdScreen(XmlReplayScreen):
+        def __init__(self) -> None:
+            super().__init__("youtube", clock=clock, start_screen="home")
+            self._size = (1080, 2460)
+            self.stage = "ad"
+            self.backs = 0
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "ad":
+                return list(hidden_toolbar)
+            if self.stage == "with_search":
+                return list(with_search)
+            return list(search_open)
+
+        def press_back(self):
+            self.backs += 1
+            if self.stage == "ad":
+                self.stage = "with_search"
+
+        def tap(self, element):
+            if element.says("Search"):
+                self.stage = "search_open"
+
+    scr = _FullscreenAdScreen()
+    yt = runner(clock, scr, watch_time=600)
+    assert yt._open_search_edit(allow_existing_query=False) is True
+    assert scr.backs == 1
+    assert scr.stage == "search_open"
+
+
+def test_open_channel_filter_retries_missed_more_options_and_find_channel_backs_out_of_video() -> None:
+    """yt_fx_40: retry More options when first tap misses, and press Back if a swipe opens Video player."""
+    clock = SimClock()
+    results = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+    ]
+    menu = [
+        Element(text="Search filters", bounds=(500, 120, 1020, 240), clickable=True),
+    ]
+    sheet = [
+        Element(text="Type", resource_id="com.google.android.youtube:id/filter_dialog_content", bounds=(100, 500, 900, 620), clickable=True),
+        Element(text="Channels", bounds=(200, 650, 800, 760), clickable=True),
+        Element(text="Apply", bounds=(700, 1200, 980, 1300), clickable=True),
+    ]
+
+    class _MissedMoreScreen(XmlReplayScreen):
+        def __init__(self) -> None:
+            super().__init__("youtube", clock=clock, start_screen="results_top")
+            self._size = (1080, 2460)
+            self.more_taps = 0
+            self.stage = "results"
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "menu":
+                return list(menu)
+            if self.stage == "sheet":
+                return list(sheet)
+            return list(results)
+
+        def tap(self, element):
+            if element.says("More options"):
+                self.more_taps += 1
+                if self.more_taps >= 2:
+                    self.stage = "menu"
+            elif element.says("Search filters"):
+                self.stage = "sheet"
+            elif element.says("Apply"):
+                self.stage = "results"
+
+    s1 = _MissedMoreScreen()
+    yt1 = runner(clock, s1, watch_time=600)
+    assert yt1._open_channel_filter(results, 2460) is True
+    assert s1.more_taps == 2
+
+    video_screen = [
+        Element(desc="Video player", bounds=(0, 108, 1080, 720)),
+        Element(desc="Ad Info", bounds=(24, 650, 140, 700)),
+    ]
+    recovered_results = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+        Element(desc="Close minimized player", bounds=(960, 2060, 1060, 2160), clickable=True),
+        Element(desc="Go to channel hololive English", bounds=(36, 900, 252, 1116), clickable=True),
+    ]
+
+    class _AccidentalVideoScreen(XmlReplayScreen):
+        def __init__(self) -> None:
+            super().__init__("youtube", clock=clock, start_screen="results_top")
+            self._size = (1080, 2460)
+            self.in_video = True
+            self.closed_mini = False
+            self.backs = 0
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.in_video:
+                return list(video_screen)
+            return [e for e in recovered_results if not (self.closed_mini and e.says("Close minimized player"))]
+
+        def press_back(self):
+            self.backs += 1
+            self.in_video = False
+
+        def tap(self, element):
+            if element.says("Close minimized player"):
+                self.closed_mini = True
+
+    s2 = _AccidentalVideoScreen()
+    yt2 = runner(clock, s2, watch_time=600)
+    matches = yt2._find_channel_results({"hololiveenglish": "hololive English"}, filtered=False, deadline=clock.now() + 30)
+    assert s2.backs == 1
+    assert s2.closed_mini is True
+    assert matches and matches[0][0] == "hololiveenglish"

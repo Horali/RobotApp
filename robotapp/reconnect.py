@@ -81,10 +81,38 @@ def parse_devices_long(output: str) -> dict[str, dict[str, str]]:
     return found
 
 
+_FORBIDDEN_SERIAL_TOKENS: tuple[str, ...] = (
+    "rrcy1032y6f",
+    "sm_s936b",
+    "sm-s936b",
+    "sm_",
+    "sm-",
+    "samsung",
+    "galaxy",
+)
+_FORBIDDEN_IPS: frozenset[str] = frozenset({"192.168.1.67"})
+
+
+def _normalize_model(model: str) -> str:
+    return (model or "").strip().lower().replace(" ", "_")
+
+
+def _is_forbidden_target(target: str) -> bool:
+    """True when a serial, mDNS name, or host:port matches the owner's personal Samsung."""
+    raw = (target or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if any(tok in low for tok in _FORBIDDEN_SERIAL_TOKENS):
+        return True
+    host = raw.split(":", 1)[0].strip()
+    return host in _FORBIDDEN_IPS
+
+
 def _is_forbidden_model(model: str) -> bool:
     """True when `model` identifies the owner's personal Samsung or another disallowed device."""
     low = (model or "").strip().lower()
-    return low.startswith(("sm_", "sm-")) or "samsung" in low or "galaxy" in low
+    return any(tok in low for tok in ("sm_", "sm-", "samsung", "galaxy"))
 
 
 def _is_infinix_model(model: str) -> bool:
@@ -103,7 +131,11 @@ def load_transport_cache(path: Path | None) -> tuple[list[str], str]:
         return [], ""
     if not isinstance(raw, dict):
         return [], ""
-    transports = [str(x).strip() for x in (raw.get("transports") or []) if str(x).strip()]
+    transports = [
+        str(x).strip()
+        for x in (raw.get("transports") or [])
+        if str(x).strip() and not _is_forbidden_target(str(x).strip())
+    ]
     model = str(raw.get("device_model") or "").strip()
     if _is_forbidden_model(model):
         # A forbidden model means the cache was written from the owner's Samsung: discard
@@ -124,7 +156,8 @@ def save_transport_cache(
         return
     try:
         existing, old_model = load_transport_cache(path)
-        merged = _dedupe([*transports, *existing])[:max_entries]
+        clean_inputs = [str(x).strip() for x in transports if str(x).strip() and not _is_forbidden_target(str(x).strip())]
+        merged = _dedupe([*clean_inputs, *existing])[:max_entries]
         clean_new = "" if _is_forbidden_model(device_model) else (device_model or "").strip()
         clean_old = "" if _is_forbidden_model(old_model) else old_model
         model = clean_new or clean_old
@@ -295,18 +328,19 @@ class Reconnector:
                 return False, ""
         else:
             # Missing `devices -l` row or metadata: fail closed.
+            if _is_forbidden_target(serial):
+                return False, ""
             if long_devs:
                 return False, ""
             if not (self.allow_shell_verify and usb_serial) or self.devices().get(serial) != "device":
                 return False, ""
         model = str(meta.get("model") or "").strip()
-        low = model.lower()
-        if _is_forbidden_model(model):
+        if _is_forbidden_target(serial) or _is_forbidden_model(model):
             return False, model
         _, cached_model = load_transport_cache(self.cache_path)
         exp = (expected_model or self.expected_model or cached_model).strip()
         if exp and model:
-            return (low == exp.lower()), model
+            return (_normalize_model(model) == _normalize_model(exp)), model
         if self.allow_shell_verify and usb_serial and (not model or not exp):
             code, out = self._adb("-s", serial, "shell", "getprop", "ro.serialno", timeout=4.0)
             if code == 0 and out.strip():
@@ -370,12 +404,30 @@ class Reconnector:
         cached_serials, cached_model = load_transport_cache(self.cache_path)
         exp_model = self.expected_model or cached_model
 
-        # Skip IPs known from mDNS to belong to OTHER phones (e.g. user's personal Samsung S25+).
-        other_phone_ips: set[str] = set()
-        if usb_serial:
-            for svc in self.mdns_services():
-                if usb_serial not in svc.name:
-                    other_phone_ips.add(svc.address.split(":")[0])
+        # Skip IPs known from mDNS or `devices -l` to belong to OTHER/forbidden phones (even when usb_serial == "").
+        other_phone_ips: set[str] = set(_FORBIDDEN_IPS)
+        inferred_usb = (usb_serial or "").strip()
+        if not inferred_usb:
+            for cand in (configured_serial, *cached_serials):
+                m = re.match(r"^adb-([A-Za-z0-9]+)-", (cand or "").strip())
+                if m and not _is_forbidden_target(m.group(1)):
+                    inferred_usb = m.group(1)
+                    break
+        for dev_serial, meta in self.devices_long().items():
+            if _is_forbidden_target(dev_serial) or _is_forbidden_model(str(meta.get("model") or "")):
+                host = dev_serial.split(":", 1)[0].strip()
+                if host:
+                    other_phone_ips.add(host)
+        for svc in self.mdns_services():
+            svc_ip = svc.address.split(":", 1)[0].strip()
+            if not svc_ip:
+                continue
+            if (
+                _is_forbidden_target(svc.name)
+                or _is_forbidden_target(svc.address)
+                or (inferred_usb and inferred_usb not in svc.name)
+            ):
+                other_phone_ips.add(svc_ip)
 
         excluded_addrs = set(exclude)
         arp_ips = [ip for ip in arp_hosts_fn(prefix) if ip not in other_phone_ips]
@@ -419,7 +471,7 @@ class Reconnector:
 
     def connect(self, serial: str, *, timeout: float = 3.0) -> bool:
         """`adb connect`, with a short timeout: a stale Wi-Fi address must not hang the whole job."""
-        if not serial:
+        if not serial or _is_forbidden_target(serial):
             return False
         code, out = self._adb("connect", serial, timeout=min(timeout, self.timeout))
         low = out.lower()
@@ -447,6 +499,8 @@ class Reconnector:
         ]
         candidates: list[str] = []
         for service in ordered:
+            if _is_forbidden_target(service.name) or _is_forbidden_target(service.address):
+                continue
             if usb_serial and usb_serial not in service.name:
                 continue
             if service.address not in candidates:
@@ -669,8 +723,36 @@ class Reconnector:
                 self.disconnect(cand)
             return False
 
+        def _is_mdns_alias(cand: str) -> bool:
+            low = (cand or "").strip().lower()
+            return low.endswith(("._adb-tls-connect._tcp", "._adb._tcp")) or "._adb-tls-connect." in low
+
+        def _is_confirmed_foreign(cand: str, long_map: dict[str, dict[str, str]]) -> bool:
+            if _is_forbidden_target(cand):
+                return True
+            meta = long_map.get(cand)
+            if not meta:
+                return False
+            model = (meta.get("model") or "").strip()
+            if _is_forbidden_model(model):
+                return True
+            if exp_model and model and _normalize_model(model) != _normalize_model(exp_model):
+                return True
+            if meta.get("state") == "device":
+                ok, _ = self._matches_this_phone(
+                    cand,
+                    usb_serial=usb_serial,
+                    expected_model=exp_model,
+                    long_map=long_map,
+                )
+                return not ok
+            return False
+
         # 1. Instant fast-path: any alternative transport already listed as "device".
         devs = self.devices()
+        if not devs and self._clock() < deadline:
+            self.ensure_server()
+            devs = self.devices()
         long_devs = self.devices_long()
         for cand in other_candidates:
             if devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
@@ -692,22 +774,32 @@ class Reconnector:
                 return serial, _dedupe([serial, *ordered_pool])
 
         # 2. If any known transport (or failed_serial) is "offline", poke adb once and re-check.
-        if any(devs.get(c) == "offline" for c in ordered_pool) and self._clock() < deadline:
+        if (any(devs.get(c) == "offline" for c in ordered_pool) or _is_mdns_alias(failed_serial)) and self._clock() < deadline:
             self.reconnect_offline()
             devs = self.devices()
             long_devs = self.devices_long()
-            for cand in other_candidates:
-                if devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
+            for cand in (*other_candidates, failed_serial):
+                if cand and devs.get(cand) == "device" and _allowed(cand, long_map=long_devs):
                     self.remember([cand])
                     return cand, _dedupe([cand, *ordered_pool])
+            for serial, meta in long_devs.items():
+                if (
+                    is_wifi_serial(serial)
+                    and meta.get("state") == "device"
+                    and self._matches_this_phone(
+                        serial, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs
+                    )[0]
+                ):
+                    self.remember([serial])
+                    return serial, _dedupe([serial, *ordered_pool])
 
         # 3. Fast connect on known Wi-Fi alternatives (excluding the one that just died).
         for cand in other_candidates:
             if self._clock() >= deadline:
                 break
-            if not is_wifi_serial(cand):
+            if not is_wifi_serial(cand) or _is_mdns_alias(cand):
                 continue
-            if cand in long_devs and not _allowed(cand, long_map=long_devs):
+            if _is_confirmed_foreign(cand, long_devs):
                 continue
             rem = max(1.0, min(2.5, deadline - self._clock()))
             if self.connect(cand, timeout=rem) and _allowed(cand, newly_connected=True):
@@ -715,14 +807,14 @@ class Reconnector:
                 return cand, _dedupe([cand, *ordered_pool])
 
         # 4. mDNS discovery for this phone (catches DHCP IP shifts + TLS port changes + `:5555`).
-        forbidden_ips: set[str] = set()
+        forbidden_ips: set[str] = set(_FORBIDDEN_IPS)
         if self._clock() < deadline:
+            devs = self.devices()
             long_devs = self.devices_long()
-            forbidden_ips = {
+            forbidden_ips |= {
                 s.split(":")[0]
                 for s in long_devs
-                if is_wifi_serial(s)
-                and not self._matches_this_phone(s, usb_serial=usb_serial, expected_model=exp_model, long_map=long_devs)[0]
+                if is_wifi_serial(s) and ":" in s and _is_confirmed_foreign(s, long_devs)
             }
             mdns_addrs = self.mdns_candidates(usb_serial=usb_serial)
             for addr in mdns_addrs:
@@ -760,11 +852,19 @@ class Reconnector:
 
         # 5. Last resort within budget: quick bounce of failed Wi-Fi serial, or re-check USB/cable.
         if self._clock() < deadline and is_wifi_serial(failed_serial):
-            self.disconnect(failed_serial)
-            rem = max(1.0, min(2.5, deadline - self._clock()))
-            if self.connect(failed_serial, timeout=rem) and _allowed(failed_serial, newly_connected=True):
-                self.remember([failed_serial])
-                return failed_serial, _dedupe([failed_serial, *ordered_pool])
+            if _is_mdns_alias(failed_serial):
+                self.reconnect_offline()
+                devs = self.devices()
+                long_devs = self.devices_long()
+                if devs.get(failed_serial) == "device" and _allowed(failed_serial, long_map=long_devs):
+                    self.remember([failed_serial])
+                    return failed_serial, _dedupe([failed_serial, *ordered_pool])
+            else:
+                self.disconnect(failed_serial)
+                rem = max(1.0, min(2.5, deadline - self._clock()))
+                if self.connect(failed_serial, timeout=rem) and _allowed(failed_serial, newly_connected=True):
+                    self.remember([failed_serial])
+                    return failed_serial, _dedupe([failed_serial, *ordered_pool])
 
         if self._clock() < deadline and cable_fallback:
             devs = self.devices()

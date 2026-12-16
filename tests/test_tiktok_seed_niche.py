@@ -4,13 +4,17 @@ from types import SimpleNamespace
 import pytest
 
 from robotapp.ui import Element
+from robotapp.warmup import tiktok as tiktok_mod
 from robotapp.warmup.first_post import S11_GATE_REPAIRS_ENV, PhoneGateReader, _tiktok_studio_state
+from robotapp.warmup.creators import is_niche, platform_seed_allowlist
 from robotapp.warmup.nichebench import ROOT, S11_NAME, SHARED_DATA, load_dump
 from robotapp.warmup.replay_screen import (
     WARMUP_SEARCH_FIXTURES, ReplayPhone, ReplayWarmupDriver, SimClock, XmlReplayScreen,
     build_vtubers_spec, load_xml_elements,
 )
-from robotapp.warmup.seed_steer import SeedTarget, is_real_video_player, record_seeded_handle
+from robotapp.warmup.seed_steer import (
+    SeedTarget, is_real_video_player, recent_seeded_handles, record_seeded_handle,
+)
 from robotapp.warmup.tiktok import TikTokWarmup, _MAX_ITERS
 
 
@@ -33,6 +37,8 @@ def replay(*handles, screen_type=XmlReplayScreen, watch_time_s=1200):
 
 
 class SeedProfileScreen(XmlReplayScreen):
+    profile_display_name = DISPLAY_NAME
+
     def tap(self, element):
         if self.screen_state == "creator_profile" and element.resource_id.endswith(":id/f_g"):
             x, y, _, _ = element.bounds
@@ -48,7 +54,7 @@ class SeedProfileScreen(XmlReplayScreen):
                 tiles.append(Element(resource_id="tiktok:id/f_g", clickable=True, bounds=(x, y, x + 350, y + 400)))
             return [
                 Element(text="Notifications", bounds=(36, 338, 220, 374)),
-                Element(text=f"\u2066{DISPLAY_NAME}\u2069", bounds=(36, 292, 668, 376)),
+                Element(text=f"\u2066{self.profile_display_name}\u2069", bounds=(36, 292, 668, 376)),
                 Element(text=f"@{self.current_profile_handle}", resource_id="tiktok:id/ta5",
                         bounds=(36, 382, 493, 427)),
                 *tiles,
@@ -349,6 +355,12 @@ def test_r3b_tt_users_error_taps_retry_before_swiping() -> None:
                 return
             super().tap(element)
 
+        def tap_xy(self, x: int, y: int) -> None:
+            if self.stage == "users_loaded" and row_el.bounds[1] - 50 <= y <= row_el.bounds[3] + 50:
+                self.stage = "creator_profile"
+                return
+            super().tap_xy(x, y)
+
         def swipe_curve(self, plan):
             self.scrolls += 1
 
@@ -440,3 +452,179 @@ def test_r4_tt_retries_users_tab_when_top_stays_selected(tmp_path, monkeypatch) 
     assert tt._seed_creator(target, seed_deadline_t=driver.clock() + 180.0) == "hololive_official"
     assert screen.users_taps == 2
     assert any(ev.get("t") == "seed_profile" and ev.get("ok") is True for ev in driver.events)
+
+
+def test_long_session_prefers_self_niche_seed_handles_in_continuation_order(monkeypatch):
+    def candidate_calls(*, long_session):
+        worker, driver, screen = replay(PRIMARY, RECENT, SECOND)
+        driver.nsf2_long_session = long_session
+        offered = []
+
+        def fake_open(handles, *, deadline):
+            offered.append(list(handles))
+            return handles[0]
+
+        monkeypatch.setattr(worker, "_open_seed_profile", fake_open)
+        monkeypatch.setattr(worker, "_watch_profile_videos", lambda *args, **kwargs: 1)
+        assert worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=driver.clock() + 1800)
+        return offered
+
+    orig_allow = platform_seed_allowlist
+
+    def _allow_with_plain(brand_name, platform):
+        base = orig_allow(brand_name, platform)
+        out = {}
+        inserted = False
+        for k, v in base.items():
+            if k == "nekomataokayu_hololive" and not inserted:
+                out["plaincreator"] = {
+                    "name": "Plain Creator",
+                    "handle": "plaincreator",
+                    "verified_title": "",
+                    "role": "related",
+                }
+                inserted = True
+            out[k] = v
+        if not inserted:
+            out["plaincreator"] = {
+                "name": "Plain Creator",
+                "handle": "plaincreator",
+                "verified_title": "",
+                "role": "related",
+            }
+        return out
+
+    monkeypatch.setattr(tiktok_mod, "platform_seed_allowlist", _allow_with_plain)
+    assert all(
+        is_niche(h, "vtubers")
+        for h in ("hololive_official", "hololive_en", "hololiveid_official", "nekomataokayu_hololive", "kobokanaeru")
+    )
+    assert not is_niche("plaincreator", "vtubers")
+
+    default = candidate_calls(long_session=False)
+    assert len(default) == 1
+    assert default[0][0] == PRIMARY
+    assert default[0].index("plaincreator") < default[0].index("nekomataokayu_hololive")
+
+    long_run = candidate_calls(long_session=True)
+    assert long_run[0][0] == PRIMARY
+    continuation = long_run[1]
+    for niche_handle in ("hololive_official", "hololive_en", "hololiveid_official", "nekomataokayu_hololive"):
+        assert continuation.index(niche_handle) < continuation.index("plaincreator")
+    assert continuation[:3] == ["hololive_official", "hololive_en", "hololiveid_official"]
+
+
+def test_long_session_skips_non_niche_seed_video_then_watches_next_niche_video():
+    class SwipingSeedScreen(SeedProfileScreen):
+        def swipe_curve(self, plan):
+            super().swipe_curve(plan)
+            if self.screen_state == "seed_watch":
+                self.video_index = self.profile_video_idx
+
+        def swipe_up(self):
+            super().swipe_up()
+            if self.screen_state == "seed_watch":
+                self.video_index = self.profile_video_idx
+
+    handle = "plaincreator"
+    assert is_niche(handle, "vtubers") is False
+    worker, driver, screen = replay(handle, screen_type=SwipingSeedScreen)
+    driver.nsf2_long_session = True
+    screen.screen_state = "creator_profile"
+    screen.current_profile_handle = handle
+    screen.videos = [
+        (handle, "Premier League football highlight", "· 1d ago", "Track A"),
+        (handle, "Hololive clip #hololive", "· 2d ago", "Track B"),
+    ]
+
+    watched = worker._watch_profile_videos(handle, deadline=driver.clock() + 180, count=1, seed=True)
+
+    assert watched == 1
+    assert screen.video_index == 1
+    assert driver.videos_seen == 1
+    assert len(driver.items_log) == 1
+    assert driver.watch_s < 60
+    seed_watches = [event for event in driver.events if event["t"] == "seed_watch"]
+    assert len(seed_watches) == 1 and seed_watches[0]["full_watch"] is True
+
+
+def test_long_session_self_niche_handle_skips_display_name_non_niche_videos_and_exits_profile():
+    class CountingSeedScreen(SeedProfileScreen):
+        profile_display_name = "Plain Display Name"
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.tile_taps = 0
+
+        def tap(self, element):
+            if self.screen_state == "creator_profile" and element.resource_id.endswith(":id/f_g"):
+                self.tile_taps += 1
+            super().tap(element)
+
+        def swipe_curve(self, plan):
+            super().swipe_curve(plan)
+            if self.screen_state == "seed_watch":
+                self.video_index = self.profile_video_idx
+
+    assert is_niche(PRIMARY, "vtubers") is True
+    worker, driver, screen = replay(PRIMARY, screen_type=CountingSeedScreen)
+    driver.nsf2_long_session = True
+    screen.screen_state = "users_results"
+    screen.videos = [
+        ("Plain Display Name", f"Premier League football highlight {i}", f"· {i + 1}d ago", f"Track {i}")
+        for i in range(10)
+    ]
+    deadline = driver.clock() + 180
+
+    handle = worker._open_seed_profile([PRIMARY], deadline=deadline)
+    assert handle == PRIMARY
+    watched = worker._watch_profile_videos(handle, deadline=deadline, count=4, seed=True)
+
+    assert watched == 0
+    assert driver.videos_seen == 0
+    assert not driver.items_log
+    assert not any(event["t"] == "seed_watch" for event in driver.events)
+    assert screen.tile_taps == 1
+    assert screen.screen_state == "creator_profile"
+
+
+def _long_session_worker(monkeypatch, ledger_path, offered=None):
+    worker, driver, _ = replay(PRIMARY, RECENT, SECOND, watch_time_s=0)
+    driver.nsf2_long_session = True
+    driver.search_ledger_path = ledger_path
+
+    def fake_open(handles, *, deadline):
+        if offered is not None:
+            offered.append(list(handles))
+        return handles[0]
+
+    monkeypatch.setattr(worker, "_open_seed_profile", fake_open)
+    monkeypatch.setattr(worker, "_watch_profile_videos", lambda *args, **kwargs: 1)
+    return worker, driver
+
+
+def test_long_session_records_primary_preferred_seed_handle_to_recent_seeds(tmp_path, monkeypatch):
+    ledger = tmp_path / "run1.json"
+    worker, driver = _long_session_worker(monkeypatch, ledger)
+
+    handle = worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=driver.clock() + 1800)
+
+    assert handle == PRIMARY
+    recent_path = tmp_path / "recent_seeds.json"
+    assert recent_path.is_file()
+    assert recent_seeded_handles("tiktok", ledger_path=recent_path) == {PRIMARY}
+
+
+def test_long_session_second_run_rotates_past_recorded_primary_to_fresh_niche_handle(tmp_path, monkeypatch):
+    first_worker, first_driver = _long_session_worker(monkeypatch, tmp_path / "run1.json")
+    first = first_worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=first_driver.clock() + 1800)
+    assert first == PRIMARY
+
+    offered = []
+    second_worker, second_driver = _long_session_worker(monkeypatch, tmp_path / "run2.json", offered=offered)
+    second = second_worker._seed_creator(SeedTarget("hololive", PRIMARY), seed_deadline_t=second_driver.clock() + 1800)
+
+    assert second == RECENT
+    assert second != first
+    assert offered[0][0] == RECENT
+    assert offered[0].index(RECENT) < offered[0].index(PRIMARY)
