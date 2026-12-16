@@ -450,3 +450,38 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 - `explore/nsf2-youtube` (`129d030`, `d1b91d5`) closed the `youtube.py` half of **`C-C10-2`** and **`C10`** (`0` bare-catch sites remain in `youtube.py`), closed **`H-C10-8`**, **`H-C3-1`**, **`M-C10-6(b)`** (`_resume_app_after_vpn`), and the YouTube half of **`M-C10-6(d)`**, and fixed the final `3` test failures.
 - Residual findings kept open: `probe_device.py:1021, 1027` (`_read_screen_ocr` bare `except Exception` -> tracked under `explore/nsf2-robustness` `C-C10-2` residual / `C10`) and minor `M-C13-1` (`base.py:888-894` `has_os_dialog_id` includes `android:id/statusBarBackground` / `navigationBarBackground`, plus `gms_help_overlay` unverified 2x Back return).
 - Operational note from `handoffs/nsf2-youtube.md`: YouTube live streak (`yt_fx_27..29`) is paused waiting for Queen Hora to unplug and reboot the Infinix phone (`system_server` ANR loop at `41.3 C`, load `31.4`).
+
+---
+
+## Cycle 14 — 2026-12-16 18:17–18:42 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 14 Tip SHA | Status in Cycle 14 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `3c5ea1f` | `f71d25b` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `cdc1dd5` | `cdc1dd5` | Already up to date (queued behind YouTube for post-reboot TT+IG smoke) |
+| `origin/explore/nsf2-youtube` | `d1b91d5` | `d1b91d5` | Already up to date (live `yt_fx_27` 1/3 PASS + `yt_fx_28` 2/3 PASS) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `f524583` | `6ebc4f6` | 3-way merge -> `3df7934` (2 conflict files resolved; 2 new commits: `a888c1c`, `6ebc4f6`) |
+
+### 2. Conflicts and resolutions (2 conflict files)
+1. **`robotapp/warmup/first_post.py:15-16` (merge of `origin/explore/niche-image-check` `6ebc4f6` -> `3df7934`):** Combined imports cleanly (`_is_fatal_stop` from `HEAD` + `_has_ad_or_search` and `is_own_account` from `a888c1c`).
+2. **`robotapp/warmup/nichebench.py:2133-2165` (`sample_probe_feed`, merge of `origin/explore/niche-image-check` `6ebc4f6` -> `3df7934`):** Kept `HEAD`'s `try:` loop (TikTok `_is_ad_or_live`, IG `_is_ig_comments_sheet` + back-out, `allow_heavy_enrich`, `watch_niche` block) and added `a888c1c`'s TikTok `_tiktok_live_kind` check and pre-enrich `own_handles | {account_handle}` `is_own_account` filter.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`0964085` / `f71d25b` vs `3df7934`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result: **`2171 passed, 0 failed, 0 skipped, 0 errors`** (`2171` total, duration `21m 31s`, `EXIT_CODE=0`) — **2nd consecutive 100% GREEN full-suite run!**
+- **Delta since Cycle 13 (`2170 passed, 0 failed`):** `+1` net new test in `tests/test_niche_image.py` (`+230` lines of Cycle 12 residual regressions covering batched `FOC`/ANR/system-popup validation, `mLastResumedActivity`, `_no_relink_rounds`, `TimeoutExpired`, active-player subtitles/Litho captions, `seed` vs `search_stream` evidence audit, and pre-enrich parity); `0` regressions.
+
+### 5. Review highlights (details in `docs/nsf2-review.md`)
+- **`explore/niche-image-check` (`a888c1c`, `6ebc4f6`) now has `0` open CRITICAL and `0` open HIGH findings!** Verified closed: `H-N3 #2` (`tools/nsf2_evidence.py:139-149, 352`), `H-C10-3` & `M-C12-5` (`niche_image.py:126-159, 1194-1212, 1249-1455` multi-line `FOC`/ANR/`SYSTEM_POPUP`, `mLastResumedActivity` filter, `_no_relink_rounds`, `TimeoutExpired`), `H-C10-4` (`feed_enrich.py:426-436, 754-950`), `H-C10-5` (`niche_image.py:133-141, 1093-1120` in-canvas `vision:ocr` & YT Litho `rid=""` subtitles), `H-C10-6` / `M-C12-4` parity on IG/TT/`first_post`/`nichebench`, `cli.py:2534, 2575` (`getattr(stop, "kind", ...)` & stripped `image_reason`), and `nichebench.py:209` (`has_img`). Only a minor MEDIUM residual remains on plain `NeedsHuman` at `cli.py:2524` (plus LOW `cli.py:3024` `LockHeld` exit code).
