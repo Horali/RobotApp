@@ -989,7 +989,15 @@ def test_c_c3_1_run_live_finally_skips_force_stop_during_blackout(tmp_path: Path
             expected_model=bench.MODEL,
             guard=SimpleNamespace(check=lambda *_a: None, cleanup=nullcontext),
             battery=lambda: SimpleNamespace(temperature_c=38.0, level=80),
-            shell=lambda cmd, **_k: "11" if "get-current-user" in cmd else "60000",
+            shell=lambda cmd, **_k: (
+                "11"
+                if "get-current-user" in cmd
+                else (
+                    "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+                    if "/proc/meminfo" in cmd
+                    else ("1.85 1.42 1.18 2/1120 14820\n" if "/proc/loadavg" in cmd else "60000")
+                )
+            ),
             switch_user=lambda _u: None,
             stop_user=lambda _u: None,
             force_stop=lambda pkg, user=0: force_stops.append(f"{pkg}:{user}"),

@@ -317,9 +317,18 @@ def test_live_probe_vpn_stop_releases_lock_and_restores_phone(tmp_path, monkeypa
     lock = SimpleNamespace(acquire=lambda **_kw: trace.append("lock"), release=lambda: trace.append("release"))
 
     def make_phone(_adb, _serial, guard, **_kw):
+        def _shell(command: str, timeout: int = 60) -> str:
+            if command == "am get-current-user":
+                return str(active[0])
+            if "/proc/meminfo" in command:
+                return "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+            if "/proc/loadavg" in command:
+                return "1.85 1.42 1.18 2/1120 14820\n"
+            return "30000"
+
         return SimpleNamespace(
             guard=guard,
-            shell=lambda command: str(active[0]) if command == "am get-current-user" else "30000",
+            shell=_shell,
             switch_user=lambda user: (trace.append(("switch", user)), active.__setitem__(0, user)),
             stop_user=lambda user: trace.append(("stop", user)),
             battery=lambda: SimpleNamespace(temperature_c=40.0, level=90),
@@ -373,9 +382,18 @@ def test_live_probe_opens_via_poster_and_budgets_remaining_time(tmp_path, monkey
     )
 
     def make_phone(_adb, _serial, guard, **_kw):
+        def _shell(cmd: str, timeout: int = 60) -> str:
+            if cmd == "am get-current-user":
+                return str(active[0])
+            if "/proc/meminfo" in cmd:
+                return "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+            if "/proc/loadavg" in cmd:
+                return "1.85 1.42 1.18 2/1120 14820\n"
+            return "30000"
+
         return SimpleNamespace(
             guard=guard,
-            shell=lambda cmd: str(active[0]) if cmd == "am get-current-user" else "30000",
+            shell=_shell,
             switch_user=lambda user: active.__setitem__(0, user),
             stop_user=lambda _user: None,
             start_app=lambda *_args, **_kw: pytest.fail("run_live should open via worker.poster._open()"),
@@ -558,9 +576,18 @@ def test_run_live_pins_adb_phone_to_infinix_model_and_cache(tmp_path, monkeypatc
 
     def capture_phone(adb, serial, guard, **kwargs):
         captured.update({"adb": adb, "serial": serial, **kwargs})
+        def _shell(command: str, timeout: int = 60) -> str:
+            if command == "am get-current-user":
+                return "0"
+            if "/proc/meminfo" in command:
+                return "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+            if "/proc/loadavg" in command:
+                return "1.85 1.42 1.18 2/1120 14820\n"
+            return "30000"
+
         return SimpleNamespace(
             guard=guard,
-            shell=lambda command: "0" if command == "am get-current-user" else "30000",
+            shell=_shell,
             switch_user=lambda _u: None,
             stop_user=lambda _u: None,
             battery=lambda: SimpleNamespace(temperature_c=36.0, level=90),
@@ -590,9 +617,18 @@ def test_run_live_pins_adb_phone_to_infinix_model_and_cache(tmp_path, monkeypatc
 
 def test_run_live_aggregates_feed_swipe_checkpoints(tmp_path, monkeypatch):
     def make_phone(_adb, _serial, guard, **_kw):
+        def _shell(command: str, timeout: int = 60) -> str:
+            if command == "am get-current-user":
+                return "11"
+            if "/proc/meminfo" in command:
+                return "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+            if "/proc/loadavg" in command:
+                return "1.85 1.42 1.18 2/1120 14820\n"
+            return "30000"
+
         return SimpleNamespace(
             guard=guard,
-            shell=lambda command: "11" if command == "am get-current-user" else "30000",
+            shell=_shell,
             switch_user=lambda _u: None,
             stop_user=lambda _u: None,
             battery=lambda: SimpleNamespace(temperature_c=36.0, level=90),

@@ -87,6 +87,17 @@ def _make_live_env(
                 stdout=f"  level: 88\n  temperature: {temp_tenths}\n  status: 2\n".encode(),
                 stderr=b"",
             )
+        if "__RB_BSEP_" not in shell_cmd and "/proc/meminfo" in shell_cmd:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    b"MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\n"
+                    b"SwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+                ),
+                stderr=b"",
+            )
+        if "__RB_BSEP_" not in shell_cmd and "/proc/loadavg" in shell_cmd:
+            return SimpleNamespace(returncode=0, stdout=b"1.85 1.42 1.18 2/1120 14820\n", stderr=b"")
         return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(adb_mod.subprocess, "run", fake_subprocess_run)
