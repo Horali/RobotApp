@@ -58,6 +58,11 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- Brand files, no code edit per brand (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-brandfiles`; touches ClipMaker, CustomBrowser): `handoffs/brand-files.md`.
+- TikTok Continue with Google (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-ttgoogle`): `handoffs/tiktok-google-signin.md`.
+- Phone health guard, low RAM and system ANR (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-phonehealth`): `handoffs/phone-health-guard.md`.
+- Proxy research for 6 new brands (Status: `active`, ULTRA 2 Neon, docs only): `handoffs/proxy-research.md`.
+- Chameleon warmup view (Status: `active`; task file in ClipMaker): `../ClipMaker/handoffs/warmup-view.md`.
 - Niche seed feed round 2 ([NSF2], branch `explore/niche-seed-feed-2`, worktree `RobotApp-nsf2`, Status: `active`; Astra orchestrator + Gemini workers, replaces the agent setup pilot): `docs/niche-seed-feed-2-goal-prompt.md`, task file `handoffs/niche-seed-feed-2.md` on the branch.
 - Niche detection (Status: `active`, Neon thread mcp:4b7d4ef3, code on the NSF2 branch): `handoffs/niche-text-match.md`.
 - NSF2 fixes (Status: `active`, ULTRA Neon, worktree `RobotApp-nsf2-fix`): `handoffs/nsf2-fixes.md`.
