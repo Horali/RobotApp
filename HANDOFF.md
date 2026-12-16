@@ -58,7 +58,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Brand files, no code edit per brand (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-brandfiles`; touches ClipMaker, CustomBrowser): `handoffs/brand-files.md`.
+- Brand files, no code edit per brand (Status: `waiting` on PM merge, ULTRA 2 Neon, worktree `RobotApp-brandfiles`, branch `feat/brand-files` pushed in 3 repos; touches ClipMaker, CustomBrowser): `handoffs/brand-files.md`.
 - TikTok Continue with Google (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-ttgoogle`): `handoffs/tiktok-google-signin.md`.
 - Phone health guard, low RAM and system ANR (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-phonehealth`): `handoffs/phone-health-guard.md`.
 - Proxy research for 6 new brands (Status: `active`, ULTRA 2 Neon, docs only): `handoffs/proxy-research.md`.
