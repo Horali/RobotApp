@@ -10,14 +10,15 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
-from ..adb import AdbPhone
-from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
+from ..adb import AdbLinkLostError, AdbPhone
+from ..errors import AbortPost, NeedsHuman, NonRecoverableStop, RobotError
 from ..journal import Journal
 from ..post.base import keyboard_visible
 from ..post.youtube import HOME, YOUTUBE, YouTubePoster
 from ..ui import Element, find, find_exact
+from ..window import LockHeld, OutsideWindow
 from . import creators
-from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements, is_already_liked, is_safe_warmup_target
+from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, _is_fatal_stop, comment_appears_in_sheet, filter_app_elements, is_already_liked, is_safe_warmup_target
 from .creators import platform_seed_allowlist
 from .feed_enrich import enrich_feed_niche
 from .first_post import S11_GATE_REPAIRS_ENV
@@ -58,6 +59,11 @@ from .seed_steer import (
 )
 
 log = logging.getLogger("robotapp")
+
+
+def _is_youtube_fatal_stop(exc: BaseException) -> bool:
+    """True when an exception is a hard safety, window, lock, link, or RobotError stop."""
+    return _is_fatal_stop(exc) or isinstance(exc, (AbortPost, RobotError))
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
@@ -281,7 +287,7 @@ class YouTubeWarmup:
         except SessionCutoff as stop:
             log.info("youtube warmup ended early (%s): %s", stop.reason_code, stop)
             return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
-        except NeedsHuman:
+        except (NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("youtube warmup failed: %s", exc)
@@ -314,8 +320,9 @@ class YouTubeWarmup:
             if attempt in (1, 3):
                 try:
                     self.poster._open_you()
-                except RuntimeError:
-                    pass
+                except RuntimeError as exc:
+                    if _is_youtube_fatal_stop(exc):
+                        raise
         want = norm_handle_strict(getattr(self.spec, "account_handle", "") or "")
         if yt_handle is None and (channel is not None or view_channel is not None):
             if view_channel is not None and self.driver.safe_tap(view_channel):
@@ -358,6 +365,8 @@ class YouTubeWarmup:
             try:
                 self.poster._open()
             except Exception as exc:  # noqa: BLE001
+                if _is_youtube_fatal_stop(exc):
+                    raise
                 log.info("youtube: restart before the second channel read failed (%s)", type(exc).__name__)
             return self._read_you_channel_and_handle(_restart_once=False)
         if channel is None and yt_handle is None:
@@ -434,29 +443,39 @@ class YouTubeWarmup:
         return out
 
     def _with_optional_ocr(self, finder):
-        def safe_filter(raw: list[Element]) -> list[Element]:
-            filtered = filter_app_elements(raw)
+        def safe_filter(raw: list[Element] | None, *, force_ocr: bool = False) -> list[Element]:
+            filtered = filter_app_elements(raw or [])
             if self.driver._detect_focus_hijack("youtube", filtered):
                 self.driver.check_environment(filtered)
                 if getattr(self.driver, "recovered_focus", False):
-                    filtered = filter_app_elements(self.screen.elements())
+                    if force_ocr:
+                        try:
+                            recovered_raw = self.screen.elements(force_ocr=True)
+                        except TypeError:
+                            recovered_raw = self.screen.elements()
+                    else:
+                        recovered_raw = self.screen.elements()
+                    filtered = filter_app_elements(recovered_raw or [])
             return filtered
 
         try:
-            return find_with_ocr_fallback(self.screen, finder, filter_fn=safe_filter)
-        except (AbortPost, NeedsHuman, NonRecoverableStop, SessionCutoff):
-            raise
+            return find_with_ocr_fallback(
+                self.screen,
+                finder,
+                filter_fn=lambda raw: safe_filter(raw, force_ocr=False),
+                ocr_filter_fn=lambda raw: safe_filter(raw, force_ocr=True),
+            )
         except Exception as exc:  # noqa: BLE001 - OCR may be unavailable
+            if _is_youtube_fatal_stop(exc):
+                raise
             log.debug("youtube: OCR fallback unavailable (%s)", type(exc).__name__)
-            elements = safe_filter(self.screen.elements())
+            elements = safe_filter(self.screen.elements(), force_ocr=False)
             return finder(elements), elements, False
 
     def _find_search_button_with_ocr(self) -> Element | None:
         _, height = self.screen.size()
-        btn, _, _ = find_with_ocr_fallback(
-            self.screen,
+        btn, _, _ = self._with_optional_ocr(
             lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")), None),
-            filter_fn=filter_app_elements,
         )
         return btn
 
@@ -669,7 +688,9 @@ class YouTubeWarmup:
                 e for e in ocr_raw
                 if (e.text or e.desc) and (e.bounds, e.text, e.desc) not in existing_sigs
             ]
-        except Exception:  # noqa: BLE001 - OCR may be unavailable
+        except Exception as exc:  # noqa: BLE001 - OCR may be unavailable
+            if _is_youtube_fatal_stop(exc):
+                raise
             ocr_labels = []
 
         for e in ocr_labels:
@@ -706,7 +727,12 @@ class YouTubeWarmup:
     def _uses_guarded_screen(self) -> bool:
         mod = sys.modules.get("robotapp.warmup.nichebench")
         guarded_cls = getattr(mod, "GuardedScreen", None) if mod is not None else None
-        return guarded_cls is not None and isinstance(self.screen, guarded_cls)
+        if guarded_cls is not None and isinstance(self.screen, guarded_cls):
+            return True
+        return any(
+            cls.__name__ == "GuardedScreen" and cls.__module__ == "robotapp.warmup.nichebench"
+            for cls in type(self.screen).__mro__
+        )
 
     def _recover_blank_shorts_grid_and_watch(
         self,
@@ -2905,7 +2931,9 @@ class YouTubeWarmup:
             return None, False
         try:
             ocr_els = filter_app_elements(self.screen.elements(force_ocr=True))
-        except Exception:  # noqa: BLE001 - OCR may be unavailable
+        except Exception as exc:  # noqa: BLE001 - OCR may be unavailable
+            if _is_youtube_fatal_stop(exc):
+                raise
             return None, False
         if self._seed_playing(ocr_els, shorts=True):
             return ocr_els, False
@@ -3055,7 +3083,9 @@ class YouTubeWarmup:
             return creator, caption
         try:
             ocr_els = filter_app_elements(self.screen.elements(force_ocr=True))
-        except Exception:  # noqa: BLE001 - OCR may be unavailable
+        except Exception as exc:  # noqa: BLE001 - OCR may be unavailable
+            if _is_youtube_fatal_stop(exc):
+                raise
             return creator, caption
         if any(
             e.resource_id.endswith((":id/search_query", ":id/search_edit_text"))
