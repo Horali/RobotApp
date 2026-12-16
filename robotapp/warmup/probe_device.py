@@ -1269,7 +1269,35 @@ def _extract_youtube_handle_robust(
 ) -> str | None:
     from .youtube import extract_youtube_handle
 
-    return extract_youtube_handle(elements, height)
+    direct = extract_youtube_handle(elements, height)
+    if direct is not None:
+        return direct
+    # RapidOCR sometimes inserts whitespace between "@" and the ASCII handle (e.g. "@ vtubersclips90").
+    # Normalize ONLY that whitespace on vision:ocr elements — never fold lookalike characters.
+    ocr_norm: list[Element] = []
+    for e in elements:
+        if e.resource_id != "vision:ocr":
+            continue
+        raw_t = strip_bidi(e.text or "")
+        raw_d = strip_bidi(e.desc or "")
+        norm_t = re.sub(r"@\s+([A-Za-z0-9._-]{3,35})", r"@\1", raw_t)
+        norm_d = re.sub(r"@\s+([A-Za-z0-9._-]{3,35})", r"@\1", raw_d)
+        if norm_t != raw_t or norm_d != raw_d:
+            ocr_norm.append(
+                Element(
+                    text=norm_t,
+                    desc=norm_d,
+                    resource_id=e.resource_id,
+                    bounds=e.bounds,
+                    clickable=e.clickable,
+                    enabled=e.enabled,
+                    selected=e.selected,
+                    checked=e.checked,
+                )
+            )
+    if ocr_norm:
+        return extract_youtube_handle(ocr_norm, height)
+    return None
 
 
 def _read_youtube_identity_only(
