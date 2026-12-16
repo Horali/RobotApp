@@ -1691,7 +1691,7 @@ class InstagramWarmup:
                 screen_size=self.screen.size(),
             )
             f_sig = merge_niche_signals(sig, raw_f_sig) if same_creator else raw_f_sig
-            caption = f_sig.caption or f_caption or caption
+            caption = f_sig.caption or f_caption or (caption if same_creator else "")
             combined = f"{creator} {caption}".strip()
             f_niche_text = f_sig.text or combined
             f_niche_creator = f_sig.primary_handle or creator
