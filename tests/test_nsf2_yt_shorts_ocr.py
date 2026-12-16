@@ -977,6 +977,33 @@ def test_with_optional_ocr_recovers_from_recents_before_ocr(tmp_path):
     assert used_ocr is False
 
 
+def test_detect_non_recoverable_ignores_bare_puzzle_in_shorts_ocr_caption_but_keeps_real_captcha():
+    from robotapp.fake import FakePhone, fake_warmup_guard
+    from robotapp.recovery import detect_non_recoverable
+
+    phone = FakePhone(guard=fake_warmup_guard())
+    shorts_caption = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(0, 108, 1080, 2196)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(0, 108, 1080, 2196)),
+        Element(text="mr puzzles got the moves lol", desc="mr puzzles got the moves lol", resource_id="vision:ocr", bounds=(45, 1992, 583, 2042)),
+    ]
+    assert detect_non_recoverable(phone, shorts_caption, "youtube") is None
+
+    # Real CAPTCHA in OCR even over a player still stops.
+    ocr_captcha = [
+        *shorts_caption[:2],
+        Element(text="Drag the slider to fit the puzzle", desc="Drag the slider to fit the puzzle", resource_id="vision:ocr", bounds=(80, 900, 900, 980)),
+    ]
+    hit = detect_non_recoverable(phone, ocr_captcha, "youtube")
+    assert hit is not None and hit[1] == "captcha"
+
+    # Bare "puzzle" outside a playing short-form video still stops.
+    non_player = [Element(text="Complete the puzzle", desc="Complete the puzzle", resource_id="vision:ocr", bounds=(80, 900, 900, 980))]
+    hit2 = detect_non_recoverable(phone, non_player, "youtube")
+    assert hit2 is not None and hit2[1] == "captcha"
+
+
+
 
 
 
