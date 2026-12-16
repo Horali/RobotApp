@@ -12,10 +12,10 @@ from ..adb import AdbLinkLostError, AdbPhone
 from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..window import LockHeld, OutsideWindow
 from .base import SessionCutoff, filter_app_elements
-from .feed_enrich import enrich_feed_niche
+from .feed_enrich import _has_ad_or_search, enrich_feed_niche
 from .instagram import reel_metadata
 from .niche_extract import extract_niche_signals
-from .plan import norm_handle, stable_target_id
+from .plan import is_own_account, norm_handle, stable_target_id
 
 log = logging.getLogger("robotapp")
 
@@ -216,11 +216,22 @@ class PhoneGateReader:
             elements = self.read()
             if not elements:
                 return None
-            if self.platform == "tiktok" and not self.worker._on_foryou(elements):
+            if _has_ad_or_search(elements):
                 return None
+            if self.platform == "tiktok":
+                if not self.worker._on_foryou(elements):
+                    return None
+                if hasattr(self.worker, "_tiktok_live_kind") and self.worker._tiktok_live_kind(elements):
+                    return None
+                if hasattr(self.worker, "_is_ad_or_live") and self.worker._is_ad_or_live(elements):
+                    return None
+            spec_obj = getattr(self.worker, "spec", None)
+            own_handles = set(getattr(spec_obj, "own_handles", ()) or ())
+            if getattr(spec_obj, "account_handle", ""):
+                own_handles.add(str(spec_obj.account_handle))
             if repair_ig:
                 creator, caption = reel_metadata(elements)
-                if not creator:
+                if not creator or (own_handles and is_own_account(creator, own_handles)):
                     return None
                 enriched = enrich_feed_niche(
                     self.platform,
@@ -266,7 +277,7 @@ class PhoneGateReader:
                 raw_creator, raw_caption = self.worker._extract_shorts_meta(elements)
             else:
                 raw_creator, raw_caption = self.worker._extract_meta(elements)
-            if not raw_creator:
+            if not raw_creator or (own_handles and is_own_account(raw_creator, own_handles)):
                 return None
             enriched = enrich_feed_niche(
                 self.platform,

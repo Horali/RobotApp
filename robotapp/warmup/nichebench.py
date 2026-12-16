@@ -36,7 +36,7 @@ from .feed_enrich import enrich_feed_niche
 from .first_post import FEED_TABS, PhoneGateReader, _tiktok_studio_state, account_health
 from .instagram import InstagramWarmup, reel_authors, reel_metadata
 from .niche_extract import extract_niche_signals
-from .plan import stable_target_id
+from .plan import is_own_account, stable_target_id
 from .playback_proof import (
     PlaybackProofObserver,
     extract_player_time_s,
@@ -206,7 +206,7 @@ def score_feed(result: CaseResult, items: list[dict], limit: int) -> None:
             continue
         seen.add(key)
         result.feed_total += 1
-        result.feed_hits += bool(item.get("image_reason")) or creators.is_niche(
+        result.feed_hits += has_img or creators.is_niche(
             niche_text,
             "vtubers",
             creator_handle=creator,
@@ -1987,10 +1987,20 @@ def sample_probe_feed(
         if gate.platform == "instagram":
             creator, caption = reel_metadata(elements)
         elif gate.platform == "tiktok" and worker._on_foryou(elements):
+            if hasattr(worker, "_tiktok_live_kind") and worker._tiktok_live_kind(elements):
+                continue
+            if hasattr(worker, "_is_ad_or_live") and worker._is_ad_or_live(elements):
+                continue
             creator, caption = worker._extract_meta(elements)
         elif gate.platform == "youtube" and worker._seed_playing(elements, shorts=True):
             creator, caption = worker._extract_shorts_meta(elements)
         else:
+            continue
+        spec_obj = getattr(worker, "spec", None)
+        own_handles = set(getattr(spec_obj, "own_handles", ()) or ())
+        if getattr(spec_obj, "account_handle", ""):
+            own_handles.add(str(spec_obj.account_handle))
+        if own_handles and is_own_account(creator, own_handles):
             continue
         clean_creator = norm_handle_strict(creator)
         if not clean_creator and not is_live_phone:

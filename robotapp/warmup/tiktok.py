@@ -1287,7 +1287,8 @@ class TikTokWarmup:
                 continue
 
             creator, caption = self._extract_meta(app_els)
-            if is_own_account(creator, self.spec.own_handles):
+            own_handles = set(self.spec.own_handles) | ({self.spec.account_handle} if self.spec.account_handle else set())
+            if is_own_account(creator, own_handles):
                 log.info("tiktok warmup: skipping own account @%s", norm_handle(creator))
                 self.driver.swipe_next_feed_item()
                 continue
@@ -1341,9 +1342,7 @@ class TikTokWarmup:
                 self.driver.swipe_next_feed_item()
                 continue
 
-            if is_own_account(niche_creator or creator, self.spec.own_handles) or is_own_account(
-                creator, self.spec.own_handles
-            ):
+            if is_own_account(niche_creator or creator, own_handles) or is_own_account(creator, own_handles):
                 log.info("tiktok warmup: skipping own account @%s", norm_handle(niche_creator or creator))
                 self.driver.swipe_next_feed_item()
                 continue

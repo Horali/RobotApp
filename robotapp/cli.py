@@ -2345,7 +2345,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             feed = feed[:20]
             brand_ref = driver.brand_ref()
             hits = sum(
-                bool(item.get("image_reason"))
+                bool(str(item.get("image_reason") or "").strip())
                 or creators.is_niche(
                     item.get("niche_text") or item["text"],
                     brand_ref,
@@ -2386,7 +2386,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     except NeedsHuman as stop:
         emit({
             **stop.as_event(),
-            "reason_code": stop.kind,
+            "reason_code": getattr(stop, "kind", "needs_human"),
             "profile_id": spec.profile_id,
             "platform": spec.platform,
             "brand": spec.brand,
