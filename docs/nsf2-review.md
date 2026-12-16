@@ -1,9 +1,9 @@
-# NSF2 Deep Code Review (Ranked) — Cycle 16
+# NSF2 Deep Code Review (Ranked) — Cycle 17
 
-Reviewed branch: `explore/nsf2-integration` (`769490a`, combining `niche-seed-feed-2` `fddd6a7`, `nsf2-fixes` `cdc1dd5`, `nsf2-youtube` `5db1c13`, `nsf2-robustness` `5d0cde9`, `niche-image-check` `6ebc4f6`) vs `origin/main` (`458724c`).
-Cycle 16 delta: `nsf2-youtube` (`07396cd`, `5db1c13` — **CLOSED Cycle 1 `H5`** by refreshing live player elements & verifying creator before post-watch writes across all 3 platforms, added pull-to-refresh spinner wait in `first_post.py`, and fixed tall Sponsored ad blocking featured `View Channel` filter trigger; `0` new CRITICAL/HIGH findings).
-Full pytest result (base Python 3.12): **`2176 passed, 0 failed, 0 skipped`** (`2176` total, `20m 19s`, **`EXIT_CODE=0` — 4th consecutive 100% GREEN** run across all 5 merged branches!).
-Review date: `2026-12-16 21:30 WIB`. Every finding below was verified directly in the source files.
+Reviewed branch: `explore/nsf2-integration` (`d06c66c`, combining `niche-seed-feed-2` `fddd6a7`, `nsf2-fixes` `cdc1dd5`, `nsf2-youtube` `404ee84`, `nsf2-robustness` `5d0cde9`, `niche-image-check` `6ebc4f6`) vs `origin/main` (`9ac3591`).
+Cycle 17 delta: `nsf2-youtube` (`1ba90c1`, `0212683`, `404ee84` — added truncated `#sponsore\b` ad filter, `_open_search_edit` collapsed/ad-covered toolbar recovery, accidental `Video player` back-out + `More options` tap retry, and mid-run `screen_locked` self-heal; audited **`2` new HIGH findings** `H-C17-1` & `H-C17-2` on `screen_locked` + `1` MEDIUM `M-C17-1`; `0` new CRITICALs).
+Full pytest result (base Python 3.12): **`2179 passed, 0 failed, 0 skipped`** (`2179` total, `21m 54s`, **`EXIT_CODE=0` — 5th consecutive 100% GREEN** run across all 5 merged branches!).
+Review date: `2026-12-16 22:55 WIB`. Every finding below was verified directly in the source files.
 
 ---
 
@@ -13,13 +13,13 @@ Review date: `2026-12-16 21:30 WIB`. Every finding below was verified directly i
 | --- | --- | --- | --- |
 | **`explore/niche-seed-feed-2`** (`RobotApp-nsf2`) | **`0`** | **`C-N1`** (`recovery.py:66-76,182` strips `:id/title`/`:id/desc` across ALL 4 Guard 0 wordlists — still open after `7b3147e`), **`C3`** (`nsf2_evidence.py:150` drops `creator_handle`/`niche_extract`), **`C5`** (`playback_proof.py:1104,1146` `driver.sleep` leak), **`C7`** (`creators.py` GTA 6 Clips leak via `extra_keywords`/`learned_handles`), **`C8`** (`feed_enrich.py` SystemUI blind on `U2Screen` + pre-tap ads/LIVE), **`C9`** (`ProbeDriver` writes `data/learned_creators.json` + `_read_store()` wipe), **`C11`** (YT blank-grid recovery missing `seed_profile` + double events) | **`H-C11-1`** (`recovery.py:152` reads only `batched[1].splitlines()[0]`, missing `mFocusedWindow=ChallengeActivity` when line 0 is `mCurrentFocus=null`), `H-N1` (1-edit OCR `sololive`/`HaloLive`/`ironhouse`/`ytuber_clips`, `d->ol`, `vallure`), `H-N9` (`feed_enrich` swallows `write_guard`/`search_guard` + `remaining_items` starves 10–20 feeds), `H-N10` (YT CTA watermark on primary creator + 1-char `@9`), `H1`/`H2` (`creators.py` & `niche_extract.py`), `H8` (`extract_player_time_s` `None` on real YT Shorts + looping clips), `H11` (3-app `same_creator=False` caption leak), `H13` (`out.mkdir()` before lock), `H17`/`H18` (`youtube_route.py` blank-Litho & 22/34 hyphenated titles), `H20`–`H25` |
 | **`explore/nsf2-fixes`** (`RobotApp-nsf2-fix`) | **`0`** | **`C2`** (`WatchEvidence` stays hooked during post-seed `sample_probe_feed`), **`C4`** (`base.py:1232-1266` wall-clock credits VPN/Play-sheet stalls + screencap before `check_environment()`), **`C6`** (`niche_writes.py` bypasses `engage_after_s`, Day-1 follow ban, `is_own_account` for non-`vtubers` brands), **`C10`** (remaining: `tiktok.py:350,421`, `base.py:1339,1474` `_feed_fingerprint`, `nichebench.py:2276,2339`) | **`H-C12-1`** (`nichebench.py:1843-1855` `_mkdir_with_retry` returns uncreated path on final `FileExistsError`), **`H-C12-2`** (`nichebench.py:2276` & `tiktok.py:421` swallow fatal stops), **`C-C3-2` residual** (`base.py:1054-1068` `_dismiss_foreign_pip` fails open on empty `dumpsys notification` & misses `"Sharing to Reels"` / `unsure_after_post`), **`H-N2` residual** (`first_post.py:562-661` `refresh_feed_tab` fail-open empty `fore_app()`, unchecked pre-loop Backs, Launcher strand), `H6`/`H7`, `H9`, `H19`, `H26`, `H27`/`H28` (**`H5` CLOSED in `07396cd`**) |
-| **`explore/nsf2-youtube`** (`RobotApp-nsf2-yt`) | **`0`** | **`C11`** (shared with `niche-seed-feed-2`: YT blank-grid recovery missing `seed_profile` + double events), **`C12`** (`YouTubeWarmup.run()` never verifies `spec.account_handle`) | **`H-C12-3`** (`youtube.py:2765-2887` `_open_channel_filter` zero `check_environment()`/deadline checks, broad `com.google.android.gms:`, no GMS Help check on `"Search filters"`), **`H-C11-1`** (`recovery.py:152` `mCurrentFocus=null`), `H10`, `H16`, `M-C16-1` (`niche_writes.py:165-175`), `M-C15-1` (`ui.py:1063,928`), `M-C13-1`, `M-C11-1`, `M-C3-1` |
+| **`explore/nsf2-youtube`** (`RobotApp-nsf2-yt`) | **`0`** | **`C11`** (shared with `niche-seed-feed-2`: YT blank-grid recovery missing `seed_profile` + double events), **`C12`** (`YouTubeWarmup.run()` never verifies `spec.account_handle`) | **`H-C17-1`** (`screen_locked` dead code: `filter_app_elements` strips `com.android.systemui:*` at ~55/65 `check_environment(els)` sites incl. 22/23 in YT + `watch_slice_loop` misses `u0 NotificationShade`), **`H-C17-2`** (`base.py:1024-1034` + `spaces.py:121-236` `wake_screen_stealth` swallows fatal stops, ignores `must_finish_by`/cutoff, lacks PIN/bouncer & User-0 guards, chains blind swipe onto `cmd statusbar collapse`), **`H-C12-3`** (`youtube.py:2769-2948` `_open_channel_filter` up to ~26 s with zero `check_environment()`/deadline checks, broad `com.google.android.gms:`, no GMS Help check on `"Search filters"`), **`H-C11-1`** (`recovery.py:152` `mCurrentFocus=null`), `H10`, `H16`, `M-C17-1`, `M-C16-1`, `M-C15-1`, `M-C13-1`, `M-C11-1`, `M-C3-1` |
 | **`explore/nsf2-robustness`** (`RobotApp-robust`) | **`0`** (live `robust_tt_3` passed `10:04 WIB`, `5d0cde9`) | **`C-N2`** (`popups.py:410-436` `android:id/content` matches 45/45 real XML dumps -> 100% pass-through + direct ADB tap), **`C-N3`** (`input_driver.py:218,262-264` `bufsize=1` flushes before `dispatched=True` + `ui.py:818` `long_press` `retries=1`), **`C-N5`** (`probe_device.py:961,1251-1266,1371-1384` `_OCR_LOOKALIKE_TRANS` + YT OCR overwriting confirmed wrong handle), **`C10`** (`probe_device.py:1021,1027` `_read_screen_ocr` bare `except Exception` [remaining half of `C-C10-2`]; `recovery.py:152,158-172,339-355,425-482` `stage_2d` zero fatal-guard checks; `vpn.py:344-455,934-1266`) | **`H-C11-1`** (`recovery.py:152` `mCurrentFocus=null` parity with `9a6e688`), `H-C3-3` (`adb.py:227-235,481,526` `_MUTATING_ADB_SHELL_RE` gaps + `TimeoutError` replay), `H-N4` (`cli.py:823-830` `setup_vpn` `finally:` outside `_phone_cleanup`), `H-N5` (`adb.py:201-204,569-628` `_shell_via_socket_once` replay + v2 EOF=0), `H-N6` (`vpn.py` tight-deadline floors), `H-N7` (`reconnect.py` Samsung denylist gaps), `H-N8` (`window.py:384-400` 64-bit `ctypes`), `H14` (`probe_recovery._stop_user11_verified` fail-open + `open_pinned_usb_phone` hardware verify), `C-N4` (`ui.py` `_stroke_dispatched` on swipe/drag + `press_back` `retries=1`) |
 | **`explore/niche-image-check`** (`RobotApp-imgcheck`) | **`0`** (`34/34` `test_niche_image.py` pass; default OFF) | **0 OPEN CRITICALs** (all hard safety boundaries VERIFIED) | **0 OPEN HIGHs!** (`H-N3 #2`, `H-C10-3`, `H-C10-4`, `H-C10-5`, `H-C10-6`, `M-C12-5`, `cli.py:2534,2575` all CLOSED in `a888c1c`/`6ebc4f6`; only minor MEDIUM `cli.py:2524` plain `NeedsHuman` & LOW `cli.py:3024` `LockHeld` exit code remain) |
 
 ---
 
-## 0. Cycle 1–15 -> Cycle 16 Resolution Tracker
+## 0. Cycle 1–16 -> Cycle 17 Resolution Tracker
 
 | Finding ID | Status | Summary |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ Review date: `2026-12-16 21:30 WIB`. Every finding below was verified directly i
 | **H4 (`adb.py:start_app` silent failure)** | **PARTIAL** | `483c4d6` fixed cached-component `_am_start_ok` and `if int(user) != 0:` for `pm install-existing`. Remaining: `vpn.py:693,722` cached-component parity and `adb.py:1153,1245` `saw_clean_shell` masking `AdbError`. |
 | **H14 (`probe_device`/`probe_recovery`)** | **PARTIAL** | `483c4d6`/`d8c99f5`/`709c4c0` added `guard.check()` to `open_pinned_usb_phone()`, fail-closed `am get-current-user` on `AdbPhone`, `prefer_transport` for USB+mDNS, and report-preserving `finally:`. Remaining: `open_pinned_usb_phone` hardware verify and `probe_recovery._stop_user11_verified` (`L154-175`) fail-open. |
 | **C-N4 (`U2Screen` swipe/drag/back)** | **PARTIAL** | `9a6e688` fixed fatal-guard propagation on `swipe_curve`/`swipe_up`/`drag`; `_stroke_dispatched` double-swipe/drag and `press_back`/`long_press` `retries=1` remain open. |
-| **C-N1, C-N2, C-N3, C-N5, C-C10-2 (`probe_device`), C2–C12, H-C12-1..4, H-C11-1, H-C3-3, H-N1..10, H1–H28 (others, excl. closed H5)** | **OPEN** | Unfixed at `769490a`; `explore/niche-image-check` remains at **0 open CRITICAL/HIGH findings**, and Cycle 16 closed `H5` while adding only minor MEDIUM `M-C16-1`. |
+| **C-N1, C-N2, C-N3, C-N5, C-C10-2 (`probe_device`), C2–C12, H-C17-1..2, H-C12-1..4, H-C11-1, H-C3-3, H-N1..10, H1–H28 (others, excl. closed H5)** | **OPEN** | Unfixed at `d06c66c`; `explore/niche-image-check` remains at **0 open CRITICAL/HIGH findings**, and Cycle 17 added `H-C17-1`, `H-C17-2`, and `M-C17-1` on `explore/nsf2-youtube`. |
 
 ---
 
@@ -95,9 +95,21 @@ Review date: `2026-12-16 21:30 WIB`. Every finding below was verified directly i
 
 ---
 
-## 2. HIGH (New Cycle 12 Findings + Open Cycle 1–11 Findings)
+## 2. HIGH (New Cycle 17 Findings + Open Cycle 1–16 Findings)
 
-### NEW / UPDATED IN CYCLE 12
+### NEW IN CYCLE 17
+
+#### H-C17-1. `base.py:941-957, 966-990` `screen_locked` self-heal is dead code at ~55 of ~65 `check_environment(elements)` sites (22/23 in YouTube) and blind during `watch_slice_loop` (`explore/nsf2-youtube` `1ba90c1`)
+- **Where:** `robotapp/warmup/base.py:315-325, 941-957, 966-990`; `robotapp/warmup/youtube.py:451-455, 535, 550, 606-607, 802-803, 860-861, 1113-1114, 1835-2800`; `robotapp/warmup/youtube_route.py:518-698`; `robotapp/warmup/tiktok.py:774-1251`; `robotapp/warmup/instagram.py:319-1479`; `robotapp/warmup/first_post.py:594-667`; `robotapp/warmup/search_stream.py:198-234`; `robotapp/warmup/niche_writes.py:44-66`
+- **Failure scenario:** `filter_app_elements()` (`base.py:319`) strips every `com.android.systemui:*` element, yet `_detect_focus_hijack`'s new `screen_locked` branch (`base.py:941-957`) matches **only** `com.android.systemui:*` resource IDs. Across warmup flows, 22/23 `check_environment(els)` call sites in `youtube.py`/`youtube_route.py` (including `safe_filter` at `L452-454` and new `_open_search_edit` at `L535, 550`), 8/10 in `tiktok.py`, 16/22 in `instagram.py`, 8/10 in `first_post.py`, and 5/5 in `search_stream.py`/`niche_writes.py` pass `filter_app_elements(...)`, reducing a lockscreen tree to `[]` -> `_detect_focus_hijack` returns `None` AND because `[] is not None`, `base.py:966-968` skips the `focused_window()` fallback too! Even during passive `watch_slice_loop` (`elements is None`), `base.py:979-990` matches only `u<spec.user> <pkg>/<act>`, missing `u0 NotificationShade` / keyguard.
+- **Minimal fix:** Pass raw (unfiltered) `screen.elements()` to `check_environment(raw)` (or fall back to `focused_window()` when `not elements`), and detect `NotificationShade` / `keyguard` / `lockscreen` / `bouncer` in `base.py:979-990` regardless of `u0` vs `spec.user`.
+
+#### H-C17-2. `base.py:1024-1034` + `spaces.py:121-236` `screen_locked` recovery swallows fatal stops, ignores `04:55 WIB` / `must_finish_by` cutoffs, lacks PIN/bouncer & User-0 guards, and chains blind ADB swipes onto `cmd statusbar collapse` (`explore/nsf2-youtube` `1ba90c1`)
+- **Where:** `robotapp/warmup/base.py:941-957, 1024-1034`; `robotapp/spaces.py:121, 127, 137, 167-236`
+- **Failure scenario:** (a) Although `base.py:1030-1032` checks `_is_fatal_stop(exc)`, `wake_screen_stealth()` catches bare `Exception` at `spaces.py:121, 127, 196, 215, 220, 233` without `_is_fatal_adb_guard(exc)`, swallowing `OutsideWindow` / `LockHeld` / `AdbLinkLostError` / `SessionCutoff` / `NonRecoverableStop`; it also runs up to `76 s` (`171 s` unbatched) + `sleep(1.0)` (`L1029`) with no `_remaining_window_s()` / `must_finish_by` clamp. (b) `base.py:941-957` matches secured PIN/pattern/password/bouncer IDs (`keyguard_*`) and has no `self.spec.user == 0` guard or post-wake lock check, so a secured lock fires up to `4 x 3 = 12` blind hardcoded `input swipe 540 1900 540 600 250` + `KEYCODE_MENU` calls instead of failing closed (`NeedsHuman`). (c) `scrim_behind` + `notification_panel` (`L953-954`) also matches an unlocked pulled-down Notification Shade, and `spaces.py:191-195` chains `"cmd statusbar collapse ; input swipe 540 1900 540 600 250 ; input keyevent KEYCODE_MENU ; wm dismiss-keyguard"` in one shell command (plus `L137, 182` check generic `"showing=true"` in `dumpsys window policy`), firing a blind swipe + MENU directly onto the underlying app after collapsing the shade!
+- **Minimal fix:** Re-raise `_is_fatal_adb_guard(exc)` and enforce a clamped `deadline` inside `spaces.py:wake_screen_stealth()`, collapse the status bar separately before checking whether keyguard is still up (replace bare `"showing=true"` with keyguard-scoped fields), fail closed (`NeedsHuman`) on PIN/bouncer IDs or persistent keyguard, and guard `self.spec.user == 0`.
+
+### OPEN FROM CYCLE 12
 
 #### H-C12-1. `nichebench.py:1843-1855` `_mkdir_with_retry` returns an uncreated directory on final-attempt `FileExistsError` (`explore/nsf2-fixes` `db8b175`)
 - **Where:** `robotapp/warmup/nichebench.py:1843-1855`
@@ -109,9 +121,9 @@ Review date: `2026-12-16 21:30 WIB`. Every finding below was verified directly i
 - **Failure scenario:** (a) `nichebench.py:2276` swallows `OutsideWindow`/`NonRecoverableStop`/`SessionCutoff`/`AdbLinkLostError`/`LockHeld` on post-expand `gate.screen.elements()` and proceeds into `watch_niche_item()`; (b) `tiktok.py:421` (`_in_tiktok_app`) swallows fatal stops from `fore_app()` and returns `False`.
 - **Minimal fix:** Re-raise `_is_fatal_stop(exc)` in `nichebench.py:2276` and `tiktok.py:421`.
 
-#### H-C12-3. `youtube.py:2685-2807` `_open_channel_filter` lacks `check_environment()`/deadline guards, uses broad `com.google.android.gms:`, and misses GMS Help on `"Search filters"` (`explore/nsf2-youtube` `84f3005`)
-- **Where:** `robotapp/warmup/youtube.py:2685-2807`; `robotapp/warmup/base.py:965`
-- **Failure scenario:** (a) The `More options` -> GMS Help retry -> `Search filters` -> `Type` -> `Apply` -> Back cleanup flow sleeps up to ~22 s with zero `check_environment()` or `seed_deadline_t` checks, bypassing `04:55 WIB` cutoff, `must_finish_by`, thermal stop, VPN drop, and `detect_non_recoverable`; (b) `youtube.py:2695, 2702` and `base.py:965` match any `com.google.android.gms:` prefix instead of `com.google.android.gms:id/gh_`, risking Back presses on GMS Sign-in / reCAPTCHA dialogs; (c) tapping `"Help & feedback"` below `"Search filters"` at `L2733` has no GMS Help check and can tap `"All"`/`"Channel"` inside Help WebView.
+#### H-C12-3. `youtube.py:2769-2948` `_open_channel_filter` lacks `check_environment()`/deadline guards, uses broad `com.google.android.gms:`, and misses GMS Help on `"Search filters"` (`explore/nsf2-youtube` `84f3005`, `404ee84`)
+- **Where:** `robotapp/warmup/youtube.py:2769-2948`; `robotapp/warmup/base.py:1016`
+- **Failure scenario:** (a) The `More options` (now 3 retries in `404ee84`) -> GMS Help retry -> `Search filters` -> `Type` -> `Apply` -> Back cleanup flow sleeps up to ~26 s with zero `check_environment()` or `seed_deadline_t` checks, bypassing `04:55 WIB` cutoff, `must_finish_by`, thermal stop, VPN drop, and `detect_non_recoverable`; (b) `youtube.py:2817, 2824` and `base.py:1016` match any `com.google.android.gms:` prefix instead of `com.google.android.gms:id/gh_`, risking Back presses on GMS Sign-in / reCAPTCHA dialogs; (c) tapping `"Help & feedback"` below `"Search filters"` at `L2867` has no GMS Help check and can tap `"All"`/`"Channel"` inside Help WebView.
 - **Minimal fix:** Call `self.driver.check_environment(els)` + check deadline after each UI read in `_open_channel_filter`, tighten all GMS Help checks to `com.google.android.gms:id/gh_`, and guard both taps.
 
 #### H-C12-4. `C-C3-2` & `H-N2` residuals: `_dismiss_foreign_pip` fails open on empty `dumpsys notification` and `refresh_feed_tab` fails open on empty `fore_app()` / Launcher exit (`explore/nsf2-fixes` `db8b175`)
@@ -160,9 +172,12 @@ Review date: `2026-12-16 21:30 WIB`. Every finding below was verified directly i
 
 ---
 
-## 3. MEDIUM (New Cycle 16 Findings + Open Cycle 1–15 Items)
+## 3. MEDIUM (New Cycle 17 Findings + Open Cycle 1–16 Items)
 
-### NEW IN CYCLE 16
+### NEW IN CYCLE 17
+1. **`M-C17-1` — `youtube.py:550-564, 1616-1681` (`explore/nsf2-youtube` `0212683`, `404ee84`):** (a) `_open_search_edit` passes filtered `cur` to `check_environment(cur)` (`L550`) and after `press_back()` (`L561`) calls `check_environment()` (`elements=None`, throttled to 8 s at `base.py:968`), risking an unrecovered Launcher exit if Back fires on `attempt == 1` (`attempt == 2` returns `False` without calling `check_environment`); (b) `_find_channel_results` (`L1616-1681`) runs up to 6 scroll iterations + accidental-video Back/close without calling `check_environment()`, and checks only long-form `"Video player"` (not an accidentally opened Short `:id/reel_recycler`).
+
+### OPEN FROM CYCLE 16
 1. **`M-C16-1` — `niche_writes.py:165-175, 195-204` (`explore/nsf2-youtube` `07396cd`):** `_author_matches(expected, live)` returns `True` whenever `live` is empty (`not got`), so if a screen drifted to an ad or overlay lacking an `@handle` (yet exposing `"Like"` or `"Subscribe"`), post-watch write verification fails open; also `maybe_like_current_niche_item()` still lacks an `is_own_account` guard (`C6`/`M-C12-4`).
 
 ### OPEN FROM CYCLE 15
@@ -197,7 +212,8 @@ All Cycle 2 Medium items (`#1–#12` covering `niche_image.py` WD-v3 tag audit /
 
 ---
 
-## 4. Open Cycle 3–14 Test Gaps
-1. **Zero test covering `_dismiss_foreign_pip` on empty `dumpsys notification` output, `_mkdir_with_retry` final-attempt `FileExistsError`, `refresh_feed_tab` on empty `fore_app()` / Launcher exit, or `_open_channel_filter` deadline & GMS Help on `"Search filters"`** — hid **H-C12-1**, **H-C12-3**, **H-C12-4**.
-2. **Zero test covering `recovery.py:152` `batch_shell` `mCurrentFocus=null` + `mFocusedWindow=ChallengeActivity` on line 1, or bare `"puzzle"` outside a player (vs `"Complete the puzzle"`)** — hid **H-C11-1**, **M-C11-1**.
-3. **Zero test covering `clip_length.py:359-391` TikTok `:id/vxb` drop to `0.0` after positive reading, `probe_device.py:1021, 1027` / `nichebench.py:2276` / `tiktok.py:421` / `base.py:1474` fatal stops, or `adb.py` `_MUTATING_ADB_SHELL_RE` gaps/`TimeoutError`** — hid **M-C11-3**, **C-C10-2 (`probe_device`)**, **H-C12-2**, **H-C3-3**.
+## 4. Open Cycle 3–17 Test Gaps
+1. **Zero test covering `screen_locked` through `filter_app_elements()` / `youtube.py` (`safe_filter`, `_open_search_edit`, `watch_slice_loop`), PIN/bouncer fail-closed lock, unlocked Notification Shade, or fatal-stop propagation inside `spaces.py:wake_screen_stealth()`** — hid **H-C17-1**, **H-C17-2**.
+2. **Zero test covering `_dismiss_foreign_pip` on empty `dumpsys notification` output, `_mkdir_with_retry` final-attempt `FileExistsError`, `refresh_feed_tab` on empty `fore_app()` / Launcher exit, or `_open_channel_filter` deadline & GMS Help on `"Search filters"`** — hid **H-C12-1**, **H-C12-3**, **H-C12-4**.
+3. **Zero test covering `recovery.py:152` `batch_shell` `mCurrentFocus=null` + `mFocusedWindow=ChallengeActivity` on line 1, or bare `"puzzle"` outside a player (vs `"Complete the puzzle"`)** — hid **H-C11-1**, **M-C11-1**.
+4. **Zero test covering `clip_length.py:359-391` TikTok `:id/vxb` drop to `0.0` after positive reading, `probe_device.py:1021, 1027` / `nichebench.py:2276` / `tiktok.py:421` / `base.py:1474` fatal stops, or `adb.py` `_MUTATING_ADB_SHELL_RE` gaps/`TimeoutError`** — hid **M-C11-3**, **C-C10-2 (`probe_device`)**, **H-C12-2**, **H-C3-3**.

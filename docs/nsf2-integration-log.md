@@ -555,3 +555,41 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 ### 5. Review highlights (details in `docs/nsf2-review.md`)
 - `explore/nsf2-youtube` (`07396cd`, `5db1c13`) **CLOSED Cycle 1 `H5`** (`niche_writes.py:112-275` now refreshes live elements with YouTube Litho OCR when needed and verifies `_author_matches()` before tapping Like or Follow/Subscribe across all 3 platforms, plus `youtube.py:2452-2459`), waited for pull-to-refresh spinners in `first_post.py:483-507, 601-606`, and tracked `filter_applied` separately from `filtered` when a tall Sponsored ad sits above `View Channel` (`youtube.py:1316-1425`).
 - **`0` new CRITICAL or HIGH issues.** Logged minor MEDIUM **`M-C16-1`** (`niche_writes.py:165-175` `_author_matches` returns `True` when `live` handle is empty, e.g. on an ad overlay lacking `@handle`).
+
+---
+
+## Cycle 17 — 2026-12-16 22:31–22:56 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 17 Tip SHA | Status in Cycle 17 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `458724c` | `9ac3591` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `cdc1dd5` | `cdc1dd5` | Already up to date (queued 2nd behind YouTube for TT+IG smoke) |
+| `origin/explore/nsf2-youtube` | `5db1c13` | `404ee84` | Merged cleanly -> `d06c66c` (0 conflicts; 3 new commits: `1ba90c1`, `0212683`, `404ee84`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `6ebc4f6` | `6ebc4f6` | Already up to date (`0` CRITICAL/HIGH; queued 3rd for live check) |
+
+### 2. Conflicts and resolutions
+- **0 conflicts** (`d06c66c`). All 5 branches are ancestors of `d06c66c`.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`9ac3591` vs `d06c66c`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result: **`2179 passed, 0 failed, 0 skipped, 0 errors`** (`2179` total, duration `21m 54s`, `EXIT_CODE=0`) — **5th consecutive 100% GREEN full-suite run!**
+- **Delta since Cycle 16 (`2176 passed, 0 failed`):** `+3` new tests (`+1` `tests/test_nsf2_yt_shorts_ocr.py`, `+2` `tests/test_youtube_seed_niche.py`); `0` regressions.
+
+### 5. Review highlights (details in `docs/nsf2-review.md`)
+- `explore/nsf2-youtube` (`1ba90c1`, `0212683`, `404ee84`) cleanly added truncated `#sponsore\b` ad rejection (`youtube.py:138`), `_open_search_edit` recovery on collapsed/ad-covered toolbars (`youtube.py:548-566`), accidental `Video player` back-out + miniplayer close (`youtube.py:1619-1634`), and `More options` tap retry (`youtube.py:2812-2846`).
+- Audited **`2` new HIGH findings** on `1ba90c1`'s `screen_locked` self-heal (`base.py:941-957, 1024-1034` + `spaces.py:121-236`):
+  - **`H-C17-1`:** `filter_app_elements()` (`base.py:319`) strips all `com.android.systemui:*` elements, yet ~55/65 `check_environment(els)` call sites (22/23 in `youtube.py`/`youtube_route.py`, incl. `safe_filter` `L452-454` and `_open_search_edit` `L535,550`) pass filtered elements -> `screen_locked` gets `[]` (dead code) and skips the `focused_window()` fallback (`base.py:968`), which also misses `u0 NotificationShade`/keyguard during passive `watch_slice_loop`.
+  - **`H-C17-2`:** `wake_screen_stealth()` (`spaces.py:121,127,196,215,220,233`) swallows fatal stops without `_is_fatal_adb_guard(exc)`, runs up to `76 s` (`171 s` unbatched) + `sleep(1.0)` with no `_remaining_window_s()` / `must_finish_by` clamp, lacks PIN/bouncer fail-closed & `user == 0` guards (up to 4x3 = 12 blind swipes), and chains `"cmd statusbar collapse ; input swipe 540 1900 540 600 250 ; input keyevent KEYCODE_MENU"` (plus broad `"showing=true"` in `dumpsys window policy`) so an unlocked pulled-down Notification Shade triggers a blind swipe + MENU onto the underlying app.
+- Logged **`M-C17-1`** (`youtube.py:550-564` filtered `cur` & 8 s-throttled post-Back `check_environment()`; `youtube.py:1616-1681` `_find_channel_results` missing `check_environment()` and Shorts player check); `H-C12-3` remains open (`_open_channel_filter` now up to ~26 s without `check_environment()` or deadline checks).
