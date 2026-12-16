@@ -1148,7 +1148,12 @@ class TikTokLogin:
                         time.sleep(1.5)
                         self._dismiss_play_sheet(package)
                         elements = self.screen.elements()
-                        if _is_profile_screen(elements) or find_exact(elements, "Log in") is not None or find(elements, "Use phone / email / username") is not None:
+                        if (
+                            _is_profile_screen(elements)
+                            or WELCOME_BACK.matches(elements)
+                            or find_exact(elements, "Log in") is not None
+                            or find(elements, "Use phone / email / username") is not None
+                        ):
                             break
                         if time.monotonic() - last_prof_tap >= 3.0 and find(elements, "For You") is not None:
                             prof_again = _find_profile_tab(elements, self.screen.size()[1])
@@ -1157,6 +1162,79 @@ class TikTokLogin:
                                 last_prof_tap = time.monotonic()
                         if time.monotonic() >= prof_deadline:
                             break
+                if WELCOME_BACK.matches(elements):
+                    # Guest For You -> Profile popped up Welcome back! Never tap "Log in" unless the cached
+                    # account matches expected_handle; otherwise tap "Add another account" to reach login_choice.
+                    clean_exp = (expected_handle or "").strip().lstrip("@").lower()
+                    wb_matches = bool(
+                        clean_exp
+                        and any(
+                            (raw_v or "").strip().lstrip("@").lower() == clean_exp
+                            for elem in non_system_elements(elements)
+                            for raw_v in (elem.text, elem.desc)
+                            if raw_v
+                        )
+                    )
+                    wb_li = find_exact(elements, "Log in") if wb_matches else None
+                    if wb_matches and wb_li is not None and not dry_run:
+                        log.info("tiktok login: Profile opened Welcome back for @%s; tapping one-tap Log in", clean_exp)
+                        self.screen.tap(wb_li)
+                        wb_dl = time.monotonic() + 25.0
+                        while time.monotonic() < wb_dl:
+                            time.sleep(1.5)
+                            self._dismiss_play_sheet(package)
+                            elements = self.screen.elements()
+                            self._dismiss_google_onetap(elements, package)
+                            self._stop_if_blocked(elements, step="welcome_back_login", secrets=sec_strings, job_id=job_id)
+                            if HOME.matches(elements) or PROFILE.matches(elements):
+                                handle = self._read_handle()
+                                if handle:
+                                    return AccountResult(
+                                        ok=True,
+                                        action=act_name,
+                                        app="tiktok",
+                                        user=self.user,
+                                        email=email,
+                                        logged_in=True,
+                                        dry_run=False,
+                                        handle=handle,
+                                        stopped_on="tiktok_welcome_back_logged_in",
+                                        elapsed_s=time.monotonic() - t0,
+                                    )
+                    add_btn = find_exact(elements, "Add another account") or find(elements, "Add another account")
+                    if add_btn is not None:
+                        self.screen.tap(add_btn)
+                        elements = self._wait_until(
+                            lambda els: (
+                                find(els, "Use phone / email / username") is not None
+                                or find(els, "Log in with email") is not None
+                                or find(els, "Use phone or email") is not None
+                                or find(els, "Sign up for TikTok") is not None
+                                or find(els, "Already have an account") is not None
+                            ),
+                            timeout_s=20.0,
+                            step="login_choice",
+                            package=package,
+                            secrets=sec_strings,
+                            job_id=job_id,
+                            before_submit=True,
+                        )
+                        if find(elements, "Use phone / email / username") is None and (
+                            find(elements, "Sign up for TikTok") is not None
+                            or find(elements, "Already have an account") is not None
+                        ):
+                            self._tap_login_entry(elements)
+                            self._wait_until(
+                                lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in with email") is not None,
+                                timeout_s=20.0,
+                                step="signup_to_login_choice",
+                                package=package,
+                                secrets=sec_strings,
+                                job_id=job_id,
+                                before_submit=True,
+                            )
+                        self._tap_any(("Use phone / email / username", "Log in with email"), package=package)
+                        break
                 if find_exact(elements, "Profile menu") is not None:
                     cur_handle = (
                         next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
