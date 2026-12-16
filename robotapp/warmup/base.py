@@ -17,6 +17,7 @@ from typing import Any, Callable
 from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbLinkLostError, AdbPhone, Phone
 from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
+from ..health import InRunHealthGuard
 from ..human import Humanizer
 from ..play_sheet import close_play_sheet
 from ..recovery import detect_non_recoverable
@@ -303,6 +304,7 @@ class WarmupResult:
     writes_refused: dict[str, int] = field(default_factory=dict)
     watch_stats: dict[str, Any] = field(default_factory=dict)
     feed_niche: dict[str, Any] | None = None
+    health: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -450,6 +452,17 @@ class WarmupSessionDriver:
             if self._learned_creators_path is not None
             else set()
         )
+        existing_hg = getattr(phone, "health_guard", None) or getattr(screen, "health_guard", None)
+        self.health_guard: InRunHealthGuard = existing_hg or InRunHealthGuard(
+            phone,
+            target_user=spec.user,
+            screen=screen,
+            emit=emit,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
+        if existing_hg is None and screen is not None and getattr(screen, "health_guard", None) is None:
+            self.health_guard.attach_screen(screen)
 
     def recovery_flag(self) -> RecoveryFlag:
         return read_recovery_flag(self.spec.profile_id, path=self._recovery_flag_path)
@@ -785,6 +798,7 @@ class WarmupSessionDriver:
             raise SessionCutoff("window_cutoff", "warmup deadline reached")
 
         now_mono = self.clock()
+        bat = None
         if elements is not None or now_mono - self._last_battery >= 15.0:
             self._last_battery = now_mono
             try:
@@ -810,6 +824,9 @@ class WarmupSessionDriver:
                 if found is not None:
                     scope, kind, why = found
                     raise NonRecoverableStop(why, scope=scope, kind=kind)
+
+        if self.health_guard is not None:
+            self.health_guard.check_periodic(battery=bat, allow_heal=True)
 
         if (self.spec.user != 0 and self.ensure_vpn is not None
                 and now_mono - self._last_vpn >= self.vpn_check_interval_s):
@@ -1706,6 +1723,7 @@ class WarmupSessionDriver:
             writes=self.writes,
             writes_refused=dict(self.writes_refused),
             watch_stats=stats,
+            health=self.health_guard.summary() if self.health_guard is not None else None,
         )
 
     def shot(self, name: str) -> None:

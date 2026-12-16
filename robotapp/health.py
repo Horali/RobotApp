@@ -336,6 +336,20 @@ class HealthSnapshot:
     thresholds: dict[str, object] = field(default_factory=dict)
     light: bool = False
 
+    def has_telemetry(self) -> bool:
+        """True when at least one OS health metric (RAM, swap, load, uptime, top CPU, or ANR) was read."""
+        return bool(
+            self.mem_available_mb is not None
+            or self.mem_total_mb is not None
+            or self.swap_used_mb is not None
+            or self.loadavg_1m is not None
+            or self.uptime_s is not None
+            or self.top_cpu
+            or self.system_anr_focus
+            or self.system_anr_dumpsys
+            or self.probe_errors
+        )
+
     def as_dict(self) -> dict[str, object]:
         return {
             "healthy": self.healthy,
@@ -1210,6 +1224,7 @@ def preflight_health_check(
     protected_packages: Iterable[str] = (),
     allow_heal: bool = True,
     readonly: bool = False,
+    always_emit: bool = False,
 ) -> PreflightResult:
     """Run read-only preflight check; if unhealthy, heal robot spaces + cool down up to limit."""
     cfg = config or DEFAULT_HEALTH_CONFIG
@@ -1281,7 +1296,7 @@ def preflight_health_check(
         reboot_note=current.reboot_note,
         thresholds=cfg.as_dict(),
     )
-    if emit is not None:
+    if emit is not None and (always_emit or not result.ok or current.has_telemetry() or isinstance(phone, AdbPhone)):
         emit({"t": "health_preflight", **result.as_dict()})
     if not result.ok:
         log.error("phone health preflight SKIP: %s", result.reason)

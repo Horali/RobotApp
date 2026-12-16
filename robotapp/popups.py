@@ -76,6 +76,25 @@ HARD_DENY_WORDS: tuple[str, ...] = (
 _TAP_ACTIONS = ("tap_label", "open_and_back")
 _ACTIONS = ("tap_label", "open_and_back", "tap_desc_prefix", "back")
 _AFTER = (None, "leave_play", "resume_app")
+_SYSTEM_ANR_MARKERS: tuple[str, ...] = (
+    "process system",
+    "system ui",
+    "systemui",
+    "android system",
+    "system_server",
+)
+_ANR_RESPONSE_PHRASES: tuple[str, ...] = (
+    "isn't responding",
+    "not responding",
+)
+
+
+def is_system_anr_screen(seen: Iterable["Element"]) -> bool:
+    """True when visible dialog elements show an Android system / SystemUI ANR popup."""
+    words = screen_text(seen)
+    if not words or not any(p in words for p in _ANR_RESPONSE_PHRASES):
+        return False
+    return any(marker in words for marker in _SYSTEM_ANR_MARKERS)
 
 
 def normalize(text: str) -> str:
@@ -175,6 +194,7 @@ class PopupMatch:
     matched_label: str
     after: Optional[str]
     limit_reached: bool = False
+    is_system_anr: bool = False
 
 
 @dataclass(frozen=True)
@@ -281,11 +301,30 @@ def match_known(seen: list["Element"], *, platform: Optional[str] = None, keep_l
     """Stage 2a: the first known pop-up on screen, and what to do with it (None: nothing known)."""
     words = screen_text(seen)
     labels = {label for e in seen if e.enabled for label in element_labels(e)}
+    sys_anr = is_system_anr_screen(seen)
     for rule in load_rules() if rules is None else rules:
+        if sys_anr and rule.id == "android_bg_anr":
+            continue
         if not rule.applies_to(platform) or not _triggered(rule, words, labels, seen=seen):
             continue
         if rule.max_per_post is not None and counts is not None and counts.get(rule.id, 0) >= rule.max_per_post:
-            return PopupMatch(rule, "limit_reached", None, "", rule.after, limit_reached=True)
+            return PopupMatch(rule, "limit_reached", None, "", rule.after, limit_reached=True, is_system_anr=sys_anr)
+        if rule.id == "android_anr" and sys_anr:
+            # Hard safety rule: NEVER tap "Close app" on Process system / System UI ANR.
+            wait_btn = _by_label(seen, ("Wait",), keep_labels)
+            if wait_btn is None:
+                wait_btn = next(
+                    (
+                        e
+                        for e in seen
+                        if _tappable(e, keep_labels)
+                        and (e.resource_id or "").strip().lower() == "android:id/aerr_wait"
+                    ),
+                    None,
+                )
+            if wait_btn is not None:
+                return PopupMatch(rule, "tap", wait_btn, "wait", rule.after, is_system_anr=True)
+            return PopupMatch(rule, "back", None, "back", rule.after, is_system_anr=True)
         if rule.action == "back":
             return PopupMatch(rule, "back", None, "back", rule.after)
         if rule.action == "tap_desc_prefix":
@@ -361,11 +400,11 @@ def execute_known(screen: "Screen", match: PopupMatch, *, counts: Optional[dict[
         return None
     if counts is not None:
         counts[match.rule.id] = counts.get(match.rule.id, 0) + 1
+    target_phone = phone if phone is not None else getattr(screen, "phone", None)
     if match.action in ("tap", "open_and_back") and match.element is not None:
         # 2026-12-10: XOS `com.hoffnung` lock-screen overlay dialogs and Android PermissionController
         # dialogs can reject virtual u2 touches (`rejectTime`), while plain `adb shell input tap`
         # clears them immediately.
-        target_phone = phone if phone is not None else getattr(screen, "phone", None)
         if (
             match.rule.id in _DIRECT_ADB_TAP_RULE_IDS
             and target_phone is not None
@@ -382,6 +421,11 @@ def execute_known(screen: "Screen", match: PopupMatch, *, counts: Optional[dict[
     else:
         screen.press_back()
         sleep(match.rule.sleep_s)
+    if match.is_system_anr:
+        health_guard = getattr(screen, "health_guard", None) or getattr(target_phone, "health_guard", None)
+        recorder = getattr(health_guard, "record_system_anr", None)
+        if callable(recorder):
+            recorder("popup", f"{match.rule.id}: {match.matched_label}")
     return f"{match.rule.id}: {match.matched_label}"
 
 

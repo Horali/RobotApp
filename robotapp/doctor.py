@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import re
 
 from .adb import AdbError, AndroidUser, Battery, MAX_TEMP_C, Phone
+from .health import HealthConfig, read_health_snapshot
 from .spaces import restore_stock_ime
 from .vpn import active_tun_interfaces, global_ipv6_addresses, read_http_proxy
 from .window import describe, describe_warmup, in_warmup_window, in_window
@@ -52,6 +53,7 @@ class Report:
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     stealth: dict[str, object] = field(default_factory=dict)
+    health: dict[str, object] = field(default_factory=dict)
 
     @property
     def free_spaces(self) -> int:
@@ -83,6 +85,7 @@ class Report:
             "problems": self.problems,
             "warnings": self.warnings,
             "stealth": self.stealth,
+            "health": self.health,
             "ok": self.ok,
         }
 
@@ -327,6 +330,21 @@ def check(phone: Phone, apps: dict[str, str] | None = None, moment=None, *, mode
         return report
 
     _inspect_stealth(phone, report)
+    health_snap = read_health_snapshot(phone, config=HealthConfig(), light=False, battery=report.battery)
+    report.health = health_snap.as_dict()
+    for issue in health_snap.issues:
+        # Battery and temperature are already checked explicitly below; avoid duplicate problem lines.
+        if issue.startswith(("temperature high", "battery low")):
+            continue
+        if issue not in report.problems:
+            report.problems.append(issue)
+    for warn in health_snap.warnings:
+        if warn not in report.warnings:
+            report.warnings.append(warn)
+    if health_snap.needs_owner and health_snap.needs_owner not in report.warnings:
+        report.warnings.append(health_snap.needs_owner)
+    if health_snap.reboot_note and health_snap.reboot_note not in report.warnings:
+        report.warnings.append(health_snap.reboot_note)
 
     if report.battery and not report.battery.ok:
         report.problems.append(
@@ -373,6 +391,19 @@ def format_report(report: Report) -> str:
                 f"stealth    http_proxy={proxy}  tuns={','.join(tuns) if tuns else 'none'}  "
                 f"adb={report.stealth.get('adb_enabled') or '?'}  adb_wifi={report.stealth.get('adb_wifi_enabled') or '?'}  "
                 f"stay_on={report.stealth.get('stay_on_while_plugged_in') or '?'}"
+            )
+        if report.health and (
+            report.health.get("mem_available_mb") is not None
+            or report.health.get("loadavg_1m") is not None
+            or report.health.get("system_anr_focus")
+            or report.health.get("system_anr_dumpsys")
+        ):
+            h = report.health
+            lines.append(
+                f"health     {'ok' if h.get('healthy') else 'UNHEALTHY'}  "
+                f"MemAvail={h.get('mem_available_mb')}MB  SwapUsed={h.get('swap_used_mb')}MB  "
+                f"Load1m={h.get('loadavg_1m')}  Uptime={h.get('uptime_days')}d  "
+                f"SysANR={bool(h.get('system_anr_focus') or h.get('system_anr_dumpsys'))}"
             )
     if report.warnings:
         lines.append("warnings:")

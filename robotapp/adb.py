@@ -1085,14 +1085,17 @@ class AdbPhone:
         Android 12; timed out after 20 s on Android 13 and prevented KEYCODE_BACK from running).
         """
         self.guard.check("close system pop-ups")
+        from .health import is_system_anr_focus
+
         closed: list[str] = []
         for _ in range(4):
             focus = self.focused_window()
-            if not SYSTEM_POPUP.search(focus):
+            sys_anr = is_system_anr_focus(focus)
+            if not (SYSTEM_POPUP.search(focus) or sys_anr):
                 break
             closed.append(focus[:120])
             low_focus = focus.lower()
-            if "xoslauncher" in low_focus:
+            if "xoslauncher" in low_focus and not sys_anr:
                 try:
                     cur_user = self.current_user()
                     self.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=15)
@@ -1111,6 +1114,11 @@ class AdbPhone:
                 if _is_fatal_adb_guard(exc):
                     raise
             time.sleep(1.0)
+            if sys_anr:
+                health_guard = getattr(self, "health_guard", None)
+                recorder = getattr(health_guard, "record_system_anr", None)
+                if callable(recorder):
+                    recorder("adb_focus", focus[:120])
         return "; ".join(closed)
 
     def force_stop(self, package: str, user: int = 0) -> str:

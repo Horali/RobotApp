@@ -2503,6 +2503,27 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if battery.temperature_c >= max_start_c or battery.level < 26:
             raise SessionCutoff("startup_limits", f"requires under {max_start_c:g} C and at least 26% battery")
         guard.check("after battery")
+        from ..health import InRunHealthGuard, preflight_health_check
+
+        preflight = preflight_health_check(
+            phone,
+            target_user=USER,
+            emit=events.append,
+            sleep=sleep,
+        )
+        result.checkpoints["phone_health"] = preflight.as_dict()
+        if not preflight.ok:
+            raise SessionCutoff("phone_unhealthy", preflight.reason)
+        health_guard = InRunHealthGuard(
+            phone,
+            target_user=USER,
+            emit=events.append,
+            sleep=sleep,
+        )
+        try:
+            setattr(phone, "health_guard", health_guard)
+        except Exception:  # noqa: BLE001
+            pass
         active = current_user(phone)
         if active not in {0, USER}:
             raise SessionCutoff("user_guard", "another Android user is active")
@@ -2579,6 +2600,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if is_build_probe:
             verify_u2_binding(raw_screen, phone, expected_serial=serial)
         screen = GuardedScreen(raw_screen, verify, dump, allow_writes, inspect, forbid_search=is_feed_only)
+        health_guard.attach_screen(raw_screen)
+        try:
+            setattr(screen, "health_guard", health_guard)
+        except Exception:  # noqa: BLE001
+            pass
 
         def recover_vpn():
             verify()
@@ -2706,6 +2732,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             result.checkpoints["stop_detail"] = detail
         events.append({"t": "probe_stopped", "reason": reason, **({"detail": detail} if detail else {})})
     finally:
+        if "health_guard" in locals() and locals().get("health_guard") is not None:
+            result.checkpoints["phone_health_summary"] = locals()["health_guard"].summary()
+        if phone is not None and hasattr(phone, "health_guard"):
+            try:
+                setattr(phone, "health_guard", None)
+            except Exception:  # noqa: BLE001
+                pass
         if phone is not None and hasattr(phone, "_vtubers_build_probe"):
             try:
                 delattr(phone, "_vtubers_build_probe")

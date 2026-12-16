@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 
@@ -35,6 +35,7 @@ from .apk import ApkRejected, install as install_apk, install_bundle, verify as 
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
 from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
+from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, preflight_health_check
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import (
@@ -554,6 +555,87 @@ def _cool_screen_off(
 
 
 # -- commands --------------------------------------------------------------------------------------
+def _run_preflight_health(
+    phone,
+    settings: Settings,
+    *,
+    target_user: int | None,
+    emit_fn=emit,
+    screen=None,
+    journal: Journal | None = None,
+    job_id: str = "",
+    brand: str = "",
+    platform: str = "",
+    profile_id: str = "",
+    is_fake: bool = False,
+) -> PreflightResult:
+    """Run preflight phone health guard before a run; emit a `needs` event if unhealthy."""
+    cfg = getattr(settings, "health", None) or HealthConfig()
+    res = preflight_health_check(
+        phone,
+        target_user=target_user,
+        config=cfg,
+        screen=screen,
+        emit=emit_fn,
+        sleep=(lambda _s: None) if is_fake else time.sleep,
+    )
+    if not res.ok:
+        event: dict[str, object] = {
+            "t": "needs",
+            "kind": "human",
+            "scope": "phone",
+            "stop_kind": "phone_unhealthy",
+            "reason_code": "phone_unhealthy",
+            "why": res.reason,
+            "needs_owner": res.needs_owner,
+            "reboot_suggested": res.reboot_suggested,
+            "reboot_note": res.reboot_note,
+            "thresholds": res.thresholds,
+            "user": target_user,
+        }
+        if brand:
+            event["brand"] = brand
+        if platform:
+            event["platform"] = platform
+        if profile_id:
+            event["profile_id"] = profile_id
+        emit_fn(event)
+        if journal is not None and job_id:
+            try:
+                journal.set_state(job_id, "needs_human")
+            except Exception:  # noqa: BLE001
+                pass
+    return res
+
+
+def cmd_health(args: argparse.Namespace, settings: Settings) -> int:
+    """Read-only phone health preflight report (or opt-in robot-space self-heal with --heal)."""
+    if getattr(args, "warmup", False):
+        mode = "warmup"
+    elif getattr(args, "account", False):
+        mode = "account"
+    else:
+        mode = "post"
+    phone, _ = build(args, settings, mode=mode, sync_wifi=False)
+    is_fake = isinstance(phone, FakePhone)
+    cfg = getattr(settings, "health", None) or HealthConfig()
+    allow_heal = bool(getattr(args, "heal", False))
+    res = preflight_health_check(
+        phone,
+        target_user=getattr(args, "user", None),
+        config=cfg,
+        emit=None,
+        sleep=(lambda _s: None) if is_fake else time.sleep,
+        allow_heal=allow_heal,
+        readonly=not allow_heal,
+    )
+    if args.json:
+        emit({"t": "health_preflight", **res.as_dict()})
+    else:
+        print(res.format_report())
+    return EXIT_OK if res.ok else EXIT_NEEDS
+
+
 def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
     mode = "warmup" if getattr(args, "warmup", False) else "post"
     phone, _ = build(args, settings, mode=mode)
@@ -1236,111 +1318,134 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         },
     )
 
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        screen=screen,
+        journal=journal,
+        job_id=job_id,
+        platform=args.platform,
+        profile_id=args.profile_id,
+        is_fake=isinstance(phone, FakePhone),
+    )
+    if not preflight.ok:
+        return EXIT_NEEDS
+
     enter_space(phone, args.user)
     leave = True
     try:
-        def code_provider() -> str:
-            if args.code:
-                return args.code
-            if args.code_file:
-                # A manual run in the background: the code arrives after TikTok has sent it, so the
-                # robot polls a file - the person writes the code into it when they read the email.
-                path = Path(args.code_file)
-                emit({"t": "needs", "kind": "email_code", "platform": args.platform,
-                      "note": f"type the 6-digit code into {path}; the robot waits (5 min)"})
-                deadline = time.monotonic() + 300
-                while time.monotonic() < deadline:
-                    try:
-                        if path.is_file():
-                            value = path.read_text(encoding="utf-8").strip()
-                            if value:
-                                return value
-                    except OSError:
-                        pass
-                    time.sleep(5.0)
-                print("the code file never appeared; giving up", file=sys.stderr, flush=True)
-                return ""
-            if not sys.stdin.isatty():
-                return _poll_gmail_notification_code(phone, emit)
-            emit({"t": "needs", "kind": "email_code", "platform": args.platform})
-            print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
-            return sys.stdin.readline().strip()
+        with attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if isinstance(phone, FakePhone) else time.sleep,
+        ):
+            def code_provider() -> str:
+                if args.code:
+                    return args.code
+                if args.code_file:
+                    # A manual run in the background: the code arrives after TikTok has sent it, so the
+                    # robot polls a file - the person writes the code into it when they read the email.
+                    path = Path(args.code_file)
+                    emit({"t": "needs", "kind": "email_code", "platform": args.platform,
+                          "note": f"type the 6-digit code into {path}; the robot waits (5 min)"})
+                    deadline = time.monotonic() + 300
+                    while time.monotonic() < deadline:
+                        try:
+                            if path.is_file():
+                                value = path.read_text(encoding="utf-8").strip()
+                                if value:
+                                    return value
+                        except OSError:
+                            pass
+                        time.sleep(5.0)
+                    print("the code file never appeared; giving up", file=sys.stderr, flush=True)
+                    return ""
+                if not sys.stdin.isatty():
+                    return _poll_gmail_notification_code(phone, emit)
+                emit({"t": "needs", "kind": "email_code", "platform": args.platform})
+                print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
+                return sys.stdin.readline().strip()
 
-        if args.platform == "youtube":
-            # The Google sign-in (PLAN section 5.6): the brand's Gmail goes into the space's settings,
-            # and YouTube's avatar is checked to be the brand's channel. The email and its account id
-            # were looked up above, the same way as the other platforms.
-            from .login.google import GoogleLogin
-
-            login = GoogleLogin(
-                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider
-            )
-        elif args.platform == "tiktok":
-            from .login.tiktok import TikTokLogin
-
-            if not args.package:
-                args.package = tiktok_package(args.user)     # trill for G2G's owner user, musically in a space
-            login = TikTokLogin(
-                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
-                user=args.user,
-            )
-        else:
-            from .login.instagram import InstagramLogin
-            from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE
-
-            if not args.package:
-                args.package = INSTAGRAM_PACKAGE
-            login = InstagramLogin(
-                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
-                user=args.user,
-            )
-        try:
-            if args.user > 0:
-                _ensure_vpn_up(phone, screen, args.user, emit)
             if args.platform == "youtube":
-                result = login.login(args.email, account_id, args.user)
+                # The Google sign-in (PLAN section 5.6): the brand's Gmail goes into the space's settings,
+                # and YouTube's avatar is checked to be the brand's channel. The email and its account id
+                # were looked up above, the same way as the other platforms.
+                from .login.google import GoogleLogin
+
+                login = GoogleLogin(
+                    phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider
+                )
+            elif args.platform == "tiktok":
+                from .login.tiktok import TikTokLogin
+
+                if not args.package:
+                    args.package = tiktok_package(args.user)     # trill for G2G's owner user, musically in a space
+                login = TikTokLogin(
+                    phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
+                    user=args.user,
+                )
             else:
-                result = login.login(args.profile_id, args.email, args.package)
-        except NeedsHuman as exc:
-            if "captcha" in str(getattr(exc, "kind", "") or "").lower() or "captcha" in (exc.why or "").lower():
-                login_policy.record_captcha_stop(
+                from .login.instagram import InstagramLogin
+                from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE
+
+                if not args.package:
+                    args.package = INSTAGRAM_PACKAGE
+                login = InstagramLogin(
+                    phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
+                    user=args.user,
+                )
+            try:
+                if args.user > 0:
+                    _ensure_vpn_up(phone, screen, args.user, emit)
+                if args.platform == "youtube":
+                    result = login.login(args.email, account_id, args.user)
+                else:
+                    result = login.login(args.profile_id, args.email, args.package)
+            except NeedsHuman as exc:
+                if "captcha" in str(getattr(exc, "kind", "") or "").lower() or "captcha" in (exc.why or "").lower():
+                    login_policy.record_captcha_stop(
+                        journal,
+                        job_id,
+                        platform=args.platform,
+                        user=args.user,
+                        profile_id=args.profile_id,
+                        why=exc.why,
+                    )
+                emit(exc.as_event())
+                journal.set_state(job_id, "needs_human")
+                if getattr(args, "keep_space", False):
+                    leave = False
+                return EXIT_NEEDS
+            except NeedsCode as exc:
+                emit(exc.as_event())
+                journal.set_state(job_id, "needs_code")
+                if getattr(args, "keep_space", False):
+                    leave = False
+                return EXIT_NEEDS
+            except Exception as exc:
+                # A flow that dies (a screen that never came, a phone that dropped) must not leave the job
+                # "running": the next session reads that state to decide whether a login is already happening.
+                journal.set_state(job_id, "failed")
+                emit({"t": "error", "job": job_id, "reason": f"{type(exc).__name__}: {exc}"})
+                raise
+            if result.logged_in:
+                login_policy.record_device_binding(
                     journal,
-                    job_id,
                     platform=args.platform,
+                    device_id=device_id,
                     user=args.user,
                     profile_id=args.profile_id,
-                    why=exc.why,
+                    email=email,
                 )
-            emit(exc.as_event())
-            journal.set_state(job_id, "needs_human")
-            if getattr(args, "keep_space", False):
-                leave = False
-            return EXIT_NEEDS
-        except NeedsCode as exc:
-            emit(exc.as_event())
-            journal.set_state(job_id, "needs_code")
-            if getattr(args, "keep_space", False):
-                leave = False
-            return EXIT_NEEDS
-        except Exception as exc:
-            # A flow that dies (a screen that never came, a phone that dropped) must not leave the job
-            # "running": the next session reads that state to decide whether a login is already happening.
-            journal.set_state(job_id, "failed")
-            emit({"t": "error", "job": job_id, "reason": f"{type(exc).__name__}: {exc}"})
-            raise
-        if result.logged_in:
-            login_policy.record_device_binding(
-                journal,
-                platform=args.platform,
-                device_id=device_id,
-                user=args.user,
-                profile_id=args.profile_id,
-                email=email,
-            )
-        journal.set_state(job_id, "done" if result.logged_in else "failed")
-        handle = result.channel if args.platform == "youtube" else result.handle
-        emit({"t": "done", "job": job_id, "handle": handle, "logged_in": result.logged_in})
-        return EXIT_OK if result.logged_in else EXIT_ERROR
+            journal.set_state(job_id, "done" if result.logged_in else "failed")
+            handle = result.channel if args.platform == "youtube" else result.handle
+            emit({"t": "done", "job": job_id, "handle": handle, "logged_in": result.logged_in})
+            return EXIT_OK if result.logged_in else EXIT_ERROR
     finally:
         if leave:
             _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=True)
@@ -1453,11 +1558,34 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     before_flow = True
     current_app = target_apps[0]
     current_job_id = ""
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        platform=current_app,
+        profile_id=profile_id,
+        is_fake=isinstance(phone, FakePhone),
+    )
+    if not preflight.ok:
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_guard = health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            None,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if isinstance(phone, FakePhone) else time.sleep,
+        )
+    )
     try:
         _wake_screen(phone)
         enter_space(phone, args.user)
         _wake_screen(phone)
         screen = screen_for(phone, settings)
+        health_guard.attach_screen(screen)
         timezone.to_us(phone)
         _ensure_vpn_up(phone, screen, args.user, emit)
         if not isinstance(phone, FakePhone):
@@ -1682,6 +1810,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "error", "job": current_job_id, "app": current_app, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise
     finally:
+        health_stack.close()
         _cleanup_space(phone, screen=locals().get("screen"), restore_tz=True, allow_relink_past_limit=True)
 
 
@@ -1783,10 +1912,35 @@ def _poll_gmail_notification_code(phone, emit, wait_s: float = 45.0) -> str:
 
 def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings)
+    is_fake = isinstance(phone, FakePhone)
     screen = screen_for(phone, settings)
     journal = Journal(settings.db_path)
     job_id = args.job or f"post-{uuid.uuid4().hex[:8]}"
     journal.start_job(job_id, "post", payload={"user": args.user, "video": str(args.video)})
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        screen=screen,
+        journal=journal,
+        job_id=job_id,
+        platform=args.platform,
+        is_fake=is_fake,
+    )
+    if not preflight.ok:
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    )
     enter_space(phone, args.user)
     try:
         if args.leakcheck:
@@ -1852,6 +2006,7 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
         emit(result.as_event())
         return EXIT_OK if result.ok or result.outcome == "dry_run" else EXIT_ERROR
     finally:
+        health_stack.close()
         _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=False)
 
 
@@ -2174,6 +2329,29 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     log.info("sitting start: screen attached (%.1fs)", time.monotonic() - started)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     journal = Journal(settings.db_path)
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=sitting.user,
+        emit_fn=emit,
+        screen=screen,
+        brand=sitting.brand,
+        is_fake=is_fake or isinstance(phone, FakePhone),
+    )
+    if not preflight.ok:
+        _cleanup_space(phone, screen=screen, restore_tz=False)
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_guard = health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=sitting.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if (is_fake or isinstance(phone, FakePhone)) else time.sleep,
+        )
+    )
     try:
         if sitting.user != 0:
             for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
@@ -2199,6 +2377,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 except Exception:  # noqa: BLE001
                     pass
             screen = screen_for(phone, settings, input_driver=existing_driver)
+            health_guard.attach_screen(screen)
             return screen
 
         if sitting.user == 0:
@@ -2312,6 +2491,13 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             emit(stop.as_event())
         return EXIT_NEEDS
     finally:
+        if (
+            health_guard.system_anr_count > 0
+            or health_guard.healed_actions
+            or (health_guard.last_snapshot is not None and health_guard.last_snapshot.has_telemetry())
+        ):
+            emit({"t": "health_summary", **health_guard.summary()})
+        health_stack.close()
         _cleanup_space(phone, screen=screen, restore_tz=sitting.user != 0)
     return EXIT_OK if all(r.ok or r.outcome == "dry_run" for r in results) else EXIT_ERROR
 
@@ -2444,6 +2630,33 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
                 seed_events.append(event)
 
     package = ""
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=spec.user,
+        emit_fn=warmup_emit,
+        screen=screen,
+        journal=journal,
+        job_id=spec.job_id,
+        brand=spec.brand,
+        platform=spec.platform,
+        profile_id=spec.profile_id,
+        is_fake=is_fake,
+    )
+    if not preflight.ok:
+        _cleanup_space(phone, screen=screen, restore_tz=False, allow_relink_past_limit=True)
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=spec.user,
+            config=getattr(settings, "health", None),
+            emit=warmup_emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    )
     try:
         if spec.user != 0:
             for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
@@ -2585,6 +2798,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
                 journal.mark(spec.job_id, "warmup_seed_evidence", platform=spec.platform, detail={"events": seed_events})
             except sqlite3.Error:
                 log.warning("warmup: seed evidence could not be saved for %s", spec.job_id)
+        health_stack.close()
         _cleanup_space(
             phone,
             screen=screen,
@@ -2600,10 +2814,34 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
     from .views import read_views
 
     phone, _ = build(args, settings)
+    is_fake = isinstance(phone, FakePhone)
     _wake_screen(phone)
     screen = screen_for(phone, settings)
     package = tiktok_package(args.user) if args.platform == "tiktok" else (
         "com.instagram.android" if args.platform == "instagram" else ""
+    )
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        screen=screen,
+        platform=args.platform,
+        is_fake=is_fake,
+    )
+    if not preflight.ok:
+        _cleanup_space(phone, screen=screen, restore_tz=False, allow_relink_past_limit=True)
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
     )
     try:
         if args.user != 0:
@@ -2620,7 +2858,11 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
                 emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": str(exc)})
                 return EXIT_ERROR
         views = read_views(phone, screen, args.platform, args.user)
+    except NeedsHuman as stop:
+        emit(stop.as_event())
+        return EXIT_NEEDS
     finally:
+        health_stack.close()
         _cleanup_space(
             phone,
             screen=screen,
@@ -2746,6 +2988,14 @@ def parser() -> argparse.ArgumentParser:
     d.add_argument("--owner", action="store_true", help="check G2G's apps in the owner user")
     d.add_argument("--warmup", action="store_true", help="check against the 00:00-05:00 WIB warmup window")
     d.set_defaults(func=cmd_doctor)
+
+    hl = sub.add_parser("health", help="read-only phone health preflight (RAM, swap, loadavg, uptime, top CPU, ANR, temp)")
+    hl.add_argument("--user", type=int, default=None, help="optional target robot user (10-12) for opt-in --heal")
+    hl.add_argument("--heal", action="store_true", help="allow safe robot-space self-heal + cool-down retries (never touches User 0)")
+    hl.add_argument("--warmup", action="store_true", help="check against the 00:00-05:00 WIB warmup window")
+    hl.add_argument("--account", action="store_true", help="check against the 10:00-23:30 WIB account window")
+    hl.add_argument("--no-lock", action="store_true", help="skip taking PhoneLock (caller already holds the lock)")
+    hl.set_defaults(func=cmd_health)
 
     w = sub.add_parser("window", help="is the robot inside 06:00-10:00 WIB?")
     w.add_argument("--warmup", action="store_true", help="check the 00:00-05:00 WIB warmup window instead")
@@ -2981,10 +3231,10 @@ def main(argv: list[str] | None = None) -> int:
     settings.ensure_dirs()
     setup(settings.logs_dir)
 
-    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "keyboard-calibrate", "clean-traces"):
+    if args.command in ("doctor", "health", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "keyboard-calibrate", "clean-traces"):
         if args.command == "warmup" or getattr(args, "warmup", False):
             window_mode = "warmup"
-        elif args.command in ("account", "keyboard-calibrate", "clean-traces"):
+        elif args.command in ("account", "keyboard-calibrate", "clean-traces") or getattr(args, "account", False):
             window_mode = "account"
         else:
             window_mode = "post"
@@ -2997,10 +3247,10 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
-        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
+        "health", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
         "setup-next", "release", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
     )
-    if args.command == "screen" and (
+    if args.command in ("screen", "health") and (
         getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")
     ):
         needs_lock = False

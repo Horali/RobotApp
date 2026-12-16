@@ -32,7 +32,9 @@
         "sfa",
         "system ui",
         "systemui",
-        "process system"
+        "process system",
+        "android system",
+        "system_server"
       ],
       "action": "tap_label",
       "labels": ["Close app", "Wait", "OK"],
