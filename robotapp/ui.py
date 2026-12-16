@@ -706,7 +706,7 @@ class U2Screen:
                 fh = int(frame.shape[0])
                 y0 = max(0, min(fh - 1, int(round(fh * y_range[0]))))
                 y1 = max(y0 + 1, min(fh, int(round(fh * y_range[1]))))
-                ocr_els, _ = ocr_frame(frame[y0:y1, :], scale=0.65, min_score=0.40)
+                ocr_els, _ = ocr_frame(frame[y0:y1, :], scale=1.0, min_score=0.40)
                 return [
                     Element(
                         text=e.text,
@@ -743,7 +743,9 @@ class U2Screen:
             finally:
                 self._in_anr_heal = False
         if force_ocr:
-            return [*els, *self._ocr_elements(y_range=self._shorts_ocr_y_range(els))]
+            y_range = self._shorts_ocr_y_range(els)
+            ocr_els = self._ocr_elements(y_range=y_range) if y_range is not None else self._ocr_elements()
+            return [*els, *ocr_els]
         return els
 
     def dump_xml(self) -> str:

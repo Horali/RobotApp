@@ -63,6 +63,21 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
 _YT_SHORTS_HANDLE_RE = re.compile(r"(?:^|\s)(@(?=[\w.-]*[^\W_])[\w.-]+)")
 _YT_CTA_WATERMARK_RE = re.compile(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[\w.-]+\b", re.I)
+_OCR_BRACKET_TRANS = str.maketrans({"【": "[", "】": "]", "「": "[", "」": "]", "『": "[", "』": "]", "（": "(", "）": ")"})
+
+
+def _canonicalize_ocr_shorts_caption(caption: str) -> str:
+    """Clean repeatable RapidOCR punctuation/spacing jitter on YouTube Shorts captions."""
+    s = " ".join((caption or "").split())
+    if not s:
+        return ""
+    s = s.translate(_OCR_BRACKET_TRANS)
+    s = re.sub(r"\[{2,}", "[", s)
+    s = re.sub(r"\]{2,}", "]", s)
+    s = re.sub(r"(?<=\S)#", " #", s)
+    s = re.sub(r"[!?]{2,}", lambda m: "?!" if ("?" in m.group(0) and "!" in m.group(0)) else m.group(0), s)
+    s = re.sub(r"[\s.…@|~·•]+$", "", s)
+    return " ".join(s.split())
 _YT_STAT_COUNT_RE = re.compile(
     r"^(\d+(?:\.\d+)?[kmb]?)\s+(?:videos?|subscribers?|shorts?)\b",
     re.IGNORECASE,
@@ -2655,9 +2670,35 @@ class YouTubeWarmup:
                     return True
 
         more_btn = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")), None)
-        if more_btn is not None and self.driver.safe_tap(self._clickable_enclosing(res_els, more_btn)):
-            self.driver.sleep(1.0)
-            menu_els = filter_app_elements(self.screen.elements())
+        if more_btn is not None:
+            menu_els: list[Element] = []
+            menu_opened = False
+            cur_res = res_els
+            for _more_try in range(2):
+                if not self.driver.safe_tap(self._clickable_enclosing(cur_res, more_btn)):
+                    break
+                self.driver.sleep(1.0)
+                menu_els = filter_app_elements(self.screen.elements())
+                if any((e.resource_id or "").startswith("com.google.android.gms:") for e in menu_els):
+                    # Accidental tap into Help & feedback: wait for Help transition to settle, press Back, retry.
+                    self.driver.sleep(1.2)
+                    for _ in range(2):
+                        self.screen.press_back()
+                        self.driver.sleep(1.0)
+                        cur_res = filter_app_elements(self.screen.elements())
+                        if not any((e.resource_id or "").startswith("com.google.android.gms:") for e in cur_res):
+                            break
+                    more_btn = next(
+                        (e for e in cur_res if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")),
+                        None,
+                    )
+                    if more_btn is None:
+                        break
+                    continue
+                menu_opened = True
+                break
+            if not menu_opened:
+                return False
 
             def _in_filter_dialog(cur: list[Element]) -> bool:
                 return any(
@@ -2986,7 +3027,7 @@ class YouTubeWarmup:
                 cleaned = " ".join(re.sub(r"[\s.…]+$", "", v).split())
                 if cleaned:
                     kept.append(cleaned)
-        return creator or display_name, " ".join(kept).strip()
+        return creator or display_name, _canonicalize_ocr_shorts_caption(" ".join(kept))
 
     def _extract_shorts_meta_with_ocr(self, els: list[Element]) -> tuple[str, str]:
         """Extract Shorts creator/caption with safe OCR fallback when player accessibility metadata is blank."""

@@ -910,7 +910,9 @@ def test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds(monkeypatch)
         return [Element(text="@hololiveEnglish", desc="@hololiveEnglish", resource_id="vision:ocr", bounds=(170, 876, 496, 920))], 10.0
 
     monkeypatch.setattr(vs, "ocr_frame", fake_ocr)
+    from robotapp.fake import fake_warmup_guard
     scr = object.__new__(U2Screen)
+    scr.guard = fake_warmup_guard()
     scr._sync_serial = lambda: "0953925324001286"
     scr.phone = type("P", (), {"adb": "adb.exe"})()
     out = scr._ocr_elements(y_range=(0.40, 0.94))
@@ -1001,6 +1003,95 @@ def test_detect_non_recoverable_ignores_bare_puzzle_in_shorts_ocr_caption_but_ke
     non_player = [Element(text="Complete the puzzle", desc="Complete the puzzle", resource_id="vision:ocr", bounds=(80, 900, 900, 980))]
     hit2 = detect_non_recoverable(phone, non_player, "youtube")
     assert hit2 is not None and hit2[1] == "captcha"
+
+
+def test_extract_shorts_meta_canonicalizes_ocr_punctuation_and_hashtag_spacing():
+    def _cap(text: str) -> tuple[str, str]:
+        els = [
+            Element(text="@OuroKronii", desc="@OuroKronii", resource_id="vision:ocr", bounds=(168, 1856, 435, 1906)),
+            Element(text=text, desc=text, resource_id="vision:ocr", bounds=(45, 1955, 860, 2004)),
+        ]
+        return _meta_worker()._extract_shorts_meta(els)
+
+    assert _cap("【Ouro Kroni】 To Cook Is To Suffer My De ..") == (
+        "@OuroKronii",
+        "[Ouro Kroni] To Cook Is To Suffer My De",
+    )
+    assert _cap("【Ouro Kroni]】 To Cook Is To Suffer My De ..") == _cap("【Ouro Kroni] To Cook Is To Suffer My De ...")
+    assert _cap("Chuchuchu chuwa~#RISING酸 #biboo") == _cap("Chuchuchu chuwa~ #RISING酸 #biboo")
+    assert _cap("Where do I apply?!? #prank#funny") == _cap("Where do I apply?! #prank #funny")
+    assert _cap("The bread never lies @") == _cap("The bread never lies")
+    # Distinct titles remain distinct.
+    assert _cap("Hololive clip Part 1") != _cap("Hololive clip Part 2")
+
+
+def test_open_channel_filter_recovers_from_gms_help_overlay_and_retries(tmp_path):
+    res_screen = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+    ]
+    gms_help = [
+        Element(resource_id="com.google.android.gms:id/gh_help_toolbar_text", desc="Help", bounds=(168, 167, 287, 240)),
+        Element(resource_id="com.google.android.gms:id/gh_home_screen_webview", bounds=(0, 300, 1080, 2340), clickable=True),
+    ]
+    menu_screen = [
+        Element(text="Search filters", bounds=(528, 147, 1020, 212), clickable=True),
+        Element(text="Help & feedback", bounds=(528, 291, 1020, 356), clickable=True),
+    ]
+    filter_dialog = [
+        Element(resource_id="com.google.android.youtube:id/filter_dialog_content", bounds=(60, 360, 1020, 1600)),
+        Element(text="Type", bounds=(180, 580, 396, 637)),
+        Element(text="All", bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Apply", bounds=(780, 1500, 960, 1580), clickable=True),
+    ]
+    spinner_open = [
+        Element(text="All", bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Channels", bounds=(420, 969, 888, 1113), clickable=True),
+    ]
+    selected_dialog = [
+        Element(resource_id="com.google.android.youtube:id/filter_dialog_content", bounds=(60, 360, 1020, 1600)),
+        Element(text="Channels", bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Apply", bounds=(780, 1500, 960, 1580), clickable=True),
+    ]
+    filtered_results = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+    ]
+
+    class _HelpRecoveryScreen:
+        def __init__(self):
+            self.backs = 0
+            self.taps: list[str] = []
+            self._queue = [gms_help, res_screen, menu_screen, filter_dialog, spinner_open, selected_dialog, filtered_results]
+            self._cur = res_screen
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(self._cur)
+
+        def tap(self, el):
+            self.taps.append(el.text or el.desc)
+            if self._queue:
+                self._cur = self._queue.pop(0)
+
+        def press_back(self):
+            self.backs += 1
+            if self._queue:
+                self._cur = self._queue.pop(0)
+
+    scr = _HelpRecoveryScreen()
+    driver, events = _make_yt_driver(scr, SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=120, nsf2_long_session=True)
+    # 1) Base check_environment detects and recovers gms_help_overlay across all platforms.
+    assert driver._detect_focus_hijack("youtube", gms_help) == "gms_help_overlay"
+    assert driver._detect_focus_hijack("tiktok", gms_help) == "gms_help_overlay"
+    # 2) _open_channel_filter backs out of accidental GMS Help and succeeds on retry.
+    worker = YouTubeWarmup(driver)
+    assert worker._open_channel_filter(res_screen, 2460) is True
+    assert scr.backs >= 1
+    assert "Search filters" in scr.taps and "Channels" in scr.taps and "Apply" in scr.taps
+
+
 
 
 

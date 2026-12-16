@@ -902,10 +902,15 @@ class WarmupSessionDriver:
             for e in elements
         ):
             return "launcher_foreground"
+        if any(
+            (e.resource_id or "").startswith("com.google.android.gms:id/gh_")
+            for e in elements
+        ):
+            return "gms_help_overlay"
         return None
 
     def _recover_focus_and_os_overlays(self, elements: list[Element] | None) -> bool:
-        """Self-heal repeatable OS USB dialogs, YouTube PiP, and SFA/launcher focus loss across all platforms."""
+        """Self-heal repeatable OS USB dialogs, YouTube PiP, GMS Help, and SFA/launcher focus loss across all platforms."""
         if not self.app_package:
             return False
         now = self.clock()
@@ -916,7 +921,9 @@ class WarmupSessionDriver:
             self._last_focus_check = now
             try:
                 focus = self.phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=1.0)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
                 focus = ""
             m = re.search(r"\bu(\d+)\s+([\w.]+)/([\w.$]+)", focus or "")
             if m and int(m[1]) == self.spec.user and m[2] != self.app_package:
@@ -926,6 +933,8 @@ class WarmupSessionDriver:
                     trigger = "usb_chooser"
                 elif pkg_low == "io.nekohasekai.sfa":
                     trigger = "sfa_foreground"
+                elif pkg_low == "com.google.android.gms" and "help" in act_low:
+                    trigger = "gms_help_overlay"
                 elif "launcher" in pkg_low:
                     trigger = "launcher_foreground"
         if not trigger:
@@ -935,21 +944,39 @@ class WarmupSessionDriver:
             return False
         self._focus_recovered.append(now)
 
-        if trigger == "usb_chooser" and hasattr(self.screen, "press_back"):
+        if trigger in ("usb_chooser", "gms_help_overlay") and hasattr(self.screen, "press_back"):
             try:
                 self.screen.press_back()
-                self.sleep(0.8)
-            except Exception:  # noqa: BLE001
-                pass
+                self.sleep(1.0 if trigger == "gms_help_overlay" else 0.8)
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
 
         from ..vpn import start_recovery_app
 
-        if trigger in ("youtube_pip", "usb_chooser"):
+        if trigger == "gms_help_overlay":
+            if hasattr(self.screen, "elements"):
+                try:
+                    after_els = self.screen.elements()
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
+                    after_els = []
+                if any((e.resource_id or "").startswith("com.google.android.gms:") for e in after_els):
+                    if hasattr(self.screen, "press_back"):
+                        try:
+                            self.screen.press_back()
+                            self.sleep(1.0)
+                        except Exception as exc:  # noqa: BLE001
+                            if _is_fatal_stop(exc):
+                                raise
+        elif trigger in ("youtube_pip", "usb_chooser"):
             try:
                 start_recovery_app(self.phone, self.app_package, self.spec.user, 2.0)
                 self.sleep(1.0)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
         else:
             self._resume_app_after_vpn(self.clock() + 6.0)
         self.emit({"t": "info", "name": "focus recovered", "app": self.spec.platform, "trigger": trigger})
