@@ -1320,7 +1320,7 @@ def run_legacy(name: str, *, sample_feed: int) -> CaseResult:
         app, result=result, clock=clock, start_screen=config["start_screen"],
         expected_seed_handles=config["expected_seed_handles"],
         overlay_sequence=config.get("overlay_sequence"),
-        own_handle="vtubersclips70" if app != "youtube" else HANDLES[app],
+        own_handle=HANDLES[app],
     )
     phone.screen_ref = screen
     driver = ReplayWarmupDriver(build_vtubers_spec(app, queries=config["queries"]), phone, screen, clock)

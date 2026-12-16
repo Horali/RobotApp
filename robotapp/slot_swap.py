@@ -243,7 +243,8 @@ def _resolve_app_credentials(
     TikTok email/devloop). Never reads or returns passwords.
     """
     clean_app = brand_files.normalize_platform(app)
-    signin = brand_files.brand_signin(brand_doc)
+    raw_signin = brand_doc.get("signin")
+    signin = dict(raw_signin) if isinstance(raw_signin, dict) else None
     email = (brand_files.signin_email_for(brand_doc, clean_app) or "").strip()
     dev = brand_doc.get("device") or {}
     pids = dev.get("chameleon_profile_ids") or {}
@@ -512,7 +513,7 @@ def _prepare_space_for_brand(
                 phone.force_stop(pkg, 0)
             except Exception:  # noqa: BLE001
                 pass
-        loc_tz = str((brand_doc.get("locale") or {}).get("time_zone") or "").strip()
+        loc_tz = str((brand_doc.get("locale") or {}).get("timezone") or "").strip()
         target_tz = loc_tz if (loc_tz and loc_tz != timezone.JAKARTA) else timezone.NEW_YORK
         timezone.to_us(phone, target_tz)
 
@@ -572,7 +573,7 @@ def run_swap_job(
     password_env: str = "",
     sleep: Callable[[float], None] = time.sleep,
     # Testable dependency seams for fake-screen tests:
-    read_handle_fn: Callable[..., tuple[str | None, str | None]] = read_app_handle_readonly,
+    read_handle_fn: Callable[..., tuple[str | None, str | None]] | None = None,
     google_cls: type[GoogleLogin] = GoogleLogin,
     youtube_cls: type[YouTubeAccount] = YouTubeAccount,
     tiktok_cls: type[TikTokLogin] = TikTokLogin,
@@ -580,6 +581,8 @@ def run_swap_job(
 ) -> SwapJobOutcome:
     """Execute one phone slot swap job safely across YouTube, TikTok, and Instagram."""
     from .cli import _cleanup_space
+
+    reader = read_handle_fn or read_app_handle_readonly
 
     job_id = str(job.get("job_id") or f"swap-local-{uuid.uuid4().hex[:8]}").strip()
     raw_brand = str(job.get("brand_id") or "").strip().lower()
@@ -701,7 +704,9 @@ def run_swap_job(
             if pkg not in packages_touched:
                 packages_touched.append(pkg)
 
-            expected_handle = norm_handle_strict(brand_files.brand_expected_handle(brand_doc, app))
+            expected_handle = norm_handle_strict(
+                brand_files.brand_expected_handle(brand_id, app, brands_dir=brands_dir)
+            )
             if not expected_handle:
                 detail = f"needs_signup: brand {brand_id} has empty handle for {app}"
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
@@ -709,7 +714,7 @@ def run_swap_job(
                 continue
 
             # Step A: Read on-screen handle first; skip logout/login when already on the brand's account.
-            current_handle, _ = read_handle_fn(
+            current_handle, _ = reader(
                 phone,
                 screen,
                 platform=app,
@@ -975,7 +980,7 @@ def run_swap_job(
             # Step G: Post-login fail-closed handle verification!
             actual_handle = res.handle
             if not norm_handle_strict(actual_handle or ""):
-                actual_handle, _ = read_handle_fn(
+                actual_handle, _ = reader(
                     phone,
                     screen,
                     platform=app,
@@ -1223,10 +1228,12 @@ def run_guard_check(
     emit: Callable[[dict[str, Any]], None] = lambda _ev: None,
     brands_dir: Path | str | None = None,
     sleep: Callable[[float], None] = time.sleep,
-    read_handle_fn: Callable[..., tuple[str | None, str | None]] = read_app_handle_readonly,
+    read_handle_fn: Callable[..., tuple[str | None, str | None]] | None = None,
 ) -> list[AccountGuardResult]:
     """Standalone read-only account guard check for one brand across 1-3 apps in its space."""
     from .cli import _cleanup_space
+
+    reader = read_handle_fn or read_app_handle_readonly
 
     if not swap_window_allowed():
         raise OutsideWindow(f"guard check is blocked during 05:30-10:00 WIB ({describe_swap()})")
@@ -1329,7 +1336,7 @@ def run_guard_check(
             if pkg not in packages_touched:
                 packages_touched.append(pkg)
 
-            actual, channel = read_handle_fn(
+            actual, channel = reader(
                 phone,
                 screen,
                 platform=app,

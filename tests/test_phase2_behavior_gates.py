@@ -198,6 +198,7 @@ def test_like_stick_check_passes_when_stuck_and_aborts_action_blocked_when_dropp
         "user": 10,
         "profile_id": "tt_prof",
         "platform": "tiktok",
+        "account_handle": "speedclips",
         "day_index": 4,
         "targets": {"watch_time_s": 5, "likes": 1},
         "gates": ["like_stick_check"],
