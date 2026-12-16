@@ -10,8 +10,8 @@
 | Day | TikTok (`tiktok_lean_5day`, `@vtubersclips70`) | Instagram (`instagram_mvp_6day`, `@horalixscripts8`) | YouTube (`youtube_aged_5day`, `@vtubersclips90`) |
 | --- | --- | --- | --- |
 | Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
-| Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | RUNNING |
-| Day 2 | PENDING | PENDING | PENDING |
+| Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche) |
+| Day 2 | RUNNING | PENDING | PENDING |
 | Day 3 | PENDING | PENDING | PENDING |
 | Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
 | Day 5 | PENDING | PENDING | PENDING (+ first-post dry-run) |
@@ -53,6 +53,14 @@
    - **Root cause:** `wake_if_asleep()` checked only display sleep/doze (`dumpsys power`), not unlocked Notification Shade or sticky keyguard; `_open()` loops in `tiktok.py`/`instagram.py`/`youtube.py` saw only SystemUI notification nodes while `fore_app()` still reported the app package.
    - **Fix:** Added `dismiss_system_shade_or_keyguard()` in `robotapp/post/base.py` (collapses unlocked shade via `cmd statusbar collapse`, wakes secondary-space non-PIN keyguard via `wake_screen_stealth`, fails closed with `NonRecoverableStop(kind="needs_human")` on PIN/bouncer or User 0 keyguard), wired into `wake_if_asleep()` and all three `_open()` loops.
    - **Test:** `tests/test_open_notification_shade.py` (`5/5` passed) + live proof on `neg-guard-tiktok-3`.
+2. **Bug #2 (`dc45dcf`, `18a6028`, `139ca50` + below-player ad fix) — YouTube Day 1 watch shortfall, long-form player confirmation, quick-skip OCR overhead, and `0/0` organic feed:**
+   - **Root causes:** (a) `_shorts_loop` re-ran OCR after 0 s quick-skips and passed non-OCR elements to `observe_organic_feed_item`; (b) portrait YouTube long-form player uses `:id/player_control_play_pause_replay_button` (auto-hidden until off-center tap on `watch_player` / `Video player`) and shows a below-player companion `"Sponsored"` card that falsely tripped whole-screen `_AD_LABEL` in `is_real_video_player(..., long_form=True)` and `_skip_preroll_if_present()`; (c) `_seed_channel` broke early when `watched < 3` and `_shorts_loop` stopped at 60 items.
+   - **Fix:** Prioritized `Videos` on Day 1, added off-center HUD reveal + `:id/player_control_play_pause_replay_button` across `seed_steer.py`/`youtube.py`/`playback_proof.py`/`organic_feed.py`, scoped long-form ad checks to in-player bounds, skipped redundant quick-skip OCR, passed OCR elements to `observe_organic_feed_item`, allowed channel Shorts scroll + 2nd channel when `watched >= 2`, raised Shorts loop ceiling to 120.
+   - **Test:** `tests/test_youtube_longform_and_shorts_speed.py` + `tests/test_nsf2_youtube*.py` (`111+` tests passed) + live proof on `d1-youtube-5`.
+3. **Bug #3 (`bf50885`) — Search cooldown deferred seed search but still burned the day's `niche_searches` quota across TikTok, Instagram, and YouTube:**
+   - **Root cause:** `_run_seed_phase()` and `_search_steer()` called `driver.take_niche_search()` before `live_search_allowed()` / `reserve_live_search()`; when a 20 m cooldown blocked the search (e.g. 12 s left on `d1-youtube-3`), zero search ran yet `niche_search_left()` became `False` for the entire session.
+   - **Fix:** Added `WarmupSessionDriver.release_niche_search()` and checked `live_search_allowed()` before consuming quota across `base.py`, `tiktok.py`, `instagram.py`, and `youtube.py`.
+   - **Test:** `tests/test_niche_search_budget_cooldown.py` (`3/3` platforms passed) + `37/37` NSF2 tests passed.
 
 ## Session Log
 
@@ -73,3 +81,11 @@
 - **Checks:** Step order exact (`open app -> check handle -> watching`), `niche_searches=0` honored (`niche search skipped, the day plan allows 0`), `zero_write_day` blocked comment-heart write, all 14 niche reels watched 70–130%. Waited 61 s politely for `nichebench-live` PhoneLock.
 - **Phone:** `PRE 41.9 C (80%) -> POST 40.8 C (79%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d1-instagram.jsonl`.
+
+### Day 1 — YouTube (`2026-12-17 03:45–06:53 WIB`) — **PASS** (after Bugs #2 & #3)
+- **Expected (`youtube_aged_5day` D1):** `passive_longform`, 0L/0Sub/0C, search<=1, no profile setup, `@vtubersclips90`.
+- **Attempt 1 (`d1-youtube`):** **FAIL** — `86/480s` in 25m, `0` long-form, `feed_niche=0/0` (Bug #2). Evidence: `data/night-dryrun-2026-12-17/d1-youtube.jsonl`.
+- **Attempt 2 (`d1-youtube-2`, post-`dc45dcf`):** **FAIL** — `68/480s`, `42` `feed_item`, `80.2%` niche, missed `Video player` HUD + 2nd channel (Bug #2b). Evidence: `data/night-dryrun-2026-12-17/d1-youtube-2.jsonl`.
+- **Attempt 3 (`d1-youtube-3`, post-`18a6028`):** **FAIL** — `170/480s`, `86` `feed_item`, `0` seed due to 12s cooldown burning day's only search slot (Bug #3). Evidence: `data/night-dryrun-2026-12-17/d1-youtube-3.jsonl`.
+- **Attempt 4 (`d1-youtube-4`, post-`bf50885`):** **FAIL** — `467/480s` (`97.3%`), `80.7%` niche, `6` seed Shorts (`@hololive`, `@kosekibijou`), hit `+35m` deadline 13s short; diagnostic log exposed `:id/player_control_play_pause_replay_button`. Evidence: `data/night-dryrun-2026-12-17/d1-youtube-4.jsonl`.
+- **Attempt 5 (`d1-youtube-5`, post-`139ca50`, `-WatchS 360`):** **PASS** — `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=358/360`, `videos_seen=31`, `writes=0`, `searches=1`, `niche_watch_share=85.28%`, `6` seed Shorts (`@kaelakovalskia`, `@moonahoshinova`), `len_from_ui=25`, `PRE 42.1 C (75%) -> POST 41.8 C (76%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Also surfaced companion below-player `"Sponsored"` card false-reject on long-form (fixed right after with test). Evidence: `data/night-dryrun-2026-12-17/d1-youtube-5.jsonl`.
