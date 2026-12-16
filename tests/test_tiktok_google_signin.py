@@ -1132,3 +1132,15 @@ def test_for_you_following_tab_is_not_profile_and_waits_for_real_profile(
     tt = TikTokLogin(phone, scr, None, user=11, incidents_dir=tmp_path)
     with pytest.raises(RobotError, match="already has a logged-in account"):
         tt.signup_account("horalixscripts12@gmail.com", None, dry_run=True, method="google")
+
+    # Resource-ID '@2131829834' must never be mistaken for a real TikTok @handle; stuck For You reports clear timeout
+    from robotapp.login.tiktok import _extract_tiktok_handle
+
+    assert _extract_tiktok_handle([el("@2131829834")]) is None
+    assert _extract_tiktok_handle([el("@2131829834"), el("@vtubersclips70")]) == "@vtubersclips70"
+
+    stuck_scr = GoogleReplayScreen("feed", {"feed": feed_els}, phone)
+    with pytest.raises(NeedsHuman, match="stayed on For You feed"):
+        TikTokLogin(phone, stuck_scr, None, user=11, incidents_dir=tmp_path).signup_account(
+            "horalixscripts12@gmail.com", None, dry_run=True, method="google"
+        )

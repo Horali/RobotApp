@@ -57,6 +57,16 @@ GOOGLE_SIGNIN_INTRO = Signature("google signin intro", any_of=("Sign in with Goo
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _SMS_WORD_RE = re.compile(r"\bsms\b")
+_RESOURCE_HANDLE_RE = re.compile(r"^@\d{6,}$")
+
+
+def _extract_tiktok_handle(elements: list[Element]) -> str | None:
+    """Return the first real ``@handle`` from app elements, ignoring numeric Android resource IDs like ``@2131829834``."""
+    for elem in non_system_elements(elements):
+        txt = (elem.text or "").strip()
+        if txt.startswith("@") and len(txt) > 1 and " " not in txt and _RESOURCE_HANDLE_RE.fullmatch(txt) is None:
+            return txt
+    return None
 
 # Security / verification walls specific to Google OAuth sign-in: never type passwords or guess.
 GOOGLE_STOP_WORDS = (
@@ -2141,12 +2151,15 @@ class TikTokLogin:
                 prof = _find_profile_tab(els, height)
                 if prof is not None:
                     self.screen.tap(prof)
-                    prof_deadline = time.monotonic() + 12.0
+                    prof_deadline = time.monotonic() + 24.0
                     last_prof_tap = time.monotonic()
-                    for _poll in range(9):
+                    prof_taps = 1
+                    backed_once = False
+                    for _poll in range(16):
                         time.sleep(1.5)
-                        self._dismiss_play_sheet(package)
                         els = self.screen.elements()
+                        if self._dismiss_play_sheet(package, elements=els):
+                            continue
                         if self._dismiss_google_onetap(els, package):
                             continue
                         if (
@@ -2157,24 +2170,30 @@ class TikTokLogin:
                             or any(e.enabled and "sign up" in (e.text or "").lower() for e in non_system_elements(els))
                         ):
                             break
-                        if time.monotonic() - last_prof_tap >= 3.0 and find(els, "For You") is not None:
+                        if find(els, "For You") is not None and time.monotonic() - last_prof_tap >= 4.0 and prof_taps < 3:
+                            if prof_taps == 1 and not backed_once:
+                                self.screen.press_back()
+                                backed_once = True
+                                time.sleep(0.5)
+                                els = self.screen.elements()
                             prof_again = _find_profile_tab(els, height)
                             if prof_again is not None:
                                 self.screen.tap(prof_again)
+                                prof_taps += 1
                                 last_prof_tap = time.monotonic()
                         if time.monotonic() >= prof_deadline:
                             break
+            if _find_continue_with_google(els) is not None:
+                choice_els = els
+                break
             if find_exact(els, "Profile menu") is not None or (
-                _is_profile_screen(els) and any((e.text or "").startswith("@") for e in non_system_elements(els))
+                _is_profile_screen(els) and _extract_tiktok_handle(els) is not None
             ):
                 if action == "signup":
                     err = RobotError("TikTok already has a logged-in account in this space; run logout first before signup")
                     err.before_submit = True  # type: ignore[attr-defined]
                     raise err
-                cur_handle = (
-                    next((e.text.strip() for e in els if (e.text or "").startswith("@")), None)
-                    or self._read_handle()
-                )
+                cur_handle = _extract_tiktok_handle(els) or self._read_handle()
                 if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
                     return AccountResult(
                         ok=True,
@@ -2208,6 +2227,19 @@ class TikTokLogin:
                     )
                 self.logout_account(package, email=email, dry_run=False, job_id=job_id)
                 continue
+
+            if not _is_profile_screen(els) and find(els, "For You") is not None:
+                raise stop_with_dump(
+                    "TikTok stayed on For You feed after tapping Profile",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="google_profile_open_timeout",
+                    screen=self.screen,
+                    user=self.user,
+                    job_id=job_id,
+                    before_submit=True,
+                )
 
             # Guest Profile screen: tap Sign up or Log in to reach the choice screen.
             if action == "signup":
@@ -2599,11 +2631,7 @@ class TikTokLogin:
 
             # 8. Reached logged-in TikTok Feed or Profile
             if _is_profile_screen(els) or find(els, "For You") is not None:
-                handle = (
-                    next((e.text.strip() for e in non_system_elements(els) if (e.text or "").startswith("@")), None)
-                    if _is_profile_screen(els)
-                    else None
-                ) or self._read_handle()
+                handle = (_extract_tiktok_handle(els) if _is_profile_screen(els) else None) or self._read_handle()
                 if action == "signup" and (existing_account_detected or not saw_signup_step):
                     self.emit({"t": "info", "name": "google_existing_account", "email": email, "handle": handle})
                     return AccountResult(
@@ -2895,10 +2923,7 @@ class TikTokLogin:
             elements = wait_for(self.screen, PROFILE, 20)
         except ScreenTimeout:
             return None
-        for element in elements:
-            if element.text.startswith("@"):
-                return element.text.strip()
-        return None
+        return _extract_tiktok_handle(elements)
 
     # -- helpers -----------------------------------------------------------------------------------
     def _tap_profile_tab(self) -> None:

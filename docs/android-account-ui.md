@@ -87,7 +87,9 @@ Use this path when a brand's Gmail is added **by hand** as an Android Google acc
 | 4 | Google OAuth Consent / Single-Account Card | [tiktok_gms_consent.xml](../tests/fixtures/accounts/tiktok_gms_consent.xml) | Verify displayed email matches `<gmail>` (refuse ambiguous multi-account cards); live: tap `Continue` / `Allow` / `Continue as ...` | `--dry-run`: **stop before consent tap** (`tiktok_google_consent:<button>`) |
 | 5 | Existing Account vs New Signup | *feed / profile / birthday / nickname* | Signup: complete adult birthday + nickname/username, or report `tiktok_google_existing_account` if Google already had a TikTok account. Login: read `@handle` | Login **never creates a new account** (stops with `NeedsHuman` `google_login_no_account` if TikTok opens signup birthday/nickname). CAPTCHA, SMS, `"Verify it's you"`, password/code walls, or unknown screens (>35s) stop and save a sanitized incident dump |
 
-> **Instagram note:** Instagram has **no Google sign-up or login** (Facebook, email, or phone only). Keep email + code (`GmailCodeReader` or `DevloopCodeReader`) for Instagram; passing `--app instagram --method google` is rejected.
+> **Instagram note:** Instagram has **no Google sign-up or login** (Facebook, email, or phone only). Keep email + code (`GmailCodeReader` / `_poll_gmail_notification_code` for Gmail, or `DevloopCodeReader` for `@devloop.store`); passing `--app instagram --method google` is rejected.
+
+> **Picker safety rule:** The Google account picker matches the brand's **exact** Gmail address via `_EMAIL_RE` token extraction. It never taps the first account in the list and stops with a sanitized incident dump if the exact address is missing.
 
 ---
 
