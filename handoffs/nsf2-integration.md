@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 21:31
+Updated: 2026-12-16 22:55
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 Touches: none
 
@@ -12,14 +12,14 @@ Five threads change the warmup robot across 5 branches: `explore/niche-seed-feed
 ## Where to work
 Worktree `C:\Users\child\PROJECTS\RobotApp-integ`, branch `explore/nsf2-integration`. Never push to the other branches; never edit the other worktrees. Task file in the main checkout `C:\Users\child\PROJECTS\RobotApp`. No phone use at all.
 
-## Current state (Cycle 16 complete at 2026-12-16 21:31 WIB)
-- **Merged & pushed:** `explore/nsf2-integration` at `fce9bee` (tested merge `769490a`), combining `niche-seed-feed-2` (`fddd6a7`), `nsf2-fixes` (`cdc1dd5`), `nsf2-youtube` (`5db1c13`, live `yt_fx_34` PASS, `yt_fx_37..39` queued), `nsf2-robustness` (`5d0cde9`), and `niche-image-check` (`6ebc4f6`).
-- **Conflicts:** `0` conflicts on `769490a`. `compileall` passed. Dry-run `git merge-tree origin/main HEAD` (`458724c` vs `769490a`): `0` code conflicts (`1` doc conflict in `HANDOFF.md`).
-- **Full pytest suite (base Python 3.12, `20m 19s`):** **`2176 passed, 0 failed, 0 skipped`** (`EXIT_CODE=0` — **4th consecutive 100% GREEN run!**).
+## Current state (Cycle 17 complete at 2026-12-16 22:55 WIB)
+- **Merged & pushed:** `explore/nsf2-integration` at `705b1b9` (tested merge `d06c66c`), combining `niche-seed-feed-2` (`fddd6a7`), `nsf2-fixes` (`cdc1dd5`), `nsf2-youtube` (`404ee84`, live `yt_fx_41` 1/3 PASS; paused waiting for charger at 31%), `nsf2-robustness` (`5d0cde9`), and `niche-image-check` (`6ebc4f6`).
+- **Conflicts:** `0` conflicts on `d06c66c`. `compileall` passed. Dry-run `git merge-tree origin/main HEAD` (`9ac3591` vs `d06c66c`): `0` code conflicts (`1` doc conflict in `HANDOFF.md`).
+- **Full pytest suite (base Python 3.12, `21m 54s`):** **`2179 passed, 0 failed, 0 skipped`** (`EXIT_CODE=0` — **5th consecutive 100% GREEN run!**).
 - **Per-Branch PM Action Matrix updated in `docs/nsf2-review.md`:**
-  - `explore/niche-image-check`: **`0` open CRITICAL and `0` open HIGH findings!** (Only minor MEDIUM `cli.py:2524` plain `NeedsHuman` & LOW `cli.py:3024` `LockHeld` exit code remain.)
-  - `explore/nsf2-youtube`: **CLOSED Cycle 1 `H5`** (`niche_writes.py` live refresh + creator verification across all 3 platforms), `0` new CRITICAL/HIGHs from `07396cd`/`5db1c13` (minor MEDIUM `M-C16-1` on `_author_matches` empty `live`); open CRITICALs `C11`, `C12`; top HIGHs `H-C12-3` (`_open_channel_filter`), `H-C11-1`.
-  - `explore/nsf2-fixes`: Open CRITICALs `C2`, `C4`, `C6`, `C10`; top HIGHs `H-C12-1`, `H-C12-2`, `C-C3-2` residual, `H-N2` residual.
+  - `explore/niche-image-check`: **`0` open CRITICAL and `0` open HIGH findings!** (Queued 3rd for live check; only minor MEDIUM `cli.py:2524` & LOW `cli.py:3024` remain.)
+  - `explore/nsf2-youtube`: Clean `#sponsore\b`, `_open_search_edit`, accidental-video back-out, and `More options` retry; audited **`2` new HIGH findings** on `1ba90c1` `screen_locked` self-heal (`H-C17-1` dead code under `filter_app_elements` + `watch_slice_loop` gap; `H-C17-2` `wake_screen_stealth` swallows fatal stops, ignores cutoff, lacks PIN/User-0 guards, chains blind swipe on `statusbar collapse`) + `M-C17-1`; open CRITICALs `C11`, `C12`; top HIGHs `H-C17-1..2`, `H-C12-3`, `H-C11-1`.
+  - `explore/nsf2-fixes`: Open CRITICALs `C2`, `C4`, `C6`, `C10`; top HIGHs `H-C12-1`, `H-C12-2`, `C-C3-2` residual, `H-N2` residual (queued 2nd for TT+IG smoke).
   - `explore/nsf2-robustness` & `explore/niche-seed-feed-2`: Open CRITICALs `C-N2`, `C-N3`, `C-N5`, `C10` (incl. `probe_device.py:1021,1027`); `C-N1`, `C3`, `C5`, `C7`, `C8`, `C9`, `C11`; shared `H-C11-1`.
 
 ## Next steps (repeat about every 60 minutes until PM says branches are final)
