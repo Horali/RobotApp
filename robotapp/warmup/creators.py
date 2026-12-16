@@ -173,17 +173,21 @@ BRANDS: dict[str, dict[str, Any]] = {
             "ookamimio", "tokinosora", "suzunatsuzuri", "rindochihaya", "otonosekanade",
             "juufuuteiraden", "kikiraravivi", "isakiriona", "koganeiniko", "mizumiyasu",
             "ichijouririka", "todorokihajime", "momenzuvt", "pebblesonaa", "simpostingch",
+            "hiodoshiao", "tsukumosana", "samekosaba", "niminightmare", "dooby3d",
+            "mintfantome", "vallure", "v4mirai", "pipkinpippa", "rinpenrose",
+            "shigureui", "kizunaai", "vedal987", "holoflowglow", "holodevis", "irysholoen",
         ),
         "fan_handle_patterns": (
-            r"(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|flowglow|devis|earth|tori|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"(?<![a-z0-9])hologra(?![a-z])",
             r"holo(?:en|jp|id|pro|prod|x|ch|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
             r"(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
             r"niji(?:en|jp|id|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
         ),
         "cooccur_groups": (
-            ("ina", "kiara", "calli", "calliope", "gura", "irys", "kronii", "baelz", "mumei", "shiori", "biboo", "bijou", "nerissa", "fuwawa", "mococo", "raora"),
+            ("ina", "kiara", "calli", "calliope", "gura", "irys", "kronii", "baelz", "mumei", "fauna", "shiori", "biboo", "bijou", "nerissa", "fuwawa", "mococo", "raora", "gigi", "murin", "cecilia", "bloodflame"),
             ("risu", "moona", "iofi", "ollie", "zeta", "kaela", "kobo"),
-            ("pekora", "miko", "suisei", "fubuki", "mio", "okayu", "korone", "watame", "towa", "lamy", "botan", "polka", "laplus", "koyori", "iroha", "ayame", "haachama", "raden", "chihaya", "tsuzuri", "roboco"),
+            ("pekora", "miko", "suisei", "fubuki", "mio", "okayu", "korone", "watame", "towa", "lamy", "botan", "polka", "laplus", "koyori", "iroha", "ayame", "haachama", "raden", "chihaya", "tsuzuri", "roboco", "shion", "kanata", "nene", "kanade", "ririka", "hajime", "riona"),
         ),
         "gaming": False,
         "platform_seeds": {
@@ -421,8 +425,48 @@ def _auto_compound_roots(entry: dict[str, Any]) -> list[str]:
     return roots
 
 
+def _levenshtein_le_one(a: str, b: str) -> bool:
+    """True when strings ``a`` and ``b`` are within Levenshtein edit distance <= 1."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        diffs = 0
+        for ca, cb in zip(a, b):
+            if ca != cb:
+                diffs += 1
+                if diffs > 1:
+                    return False
+        return True
+    short, long = (a, b) if la < lb else (b, a)
+    i = j = diffs = 0
+    while i < len(short) and j < len(long):
+        if short[i] == long[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            j += 1
+    return True
+
+
+def _ocr_skeleton(token: str) -> str:
+    """Collapse sans-serif OCR lookalikes (I/l/1/| -> i, 0 -> o, $ -> s) for >=8-char root checks."""
+    return (
+        token.replace("0", "o")
+        .replace("|", "i")
+        .replace("1", "i")
+        .replace("l", "i")
+        .replace("$", "s")
+    )
+
+
 def _ocr_fuzzy_hit(ocr_text: str, entry: dict[str, Any]) -> str:
-    """Match unambiguous VTuber roots inside OCR text tolerant of common glyph confusions (0/o, 1/i/l, $/s)."""
+    """Match unambiguous VTuber roots inside OCR text tolerant of common OCR confusions and 1-char drops."""
     cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", ocr_text or ""))
     if not cleaned:
         return ""
@@ -433,22 +477,50 @@ def _ocr_fuzzy_hit(ocr_text: str, entry: dict[str, Any]) -> str:
     check_roots = list(dict.fromkeys([*roots, *auto_roots]))
     if not check_roots:
         return ""
+    long_roots = [r for r in check_roots if len(r) >= _OCR_AUTO_ROOT_MIN]
+    long_skeletons = [(r, _ocr_skeleton(r)) for r in long_roots]
 
     raw_words = re.findall(r"[a-z0-9|$_.]+", f"{cleaned} {split_camel_text(cleaned)}".lower())
     for raw in raw_words:
         glued = raw.replace("_", "").replace(".", "")
         if len(glued) < _OCR_FUZZY_ROOT_MIN:
             continue
-        if not any(ch in glued for ch in ("0", "1", "|", "$")):
+        # 1. Digit/symbol glyph confusions (0/o, 1/i/l, |/l, $/s) on >=5-char unambiguous roots.
+        if any(ch in glued for ch in ("0", "1", "|", "$")):
+            variants = {
+                glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "i"),
+                glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "l"),
+            }
+            for variant in variants:
+                for root in check_roots:
+                    if root == variant or (len(root) >= 6 and root in variant):
+                        return f"fuzzy:{root}"
+        if len(glued) < _OCR_AUTO_ROOT_MIN - 1:
             continue
-        variants = {
-            glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "i"),
-            glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "l"),
-        }
-        for variant in variants:
-            for root in check_roots:
-                if root == variant or (len(root) >= 6 and root in variant):
-                    return f"fuzzy:{root}"
+        # 2. Sans-serif I/l/1/| skeleton matching (e.g. @lsakiRiona -> isakiriona) strictly on >=8-char roots.
+        skel = _ocr_skeleton(glued)
+        for root, rskel in long_skeletons:
+            if skel == rskel or (len(root) >= 9 and rskel in skel):
+                return f"fuzzy:{root}"
+        # 3. Classic OCR ligature expansions (d -> ol/lo, rn -> m, vv -> w) on >=8-char roots (e.g. @hdoliveEnglish).
+        if "d" in glued or "rn" in glued or "vv" in glued:
+            lig_variants: set[str] = set()
+            if "d" in glued:
+                lig_variants.add(glued.replace("d", "ol", 1))
+                lig_variants.add(glued.replace("d", "lo", 1))
+            if "rn" in glued:
+                lig_variants.add(glued.replace("rn", "m"))
+            if "vv" in glued:
+                lig_variants.add(glued.replace("vv", "w"))
+            for lv in lig_variants:
+                lv_skel = _ocr_skeleton(lv)
+                for root, rskel in long_skeletons:
+                    if lv == root or lv_skel == rskel or (len(root) >= 8 and rskel in lv_skel):
+                        return f"fuzzy:{root}"
+        # 4. Single-character edit tolerance (e.g. #holoive -> hololive) strictly on exact >=8-char roots.
+        for root in long_roots:
+            if _levenshtein_le_one(glued, root):
+                return f"fuzzy:{root}"
     return ""
 
 

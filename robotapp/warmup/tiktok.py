@@ -1720,11 +1720,11 @@ class TikTokWarmup:
                 desc_parts.append(t or d)
             elif (
                 t
-                and not e.resource_id.endswith(self._META_NON_CAPTION_IDS)
+                and not e.resource_id.endswith(TikTokWarmup._META_NON_CAPTION_IDS)
                 and e.bounds[0] < width * 0.78
                 and height * 0.68 <= e.bounds[1] <= height * 0.85
                 and not e.says("Follow")
-                and t.casefold() not in self._META_IGNORE_TEXT
+                and t.casefold() not in TikTokWarmup._META_IGNORE_TEXT
                 and not t.casefold().endswith(" reposted")
                 and t != creator
             ):

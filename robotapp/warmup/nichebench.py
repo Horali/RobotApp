@@ -1561,8 +1561,8 @@ class GuardedScreen:
     def elements(self, *, force_ocr=False):
         self.verify()
         self.current = self.raw.elements(force_ocr=force_ocr)
-        self.inspect(self.current)
         self.dump(self.current, force_ocr=force_ocr)
+        self.inspect(self.current)
         return self.current
 
     def _is_search_control(self, element: Element) -> bool:
@@ -1961,7 +1961,15 @@ def sample_probe_feed(
         else:
             elements = gate.read()
         positions_read += 1
+        is_live_phone = isinstance(
+            getattr(worker, "phone", None) or getattr(gate.driver, "phone", None),
+            AdbPhone,
+        )
         if gate.platform == "youtube":
+            if is_live_phone and hasattr(worker, "_wait_shorts_ready") and any(
+                e.resource_id.endswith(":id/reel_playback_loading_spinner") for e in elements
+            ):
+                elements = worker._wait_shorts_ready(elements)
             elements = _resolve_youtube_shorts_elements(worker, gate.screen, elements)
         if has_ad(elements):
             continue
@@ -1976,7 +1984,7 @@ def sample_probe_feed(
         else:
             continue
         clean_creator = norm_handle_strict(creator)
-        if not clean_creator:
+        if not clean_creator and not is_live_phone:
             continue
         screen_size = gate.screen.size() if hasattr(gate.screen, "size") else (1080, 2460)
         base_sig = extract_niche_signals(
@@ -1994,10 +2002,6 @@ def sample_probe_feed(
             "vtubers",
             creator_handle=base_sig.primary_handle or creator,
         )
-        is_live_phone = isinstance(
-            getattr(worker, "phone", None) or getattr(gate.driver, "phone", None),
-            AdbPhone,
-        )
         enriched = enrich_feed_niche(
             gate.platform,
             gate.screen,
@@ -2011,6 +2015,7 @@ def sample_probe_feed(
             allow_image_check=None if (is_live_phone and not isinstance(gate.screen, CapturedScreen)) else False,
             deadline=deadline,
             now=now,
+            remaining_items=max(1, limit - index),
         )
         elements = enriched.elements
         creator = enriched.creator or creator
@@ -2023,7 +2028,7 @@ def sample_probe_feed(
             niche_text, "vtubers", creator_handle=creator_ref, ocr_text=sig.ocr_text,
         )
         effective_caption = caption or (
-            (sig.display_name or sig.audio or sig.search_topic) if reason else ""
+            (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip()) if reason else ""
         )
         if not clean_creator or not real_feed_text(effective_caption):
             continue

@@ -230,8 +230,8 @@ Key finding: Phase 1 replay feed totals (`TT 3/119`, `IG 12/157`, `YT 4/47`) wer
 4. **Rank 4 — Zero-tap metadata expansion (`niche_extract.py`)**: Extracts IG above-author topic/search pills (`Limited Edition hololive…`, `Kobo Kanaeru Hololive Indon...`), filters `"Meta AI"` noise audio, extracts TT `:id/elt` collabs and `:id/dvc` subtitles, and extracts YT/IG/TT full-canvas `vision:ocr` text while stripping `"subscribe/follow @..."` CTA watermarks (`@itsredeofficial`).
 5. **Rank 5 — Selective on-demand local RapidOCR (`feed_enrich.py`)**: Runs cached local CPU RapidOCR (`force_ocr=True`) only on unmatched sparse-caption, 16:9 landscape (`:id/jc4` `"Full screen"` / IG short video box), high-prior (`Followed by <vtuber>`), or unexpanded truncated items. Note: the installed `ch_PP-OCRv4_rec` model reads English well (`~1.4s`/frame) but omits Japanese kana (`1` hiragana, `4` katakana), so JP text stays sourced from lossless Android XML accessibility nodes.
 
-### 8.4 Phase 2 6-Root Saved-Screen Replay (Pre-Live Probes, incl. `fx_b5_tt_10_4`, `yt_fx_5`, `yt_fx_6`)
-Replaying all 6 capture roots with `tools/niche_detection_replay.py` (consecutive-frame signal merge enabled; `0` regressions, `0` false hits on all `167` newly matched items and the `20`-item hand check):
+### 8.4 Phase 2 6-Root Saved-Screen Replay (Pre-Live Probes, incl. `fx_b5_tt_10_4`, `yt_fx_5..8`)
+Replaying all 6 capture roots with `tools/niche_detection_replay.py` (consecutive-frame signal merge enabled; `0` regressions, `0` false hits on all `183` newly matched items and the `20`-item hand check):
 
 | App | Surface | Unique Items | Legacy Before | Phase 2 After | Delta | Ground-Truth Recall (Saved Feeds) | Regressions |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: |
@@ -239,8 +239,42 @@ Replaying all 6 capture roots with `tools/niche_detection_replay.py` (consecutiv
 | Instagram | Seed / stream | 70 | 16 | 66 | +50 | — | 0 |
 | TikTok | Organic feed | 155 | 5 | 7 | +2 | 7/7 (100.0%; catches `bipsquamp` + `hololiveDreams`) | 0 |
 | TikTok | Seed / stream | 120 | 45 | 118 | +73 | — | 0 |
-| YouTube | Organic feed | 59 | 0 | 7 | +7 | 7/7 (100.0%; catches `@KikiraraVivi`, `@NekoExe-ch`, `@PebbleSonaa`) | 0 |
-| YouTube | Seed / stream | 30 | 6 | 30 | +24 | — | 0 |
-| **Total** | **All** | **617** | **75** | **242** | **+167** | **28/29 (96.6% on static dumps)** | **0** |
+| YouTube | Organic feed | 70 | 0 | 9 | +9 | 9/9 (100.0%; catches `@KikiraraVivi`, `@NekoExe-ch`, `@lsakiRiona`/`踊#holoive`, `@寝落の達人` Gigi Murin) | 0 |
+| YouTube | Seed / stream | 44 | 6 | 44 | +38 | 44/44 (100.0%; catches `@hdoliveEnglish`) | 0 |
+| **Total** | **All** | **642** | **75** | **258** | **+183** | **30/31 (96.8% on static dumps)** | **0** |
 
-Offline `tools/nichebench.py --no-local` passed `legacy(modeled) 9/9` with `0` regressions. Unit tests across 43 warmup/niche files (including 53 new Phase 2 tests in `tests/test_phase2_feed_detection.py`) passed (`875/875`, `0` failures). Live Phase 2 `--feed-only` probes are queued behind Infinix battery charging (currently `23%`, unplugged; hard startup minimum is `26%`).
+### 8.5 Adversarial Review Hardening, Live OCR Typo Fixes & Unicode YT Handles
+- **Safety-stop propagation & tap precision (`feed_enrich.py`)**: Re-raises `_FATAL_STOP` (`SessionCutoff`, `NeedsHuman`, `NonRecoverableStop`, `OutsideWindow`, `LockHeld`, `AdbLinkLostError`) across settle, caption expand, collapse, recovery, and OCR; targets exact `…more` / `…` / `See more` coordinates (`caption_expand_tap_point`) to avoid `#hashtag` and `@mention` spans; validates unfiltered `com.android.systemui:` overlap; collapses TikTok inline `Hide` and IG `-30px` overlays; re-reads empty dumps before pressing Back.
+- **False-hit hardening (`creators.py`, `niche_extract.py`, `instagram.py`, `tiktok.py`)**: Gates CamelCase splitting to compound-enabled brands and excludes short ambiguous tokens (`#HoloGraphic`, `#HoloTaco`, `#NetflixWatchParty`); removes ambiguous OCR roots (`suisei`, `fubuki`, `korone`, `okayu`); blocks unowned TikTok `:id/ptm` original sounds and symbol-only display names (`".."`); filters IG social-context badges (`Liked by`, `Suggested for you`); raises YT OCR canvas to `y <= 0.90h` (`BIBo0`).
+- **Live RapidOCR misread recovery (`creators.py`)**: Added sans-serif `I/l` skeleton matching (`@lsakiRiona` -> `ocr:fuzzy:isakiriona`), `d -> ol/lo` / `rn -> m` / `vv -> w` ligature expansion (`@hdoliveEnglish` -> `ocr:fuzzy:hololive`), and 1-edit Levenshtein tolerance (`踊#holoive` -> `ocr:fuzzy:hololive`) strictly on `>= 8`-char VTuber roots in OCR text only (`0` false hits across `19,373` Python stdlib tokens and adversarial traps).
+- **Unicode YouTube Shorts handles & stub-safe extractors (`youtube.py`, `niche_extract.py`, `seed_steer.py`, `tiktok.py`, `instagram.py`)**: Live `yt_fx_8/screen-0114-ocr.json` showed a real Gigi Murin Short by `@寝落の達人` (`You're Under Arrest 【Gigi Murin] 【MMD`) dropped because ASCII-only `@[A-Za-z0-9._-]+` left `creator=""` and stopped caption wrapping before the title. Expanded Shorts handle extraction to Unicode `@[\w.-]+`, restricted `vision:ocr` `fallback_creator` to the bottom-left strip so top-right watermarks (`@sleeping_zs`) cannot hijack creator, and replaced `self._META_*`/`self._SHORTS_META_IGNORE` with class-qualified lookups across all three apps.
+- **Cold secondary-user launch (`adb.py`)**: Strips `Hidden system packages:` before checking `User 11` `installed=true`, verifies `am start -n` output before caching, and falls back to `am start -a MAIN -c LAUNCHER -p`.
+- **Verification**: Targeted niche/warmup/benchmark test suite (`15` files, `492/492` tests incl. `78` Phase 2 tests in `tests/test_phase2_feed_detection.py`), offline `nichebench --no-local` (`legacy(modeled) 9/9`, `0` regressions), and 6-root replay (`258/642`, `+183`, `0` false hits) all pass.
+
+### 8.6 Phase 2 Live-Path Hardening, Live `--feed-only` Probes & Final 6-Root Replay
+- **Live-path hardening (`54135a3`, `42b701d`, `5e66dc3`)**:
+  - **TikTok exact `:id/cqd` geometry (`feed_enrich.py`)**: Anchors `…more` / `…more | See original` taps to `:id/cqd` (left side when `| See original` is present, avoiding `See original`), matches expanded `Hide` `:id/cqd` sitting immediately below expanded `:id/desc.y2` (`y2 <= ty2 + 90`), skips TikTok's non-truncated Tako `" more"` button (no ellipsis and no `:id/cqd`), and excludes user-written video captions (`:id/desc`, `:id/clips_caption_*`) from `recovery.py` `CAPTCHA_WORDS` so `"puzzle"` in a video caption never false-aborts while real CAPTCHA walls remain fatal.
+  - **Instagram expanded caption sheet XML (`instagram.py`, `niche_extract.py`, `feed_enrich.py`)**: Live `nd2_ig_1` revealed Instagram replaces `clips_caption_component` with a bottom caption/comment sheet exposing `<author> said <full caption>` and `"Search · <topic>"` pills in lossless XML. Now parses both directly with zero OCR, avoids false `landscape=True` on shrunk sheet videos, and closes the sheet cleanly via `press_back`.
+  - **Per-item timing budget & zero-hash VTuber roots (`feed_enrich.py`, `nichebench.py`, `creators.py`, `youtube.py`)**: Added `remaining_items` budget throttling for `sample-feed 20`, cached YT `_extract_shorts_meta_with_ocr` elements to avoid duplicate RapidOCR calls, joined multi-node IG captions, added zero-hash-impact VTuber roots (`hologra`, `holoearth`, `holotori`, `holoflowglow`, `samekosaba`, `niminightmare`, `dooby3d`, `mintfantome`, `shigureui`) while keeping `FROZEN_VTUBERS_SHA256 = 8b57d8da...` identical, and dumped screens before `inspect()` in `GuardedScreen.elements()`.
+- **Live `--feed-only` probes (`User 11`, Infinix X6815D, zero paid runtime AI, `0` false hits):**
+
+| App | Probe Label | Verdict | Feed Unique (Legacy -> Pre-Enrich -> Phase 2) | Positions / Swipes / Stuck | Key Live Phase 2 Gains & Audit (`0` False Hits) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Instagram | `nd2_ig_1` | `PASS` | `0/3 -> 1/3 -> 2/3` (`66.7%`) | `20 / 19 / 3` (exposed sheet bug) | Caught `kitsuiakira` (`Kiichan 狐井アキラ`, `ocr:compound:vtuber`) & `moricalliope_official`; revealed IG caption sheet XML layout |
+| Instagram | `nd2_ig_2` | `PASS` | **`1/15 -> 4/15 -> 11/15` (`73.3%`)** | **`20 / 19 / 0`** | `caption_expand` XML caught **7 new unique VTuber Reels**: `leeandlie` (AmaLee), `luminyx_vt`, `admiraltrina`, `notkessica`, `taotan_cos` (Hakos Baelz), `yumeworx` (Hakos Baelz), `youraiimi`; `shinnabuns`, `sora.sparrow`, `oodlesofeep` cleanly rejected (`0` false hits) |
+| YouTube | `nd2_yt_1` | `PASS` | **`0/3 -> 1/3 -> 1/3` (`33.3%`)** | `6 / 5 / 0` | Cold User 11 `start_app` succeeded live; caught `@The_FirstTake` (`星街/THEFIRSTTAKE`, `Hoshimachi Suisei BIBBIDIBA`, `kw:hoshimachi suisei`); `@Cozypawshopp` & `@moca_bunny` cleanly rejected (`0` false hits) |
+| TikTok | `nd2_tt_3` | `PASS` | **`5/13 -> 6/13 -> 6/13` (`46.2%`)** | `20 / 19 / 1` (1/1 retry) | Caught `gengchan9` (`#hoshimachisuisei #ホロライブ`), `hololive_english` (x2), `xokut_`, `ryzz_holo`, `psyquokka`; skipped Tako `" more"` (`Natalie Reynolds`), expanded anime `#roshidere`, rejected Chiikawa/Miku/K-pop/Itasha (`0` false hits) |
+
+- **Final 6-Root Saved-Screen Replay (`tools/niche_detection_replay.py`, all 6 roots incl. `nd2_ig_1..2`, `nd2_yt_1`, `nd2_tt_1..3`, `fx_done_ig_1..3b`, `fx_done_tt_1`, `yt_fx_11..13`; `0` regressions, `0` false hits across all 47 newly matched feed items & 20-item hand audit):**
+
+| App | Surface | Unique Items | Legacy Before | Phase 1 Baseline | Phase 2 Final | Gain vs Legacy | Gain vs Phase 1 | Regressions |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: |
+| Instagram | Organic feed | 222 | 6 | 12/157 | **38** | +32 (`6.33x`) | **`3.17x`** | 0 |
+| Instagram | Seed / stream | 100 | 17 | 36/39 | **94** | +77 | — | 0 |
+| TikTok | Organic feed | 190 | 15 | 3/119 | **20** | +5 (`1.33x`) | **`6.67x`** | 0 |
+| TikTok | Seed / stream | 147 | 61 | 117/118 | **145** | +84 | — | 0 |
+| YouTube | Organic feed | 82 | 4 | 4/47 | **14** | +10 (`3.50x`) | **`3.50x`** | 0 |
+| YouTube | Seed / stream | 57 | 6 | 19/19 | **53** | +47 | — | 0 |
+| **Total** | **All** | **798** | **109** | **193/516** | **364** | **+255** | — | **0** |
+
+- **Final verification & phone state**: Offline `tools/nichebench.py --no-local` exited `0` (`legacy(modeled) 9/9`, `frozen_niche_sha256: 8b57d8da...`, `0` regressions); targeted warmup/niche/recovery tests (`210/210` and `182/182` including `83` Phase 2 tests in `tests/test_phase2_feed_detection.py`) passed with `data/learned_creators.json` absent; Infinix restored cleanly to User `0`, `Asia/Jakarta`, `status.json: idle`, and free `PhoneLock` before `05:30 WIB`.
