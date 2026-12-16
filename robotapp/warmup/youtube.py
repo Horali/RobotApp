@@ -267,7 +267,7 @@ class YouTubeWarmup:
                             "wrong_account",
                             f"YouTube signed in as @{got_h}, expected @{want_h}",
                         )
-                elif isinstance(self.phone, AdbPhone) and got_ch != want_h:
+                elif isinstance(self.phone, AdbPhone):
                     raise SessionCutoff(
                         "wrong_account",
                         f"YouTube handle unreadable for expected @{want_h} (channel={channel!r})",
@@ -385,13 +385,11 @@ class YouTubeWarmup:
                         self.screen.press_back()
                         self.driver.sleep(1.0)
                     elements = self.screen.elements()
-            if yt_handle is None or (want and norm_handle_strict(yt_handle) != want):
+            if yt_handle is None:
                 you_handle, _, _ = self._with_optional_ocr(
                     lambda els: extract_youtube_handle([e for e in els if e.bounds[1] < header_bottom], height),
                 )
-                if you_handle is not None and (
-                    yt_handle is None or (want and norm_handle_strict(you_handle) == want)
-                ):
+                if you_handle is not None:
                     yt_handle = you_handle
         home_tabs = [
             e

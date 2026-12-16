@@ -195,8 +195,11 @@ def _watch_item(
             and not driver.has_engaged("like", tid)
             and driver.rng.random() < action_probability(likes_left, max(1.0, watch_left / AVG_FEED_ITEM_S), driver.spec.test_mode)
         ):
-            current = filter_app_elements(driver.screen.elements())
-            driver.check_environment(current)
+            raw_cur = driver.screen.elements()
+            driver.check_environment(raw_cur)
+            if getattr(driver, "recovered_focus", False):
+                raw_cur = driver.screen.elements()
+            current = filter_app_elements(raw_cur)
             if is_real_video_player(driver.spec.platform, current) and metadata(current) == (creator, caption):
                 button = like_button(current)
                 if button is not None and not is_already_liked(button) and driver.can_write("like") and driver.safe_tap(button):
@@ -230,9 +233,11 @@ def run_search_stream(
         return min(left, (finish_by - driver.wall_clock()).total_seconds()) if finish_by else left
 
     def read() -> list[Element]:
-        elements = filter_app_elements(driver.screen.elements())
-        driver.check_environment(elements)
-        return elements
+        raw = driver.screen.elements()
+        driver.check_environment(raw)
+        if getattr(driver, "recovered_focus", False):
+            raw = driver.screen.elements()
+        return filter_app_elements(raw)
 
     def read_grid() -> list[GridTile] | None:
         tiles = read_tiles(read())

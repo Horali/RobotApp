@@ -1369,8 +1369,9 @@ def _read_youtube_identity_only(
     if yt_handle is None and (channel is not None or view_channel is not None):
         if view_channel is not None and driver is not None and driver.safe_tap(view_channel):
             driver.sleep(1.5)
-            current = filter_app_elements(screen.elements())
-            _check_worker_environment(worker, current)
+            raw_current = screen.elements()
+            _check_worker_environment(worker, raw_current)
+            current = filter_app_elements(raw_current)
             if not any(e.says("View channel") for e in current):
                 fatal_abort = False
                 try:
@@ -1425,8 +1426,9 @@ def _read_youtube_identity_only(
                 driver.sleep(1.2)
                 fatal_abort = False
                 try:
-                    sheet_els = filter_app_elements(screen.elements())
-                    _check_worker_environment(worker, sheet_els)
+                    raw_sheet = screen.elements()
+                    _check_worker_environment(worker, raw_sheet)
+                    sheet_els = filter_app_elements(raw_sheet)
                     other_y = min(
                         (
                             e.bounds[1]

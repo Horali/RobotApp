@@ -1019,3 +1019,66 @@ def test_h14_open_pinned_usb_verifies_hardware_and_stop_user11_fails_closed(monk
         stub_fatal = SimpleNamespace(stop_user=lambda _u: "", shell=lambda cmd, timeout=8, e=fatal_exc: (_ for _ in ()).throw(e))
         with pytest.raises(type(fatal_exc)):
             probe_recovery._stop_user11_verified(stub_fatal, now=lambda: wall, sleep=lambda _s: None)
+
+
+def test_cn2_instagram_window_never_matches_android_slash_and_probe_device_passes_raw_systemui() -> None:
+    # C-N2 residual: `com.instagram.android/...` must NEVER match `_SYSTEM_DIALOG_WINDOW_RE`.
+    ig_focus = "mCurrentFocus=Window{abc u11 com.instagram.android/com.instagram.mainactivity.InstagramMainActivity}"
+    ig_phone = SimpleNamespace(focused_window=lambda: ig_focus, shell=lambda _c, **_kw: (_ for _ in ()).throw(AssertionError("raw adb tap forbidden")))
+    for el in (
+        Element(text="Close app", resource_id="", bounds=(100, 1000, 400, 1100), clickable=True),
+        Element(text="OK", resource_id="android:id/button1", bounds=(100, 1000, 400, 1100), clickable=True),
+    ):
+        assert popups._confirm_direct_adb_tap(ig_phone, el, seen=[el]) is False
+
+    # Real Android system window (`android/...`) MUST still match.
+    sys_phone = SimpleNamespace(focused_window=lambda: "mCurrentFocus=Window{1 u0 android/com.android.internal.app.ResolverActivity}")
+    sys_btn = Element(text="Close app", resource_id="android:id/aerr_close", bounds=(100, 1000, 400, 1100), clickable=True)
+    assert popups._confirm_direct_adb_tap(sys_phone, sys_btn, seen=[sys_btn]) is True
+
+    # H-C17-1 residual: probe_device._read_youtube_identity_only passes unfiltered raw elements to check_environment.
+    you_els = [
+        Element(text="Channel", bounds=(40, 200, 400, 260)),
+        Element(text="View channel", bounds=(40, 340, 320, 400), clickable=True),
+    ]
+    pin_els = [
+        Element(resource_id="com.android.systemui:id/keyguard_pin_view", bounds=(0, 0, 1080, 2460)),
+    ]
+    seen_env: list[list[Element]] = []
+    state = {"tapped": False}
+
+    class _PinScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self):
+            return pin_els if state["tapped"] else you_els
+
+        def press_back(self):
+            state["tapped"] = False
+
+    def _check_env(els=None):
+        if els is not None:
+            seen_env.append(list(els))
+            if any("keyguard_pin" in (e.resource_id or "") for e in els):
+                raise NonRecoverableStop("screen locked with PIN", scope="phone", kind="needs_human")
+
+    def _safe_tap(el):
+        if el.says("View channel"):
+            state["tapped"] = True
+            return True
+        return False
+
+    scr = _PinScreen()
+    phone = SimpleNamespace(shell=lambda cmd: str(probe_device.PINNED_USER) if cmd == "am get-current-user" else "")
+    drv = SimpleNamespace(phone=phone, screen=scr, check_environment=_check_env, safe_tap=_safe_tap, sleep=lambda _s: None)
+    worker = SimpleNamespace(
+        spec=SimpleNamespace(platform="youtube", user=probe_device.PINNED_USER, account_handle="vtubersclips90"),
+        driver=drv,
+        phone=phone,
+        screen=scr,
+        poster=SimpleNamespace(_open_you=lambda: None, _channel_in=lambda _e, _h: "Channel", _clear_dialog=lambda _e: False, _back_to_feed=lambda: None),
+    )
+    with pytest.raises(NonRecoverableStop, match="PIN"):
+        probe_device._read_youtube_identity_only(worker, expected_handle="vtubersclips90")
+    assert any(any(e.resource_id == "com.android.systemui:id/keyguard_pin_view" for e in batch) for batch in seen_env)

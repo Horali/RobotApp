@@ -431,7 +431,7 @@ _SYSTEM_DIALOG_RES_MARKERS: tuple[str, ...] = (
 _SYSTEM_DIALOG_WINDOW_RE = re.compile(
     r"Application Not Responding|Application Error|permissioncontroller|packageinstaller"
     r"|com\.hoffnung|com\.transsion\.|ChooserActivity|ResolverActivity|UsbModeChooser|UsbResolver"
-    r"|\bandroid/|\bu\d+\s+android\b",
+    r"|(?<![\w.])android/|\bu\d+\s+android\b",
     re.I,
 )
 

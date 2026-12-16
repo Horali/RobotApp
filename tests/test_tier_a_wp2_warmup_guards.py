@@ -984,3 +984,88 @@ def test_h_c12_3_open_channel_filter_enforces_deadline_env_and_help_after_search
     assert yt_si._open_channel_filter(res_screen, 2460, deadline=clock_si.now() + 60.0) is False
     # Must not enter the GMS Help retry branch (only Back cleanup after filters_btn is None).
     assert scr_si.taps == ["More options"]
+
+
+def test_c12_read_you_channel_never_overwrites_confirmed_wrong_handle_and_adb_requires_handle(monkeypatch) -> None:
+    # 1. _read_you_channel_and_handle: View channel shows confirmed wrong a11y @wrongaccount;
+    #    poisoned You-tab OCR mentioning @vtubersclips90 MUST NOT overwrite it!
+    you_els = [
+        Element(text="Wrong Channel", bounds=(40, 200, 400, 260)),
+        Element(text="View channel", bounds=(40, 340, 320, 400), clickable=True),
+        Element(desc="Home", bounds=(0, 2220, 270, 2400), clickable=True),
+    ]
+    channel_wrong = [
+        Element(text="Edit channel", bounds=(700, 900, 950, 960)),
+        Element(text="@wrongaccount", bounds=(100, 300, 500, 360)),
+    ]
+    you_poison_ocr = [
+        *you_els,
+        Element(text="collab @vtubersclips90", resource_id="vision:ocr", bounds=(40, 280, 600, 330)),
+    ]
+    nav = {"page": "you"}
+
+    class _YTScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr: bool = False):
+            if nav["page"] == "channel":
+                return list(channel_wrong)
+            return list(you_poison_ocr if force_ocr else you_els)
+
+        def tap(self, el: Element):
+            if el.says("View channel"):
+                nav["page"] = "channel"
+
+        def press_back(self):
+            nav["page"] = "you"
+
+    drv = _make_driver("youtube", screen=_YTScreen(), account_handle="vtubersclips90", watch_time_s=0)
+    yt = YouTubeWarmup(drv)
+    monkeypatch.setattr(yt.poster, "_open_you", lambda: None)
+    monkeypatch.setattr(yt.poster, "_channel_in", lambda _e, _h: "Wrong Channel")
+    monkeypatch.setattr(yt.poster, "_clear_dialog", lambda _e: False)
+    monkeypatch.setattr(yt.poster, "_back_to_feed", lambda: None)
+    monkeypatch.setattr(
+        yt,
+        "_with_optional_ocr",
+        lambda fn: (fn(channel_wrong if nav["page"] == "channel" else you_poison_ocr), [], True),
+    )
+    ch, handle = yt._read_you_channel_and_handle()
+    assert ch == "Wrong Channel"
+    assert handle == "@wrongaccount"
+
+    # 2. On live AdbPhone, unreadable yt_handle=None MUST fail closed even if display channel name equals want_h.
+    drv_adb = _make_driver("youtube", phone=_StubAdbPhone(), account_handle="vtubersclips90", watch_time_s=0, test_mode=True)
+    yt_adb = YouTubeWarmup(drv_adb)
+    monkeypatch.setattr(yt_adb.poster, "_open", lambda: None)
+    monkeypatch.setattr(yt_adb, "_read_you_channel_and_handle", lambda: ("vtubersclips90", None))
+    res = yt_adb.run()
+    assert res.outcome == "partial" and res.reason_code == "wrong_account"
+
+
+def test_h_c17_1_search_stream_passes_unfiltered_raw_elements_to_check_environment() -> None:
+    from robotapp.warmup.search_stream import run_search_stream
+
+    pin_els = [
+        Element(resource_id="com.android.systemui:id/keyguard_pin_view", bounds=(0, 0, 1080, 2460)),
+    ]
+
+    class _PinScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr: bool = False):
+            return list(pin_els)
+
+    drv = _make_driver("tiktok", screen=_PinScreen(), watch_time_s=60, test_mode=True)
+    drv.app_package = "com.zhiliaoapp.musically"
+    drv.spec.search_queries = ["hololive"]
+    with pytest.raises(NonRecoverableStop):
+        run_search_stream(
+            drv,
+            open_grid=lambda _q: True,
+            read_tiles=lambda els: [],
+            metadata=lambda els: ("", ""),
+            like_button=lambda els: None,
+        )
