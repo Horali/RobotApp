@@ -633,3 +633,22 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
   - Clarified `H-C3-3` (`adb.py:547-552` `TimeoutError` does not replay; `_MUTATING_ADB_SHELL_RE` gaps remain OPEN) and logged minor **`M-C19-1`** on `30e2e7d` (`nichebench.py:2323` `write_author` prefers TikTok display name; `niche_writes.py:63-67, 216, 275` discards `_is_live` on stale fallback).
   - Rewrote `docs/nsf2-review.md` as the **FINAL Ranked Review & `main` Landing Plan**, explicitly partitioning **`16` CRITICAL + `13` safety HIGH Tier A hard landing blockers**, **`11` Tier B quality HIGHs**, and **Tier C MEDIUM/LOW follow-ups**, with a 3-work-package hardening plan before PM merges to `main`.
 - **Next:** Running ONE integrated live TikTok `--feed-only` image check (`integ_img_tt_1`, `ROBOTAPP_NICHE_IMAGE_CHECK=1`, User 11) per PM instruction to prove the merged TikTok `account_guard` + SystemUI chrome fix live.
+
+### 6. Integrated live TikTok image check (`integ_img_tt_2` — PASSED)
+- Initial attempt `integ_img_tt_1` (`01:23:31 WIB`) safely stopped on `LockHeld` (PID `42036` `watch-variety-live` acquired `%LOCALAPPDATA%\PhoneLock\phone.lock` in the same second temp cooled to `42.7 C`; zero interference).
+- After `watch-variety-live` released `%LOCALAPPDATA%\PhoneLock\phone.lock` and battery cooled to `42.1 C` (`100%`), ran:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:ROBOTAPP_NICHE_IMAGE_CHECK = "1"
+  $env:NSF2_MAX_START_C = "43"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B tools/nichebench.py --live tt --feed-only --vtubers-build-probe --verified-mdns --sample-feed 10 --minutes 6 --label integ_img_tt_2
+  ```
+- **Run folder:** `C:\Users\child\PROJECTS\RobotApp-integ\data\nichebench\20261217-014855-562387-tiktok-integ_img_tt_2` (`01:48:55–01:52:22 WIB`, `exit=0`, `207.0 s`).
+- **Result:** **`PASSED`** — `transport_kind=verified_mdns`, dead SFA cleanly restarted -> `vpn ok` (`vpn_drops=0`), **`account_guard` `1/1` PASSED** (proving the merged TikTok `PROFILE` / Play-sheet fix resolves `img_tt_2`'s failure), `organic_feed_confirmed=true`, `10` positions read, `5` unique items, `1/1` stuck swipe recovered, `0` searches, `0` writes, `0` cleanup errors.
+- **Image check audit (`0/5` false hits, `5/5` `image_used=true`):**
+  1. `T_zie` (`#Too cute to handleee`, `ocr_used=true`, `image_used=true`, `image_reason=""`) — non-VTuber, rejected cleanly.
+  2. `Kat | MomVibez Growth Coach` (`Small Creators...`, `ocr_used=true`, `image_used=true`, `image_reason=""`) — non-VTuber, rejected cleanly.
+  3. `POPFUNCLUB` (`POP MART` Crybaby/Skullpanda/Dimoo vinyl blind-box figures, `ocr_used=true`, `image_used=true`, `image_reason=""`) — cartoon-toy FP stress test, rejected cleanly.
+  4. `bestie_official75` (`ILLIT x BESTie`, `ocr_used=true`, `image_used=true`, `image_reason=""`) — K-pop clip, rejected cleanly.
+  5. `julia....♀️` (`tea#facetime`, `ocr_used=false`, `image_used=true`, `image_reason=""`) — non-VTuber, rejected cleanly.
+- **Post-run hardware verification (read-only):** `current_user=0`, `persist.sys.timezone=Asia/Jakarta`, User 11 stopped (`UserInfo{11:US 1:410}`), battery `100%`, temp `42.8 C`, all 4 `PhoneLock` paths ABSENT.
