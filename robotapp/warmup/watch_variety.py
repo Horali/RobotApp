@@ -1,0 +1,334 @@
+"""Occasional, human watch-variety helpers across YouTube, TikTok, and Instagram.
+
+Keeps edits in ``youtube.py``, ``tiktok.py``, and ``instagram.py`` minimal while:
+- Parsing upload age hints (``2 years ago``, ``6 months ago``) and selecting older/deeper unwatched items.
+- Scrolling deeper down search results or creator profile grids before choosing a card/tile.
+- Occasionally visiting a verified niche creator's channel/Videos tab (YouTube) or profile grid (TT/IG)
+  and picking an older unwatched upload while preserving the NSF2 70-130% watch rule.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import re
+from datetime import datetime
+from typing import Any, Callable, TypeVar
+
+from ..ui import Element
+from .base import filter_app_elements, is_safe_warmup_target
+from .plan import is_own_account, norm_handle, parse_duration_s, plan_long_watch_s
+from .watched_memory import WatchedVideoMemory
+
+log = logging.getLogger("robotapp")
+
+_T = TypeVar("_T")
+
+DEFAULT_DEEP_SCROLL_PROB = 0.35
+DEFAULT_PREFER_OLDER_PROB = 0.38
+DEFAULT_PROFILE_VISIT_PROB = 0.18
+OLDER_AGE_DAYS_FLOOR = 30.0
+MAX_CONSECUTIVE_WATCHED_SKIPS = 5
+
+_AGE_WORD_RE = re.compile(
+    r"\b(?:streamed\s+)?(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago\b",
+    re.IGNORECASE,
+)
+_AGE_SHORT_RE = re.compile(
+    r"(?:^|[\s·•|-])(\d+)\s*(y|yr|yrs|mo|mos|w|wk|wks|d|h)(?=$|[\s·•|,-])",
+    re.IGNORECASE,
+)
+_UNIT_TO_DAYS: dict[str, float] = {
+    "second": 1.0 / 86400.0,
+    "minute": 1.0 / 1440.0,
+    "hour": 1.0 / 24.0,
+    "h": 1.0 / 24.0,
+    "day": 1.0,
+    "d": 1.0,
+    "week": 7.0,
+    "w": 7.0,
+    "wk": 7.0,
+    "wks": 7.0,
+    "month": 30.0,
+    "mo": 30.0,
+    "mos": 30.0,
+    "year": 365.0,
+    "y": 365.0,
+    "yr": 365.0,
+    "yrs": 365.0,
+}
+
+
+def parse_age_days(label: str) -> float | None:
+    """Parse relative upload age from a video card or tile label, in approximate days."""
+    text = label or ""
+    m = _AGE_WORD_RE.search(text)
+    if m:
+        qty = float(m.group(1))
+        unit = m.group(2).lower()
+        return qty * _UNIT_TO_DAYS.get(unit, 0.0)
+    m_short = _AGE_SHORT_RE.search(text)
+    if m_short:
+        qty = float(m_short.group(1))
+        unit = m_short.group(2).lower()
+        return qty * _UNIT_TO_DAYS.get(unit, 0.0)
+    return None
+
+
+def plan_deep_scrolls(
+    rng: random.Random,
+    *,
+    test_mode: bool = False,
+    prob: float = DEFAULT_DEEP_SCROLL_PROB,
+    min_swipes: int = 1,
+    max_swipes: int = 3,
+    force: bool = False,
+) -> int:
+    """Decide how many extra human scroll swipes to perform before choosing from results/grids."""
+    if test_mode and not force:
+        return 0
+    if not force and rng.random() >= prob:
+        return 0
+    lo = max(1, int(min_swipes))
+    hi = max(lo, int(max_swipes))
+    return rng.randint(lo, hi)
+
+
+def scroll_surface_deeper(
+    driver: Any,
+    screen: Any,
+    *,
+    swipes: int,
+    pause_s: float = 1.2,
+) -> int:
+    """Scroll a list or profile grid downward with natural human Bezier swipes."""
+    count = max(0, int(swipes))
+    if count <= 0:
+        return 0
+    width, height = screen.size()
+    done = 0
+    for _ in range(count):
+        driver.check_environment()
+        x0 = width * driver.rng.uniform(0.42, 0.62)
+        x1 = x0 + driver.rng.uniform(-24.0, 24.0)
+        y0 = height * driver.rng.uniform(0.74, 0.82)
+        y1 = height * driver.rng.uniform(0.24, 0.34)
+        dur = driver.rng.uniform(0.42, 0.65)
+        if hasattr(screen, "swipe_curve"):
+            plan = driver.human.curve_swipe((x0, y0), (x1, y1), width=width, height=height, duration_s=dur)
+            screen.swipe_curve(plan)
+        else:
+            driver.phone.swipe(int(x0), int(y0), int(x1), int(y1), int(round(dur * 1000)))
+        driver.sleep(pause_s)
+        done += 1
+    return done
+
+
+def select_diverse_candidates(
+    candidates: list[_T],
+    *,
+    watched_memory: WatchedVideoMemory | None,
+    brand: str,
+    platform: str,
+    label_fn: Callable[[_T], str],
+    creator_fn: Callable[[_T], str] | None = None,
+    id_fn: Callable[[_T], str] | None = None,
+    rng: random.Random,
+    now: datetime | None = None,
+    test_mode: bool = False,
+    prefer_older_prob: float = DEFAULT_PREFER_OLDER_PROB,
+    force_older: bool = False,
+) -> list[_T]:
+    """Filter out 5-day watched items and occasionally prioritize older or deeper unwatched items."""
+    if not candidates:
+        return []
+    if watched_memory is not None:
+        unwatched = watched_memory.filter_unwatched(
+            brand,
+            platform,
+            candidates,
+            label_fn=label_fn,
+            creator_fn=creator_fn,
+            id_fn=id_fn,
+            now=now,
+        )
+    else:
+        unwatched = list(candidates)
+
+    if len(unwatched) <= 1:
+        return unwatched
+
+    should_diversify = force_older or (not test_mode and rng.random() < prefer_older_prob)
+    if not should_diversify:
+        return unwatched
+
+    older: list[tuple[float, int, _T]] = []
+    rest: list[tuple[int, _T]] = []
+    for idx, item in enumerate(unwatched):
+        age = parse_age_days(label_fn(item))
+        if age is not None and age >= OLDER_AGE_DAYS_FLOOR:
+            older.append((age, idx, item))
+        else:
+            rest.append((idx, item))
+
+    if older:
+        # Pick one older upload with mild randomness (not always the single oldest) and place it first.
+        older.sort(key=lambda pair: pair[0], reverse=True)
+        pool = [item for _, _, item in older[:4]]
+        first = rng.choice(pool)
+        remaining = [item for item in unwatched if item is not first]
+        return [first, *remaining]
+
+    # No explicit age labels (e.g. TikTok/IG grids): pick a deeper non-top unwatched tile first.
+    deep_pool = unwatched[1 : min(len(unwatched), 6)]
+    first = rng.choice(deep_pool)
+    remaining = [item for item in unwatched if item is not first]
+    return [first, *remaining]
+
+
+def should_visit_niche_profile(
+    driver: Any,
+    *,
+    visits_done: int,
+    max_visits: int = 1,
+    prob: float = DEFAULT_PROFILE_VISIT_PROB,
+    watch_left_s: float = 0.0,
+    force: bool = False,
+) -> bool:
+    """Occasional human gate for visiting a verified niche creator's profile/channel."""
+    if visits_done >= max_visits:
+        return False
+    if driver.spec.test_mode and not force:
+        return False
+    if not force and watch_left_s < 45.0:
+        return False
+    return force or driver.rng.random() < prob
+
+
+def open_youtube_channel_older_upload(
+    worker: Any,
+    elements: list[Element],
+    creator: str,
+    *,
+    watch_left_s: float,
+    force_deep: bool = False,
+) -> bool:
+    """Occasionally open a niche YouTube creator's channel -> Videos tab -> older unwatched upload."""
+    driver = worker.driver
+    screen = worker.screen
+    clean_creator = norm_handle(creator)
+    own = set(worker.spec.own_handles or ())
+    if worker.spec.account_handle:
+        own.add(worker.spec.account_handle)
+    if not clean_creator or is_own_account(clean_creator, own) or watch_left_s < 12.0:
+        return False
+
+    width, height = screen.size()
+    creator_low = (creator or "").strip().lower()
+    link = next(
+        (
+            e
+            for e in elements
+            if e.enabled
+            and e.clickable
+            and is_safe_warmup_target(e)
+            and height * 0.20 <= e.center[1] <= height * 0.92
+            and (
+                (creator_low and (e.says(creator) or e.says(f"Channel {creator}") or e.says(f"Go to channel {creator}")))
+                or (f"go to channel {clean_creator}" in f"{e.text} {e.desc}".lower())
+                or (f"@{clean_creator}" in f"{e.text} {e.desc}".lower() and "subscribe" not in f"{e.text} {e.desc}".lower())
+            )
+        ),
+        None,
+    )
+    if link is None or not driver.safe_tap(link):
+        return False
+
+    driver.end_item()
+    driver.sleep(1.5)
+    watched_any = False
+    try:
+        page = filter_app_elements(screen.elements())
+        driver.check_environment(page)
+        videos_tab = next(
+            (
+                e
+                for e in page
+                if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Videos")
+            ),
+            None,
+        )
+        if videos_tab is None:
+            return False
+        if not videos_tab.selected:
+            if not driver.safe_tap(videos_tab):
+                return False
+            driver.sleep(1.5)
+
+        swipes = plan_deep_scrolls(
+            driver.rng,
+            test_mode=worker.spec.test_mode,
+            prob=0.65,
+            min_swipes=1,
+            max_swipes=2,
+            force=force_deep,
+        )
+        if swipes:
+            scroll_surface_deeper(driver, screen, swipes=swipes, pause_s=1.2)
+
+        tab_els = filter_app_elements(screen.elements())
+        driver.check_environment(tab_els)
+        raw_cards = worker._video_cards(tab_els, width, height)
+        raw_cards = [c for c in raw_cards if "members only" not in f"{c.text} {c.desc}".casefold()]
+        cards = select_diverse_candidates(
+            raw_cards,
+            watched_memory=getattr(driver, "watched_memory", None),
+            brand=driver.brand_ref(),
+            platform="youtube",
+            label_fn=lambda c: f"{c.text} {c.desc}".strip(),
+            rng=driver.rng,
+            now=driver.wall_clock(),
+            test_mode=worker.spec.test_mode,
+            prefer_older_prob=0.80,
+            force_older=force_deep,
+        )
+        if not cards:
+            return False
+
+        card = cards[0]
+        card_label = f"{card.text} {card.desc}".strip()
+        if not driver.safe_tap(card):
+            return False
+        driver.sleep(2.0)
+        worker._skip_preroll_if_present()
+        parsed_dur = parse_duration_s(card_label)
+        want = plan_long_watch_s(driver.rng, parsed_dur, test_mode=worker.spec.test_mode)
+        dwell = min(want, max(6.0, watch_left_s))
+        driver.begin_item("niche", est_len_s=parsed_dur, len_src="ui" if parsed_dur else "", long_form=True)
+        try:
+            spent = driver.watch_slice_loop(dwell)
+            if spent > 0:
+                driver.videos_seen += 1
+                watched_any = True
+                driver.record_watched_video(creator=creator, title=card_label, card_label=card_label)
+                driver.emit(
+                    {
+                        "t": "variety_visit",
+                        "app": "youtube",
+                        "kind": "channel_videos",
+                        "creator": clean_creator,
+                        "age_days": parse_age_days(card_label),
+                        "watch_s": round(spent, 1),
+                    }
+                )
+        finally:
+            driver.end_item()
+        return watched_any
+    finally:
+        # Cleanly back out of the watch/channel screens so the caller's loop resumes safely.
+        for _ in range(3):
+            cur = filter_app_elements(screen.elements())
+            if any(e.enabled and e.bounds[1] > height * 0.85 and (e.says("Shorts") or e.says("Home")) for e in cur):
+                break
+            screen.press_back()
+            driver.sleep(1.0)
