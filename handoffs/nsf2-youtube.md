@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 12:36
+Updated: 2026-12-16 13:22
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
@@ -12,16 +12,15 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 ## Cause found (2026-12-15 21:55 + 2026-12-16 12:36, from saved screens, events and playback_evidence)
 1. `pm_yt_seed_1840` / `1803` & `yt_fx_4..6`: old niche check (`33a39d3`), skipped OCR (`d11536f`), watermark/row-swap & Spinner (`c2c311f`), Home video/ad/feed deadline (`591acc2`), `#SPONSORED`/seekbar fingerprint (`d57542e`).
 2. `yt_fx_11` / `12` / `13`: `-EN`-dropped `Ch. hololive` titles + OCR `GuardedScreen` re-check (`59254f1`), USB/PiP/SFA/Launcher self-healing (`5dcfadf`), 40–94% Shorts OCR crop + 4 ONNX threads + 5–15s tail (`1d909c8`/`a86ec4a`).
-3. `yt_fx_15` (2/2 verified): `watch_slice_loop` called `U2Screen.detach()` right before `PlaybackProofObserver` `middle` read (30–45s re-attach stall); fixed in `efec4c6`.
-4. `yt_fx_16` (`account_guard`): phone started hot at 40.4 C (15–35s throttled dumps vs 0.8s at 33.7 C in `yt_fx_14`) and `XOSLauncher` Recents opened before OCR on `You` tab; fixed in `07a7fbc` (focus recovery before optional OCR + cool to <38.5 C in `run_yt_probe.ps1`).
+3. `yt_fx_15` / `16`: mid-watch `U2Screen.detach()` stalled `PlaybackProofObserver` 30–45s/clip (`efec4c6`); hot start (>40 C) throttled dumps & opened Recents before OCR (`07a7fbc` + cool <38.5 C).
 
-## Live proof streak (target: 3/3 in a row)
-1. Prior pass on OCR crop: `yt_fx_14` (`20261216-112527-902364-youtube-yt_fx_14`): **4 distinct verified** (`124.2s`, `100%` share, `0` cleanup errors).
-2. Fresh 3/3 streak starts now on `07a7fbc` + `cd8625e`: running `yt_fx_17`, `yt_fx_18`, `yt_fx_19`.
+## Live proof streak (target: 3/3 in a row, branch `f13c574`)
+1. **PASS 1/3 — `yt_fx_18`** (`20261216-130959-403688-youtube-yt_fx_18`, `f13c574`): `seed_ok=true`, `passed=true`, **4 distinct verified seed watches** (7 Shorts watched, `len_from_ui=7/7`, `avg_pct=0.959`) on `hololiveenglish`, `140.6s` verified niche watch (`100%` share), `feed_refreshed=true`, `4` organic feed items, `2/2` swipes recovered, `0` VPN drops, `0` cleanup errors.
+2. **Run 2/3 (`yt_fx_19`)**: queued now; then `yt_fx_20` for 3/3 in a row.
 
-## Current state (2026-12-16 12:36)
-- Branch `explore/nsf2-youtube` has `07a7fbc` + merged `cd8625e` pushed to `Horali` (33/33 YouTube OCR tests pass).
-- Launching `yt_fx_17` now (waits for phone < 38.5 C and free of `NSF2 fixes`).
+## Current state (2026-12-16 13:22)
+- Branch `explore/nsf2-youtube` (`f13c574`) is clean, up to date with `niche-seed-feed-2` and `nsf2-fixes`, pushed to `Horali`.
+- `yt_fx_18` passed 1/3 with 7/7 UI lengths and `avg_pct=0.959`; queuing `yt_fx_19` (2/3) now.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
