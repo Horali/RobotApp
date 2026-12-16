@@ -36,6 +36,29 @@ def load_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _default_env_file(repo_root: Path | None = None) -> Path:
+    """Return local `.env`, falling back to the main checkout's `.env` inside a git worktree."""
+    root = repo_root or REPO_ROOT
+    local_env = root / ".env"
+    if local_env.is_file():
+        return local_env
+    dot_git = root / ".git"
+    if dot_git.is_file():
+        try:
+            raw = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            raw = ""
+        if raw.lower().startswith("gitdir:"):
+            gitdir = Path(raw.split(":", 1)[1].strip())
+            if not gitdir.is_absolute():
+                gitdir = (root / gitdir).resolve()
+            if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                main_env = gitdir.parent.parent.parent / ".env"
+                if main_env.is_file():
+                    return main_env
+    return local_env
+
+
 def _env_bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
@@ -72,7 +95,7 @@ class Settings:
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
-        env_file = env_file or (REPO_ROOT / ".env")
+        env_file = env_file or _default_env_file()
         file_values = load_dotenv(env_file)
 
         def get(name: str, default: str | None = None) -> str | None:
