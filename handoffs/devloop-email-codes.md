@@ -1,36 +1,39 @@
 # Devloop Email Codes (`@devloop.store`)
 
 Status: waiting
-Needs user: Run `npx wrangler login` in `Devloop`, create `CODES_KV`, set `DEVLOOP_API_TOKEN`, deploy once, and run the live smoke test (steps in `docs/devloop-email-report.md`).
-Updated: 2026-12-15 19:45 WIB
-Agent: T3 Code, Gemini Neon + DeepSeek V4.1 Flash, branch `feat/devloop-email-codes`
+Needs user: Run `npx wrangler login` once in `Devloop-devloop-codes`, then run `.\tools\deploy_codes.ps1` (see `Devloop/docs/deploy-codes.md`).
+Updated: 2026-12-17 04:55 WIB
+Agent: T3 Code, Gemini 4 Neon (XHigh), branch `feat/devloop-email-codes`
 Touches: Devloop, ClipMaker, CustomBrowser
 
 ## Goal and why
 Sign up and log in to TikTok and Instagram with random `@devloop.store` email aliases on RobotApp and ClipMaker, reading 6-digit OTPs from the Devloop Worker KV API. YouTube keeps Google/Gmail accounts untouched.
 
 ## Current state
-- Targets 1-4 passed offline across all 4 worktrees on `feat/devloop-email-codes`, and all 4 branches are pushed to `origin` (`Horali`).
-- `Devloop`: `npm test` 83/83 passed (`8afab60`); `replay-40` 73/0, `moonton-code` 5/0, `messages` 5/0.
-- `CustomBrowser`: `typecheck` passed, `test:onboarding` 12/12 passed (`91a7328`).
-- `RobotApp`: full pytest 1327/1327 passed (up from 1298); targeted devloop + login + E2E 83/83 passed (`15916e3`).
-- `ClipMaker`: `test_mail_reader` 17/17, `test_onboard_maker` 10/10, `test_tiktok_flow` 12/12, `test_instagram_flow` 13/13, pytest 37/37 (`c0dfd39`).
-- Target 5 stopped safely per Guard 4: `npx wrangler whoami` shows no Cloudflare login.
+- Automated deploy script `Devloop/tools/deploy_codes.ps1` is ready with `-DryRun` preflight mode and live self-test (`401` -> `404` -> KV put -> `200` -> KV delete).
+- `Devloop-devloop-codes` (`feat/devloop-email-codes`): `npm test` **107/107 passed** (`moonton-code` 5/0, `messages` 5/0, `replay-40` 73/0, `deploy-script` 15/0, `fake-api-readers` 9/0); `deploy_codes.ps1 -DryRun` passed.
+- `RobotApp-devloop-codes` (`feat/devloop-email-codes`): Devloop + red-team + local fake-API pytest **70/70 passed** (`test_devloop_fake_api.py`, `test_devloop_codes.py`, `test_devloop_e2e_offline.py`, `test_redteam_devloop.py`).
+- `ClipMaker-devloop-codes` (`feat/devloop-email-codes`): Devloop + red-team + local fake-API pytest **98/98 passed** (`test_devloop_mail_reader.py`, `test_redteam_devloop.py`, `test_devloop_fake_api.py`).
+- `CustomBrowser-devloop-codes` (`feat/devloop-email-codes`): `typecheck` + `build` + **26/26 passed** (`devloop-fake-api.test.cjs`, `onboarding-runner.test.cjs`, `redteam-devloop.test.cjs`).
+- Live deploy was NOT run (waiting on interactive `npx wrangler login`).
 
-## Next steps
-1. Authenticate Wrangler (`npx wrangler login` in `C:\Users\child\PROJECTS\Devloop`), create `CODES_KV`, set `DEVLOOP_API_TOKEN`, deploy once, and run the 1-mail live smoke test (`RobotApp/docs/devloop-email-report.md`).
-2. Run one throwaway live signup on a test brand (phone and/or laptop) with Queen Hora present for any CAPTCHA/SMS wall.
-3. Fast-forward merge `feat/devloop-email-codes` to `main` in all 4 repos outside `00:00-10:00 WIB` once main checkouts are clean, then clean up this handoff.
+## Deploy how-to (2 commands for owner)
+1. Optional offline check: `Set-Location C:\Users\child\PROJECTS\Devloop-devloop-codes; powershell -ExecutionPolicy Bypass -File .\tools\deploy_codes.ps1 -DryRun`
+2. Log in once: `npx wrangler login`
+3. Deploy & wire `.env` silently: `powershell -ExecutionPolicy Bypass -File .\tools\deploy_codes.ps1`
+   (Reuses/creates `CODES_KV`, patches `wrangler.jsonc` keeping `keep_vars=true`, generates 256-bit `DEVLOOP_API_TOKEN` via stdin without printing it, writes `DEVLOOP_API_URL` + `DEVLOOP_API_TOKEN` to `RobotApp\.env` & `ClipMaker\.env`, deploys, and runs the live KV self-test.)
+4. Commit `wrangler.jsonc` (KV ID is not a secret) and run optional 1-email check (`Devloop/docs/deploy-codes.md`). Rollback if needed: `npx wrangler rollback d7b2862c-5aeb-4fea-99fa-0ac6d2b16136`.
 
 ## Open problems
-- Cloudflare deploy and live smoke test wait on interactive `wrangler login`.
-- Main checkouts of `RobotApp` (`robotapp/post/instagram.py`) and `ClipMaker` (`docs/change-log.md`, `renderer/edits/`) hold unrelated pre-existing edits from other sessions.
+- Cloudflare live deploy waits on interactive `npx wrangler login`.
+- Main checkouts are untouched; merge `feat/devloop-email-codes` to `main` across all 4 repos only after live deploy passes.
 
 ## Decisions and lessons (keep)
-- `CustomBrowser` onboarding previously rejected passwordless accounts; updated schema (`provider: "devloop"`) and `onboarding-runner.ts` (`validateStart`/`prepareStart`) for TikTok/Instagram while blocking YouTube.
-- `DevloopCodeReader` validates exact 6-digit codes for TT/IG, skips `_CONSUMED_CODES` during `--dry-run`, tracks worker `Date` header for clock skew in ClipMaker, and never falls back to Gmail/`dumpsys notification`.
+- Never run `wrangler login` or `wrangler deploy` unattended; never print or commit `DEVLOOP_API_TOKEN` or `.env` values.
+- `deploy_codes.ps1` refuses to run if `keep_vars` is not `true`, if the Cloudflare account ID does not match `8a257295c7290e884d1018b1a7403682`, or if a target `.env` is not gitignored.
+- Local fake API (`Devloop/tools/fake_codes_api.mjs`) runs the real `src/worker.js` over loopback HTTP for offline reader testing.
 
 ## Where to look
-- Final report: `docs/devloop-email-report.md`
-- `Devloop/src/worker.js`, `CustomBrowser/app/src/main/onboarding-runner.ts`
-- `RobotApp/robotapp/login/devloop.py`, `RobotApp/robotapp/devloop_alias.py`, `ClipMaker/email_flow/mail_reader.py`
+- Short how-to: `Devloop/docs/deploy-codes.md` and `Devloop/tools/deploy_codes.ps1`
+- Local fake API: `Devloop/tools/fake_codes_api.mjs`
+- Reader fake-API tests: `RobotApp/tests/test_devloop_fake_api.py`, `ClipMaker/tests/test_devloop_fake_api.py`, `CustomBrowser/app/tests/devloop-fake-api.test.cjs`
