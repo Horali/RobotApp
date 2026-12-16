@@ -1021,6 +1021,9 @@ def test_extract_shorts_meta_canonicalizes_ocr_punctuation_and_hashtag_spacing()
     assert _cap("Chuchuchu chuwa~#RISING酸 #biboo") == _cap("Chuchuchu chuwa~ #RISING酸 #biboo")
     assert _cap("Where do I apply?!? #prank#funny") == _cap("Where do I apply?! #prank #funny")
     assert _cap("The bread never lies @") == _cap("The bread never lies")
+    assert _cap("HebiPT1@hebich #headshot") == _cap("HebiPT1 @hebich #headshot")
+    assert _cap("[POLE OUTTAKES] SPEEEN !!") == _cap("[POLE OUTTAKES] SPEEEN!!")
+    assert _cap("[ #Baelz1stConcert] REGALIA #") == _cap("[#Baelz1stConcert] REGALIA")
     # Distinct titles remain distinct.
     assert _cap("Hololive clip Part 1") != _cap("Hololive clip Part 2")
 

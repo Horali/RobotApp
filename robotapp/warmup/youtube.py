@@ -80,9 +80,13 @@ def _canonicalize_ocr_shorts_caption(caption: str) -> str:
     s = s.translate(_OCR_BRACKET_TRANS)
     s = re.sub(r"\[{2,}", "[", s)
     s = re.sub(r"\]{2,}", "]", s)
-    s = re.sub(r"(?<=\S)#", " #", s)
+    s = re.sub(r"([\[\(])\s+", r"\1", s)
+    s = re.sub(r"\s+([\]\)])", r"\1", s)
+    s = re.sub(r"(?<=[^\s\[\(])#", " #", s)
+    s = re.sub(r"(?<=[^\s\[\(])@", " @", s)
+    s = re.sub(r"\s+([!?])", r"\1", s)
     s = re.sub(r"[!?]{2,}", lambda m: "?!" if ("?" in m.group(0) and "!" in m.group(0)) else m.group(0), s)
-    s = re.sub(r"[\s.…@|~·•]+$", "", s)
+    s = re.sub(r"[\s.…@|~·•#]+$", "", s)
     return " ".join(s.split())
 _YT_STAT_COUNT_RE = re.compile(
     r"^(\d+(?:\.\d+)?[kmb]?)\s+(?:videos?|subscribers?|shorts?)\b",
