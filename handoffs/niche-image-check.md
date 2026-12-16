@@ -1,27 +1,28 @@
 # Niche detection: free local image check (Option 2)
 
-Status: waiting
-Needs user: no (Done-when met on explore/niche-image-check; ready for Queen Hora review / NSF2 integration; live phone check optional after higher-priority phone threads finish)
-Updated: 2026-12-16 03:08
+Status: active
+Needs user: no (Cycle 2/8 review fixes C-N6, H-N3, Medium #1-#4 landed & verified on explore/niche-image-check; waiting strictly behind NSF2 fixes and NSF2 YouTube for optional live User 11 feed-only check)
+Updated: 2026-12-16 11:48
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh
 Touches: none
 
 ## Goal and why
-Measure how many real VTuber clips Option 1 text/OCR still misses, and test a free local CPU image check on this laptop (Intel Core Ultra 7 155H, 32 GB RAM, no NVIDIA GPU) with zero paid AI and zero new false hits.
+Measure how many real VTuber clips Option 1 text/OCR still misses, test a free local CPU image check on this laptop (Intel Core Ultra 7 155H, 32 GB RAM, no NVIDIA GPU) with zero paid AI and zero new false hits, resolve all NSF2 integration review findings, and run an optional live User 11 feed-only check once higher-priority phone threads finish.
 
 ## Current state
-- Complete on worktree `C:\Users\child\PROJECTS\RobotApp-imgcheck`, branch `explore/niche-image-check` (`f963787..0fe1784`, pushed to `origin/explore/niche-image-check`):
-  - Hand-labelled `157` unique saved items (`114` unique VTuber clips from `RobotApp-nsf2*` `playback_crops`, `42` real off-niche TikTok/IG/YT video frames incl. `taotan cos` Naruto/Baelz cosplay, full-res Chiikawa pop-up, Pixar 3D cartoon, Fortnite, BeamNG, plague doctor, pink-haired woman, plus Genshin Impact wallpaper and icon-free pure Genshin face).
-  - Text misses before image check: full 6-root replay (`642` items) has `2` known real VTuber misses (`cakalanq` no frame saved, `holosolus` saved `playback_crops`) plus `20` sparse/truncated feed screens; on the `114` saved VTuber clips, caption-only (unknown clipper/indie VTuber stress test) catches only `49/114` (`65` missed, `55/65` visually clear).
-  - Benchmarked 6 free local CPU options (`onnxruntime 1.32.0`, zero new pip packages): perceptual hashes (`0.09-0.30 ms`, `2.6-6.1%` LOCO recall — rejected), `DINOv2-small INT8` (`190 ms`, confused by Genshin anime), `SigLIP`/`SigLIP2 INT8` (`209-262 ms`), `CLIP ViT-B/32 INT8` (`62.0 ms` @ 6 threads), `WD-ConvNeXt-v3-q8` (`593 ms`, failed cosplay trap — rejected), and official `SmilingWolf/wd-vit-tagger-v3` (`838.9 ms` @ auto threads).
-  - Selected winner: **2-stage cascade** (`CLIP ViT-B/32 INT8` @ 6 threads pre-gate -> `WD-ViT-Tagger-v3` @ auto threads with `131` audited VTuber character tags + 5 safety vetoes: `cosplay`, `realistic`, `no_humans`, `non_vtuber_char`, `no_avatar_subject`). Weighted feed latency `~185 ms/frame` (`7.6x` faster than RapidOCR); Stage 1 skips `84.8%` (`39/46`) of full-res off-niche clips.
-  - Verified on production `LocalImageNicheClassifier`: **`0/46` full-res false hits** (`max_wd=0.0058`, `86x` below `0.50` threshold), **`0/44` 160px false hits**, **`0` false hits** on hand-checked 20-item audit; catches real miss `holosolus` (`vt=0.971`, `shirakami_fubuki=0.968`) and rescues `34/65` (`52.3%`) unknown-creator misses in 1 frame (`83/114`) and `43/65` (`66.2%`) across up to 3 frames (`92/114`).
-  - Code wired behind default-OFF `ROBOTAPP_NICHE_IMAGE_CHECK=1` in `robotapp/warmup/niche_image.py` + `robotapp/data/niche_image_clip_prompts.npz` (28 KB), tiny pass-through hooks in `feed_enrich.py`, `base.py`, `instagram.py`, `tiktok.py`, `youtube.py`, `search_stream.py`, `first_post.py`, `nichebench.py`, `cli.py` (`creators.py` & `niche_extract.py` untouched). Weights (`467 MB`) pre-cached in `~/.cache/robotapp/niche_image` (`python -m robotapp.warmup.niche_image --download`).
-  - Verification: `tests/test_niche_image.py` (`14/14` pass incl. real ONNX check), `tests/test_phase2_feed_detection.py` (`76/76`), `tests/test_first_post_checks.py` (`20/20`), platform & warmup regression suite (`201/201`), and `tools/nichebench.py --no-local` (`legacy(modeled) 9/9`) all pass. Findings written in `docs/niche-image-check-findings.md`.
+- Worktree `C:\Users\child\PROJECTS\RobotApp-imgcheck`, branch `explore/niche-image-check` (`f963787..d867885`, pushed to `origin/explore/niche-image-check`), cleanly merged with `origin/explore/niche-seed-feed-2` (`fddd6a7`, commit `3855a95`):
+  - **2-stage free local CPU cascade** (`CLIP ViT-B/32 INT8` @ 6 threads -> `SmilingWolf/wd-vit-tagger-v3` @ auto threads, weighted `~185 ms/frame`, default OFF behind `ROBOTAPP_NICHE_IMAGE_CHECK=1`, weights `467 MB` pre-cached in `~/.cache/robotapp/niche_image`).
+  - **All Cycle 2/8 integration review findings fixed (`8bc0106`, `7c86f1a`, `d867885`):**
+    - **`C-N6` (Critical):** `capture_screen_frame_rgb()` enforces `WindowGuard.check()` / `screen.verify()` (fails closed if missing), removes raw `capture_frame_adb()` fallback, bounds `phone.screencap_bytes(timeout=...)` to `<= 8s` and remaining deadline, blocks `ChallengeActivity`/`checkpoint`/CAPTCHA/login/SystemUI/wrong foreground app/wrong Android user before capture, and `feed_enrich.py` refreshes elements after Step 2 expand/collapse so Step 4 never trusts stale `pre_expand_els`.
+    - **`H-N3` (High):** Post-watch checks on Instagram, TikTok (incl. `fyp_niche_min_60pct`), YouTube, and `organic_feed` preserve `image_reason` when `same_creator`; `search_stream._watch_item()` enforces `>= 10s` deadline floor, ad/own-account/player guards, and sets `driver.item["image_reason"]` so `WatchEvidence` credits `search_stream` image matches without altering text-backed `seed_watch` audits; ONNX stage init uses atomic `_Stage1State`/`_Stage2State` publication plus `close()`/`unload_image_classifier()`.
+    - **Medium #1–#4 & Dead Code:** Full `2,751`-tag `selected_tags.csv` audit -> `154` humanoid VTuber tags (rescuing `uruha_rushia`, `yozora_mel`, `tsukumo_sana`, `lize_helesta`, `ange_katrina`, `enna_alouette`, `kaguya_luna`, `natori_sana`, `kaf_(kamitsubaki_studio)`, `siro_(dennou_shoujo_youtuber_siro)`, etc.), `11` neutral VTuber mascots (`bubba`, `bloop`, `mr._squeaks`, `takodachi`, `subaru_duck`), `photorealistic` veto, cached OCR frame reuse on `U2Screen`/`VisionScreen` (zero double ADB capture), captionless image rescue kept in `first_post.py` & `nichebench.py`, fail-closed missing `onnxruntime`/corrupt weights before ADB, pinned HuggingFace commits + SHA-256 + `.part` cleanup in `download_models()`, and `classify_frames()` rank fix.
+  - **Verification (`d867885`):** `tests/test_niche_image.py` (`25/25` pass), 9-file regression sweep (`292/292` pass, 0 failures), `tools/nichebench.py --no-local` (`legacy(modeled) 9/9`), and re-run offline ONNX benchmark: **`0/46` full-res FP** (`max_wd=0.0058`), **`0/44` 160px FP** (`max_wd=0.0082`), catches `holosolus` (`wd=0.971`), rescues `34/65` (`52.3%`) 1-frame / `43/65` (`66.2%`) 3-frame unknown-creator misses.
+- **Live phone check wait (`11:48 WIB`):** Lowest phone priority (`NSF2 fixes > NSF2 YouTube > image check`). Currently `NSF2 fixes` (`fx_done_tt_2`) holds `PhoneLock` and `NSF2 YouTube` (`yt_fx_15`) is queued behind it.
 
 ## Next steps
-1. Queen Hora / `NSF2 integration and review` reviews `explore/niche-image-check` and `docs/niche-image-check-findings.md`.
-2. Optional live check with `ROBOTAPP_NICHE_IMAGE_CHECK=1` on User 11 only after higher-priority threads (`NSF2 fixes`, `NSF2 YouTube`, `niche detection`, `robustness`) finish with the phone lock.
+1. Wait until BOTH `NSF2 fixes` (`handoffs/nsf2-fixes.md`) and `NSF2 YouTube` (`handoffs/nsf2-youtube.md`) finish their live passes AND `PhoneLock` is free AND Infinix battery `>= 26%` & temp `< 43 C`.
+2. Run one short `--feed-only` live check on User 11 with `ROBOTAPP_NICHE_IMAGE_CHECK=1` (`tools/nichebench.py --live ig --feed-only --vtubers-build-probe --verified-mdns --sample-feed 10 --minutes 6 --label img_ig_1`, plus `tt` `img_tt_1` if temp `< 43 C`), hand-audit every sampled item for `0` false hits, verify clean User 0 `Asia/Jakarta` free-lock cleanup, and record live proof in `docs/niche-image-check-findings.md`.
+3. Push findings + update this handoff to `Status: waiting`, then report to Queen Hora.
 
 ## Where to look
 - `C:\Users\child\PROJECTS\RobotApp-imgcheck\docs\niche-image-check-findings.md`
