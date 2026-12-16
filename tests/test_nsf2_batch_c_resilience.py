@@ -603,7 +603,9 @@ def test_warmup_driver_dismisses_foreign_youtube_pip_only_when_target_foreground
 
 
 def test_check_vpn_on_adb_phone_gives_fresh_resume_budget_after_slow_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
     from robotapp.adb import AdbPhone
+    from robotapp.window import WIB
 
     clock = _SimClock(start=100.0)
     seen_fg_timeouts: list[float] = []
@@ -646,11 +648,192 @@ def test_check_vpn_on_adb_phone_gives_fresh_resume_budget_after_slow_recovery(mo
         lambda e: None,
         clock=clock.now,
         sleep=clock.sleep,
+        wall_clock=lambda: datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB),
         ensure_vpn=_slow_ensure_vpn,
     )
     driver.app_package = "com.zhiliaoapp.musically"
     driver._check_vpn()
     assert seen_fg_timeouts == [2.5]
+
+
+def test_c_c10_1_vpn_and_pip_recovery_re_raises_fatal_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+    from robotapp.adb import AdbLinkLostError, AdbPhone
+    from robotapp.errors import NonRecoverableStop
+    from robotapp.window import LockHeld, OutsideWindow, WIB
+
+    class _StubAdbPhone(AdbPhone):
+        def __init__(self) -> None:
+            self.serial = "adb-wifi"
+
+        def shell(self, cmd: str, timeout: int = 60) -> str:
+            raise OutsideWindow("blackout during statusbar collapse")
+
+        def force_stop(self, package: str, user: int = 0) -> str:
+            raise LockHeld("lock lost")
+
+    spec = WarmupSpec(
+        job_id="j_fatal",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_fatal",
+        platform="tiktok",
+        day_index=1,
+        targets={"watch_time_s": 120},
+        test_mode=True,
+    )
+    clock = _SimClock(start=100.0)
+    driver = WarmupSessionDriver(
+        spec, _StubAdbPhone(), FakeScreen(), lambda e: None,
+        clock=clock.now, sleep=clock.sleep,
+        wall_clock=lambda: datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB),
+        ensure_vpn=lambda: True,
+    )
+    driver.app_package = "com.zhiliaoapp.musically"
+
+    # 1. _check_vpn must re-raise OutsideWindow / AdbLinkLostError / NonRecoverableStop from vpn_state
+    for exc in (
+        OutsideWindow("05:30 blackout"),
+        AdbLinkLostError(["adb"], 1, "offline", dead_s=121.0),
+        NonRecoverableStop("captcha", scope="brand", kind="captcha"),
+    ):
+        monkeypatch.setattr("robotapp.vpn.vpn_state", lambda *a, _e=exc, **kw: (_ for _ in ()).throw(_e))
+        with pytest.raises(type(exc)):
+            driver._check_vpn()
+
+    # 2. _resume_app_after_vpn must re-raise OutsideWindow from statusbar collapse / start_recovery_app
+    monkeypatch.setattr("robotapp.vpn.recovery_foreground", lambda phone, timeout: ("io.nekohasekai.sfa", 11))
+    with pytest.raises(OutsideWindow):
+        driver._resume_app_after_vpn(clock.now() + 5.0)
+
+    # 3. _dismiss_foreign_pip must re-raise LockHeld on secondary user, and no-op on User 0 (C-C3-2)
+    mixed = [
+        Element(resource_id="com.zhiliaoapp.musically:id/desc", text="clip", bounds=(0, 0, 100, 100)),
+        Element(resource_id="com.google.android.youtube:id/reel_play_pause_button", desc="Play video", bounds=(700, 1600, 900, 1900)),
+    ]
+    with pytest.raises(LockHeld):
+        driver._dismiss_foreign_pip(mixed)
+
+    spec_u0 = WarmupSpec(
+        job_id="j_u0", brand="g2g", brand_id="f3a1aa5a", user=0, proxy_id="", profile_id="p_u0",
+        platform="tiktok", day_index=1, targets={"watch_time_s": 120}, test_mode=True,
+    )
+    driver_u0 = WarmupSessionDriver(spec_u0, _StubAdbPhone(), FakeScreen(), lambda e: None, clock=clock.now, sleep=clock.sleep)
+    driver_u0.app_package = "com.zhiliaoapp.musically"
+    assert driver_u0._dismiss_foreign_pip(mixed) is False
+
+
+def test_h_c10_2_resume_app_after_vpn_clamps_to_must_finish_by_and_never_overshoots(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timedelta
+    from robotapp.adb import AdbPhone
+    from robotapp.window import WIB
+
+    clock = _SimClock(start=100.0)
+    wall = [datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB)]
+    start_calls: list[float] = []
+
+    class _StubAdbPhone(AdbPhone):
+        def __init__(self) -> None:
+            self.serial = "adb-wifi"
+
+        def shell(self, cmd: str, timeout: int = 60) -> str:
+            # Simulate statusbar collapse consuming all remaining deadline
+            clock.sleep(3.0)
+            wall[0] += timedelta(seconds=3.0)
+            return ""
+
+    monkeypatch.setattr("robotapp.vpn.recovery_foreground", lambda phone, timeout: ("io.nekohasekai.sfa", 11))
+    monkeypatch.setattr("robotapp.vpn.start_recovery_app", lambda phone, pkg, user, timeout: start_calls.append(timeout))
+
+    spec = WarmupSpec(
+        job_id="j_h2",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_h2",
+        platform="tiktok",
+        day_index=1,
+        targets={"watch_time_s": 120},
+        must_finish_by=wall[0] + timedelta(seconds=2.0),
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(
+        spec, _StubAdbPhone(), FakeScreen(), lambda e: None,
+        clock=clock.now, sleep=clock.sleep, wall_clock=lambda: wall[0],
+        ensure_vpn=lambda: True,
+    )
+    driver.app_package = "com.zhiliaoapp.musically"
+
+    # When statusbar collapse burns past deadline, start_recovery_app must NOT be called (no max(0.2, ...) overshoot)
+    assert driver._resume_app_after_vpn(clock.now() + 2.0) is False
+    assert start_calls == []
+
+    # When must_finish_by already expired during ensure_vpn, _check_vpn raises window_cutoff without resuming
+    monkeypatch.setattr("robotapp.vpn.vpn_state", lambda *a, **kw: {"up": False, "sfa_alive": True, "always_on_app": "io.nekohasekai.sfa", "lockdown": True})
+    with pytest.raises(SessionCutoff) as exc_info:
+        driver._check_vpn()
+    assert exc_info.value.reason_code == "window_cutoff"
+
+
+def test_h_c10_1_max_watch_s_85_preserves_full_and_can_write_on_long_short_clips() -> None:
+    import random
+    from datetime import datetime
+    from robotapp.window import WIB
+
+    for platform, clip_label in (
+        ("tiktok", "0:05 / 2:30"),      # 150 s (> 121.4 s)
+        ("tiktok", "0:05 / 1:55"),      # 115 s (107-121 s TT zone)
+        ("youtube", "0 minutes 2 seconds of 1 minute 58 seconds"),  # 118 s (114-121 s YT zone)
+        ("instagram", "0:02 / 2:20"),   # 140 s (> 121.4 s)
+    ):
+        clock = _SimClock(start=50.0)
+        spec = WarmupSpec(
+            job_id=f"j_{platform}",
+            brand="vtubers",
+            brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+            user=11,
+            proxy_id="",
+            profile_id=f"p_{platform}",
+            platform=platform,
+            day_index=2,
+            targets={"watch_time_s": 600, "likes": 5, "follows": 2},
+            test_mode=False,
+        )
+        driver = WarmupSessionDriver(
+            spec, FakePhone(guard=_guard()), FakeScreen(), lambda e: None,
+            clock=clock.now, sleep=clock.sleep,
+            wall_clock=lambda: datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB),
+            rng=random.Random(7),
+        )
+        els = [Element(desc=clip_label, bounds=(0, 1979, 1080, 2123))]
+        spent, full = driver.watch_niche_item(els, limit_s=300.0, keep_open=True)
+        assert spent <= 85.5
+        assert full is True, f"{platform} {clip_label} spent={spent} pct={driver.effective_item_pct()}"
+        assert driver.can_write("like") is True, f"{platform} {clip_label} refused={driver.writes_refused}"
+        driver.end_item()
+        assert "max_watch_s" not in driver.items_log[-1]
+
+    # Truncated session limit_s (e.g. 20s left on a 150s clip) must STILL fail full & can_write!
+    clock = _SimClock(start=50.0)
+    spec = WarmupSpec(
+        job_id="j_trunc", brand="vtubers", brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11, proxy_id="", profile_id="p_trunc", platform="tiktok", day_index=2,
+        targets={"watch_time_s": 600, "likes": 5}, test_mode=False,
+    )
+    driver = WarmupSessionDriver(
+        spec, FakePhone(guard=_guard()), FakeScreen(), lambda e: None,
+        clock=clock.now, sleep=clock.sleep,
+        wall_clock=lambda: datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB),
+        rng=random.Random(7),
+    )
+    spent, full = driver.watch_niche_item([Element(desc="0:05 / 2:30", bounds=(0, 1979, 1080, 2123))], limit_s=20.0, keep_open=True)
+    assert spent <= 20.5
+    assert full is False
+    assert driver.can_write("like") is False
+
 
 
 

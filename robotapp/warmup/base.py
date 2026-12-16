@@ -14,15 +14,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbPhone, Phone
-from ..errors import NonRecoverableStop, RobotError
+from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbLinkLostError, AdbPhone, Phone
+from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
 from ..human import Humanizer
 from ..play_sheet import close_play_sheet
 from ..recovery import detect_non_recoverable
 from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
-from ..window import WIB, build_mode, warmup_active_allowed
+from ..window import LockHeld, OutsideWindow, WIB, build_mode, warmup_active_allowed, warmup_seconds_left
 from . import rules
 from .clip_length import LiveClipLengthTracker, find_seekbar_info
 from .creators import is_niche as brand_is_niche
@@ -104,6 +104,14 @@ class SessionCutoff(RuntimeError):
     def __init__(self, reason_code: str, detail: str = "") -> None:
         self.reason_code = reason_code
         super().__init__(detail or reason_code)
+
+
+def _is_fatal_stop(exc: BaseException) -> bool:
+    """True when an exception is a hard safety/window/lock/link stop that must never be swallowed."""
+    return isinstance(
+        exc,
+        (SessionCutoff, NonRecoverableStop, NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError),
+    )
 
 
 @dataclass
@@ -613,7 +621,8 @@ class WarmupSessionDriver:
         if not item or item["watched_s"] <= 0:
             return
         pct = item["watched_s"] / max(1.0, item["est_len_s"])
-        rec = {**item, "pct": round(pct, 3)}
+        rec = {k: v for k, v in item.items() if k != "max_watch_s"}
+        rec["pct"] = round(pct, 3)
         self.items_log.append(rec)
         self.emit({"t": "watch_item", "job": self.spec.job_id, "platform": self.spec.platform, **rec,
                    "watched_s": round(item["watched_s"], 1)})
@@ -623,6 +632,17 @@ class WarmupSessionDriver:
         if not item:
             return 0.0
         return item["watched_s"] / max(1.0, item["est_len_s"])
+
+    def effective_item_pct(self) -> float:
+        """Watched fraction capped by per-clip short-form `max_watch_s` (never by a truncated session `limit_s`)."""
+        item = self.item
+        if not item:
+            return 0.0
+        est_len = max(1.0, float(item["est_len_s"]))
+        cap = item.get("max_watch_s")
+        if not self.spec.test_mode and cap is not None and float(cap) >= 60.0 and est_len > float(cap):
+            est_len = float(cap)
+        return float(item["watched_s"]) / est_len
 
     def _watched_items(self) -> list[dict[str, Any]]:
         logs = list(self.items_log)
@@ -719,7 +739,7 @@ class WarmupSessionDriver:
         need = float(rules.per_platform("min_watch_pct_before_write", self.spec.platform))
         if item is None or item.get("mode") == "quick_skip":
             return self._refuse(action, "watch_pct")
-        if self.item_pct() < need:
+        if self.effective_item_pct() < need:
             floor_s = float(rules.rule("long_form_min_watch_s_before_write"))
             if not (item.get("long_form") and not self.spec.test_mode and item["watched_s"] >= floor_s):
                 return self._refuse(action, "watch_pct")
@@ -769,7 +789,9 @@ class WarmupSessionDriver:
             self._last_battery = now_mono
             try:
                 bat = self.phone.battery()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
                 bat = None
             if bat is not None:
                 self.last_battery_temp_c = float(bat.temperature_c)
@@ -934,8 +956,8 @@ class WarmupSessionDriver:
         return True
 
     def _dismiss_foreign_pip(self, elements: list[Element] | None) -> bool:
-        """Force-stop any other social app's floating PiP overlay in the same user space."""
-        if not elements or not hasattr(self.phone, "force_stop"):
+        """Force-stop any other social app's floating PiP overlay in the same secondary user space."""
+        if self.spec.user == 0 or not elements or not hasattr(self.phone, "force_stop"):
             return False
         own_pkgs = set(_SOCIAL_APP_PACKAGES.get(self.spec.platform, ()))
         if self.app_package:
@@ -977,16 +999,31 @@ class WarmupSessionDriver:
                     "platform": self.spec.platform,
                     "user": self.spec.user,
                 })
-            except Exception:  # noqa: BLE001 - best-effort PiP cleanup
-                pass
+            except Exception as exc:  # noqa: BLE001 - best-effort PiP cleanup
+                if _is_fatal_stop(exc):
+                    raise
         if dismissed:
             self.sleep(0.6)
             if hasattr(self.screen, "elements"):
                 try:
                     self.screen.elements()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
         return dismissed
+
+    def _remaining_window_s(self) -> float | None:
+        """Seconds remaining before warmup cutoff or spec.must_finish_by, or None if unbounded in build mode."""
+        now_dt = self.wall_clock()
+        rem: float | None = None
+        if not build_mode():
+            if not warmup_active_allowed(now_dt):
+                return 0.0
+            rem = warmup_seconds_left(now_dt)
+        if self.spec.must_finish_by is not None:
+            by_s = max(0.0, (self.spec.must_finish_by - now_dt).total_seconds())
+            rem = by_s if rem is None else min(rem, by_s)
+        return rem
 
     def _check_vpn(self) -> None:
         from ..vpn import vpn_ready, vpn_state
@@ -995,11 +1032,13 @@ class WarmupSessionDriver:
         state: dict[str, object] = {}
         try:
             if isinstance(self.phone, AdbPhone):
-                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 5.0)
+                state = vpn_state(self.phone, self.spec.user, deadline=time.monotonic() + 5.0)
             else:
                 state = vpn_state(self.phone, self.spec.user)
             ready = vpn_ready(state)
-        except Exception:  # noqa: BLE001 - a failed probe takes the same recovery path as a down tunnel
+        except Exception as exc:  # noqa: BLE001 - a failed probe takes the same recovery path as a down tunnel
+            if _is_fatal_stop(exc):
+                raise
             ready = False
         if (
             not ready
@@ -1008,16 +1047,24 @@ class WarmupSessionDriver:
             and not state.get("always_on_app")
         ):
             try:
-                state = vpn_state(self.phone, self.spec.user, deadline=self.clock() + 5.0)
+                state = vpn_state(self.phone, self.spec.user, deadline=time.monotonic() + 5.0)
                 ready = vpn_ready(state)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
                 ready = False
         if ready:
             return
         deadline = self.clock() + 10.0
         if not self.ensure_vpn():
             raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
-        resume_deadline = max(deadline, self.clock() + 6.0) if isinstance(self.phone, AdbPhone) else deadline
+        now_after = self.clock()
+        resume_deadline = max(deadline, now_after + 6.0) if isinstance(self.phone, AdbPhone) else deadline
+        win_rem = self._remaining_window_s()
+        if win_rem is not None:
+            if win_rem <= 0.0:
+                raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached during VPN recovery")
+            resume_deadline = min(resume_deadline, now_after + win_rem)
         if not self._resume_app_after_vpn(resume_deadline):
             raise SessionCutoff("vpn_resume_failed", f"space {self.spec.user} VPN recovered but {self.app_package} lost focus")
         self._last_vpn = self.clock()
@@ -1037,32 +1084,62 @@ class WarmupSessionDriver:
         target = (self.app_package, user)
         is_adb = isinstance(self.phone, AdbPhone)
 
+        def _still_allowed() -> bool:
+            if self.clock() > deadline:
+                return False
+            win_rem = self._remaining_window_s()
+            return win_rem is None or win_rem > 0.0
+
         def foreground() -> tuple[str, int] | None:
             rem = deadline - self.clock()
+            win_rem = self._remaining_window_s()
+            if win_rem is not None:
+                rem = min(rem, win_rem)
             if rem <= 0:
                 return None
             cap = 2.5 if is_adb else 0.6
             return recovery_foreground(self.phone, min(cap, rem))
 
         if foreground() == target:
-            return True if is_adb else (self.clock() <= deadline)
-        timeout = min(2.0 if is_adb else 0.6, deadline - self.clock())
+            return _still_allowed()
+        rem_collapse = deadline - self.clock()
+        win_rem = self._remaining_window_s()
+        if win_rem is not None:
+            rem_collapse = min(rem_collapse, win_rem)
+        timeout = min(2.0 if is_adb else 0.6, rem_collapse)
         if timeout <= 0:
             return False
         try:
             self.phone.shell("cmd statusbar collapse", timeout=timeout)
-        except Exception:  # noqa: BLE001 - the shade may already be closed
-            pass
+        except Exception as exc:  # noqa: BLE001 - the shade may already be closed
+            if _is_fatal_stop(exc):
+                raise
         if foreground() == target:
-            return True if is_adb else (self.clock() <= deadline)
+            return _still_allowed()
+        rem_start = deadline - self.clock()
+        win_rem = self._remaining_window_s()
+        if win_rem is not None:
+            rem_start = min(rem_start, win_rem)
+        if rem_start <= 0:
+            return False
         try:
-            start_recovery_app(self.phone, self.app_package, user, min(3.0 if is_adb else 1.5, max(0.2, deadline - self.clock())))
+            start_recovery_app(self.phone, self.app_package, user, min(3.0 if is_adb else 1.5, rem_start))
         except Exception as exc:  # noqa: BLE001
+            if _is_fatal_stop(exc):
+                raise
             log.info("warmup: could not bring %s back after the VPN restart (%s)", self.app_package, type(exc).__name__)
         while self.clock() < deadline:
+            win_rem = self._remaining_window_s()
+            if win_rem is not None and win_rem <= 0.0:
+                return False
             if foreground() == target:
-                return True if is_adb else (self.clock() <= deadline)
-            self.sleep(min(0.25, max(0.0, deadline - self.clock())))
+                return _still_allowed()
+            sleep_cap = deadline - self.clock()
+            if win_rem is not None:
+                sleep_cap = min(sleep_cap, win_rem)
+            if sleep_cap <= 0.0:
+                return False
+            self.sleep(min(0.25, sleep_cap))
         return False
 
     def pause(self, base_s: float, *, jitter: float = 0.28, min_s: float = 0.15) -> float:
@@ -1085,8 +1162,9 @@ class WarmupSessionDriver:
             try:
                 tap_xy(ix, iy)
                 return
-            except Exception:  # noqa: BLE001 - fall back to keyevent if tap_xy fails
-                pass
+            except Exception as exc:  # noqa: BLE001 - fall back to keyevent if tap_xy fails
+                if _is_fatal_stop(exc):
+                    raise
         self.phone.shell("input keyevent 66", timeout=15)
 
     def watch_slice_loop(self, total_s: float) -> float:
@@ -1105,8 +1183,9 @@ class WarmupSessionDriver:
             if callable(detach):
                 try:
                     detach()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
         slice_hi = 5.0 if self.ensure_vpn is not None else 5.5
         target_s = float(total_s)
         self._watch_target_s = target_s
@@ -1203,6 +1282,8 @@ class WarmupSessionDriver:
             )
             item["mode"] = "full" if factor >= 1.0 else "watch"
         item["watch_factor"] = factor
+        if not self.spec.test_mode and max_watch_s >= 60.0:
+            item["max_watch_s"] = round(float(max_watch_s), 1)
         cap_s = min(planned_s, float(limit_s)) if limit_s is not None else planned_s
         if len_src == "typical" and not self.spec.test_mode:
             self._active_len_tracker = LiveClipLengthTracker(
@@ -1220,7 +1301,7 @@ class WarmupSessionDriver:
         try:
             spent = self.watch_slice_loop(cap_s)
             final_target = float(self._watch_target_s if self._watch_target_s is not None else cap_s)
-            full = spent >= min_watch_s and spent >= final_target - 0.25 and self.item_pct() >= 0.70 - 1e-3
+            full = spent >= min_watch_s and spent >= final_target - 0.25 and self.effective_item_pct() >= 0.70 - 1e-3
             return spent, full
         finally:
             if not keep_open:

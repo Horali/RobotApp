@@ -2035,6 +2035,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     73 minutes until the VPN was rebuilt by hand. With lockdown on nothing leaks, but nothing uploads
     either. Returns False when the VPN is still not up (the sitting must not post then).
     """
+    from .adb import _is_fatal_adb_guard
     from .vpn import SFA_PACKAGE, vpn_ready, vpn_state, whitelist_doze
 
     if in_run:
@@ -2042,7 +2043,22 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
                                    clock=clock, sleep=sleep)
     wait_s = 25.0 if wait_s is None else wait_s
 
+    waited = 0.0
     state = vpn_state(phone, user)
+    # Retry an unreadable initial vpn_state hiccup (always_on_app="" and sfa_alive=None) before
+    # skipping the 25s wait loop or triggering a destructive rebuild.
+    while (
+        not vpn_ready(state)
+        and not state.get("always_on_app")
+        and state.get("sfa_alive") is None
+        and waited < min(wait_s, 3.0)
+    ):
+        step = min(1.5, wait_s - waited)
+        if step <= 0:
+            break
+        sleep(step)
+        waited += step
+        state = vpn_state(phone, user)
     # 2026-12-01: Android stops a space in the background, and its always-on VPN comes back by itself a
     # few seconds after the robot enters the space again. Wait for that (or kick dead SFA awake) before
     # paying for a full profile rebuild.
@@ -2052,25 +2068,23 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             try:
                 phone.start_app(SFA_PACKAGE, user)
             except Exception as exc:  # noqa: BLE001
-                from .adb import _is_fatal_adb_guard
-
                 if _is_fatal_adb_guard(exc):
                     raise
                 emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
             whitelist_doze(phone, SFA_PACKAGE)
-        waited = 0.0
         polls = 0
         restarted_mid = False
         while waited < wait_s and not vpn_ready(state):
-            sleep(2.5)
-            waited += 2.5
+            step = min(2.5, wait_s - waited)
+            if step <= 0:
+                break
+            sleep(step)
+            waited += step
             polls += 1
             if screen is not None and (polls == 1 or polls % 2 == 1):
                 try:
                     _tap_start_if_present(screen, emit, phone=phone, user=user)
                 except Exception as exc:  # noqa: BLE001
-                    from .adb import _is_fatal_adb_guard
-
                     if _is_fatal_adb_guard(exc):
                         raise
             state = vpn_state(phone, user)
@@ -2079,8 +2093,6 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
                 try:
                     phone.start_app(SFA_PACKAGE, user)
                 except Exception as exc:  # noqa: BLE001
-                    from .adb import _is_fatal_adb_guard
-
                     if _is_fatal_adb_guard(exc):
                         raise
     if vpn_ready(state):
@@ -2100,8 +2112,6 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         try:
             state = rebuild()
         except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
-            from .adb import _is_fatal_adb_guard
-
             if _is_fatal_adb_guard(exc):
                 raise
             emit({"t": "error", "name": "vpn rebuild", "try": attempt, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
