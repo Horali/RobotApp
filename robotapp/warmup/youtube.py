@@ -727,7 +727,12 @@ class YouTubeWarmup:
     def _uses_guarded_screen(self) -> bool:
         mod = sys.modules.get("robotapp.warmup.nichebench")
         guarded_cls = getattr(mod, "GuardedScreen", None) if mod is not None else None
-        return guarded_cls is not None and isinstance(self.screen, guarded_cls)
+        if guarded_cls is not None and isinstance(self.screen, guarded_cls):
+            return True
+        return any(
+            cls.__name__ == "GuardedScreen" and cls.__module__ == "robotapp.warmup.nichebench"
+            for cls in type(self.screen).__mro__
+        )
 
     def _recover_blank_shorts_grid_and_watch(
         self,
