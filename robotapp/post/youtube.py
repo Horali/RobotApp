@@ -568,10 +568,10 @@ class YouTubePoster(PosterFlowMixin):
 
     # -- steps -------------------------------------------------------------------------------------
     def _open(self) -> None:
-        from .base import wake_if_asleep
+        from .base import dismiss_system_shade_or_keyguard, wake_if_asleep
         from .permissions import grant_all
 
-        wake_if_asleep(self.phone)
+        wake_if_asleep(self.phone, user=self.user)
 
         grant_all(self.phone, self.package, self.user)
         if self.already_open:
@@ -588,11 +588,20 @@ class YouTubePoster(PosterFlowMixin):
         self.phone.start_app(self.package, self.user)
         deadline = time.monotonic() + 60
         stable = 0
+        shade_tries = 0
         misses = 0
         delays = (0.12, 0.22, 0.35, 0.55, 0.85, 1.2)
         step_idx = 0
         while time.monotonic() < deadline:
             elements = self._safe_elements()
+            if not HOME.matches(elements) and shade_tries < 3 and dismiss_system_shade_or_keyguard(
+                self.phone, elements, user=self.user, package=self.package
+            ):
+                shade_tries += 1
+                stable = 0
+                step_idx = 0
+                time.sleep(0.5)
+                continue
             if HOME.matches(elements) and self._in_front():
                 stable += 1
                 if stable >= 2:
