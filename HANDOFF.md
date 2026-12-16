@@ -58,6 +58,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- 2026-12-17 06:40: NSF2 landed on main (`7dc8a36`, from `explore/nsf2-integration` `c7929af`; 29/29 Tier A closed, 2312/2312 green, Tier A sweep green after merge). Rollback: `git revert -m 1 7dc8a36`. Still to land: `explore/night-dryrun` fixes after 09:00 WIB; Tier B on `fix/nsf2-tier-b`.
 - Watch variety (task in ClipMaker): `../ClipMaker/handoffs/watch-variety.md`, branch `feat/watch-variety`.
 - Phone slot swap + account guard (task in ClipMaker): `../ClipMaker/handoffs/phone-slot-swap.md`, branch `feat/phone-slot-swap`.
 - Brand files, no code edit per brand (Status: `waiting` on PM merge, ULTRA 2 Neon, worktree `RobotApp-brandfiles`, branch `feat/brand-files` pushed in 3 repos; touches ClipMaker, CustomBrowser): `handoffs/brand-files.md`.
