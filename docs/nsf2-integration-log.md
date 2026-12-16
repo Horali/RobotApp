@@ -324,3 +324,44 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
   - `explore/niche-seed-feed-2` (`3`): `test_nsf2_route_integration.py` (3 tests failing on `importlib.reload(bench)`).
   - `explore/nsf2-youtube` (`2`): `test_first_post_checks.py:481` (`y_range` kwarg) & `test_nsf2_yt_shorts_ocr.py:916` (missing `.guard`).
   - `explore/nsf2-robustness` & `explore/niche-image-check`: `0` failures.
+
+---
+
+## Cycle 11 — 2026-12-16 13:56–14:21 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 11 Tip SHA | Status in Cycle 11 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `3c97aef` | `3572208` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `4d19ce4` | `0edc2d8` | 3-way merge -> `afa29e1` (1 conflict resolved in `robotapp/cli.py`; 2 new commits: `781fe0d`, `0edc2d8`) |
+| `origin/explore/nsf2-youtube` | `f13c574` | `7b3147e` | Merged cleanly -> `812a624` (0 conflicts; 1 new commit: `7b3147e`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `d867885` | `d867885` | Already up to date |
+
+### 2. Conflicts and resolutions (1 conflict file)
+1. **`robotapp/cli.py:2038-2140` (`ensure_vpn`, merge of `origin/explore/nsf2-fixes` `0edc2d8` -> `afa29e1`)**
+   - **Cause:** `HEAD` (`nsf2-robustness`) used `_is_fatal_adb_guard(exc)` across 4 `except Exception` sites plus `restarted_mid`, while `0edc2d8` (`nsf2-fixes`) added `fatal_stops = (OutsideWindow, LockHeld, AdbLinkLostError, NonRecoverableStop, NeedsHuman)` alongside its initial unreadable `vpn_state` retry loop and clamped `step = min(2.5, wait_s - waited)`.
+   - **Resolution:** Kept `_is_fatal_adb_guard(exc)` (a strict superset of `fatal_stops`, also propagating `KeyboardInterrupt`, `SystemExit`, and `.reason_code` / `SessionCutoff`) at all 4 `except Exception` sites, kept `restarted_mid`, and kept `0edc2d8`'s initial transient `vpn_state` retry loop and clamped `step`.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`bc1156f` / `3572208` vs `812a624`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result: **`2137 passed, 18 failed, 0 skipped, 0 errors`** (`2155` total, duration `21m 59s`).
+- **Delta since Cycle 10 (`2131 passed, 18 failed`):** `+6` new tests added across `tests/test_nsf2_batch_c_resilience.py` (`+3`), `tests/test_nsf2_clip_length.py` (`+1`), `tests/test_ensure_vpn.py` (`+1`), and `tests/test_nsf2_yt_shorts_ocr.py` (`+1`) — **all `6/6` new tests pass**, `0` new regressions, exact same `18` pre-existing failures remain:
+  - `explore/nsf2-fixes` (`13`): `test_nsf2_batch_c_resilience.py:132`, `3` TikTok deadline crashes, `2` TikTok `>= 38.0` asserts, `7` `refresh_feed_tab()` regressions (`test_warmup_search_replay.py:169` + all `6` `test_search_stream.py`).
+  - `explore/niche-seed-feed-2` (`3`): `test_nsf2_route_integration.py` (3 tests failing on `importlib.reload(bench)`).
+  - `explore/nsf2-youtube` (`2`): `test_first_post_checks.py:481` (`y_range` kwarg) & `test_nsf2_yt_shorts_ocr.py:916` (missing `.guard`).
+  - `explore/nsf2-robustness` & `explore/niche-image-check`: `0` failures.
+
+### 5. Review highlights (details in `docs/nsf2-review.md`)
+- `explore/nsf2-fixes` (`781fe0d`, `0edc2d8`) closed **`C-C10-1`**, **`C-C3-2`**, **`H-C10-1`**, **`H-C10-2`**, **`H-C10-7`**, **`M-C10-1`**, **`M-C10-2`**, and **`M-C10-6(a)`**, and downgraded **`C-C3-1`** and **`H-C3-2`** to MEDIUM (`M-C11-2` / Reply match). Minor residual edge case on TikTok `:id/vxb` restart-to-`0.0` tracked as `M-C11-3`.
+- `explore/nsf2-youtube` (`7b3147e`) narrowed OCR `"puzzle"` handling inside active short-video players without closing `C-N1`; new findings **`H-C11-1`** (`recovery.py:152` `mCurrentFocus=null` line-0 bug hiding `ChallengeActivity` on line 1) and **`M-C11-1`** (overly broad `:id/view_pager` suffix + empty-id WebView overlay gap) logged in `docs/nsf2-review.md`.
