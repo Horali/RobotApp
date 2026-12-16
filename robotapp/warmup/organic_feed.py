@@ -387,6 +387,7 @@ class OrganicFeedCollector:
         creator: str,
         caption: str,
         screen_size: tuple[int, int] = (1080, 2400),
+        image_reason: str = "",
     ) -> bool:
         """Evaluate one already-read organic feed frame. Returns True if newly recorded."""
         if len(self.items) >= self.limit:
@@ -419,10 +420,12 @@ class OrganicFeedCollector:
             return False
         if not _is_valid_creator(resolved_creator, self.own_handles):
             return False
-        if not _is_meaningful_caption(resolved_caption, resolved_creator):
+        clean_image_reason = _clean_text(image_reason)
+        if not clean_image_reason and not _is_meaningful_caption(resolved_caption, resolved_creator):
             return False
+        effective_caption = resolved_caption or clean_image_reason
 
-        item_id = stable_target_id(self.platform, resolved_creator, resolved_caption)
+        item_id = stable_target_id(self.platform, resolved_creator, effective_caption)
         if not item_id or item_id in self._seen_ids:
             return False
 
@@ -431,11 +434,11 @@ class OrganicFeedCollector:
             self.platform,
             app_els,
             creator=resolved_creator,
-            caption=resolved_caption,
+            caption=effective_caption,
             screen_size=screen_size,
         )
-        niche_text = sig.text or f"{resolved_creator} {resolved_caption}"
-        niche = bool(
+        niche_text = sig.text or f"{resolved_creator} {effective_caption}"
+        niche = bool(clean_image_reason) or bool(
             creators.is_niche(
                 niche_text,
                 self.brand_ref,
@@ -448,7 +451,7 @@ class OrganicFeedCollector:
             OrganicFeedItem(
                 item_id=item_id,
                 creator=resolved_creator,
-                caption=resolved_caption,
+                caption=effective_caption,
                 niche=niche,
             )
         )
@@ -469,6 +472,7 @@ def observe_organic_feed_item(
     creator: str,
     caption: str,
     screen_size: tuple[int, int] = (1080, 2400),
+    image_reason: str = "",
 ) -> bool:
     """Passively record one already-read organic feed item for eligible vtubers User 11 runs.
 
@@ -489,7 +493,13 @@ def observe_organic_feed_item(
             own.add(str(driver.handle))
         collector = OrganicFeedCollector(spec, driver.brand_ref(), own_handles=own)
         setattr(driver, _COLLECTOR_ATTR, collector)
-    return collector.observe(elements, creator=creator, caption=caption, screen_size=screen_size)
+    return collector.observe(
+        elements,
+        creator=creator,
+        caption=caption,
+        screen_size=screen_size,
+        image_reason=image_reason,
+    )
 
 
 def build_passive_feed_niche(

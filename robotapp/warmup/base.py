@@ -578,6 +578,7 @@ class WarmupSessionDriver:
         mode: str = "",
         long_form: bool = False,
         texts: list[str] | None = None,
+        image_reason: str = "",
     ) -> dict[str, Any]:
         """Close the open clip (if any) and open a new one. Watch seconds then add to it."""
         self.end_item()
@@ -600,6 +601,9 @@ class WarmupSessionDriver:
         }
         if ui_len_s:
             self.item["ui_len_s"] = round(float(ui_len_s), 1)
+        clean_img_reason = (image_reason or "").strip()
+        if clean_img_reason:
+            self.item["image_reason"] = clean_img_reason
         return self.item
 
     def end_item(self) -> None:
@@ -870,7 +874,7 @@ class WarmupSessionDriver:
         ):
             return "sfa_foreground"
         if any(
-            e.resource_id.endswith(":id/folder_icon_name")
+            e.resource_id.endswith((":id/folder_icon_name", ":id/ts_btn_recents_clear", ":id/recent_overview_panel"))
             or e.resource_id.startswith(("com.transsion.XOSLauncher:", "com.android.launcher"))
             or "folder: xos family" in (e.desc or "").lower()
             for e in elements
@@ -991,7 +995,7 @@ class WarmupSessionDriver:
         state: dict[str, object] = {}
         try:
             if isinstance(self.phone, AdbPhone):
-                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 2.5)
+                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 5.0)
             else:
                 state = vpn_state(self.phone, self.spec.user)
             ready = vpn_ready(state)
@@ -1004,7 +1008,7 @@ class WarmupSessionDriver:
             and not state.get("always_on_app")
         ):
             try:
-                state = vpn_state(self.phone, self.spec.user, deadline=self.clock() + 2.5)
+                state = vpn_state(self.phone, self.spec.user, deadline=self.clock() + 5.0)
                 ready = vpn_ready(state)
             except Exception:  # noqa: BLE001
                 ready = False
@@ -1013,7 +1017,8 @@ class WarmupSessionDriver:
         deadline = self.clock() + 10.0
         if not self.ensure_vpn():
             raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
-        if not self._resume_app_after_vpn(deadline):
+        resume_deadline = max(deadline, self.clock() + 6.0) if isinstance(self.phone, AdbPhone) else deadline
+        if not self._resume_app_after_vpn(resume_deadline):
             raise SessionCutoff("vpn_resume_failed", f"space {self.spec.user} VPN recovered but {self.app_package} lost focus")
         self._last_vpn = self.clock()
 
@@ -1030,13 +1035,18 @@ class WarmupSessionDriver:
                 self.phone.start_app(self.app_package, user)
             return True
         target = (self.app_package, user)
+        is_adb = isinstance(self.phone, AdbPhone)
 
         def foreground() -> tuple[str, int] | None:
-            return recovery_foreground(self.phone, min(0.6, deadline - self.clock()))
+            rem = deadline - self.clock()
+            if rem <= 0:
+                return None
+            cap = 2.5 if is_adb else 0.6
+            return recovery_foreground(self.phone, min(cap, rem))
 
         if foreground() == target:
-            return self.clock() <= deadline
-        timeout = min(0.6, deadline - self.clock())
+            return True if is_adb else (self.clock() <= deadline)
+        timeout = min(2.0 if is_adb else 0.6, deadline - self.clock())
         if timeout <= 0:
             return False
         try:
@@ -1044,14 +1054,14 @@ class WarmupSessionDriver:
         except Exception:  # noqa: BLE001 - the shade may already be closed
             pass
         if foreground() == target:
-            return self.clock() <= deadline
+            return True if is_adb else (self.clock() <= deadline)
         try:
-            start_recovery_app(self.phone, self.app_package, user, min(1.5, deadline - self.clock()))
+            start_recovery_app(self.phone, self.app_package, user, min(3.0 if is_adb else 1.5, max(0.2, deadline - self.clock())))
         except Exception as exc:  # noqa: BLE001
             log.info("warmup: could not bring %s back after the VPN restart (%s)", self.app_package, type(exc).__name__)
         while self.clock() < deadline:
             if foreground() == target:
-                return self.clock() <= deadline
+                return True if is_adb else (self.clock() <= deadline)
             self.sleep(min(0.25, max(0.0, deadline - self.clock())))
         return False
 
@@ -1086,7 +1096,11 @@ class WarmupSessionDriver:
             self._active_len_tracker = None
             return 0.0
         tracker = self._active_len_tracker
-        if total_s >= 4.0 and (tracker is None or not tracker.is_active()):
+        if (
+            total_s >= 4.0
+            and (tracker is None or not tracker.is_active())
+            and not getattr(self, "_playback_proof_active", False)
+        ):
             detach = getattr(self.screen, "detach", None)
             if callable(detach):
                 try:
@@ -1152,8 +1166,9 @@ class WarmupSessionDriver:
         *,
         limit_s: float | None = None,
         min_watch_s: float = 3.0,
-        max_watch_s: float = 180.0,
+        max_watch_s: float = 85.0,
         keep_open: bool = False,
+        image_reason: str = "",
     ) -> tuple[float, bool]:
         """Watch one niche short clip for 70-130% of its UI or live-measured length."""
         texts = [f"{e.text} {e.desc}" for e in elements]
@@ -1179,7 +1194,9 @@ class WarmupSessionDriver:
             self.rng, est_len_s, test_mode=self.spec.test_mode, min_s=min_watch_s, max_s=eff_max_s,
         )
         mode = "full" if factor >= 1.0 else "watch"
-        item = self.begin_item("niche", est_len_s=est_len_s, len_src=len_src, mode=mode, texts=texts)
+        item = self.begin_item(
+            "niche", est_len_s=est_len_s, len_src=len_src, mode=mode, texts=texts, image_reason=image_reason,
+        )
         if self.spec.test_mode and item["est_len_s"] != est_len_s:
             planned_s, factor = plan_niche_watch_s(
                 self.rng, float(item["est_len_s"]), test_mode=True, min_s=min_watch_s, max_s=eff_max_s,

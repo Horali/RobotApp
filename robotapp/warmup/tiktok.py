@@ -1371,6 +1371,7 @@ class TikTokWarmup:
         queries = [q for q in self.spec.search_queries if q.strip()]
         re_q_idx = 1 if len(queries) > 1 else 0
         seen_fyp_texts: list[str] = []
+        seen_fyp_img_hits: list[bool] = []
         seen_feed_keys: set[str] = set()
 
         remaining_iters = _MAX_ITERS
@@ -1409,6 +1410,8 @@ class TikTokWarmup:
                 allow_image_check=None if live_enrich else False,
                 deadline=self.spec.must_finish_by,
                 now=self.driver.wall_clock,
+                expected_user=self.spec.user,
+                expected_package=self.driver.app_package or None,
             )
             app_els = enriched.elements
             creator = enriched.creator or creator
@@ -1417,8 +1420,11 @@ class TikTokWarmup:
             sig = enriched.signals
             niche_text = sig.text or combined
             niche_creator = sig.primary_handle or creator
-            if niche_text:
-                seen_fyp_texts.append(niche_text)
+            img_reason = enriched.reason if enriched.source == "local_image" else ""
+            fyp_entry = niche_text or img_reason
+            if fyp_entry:
+                seen_fyp_texts.append(fyp_entry)
+                seen_fyp_img_hits.append(bool(img_reason))
 
             live_kind = self._tiktok_live_kind(app_els)
             if live_kind == "live_room":
@@ -1445,7 +1451,6 @@ class TikTokWarmup:
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-            img_reason = enriched.reason if enriched.source == "local_image" else ""
             kind = self.driver.clip_kind(
                 niche_text, off_owed=off_owed, creator=niche_creator, ocr_text=sig.ocr_text, image_reason=img_reason,
             )
@@ -1455,13 +1460,15 @@ class TikTokWarmup:
                 min_s = 1.0 if self.spec.test_mode else 3.0
                 rem_session = max(1.0, target_watch_s - self.driver.watch_s) if self.spec.test_mode else None
                 watch_s, _ = self.driver.watch_niche_item(
-                    app_els, limit_s=rem_session, min_watch_s=min_s, keep_open=True,
+                    app_els, limit_s=rem_session, min_watch_s=min_s, keep_open=True, image_reason=img_reason,
                 )
                 if rem_session is not None and watch_s <= 0:
                     break
                 is_skip = False
             else:
-                item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+                item = self.driver.begin_item(
+                    kind, texts=[f"{e.text} {e.desc}" for e in app_els], image_reason=img_reason,
+                )
                 if self.spec.seed_and_steer and kind == "off":
                     item["mode"] = "quick_skip"
                     watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
@@ -1513,6 +1520,7 @@ class TikTokWarmup:
                 )
             from .organic_feed import observe_organic_feed_item
 
+            post_img_reason = img_reason if same_creator else ""
             observe_organic_feed_item(
                 self.driver,
                 platform="tiktok",
@@ -1520,8 +1528,11 @@ class TikTokWarmup:
                 creator=f_creator,
                 caption=f_caption,
                 screen_size=self.screen.size(),
+                image_reason=post_img_reason,
             )
-            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text)
+            matched = bool(post_img_reason) or self.driver.is_niche_text(
+                f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text,
+            )
             if matched and f_niche_creator:
                 self.driver.observe_niche_clip(
                     creator=f_niche_creator,
@@ -1580,11 +1591,16 @@ class TikTokWarmup:
                 if self.spec.seed_and_steer or not self.driver.maybe_scroll_back():
                     self.driver.swipe_next_feed_item()
 
+        fyp_img_iter = iter(seen_fyp_img_hits)
+
+        def _fyp_matcher(txt: str) -> bool:
+            return next(fyp_img_iter, False) or self.driver.is_niche_text(txt)
+
         fyp_eval = evaluate_fyp_niche_ratio(
             seen_fyp_texts,
             self.spec.niche_keywords,
             min_ratio=0.60,
-            matcher=self.driver.is_niche_text,
+            matcher=_fyp_matcher,
         )
         self.driver.fyp_niche_ratio = float(fyp_eval["ratio"])
         self.driver.fyp_gate_passed = bool(fyp_eval["ok"])
