@@ -2407,7 +2407,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     from .vpn import ensure_standby_active, whitelist_doze
     from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
     from .warmup import creators
-    from .warmup.base import SessionCutoff
+    from .warmup.base import SessionCutoff, brand_has_test_brand_cap
     from .warmup.fake_screen import FakeWarmupScreen
     from .warmup.first_post import PhoneGateReader, collect as collect_first_post
     from .warmup.organic_feed import (
@@ -2418,6 +2418,18 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     from .warmup.search_budget import default_ledger_path
 
     body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+    as_day = getattr(args, "as_day", None)
+    if as_day is not None:
+        if int(as_day) < 1:
+            raise RobotError(f"invalid --as-day {as_day!r}: must be >= 1")
+        raw_brand_id = str(body.get("brand_id") or "").strip()
+        raw_caps = body.get("caps") if isinstance(body.get("caps"), dict) else None
+        if not brand_has_test_brand_cap(raw_brand_id, spec_caps=raw_caps):
+            raise RobotError(
+                f"refusing --as-day {as_day}: brand {raw_brand_id!r} does not have caps.test_brand=true"
+            )
+        body = dict(body)
+        body["day_index"] = int(as_day)
     spec = WarmupSpec.from_json(body, force_test_mode=bool(getattr(args, "test_mode", False)))
     phone, _ = build(args, settings, mode="warmup")
     is_fake = isinstance(phone, FakePhone)
@@ -2486,6 +2498,14 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             except Exception:  # noqa: BLE001
                 pass
 
+        if as_day is not None:
+            warmup_emit({"t": "info", "name": "as_day_override", "brand_id": spec.brand_id, "day_index": spec.day_index})
+        if is_fake:
+            ledger_path = None
+        elif as_day is not None:
+            ledger_path = settings.data_dir / "as_day_ledgers" / f"{spec.brand_id}-day-{spec.day_index}.json"
+        else:
+            ledger_path = default_ledger_path(settings.data_dir)
         driver = WarmupSessionDriver(
             spec,
             phone,
@@ -2493,7 +2513,7 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             warmup_emit,
             ensure_vpn=vpn_ok,
             shots_dir=settings.shots_dir,
-            search_ledger_path=None if is_fake else default_ledger_path(settings.data_dir),
+            search_ledger_path=ledger_path,
             sleep=(lambda _s: None) if is_fake else time.sleep,
         )
         if spec.platform == "tiktok":
@@ -2918,6 +2938,7 @@ def parser() -> argparse.ArgumentParser:
     wm = sub.add_parser("warmup", help="one account's warmup session (JSON, 00:00-05:00 WIB)")
     wm.add_argument("--file", default="", help="the warmup JSON; stdin when omitted")
     wm.add_argument("--test-mode", action="store_true", help="short session lengths for smoke verification")
+    wm.add_argument("--as-day", type=int, default=None, help="run warmup as Day N (allowed ONLY for caps.test_brand=true)")
     wm.add_argument("--sample-feed-niche", action="store_true", help="collect an extra niche sample after a completed warmup")
     wm.set_defaults(func=cmd_warmup)
 

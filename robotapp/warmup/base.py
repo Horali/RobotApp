@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import random
 import re
 import subprocess
@@ -45,6 +46,42 @@ PLATFORMS = ("youtube", "tiktok", "instagram")
 VTUBERS_BRAND_ID = "a3fbbea9b9fb493bb1473577aa94ad95"
 VTUBERS_USER = 11
 LIKE_STICK_STATE_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "warmup_like_stick.json"
+BRAND_FILES_DIR_ENV = "ROBOTAPP_BRAND_FILES_DIR"
+_DEFAULT_BRAND_FILES_DIR = Path(__file__).resolve().parent.parent.parent / "presets" / "brands"
+
+
+def brand_has_test_brand_cap(
+    brand_id: str,
+    *,
+    brand_files_dir: Path | None = None,
+    spec_caps: dict[str, Any] | None = None,
+) -> bool:
+    """True only for brands with ``caps.test_brand == true``.
+
+    Off-limits brands (GTA 6 Clips) are always rejected. When ``presets/brands/*.json`` is
+    not present yet (pre-brand-files checkout), only ``VTUBERS_BRAND_ID`` is allowed unless
+    ``spec_caps`` explicitly sets ``test_brand`` to ``False``.
+    """
+    clean_id = str(brand_id or "").strip()
+    if not clean_id or clean_id in OFF_LIMITS_BRANDS:
+        return False
+    env_dir = os.environ.get(BRAND_FILES_DIR_ENV, "").strip()
+    root = brand_files_dir if brand_files_dir is not None else (Path(env_dir) if env_dir else _DEFAULT_BRAND_FILES_DIR)
+    brand_file = root / f"{clean_id}.json"
+    if brand_file.is_file():
+        try:
+            body = json.loads(brand_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        caps = body.get("caps") if isinstance(body, dict) else None
+        return isinstance(caps, dict) and caps.get("test_brand") is True
+    if brand_files_dir is not None or env_dir or (root.is_dir() and any(root.glob("*.json"))):
+        return False
+    if clean_id != VTUBERS_BRAND_ID:
+        return False
+    if isinstance(spec_caps, dict) and spec_caps.get("test_brand") is False:
+        return False
+    return True
 
 
 def load_liked_hints(profile_id: str, platform: str, path: Path | None = None) -> list[str]:
