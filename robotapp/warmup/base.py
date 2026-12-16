@@ -860,7 +860,7 @@ class WarmupSessionDriver:
         ):
             return "sfa_foreground"
         if any(
-            e.resource_id.endswith(":id/folder_icon_name")
+            e.resource_id.endswith((":id/folder_icon_name", ":id/ts_btn_recents_clear", ":id/recent_overview_panel"))
             or e.resource_id.startswith(("com.transsion.XOSLauncher:", "com.android.launcher"))
             or "folder: xos family" in (e.desc or "").lower()
             for e in elements
