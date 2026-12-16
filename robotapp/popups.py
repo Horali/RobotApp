@@ -83,6 +83,9 @@ _SYSTEM_ANR_MARKERS: tuple[str, ...] = (
     "android system",
     "system_server",
 )
+_SYSTEM_ANR_TITLE_RE = re.compile(
+    r"\b(?:process\s+system|system\s*ui|systemui|android\s+system|system_server|system|android)\b"
+)
 _ANR_RESPONSE_PHRASES: tuple[str, ...] = (
     "isn't responding",
     "not responding",
@@ -91,9 +94,24 @@ _ANR_RESPONSE_PHRASES: tuple[str, ...] = (
 
 def is_system_anr_screen(seen: Iterable["Element"]) -> bool:
     """True when visible dialog elements show an Android system / SystemUI ANR popup."""
-    words = screen_text(seen)
+    elems = list(seen)
+    words = screen_text(elems)
     if not words or not any(p in words for p in _ANR_RESPONSE_PHRASES):
         return False
+    anr_lines: list[str] = []
+    for elem in elems:
+        if is_system_ui(elem):
+            continue
+        for lbl in element_labels(elem):
+            if any(p in lbl for p in _ANR_RESPONSE_PHRASES):
+                anr_lines.append(lbl)
+    named_lines = [
+        line
+        for line in anr_lines
+        if any(line.replace(p, "").strip() for p in _ANR_RESPONSE_PHRASES if p in line)
+    ]
+    if named_lines:
+        return any(_SYSTEM_ANR_TITLE_RE.search(line) for line in named_lines)
     return any(marker in words for marker in _SYSTEM_ANR_MARKERS)
 
 
@@ -303,7 +321,7 @@ def match_known(seen: list["Element"], *, platform: Optional[str] = None, keep_l
     labels = {label for e in seen if e.enabled for label in element_labels(e)}
     sys_anr = is_system_anr_screen(seen)
     for rule in load_rules() if rules is None else rules:
-        if sys_anr and rule.id == "android_bg_anr":
+        if sys_anr and rule.id != "android_anr":
             continue
         if not rule.applies_to(platform) or not _triggered(rule, words, labels, seen=seen):
             continue
