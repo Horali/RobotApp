@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 10:35
+Updated: 2026-12-16 11:37
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh
 Touches: none
 
@@ -12,9 +12,9 @@ Five threads change the warmup robot across 5 branches: `explore/niche-seed-feed
 ## Where to work
 Worktree `C:\Users\child\PROJECTS\RobotApp-integ`, branch `explore/nsf2-integration`. Never push to the other branches; never edit the other worktrees. Task file in the main checkout `C:\Users\child\PROJECTS\RobotApp`. No phone use at all.
 
-## Current state (Cycle 8 complete at 2026-12-16 10:35 WIB)
-- **Merged & pushed:** `explore/nsf2-integration` at `dc11604`, combining `niche-seed-feed-2` (`fddd6a7`), `nsf2-fixes` (`d2343f9`), `nsf2-youtube` (`5274f17`), `nsf2-robustness` (`5d0cde9`, docs-only live `robust_tt_3` evidence), and `niche-image-check` (`0fe1784`). Cycles 5–7 (`07:29`/`08:29`/`09:30`) had `0` new commits.
-- **Conflicts:** `0` conflicts in Cycle 8 (`0` code/test lines changed since Cycle 3 `f1754c7`). Dry-run `git merge-tree origin/main HEAD`: `0` code conflicts (`1` doc conflict in `HANDOFF.md`).
+## Current state (Cycle 9 complete at 2026-12-16 11:37 WIB)
+- **Merged & pushed:** `explore/nsf2-integration` at `aba3fa8`, combining `niche-seed-feed-2` (`fddd6a7`), `nsf2-fixes` (`d12d75f`), `nsf2-youtube` (`26b9bb1`), `nsf2-robustness` (`5d0cde9`), and `niche-image-check` (`0fe1784`). Both `d12d75f` and `26b9bb1` were catch-up merges of `fddd6a7`.
+- **Conflicts:** `0` conflicts in Cycle 9 (`0` file/line changes vs Cycle 8 `dc11604`; `0` code/test lines changed since Cycle 3 `f1754c7`). Dry-run `git merge-tree origin/main HEAD`: `0` code conflicts (`1` doc conflict in `HANDOFF.md`).
 - **Full pytest suite (base Python 3.12, exact from Cycle 3 on identical code/tests):** **`2116 passed, 18 failed, 0 skipped`** (`2134` total; breakdown in `docs/nsf2-integration-log.md`):
   - `explore/nsf2-fixes` (`13` failures): `test_nsf2_batch_c_resilience.py:132` (`tap_xy` retry vs `C1`), `3` TikTok deadline crashes, `2` TikTok `>= 38.0` asserts, `7` `refresh_feed_tab()` 3x Back regressions (`test_warmup_search_replay.py:169` + all `6` `test_search_stream.py`).
   - `explore/niche-seed-feed-2` (`3` failures): `test_nsf2_route_integration.py` (reload pollution on `youtube.py:681`).
