@@ -1,37 +1,40 @@
 # TikTok "Continue with Google" sign-up and login on the phone
 
-Status: active
+Status: waiting
 Needs user: no
-Updated: 2026-12-16 19:57
+Updated: 2026-12-16 21:08
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 
 ## Goal and why
-Une's accounts use his Gmail on TikTok, Instagram and YouTube. Add a Google sign-in path to TikTok signup and login (`robotapp/login/tiktok.py`, `robotapp/cli.py`): Gmail is added once BY HAND in the space's Android Accounts; TikTok "Continue with Google" picks that verified device account without typing a password. Keep email + code for Instagram and `@devloop.store`/Gmail email flows.
+Une's 2 Gmail brands use Google sign-in on TikTok (added once BY HAND in Settings > Accounts of the user space, so the robot never types a password). Instagram has no Google sign-up and stays on email + code (`GmailCodeReader` / `_poll_gmail_notification_code` for Gmail, `DevloopCodeReader` for `@devloop.store`).
 
 ## Current state
-- Worktree `C:\Users\child\PROJECTS\RobotApp-ttgoogle`, branch `feat/tiktok-google-signin` (pushed through `e6aef46`).
-- Merged `origin/explore/nsf2-integration` (`85fb7f4`) -> `5cdf3e5`.
-- Implementation (`9d8fbd2`), offline XML fixtures & tests (`e9e6076`), docs (`62046b1`), CLI compat (`c65bf18`), and 2 live-discovered fixes landed:
-  - `1b34010`: `Element.package` + `is_system_ui` in `ui.py` / `common.py` (prevents status-bar notifications like `CapCut notification: A stunning template for you` from matching `HOME`), wrong-foreground launcher self-heal in `tiktok.py`, `screen_off_timeout` extension in `cmd_account`.
-  - `e6aef46`: `_is_profile_screen` + `_find_profile_tab` in `tiktok.py` (prevents `Following` tab on `For You` feed from ending Profile wait early).
-- Live User 11 Check A (missing Gmail read-only pre-check): **PASSED** (`exit 2`, exact `"add the Gmail by hand in Settings > Accounts of user 11"` listing the 3 User 11 Google accounts, User 0 untouched).
-- Full pytest suite (`2219` tests) re-running on `e6aef46` while Infinix cools from `43.8 C` (`<43 C` start rule).
+- **Ready for PM merge.** Branch `feat/tiktok-google-signin` in `C:\Users\child\PROJECTS\RobotApp-ttgoogle`, pushed to `origin` at `a4c392b` (merged `origin/explore/nsf2-integration` `85fb7f4` -> `5cdf3e5`).
+- Commits on `feat/tiktok-google-signin`:
+  - `5cdf3e5`: merge `origin/explore/nsf2-integration` (`HANDOFF.md` + `cli.py` lock list resolved).
+  - `9d8fbd2`: `common.py` (`google_accounts_in_space`, `require_google_account_in_space`, `resolve_tiktok_auth_method`), `registry.py` (`email_type` + `find_account_record`), `tiktok.py` (`_google_auth_account` + exact-email chooser guard + consent/birthday/nickname/existing-account/stops), `cli.py` (`--method auto|email|google|google-signin`, passwordless skip, IG & `@devloop.store` rejection).
+  - `e9e6076` + `7e779c8`: 3 GMS XML fixtures (`tiktok_gms_chooser_one_account.xml`, `tiktok_gms_chooser_two_accounts.xml`, `tiktok_gms_consent.xml`) + 19 offline tests in `tests/test_tiktok_google_signin.py` (19/19 pass).
+  - `62046b1` + `a4c392b`: docs in `docs/android-account-ui.md` (Section 3.1: space prep by hand, CLI flags, UI map, exact-email picker rule, IG email+code note).
+  - `c65bf18`: keep legacy email login kwargs compatible and resolve sibling `-devloop-codes` worktrees.
+  - `1b34010` + `e6aef46` + `a4c392b`: live-discovered fixes — `Element.package` + `is_system_ui` in `ui.py`/`common.py` (blocks SystemUI status notifications like CapCut `"template for you"` from matching `HOME`), wrong-foreground launcher self-heal, `screen_off_timeout` extension in `cmd_account`, `_is_profile_screen` (blocks `For You` `"Following"` tab from matching Profile), single-read Profile wait, and `@<digits>` handle guard.
+- **Full test suite on `a4c392b`: 2,219 passed, 0 failed.**
+- **Live User 11 dry-run (Infinix, via cheap `adb-worker`, PhoneLock respected, `<43 C`, never created a real account, left on User 0 `Asia/Jakarta`):**
+  - Check A (missing Gmail read-only pre-check): **PASSED** (`exit 2`, exact `"add the Gmail by hand in Settings > Accounts of user 11"` listing the 3 User 11 Google accounts `horalixscripts7@gmail.com`, `horalixscripts8@gmail.com`, `horalixscripts12@gmail.com`).
+  - Check B (`horalixscripts12@gmail.com --method google --dry-run`): ran twice safely, caught and fixed the SystemUI + Profile bugs above, confirmed User 11 TikTok is actively signed in (used by NSF2 `nichebench-live` on `@vtubersclips70`, so never logged out to reach the logged-out Google chooser); final post-`a4c392b` Check B/C retry yielded to `nichebench-live` holding `PhoneLock` (`21:04-21:34 WIB`) per lowest phone priority.
 
 ## Next steps
-1. Verify full pytest suite is 100% green on `e6aef46`.
-2. Re-run safe User 11 live `--dry-run` Check B (and Check C if TikTok is already signed in) once phone cools `<43 C` and `PhoneLock` is free.
-3. Update `docs/android-account-ui.md` with live dry-run results if needed, push branch, finalize this file.
+1. PM: review and merge `origin/feat/tiktok-google-signin` (`a4c392b`) into `main` when ready.
+2. Optional live logged-out chooser dry-run on User 11 (or a fresh Une space) once `nichebench-live` is done with `@vtubersclips70`: `robot account signup --app tiktok --user N --email <brand-gmail> --method google --dry-run`.
 
 ## Open problems
-- Infinix battery hit `43.8 C` at 19:55 WIB; cooling down while full pytest runs.
+- Logged-out GMS chooser could not be opened live in User 11 without logging out `@vtubersclips70` (actively used by `nichebench-live`); fully covered offline with saved GMS XML dumps (`19/19` tests green).
 
 ## Decisions and lessons
-- Method selection: `--method auto|email|google|google-signin`; `auto` triggers Google only when account record marks `email_type`/`auth_method` as `google-signin` (plain Gmail stays email+code).
-- Passwordless Google path: skip `resolve_secret` and `ensure_gmail` auto-add; read-only `dumpsys account` fails fast with `NeedsHuman(before_submit=True)` instructing `"add the Gmail by hand in Settings > Accounts of user N"`.
-- Safe `--dry-run`: stop before tapping the verified GMS chooser row or GMS `Continue`/consent button (plus before final nickname confirm), never creating a real account or logging out a live session.
-- Live User 11 lessons: SystemUI notification icons have empty `resource-id` and `package="com.android.systemui"` so `Signature.matches` must filter by `is_system_ui`; `For You` feed shows a `Following` tab so Profile checks must use `_is_profile_screen`.
+- Owner confirmed (`2026-12-16 20:20 WIB`): TikTok Google sign-in for Une's 2 Gmail brands; Instagram stays email + code (`GmailCodeReader` / `_poll_gmail_notification_code`); picker must match exact brand Gmail, never tap the first account, and stop + report if missing.
+- `--method auto|email|google|google-signin`: `auto` enables Google only when account record marks `email_type`/`auth_method` as `google-signin` (plain Gmail stays email+code).
+- Safe `--dry-run`: stops before tapping the verified GMS chooser row or GMS `Continue`/consent button (prevents accidental account creation or session mutation).
+- Live lessons: SystemUI notification icons have empty `resource-id` and `package="com.android.systemui"` (`is_system_ui` filters them in `Signature.matches`); `For You` has a `Following` tab (`_is_profile_screen` prevents false Profile match).
 
 ## Where to look
-- Worktree: `C:\Users\child\PROJECTS\RobotApp-ttgoogle` (`feat/tiktok-google-signin`)
-- Core files: `robotapp/ui.py`, `robotapp/login/common.py`, `robotapp/login/tiktok.py`, `robotapp/cli.py`, `robotapp/registry.py`, `tests/test_tiktok_google_signin.py`, `docs/android-account-ui.md`
-- Hard rules: Infinix wireless serial `adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`, User 11 only (`vtubers`), PhoneLock lowest priority, `<43 C` start / `45 C` stop, no phone use `05:30-10:00 WIB`, never create real accounts, never merge to `main`.
+- Worktree: `C:\Users\child\PROJECTS\RobotApp-ttgoogle`, branch `feat/tiktok-google-signin` (`a4c392b`)
+- Files: `robotapp/ui.py`, `robotapp/login/common.py`, `robotapp/login/tiktok.py`, `robotapp/cli.py`, `robotapp/registry.py`, `tests/test_tiktok_google_signin.py`, `tests/fixtures/accounts/tiktok_gms_*.xml`, `docs/android-account-ui.md`
