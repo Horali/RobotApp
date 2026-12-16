@@ -194,6 +194,20 @@ def _find_inline_follow_control(elements: list[Element], platform: str, width: i
     return None
 
 
+def _is_own_driver_handle(driver, worker, handle: str) -> bool:
+    if not (handle or "").strip():
+        return False
+    is_own_fn = getattr(driver, "is_own_handle", None)
+    if callable(is_own_fn):
+        return bool(is_own_fn(handle))
+    own = set(worker.spec.own_handles or ())
+    if worker.spec.account_handle:
+        own.add(worker.spec.account_handle)
+    if getattr(driver, "handle", None):
+        own.add(driver.handle)
+    return is_own_account(handle, own)
+
+
 def maybe_like_current_niche_item(
     worker,
     elements: list[Element],
@@ -207,7 +221,15 @@ def maybe_like_current_niche_item(
     driver = worker.driver
     if not getattr(driver, "allow_writes", True):
         return False
-    if driver.item is not None and driver.item.get("kind") != "niche":
+    if not isinstance(driver.item, dict) or driver.item.get("kind") != "niche":
+        return False
+    if _is_own_driver_handle(driver, worker, author_handle):
+        return False
+    if (
+        not worker.spec.test_mode
+        and not driver.is_vtubers_test_brand()
+        and float(getattr(driver, "watch_s", 0.0)) < float(getattr(worker.spec, "engage_after_s", 0.0))
+    ):
         return False
     if not target_id or driver.remaining("likes") <= 0 or driver.has_engaged("like", target_id):
         return False
@@ -223,6 +245,8 @@ def maybe_like_current_niche_item(
     if not cur:
         return False
     live_author = _extract_live_author(worker, cur, platform)
+    if live_author and _is_own_driver_handle(driver, worker, live_author):
+        return False
     if not _author_matches(author_handle, live_author):
         log.warning(
             "niche_writes: skipping like on %s because active creator %r != expected %r",
@@ -259,10 +283,7 @@ def maybe_follow_inline_niche_creator(
     """Follow/Subscribe inline on the active watched niche clip without leaving the player."""
     driver = worker.driver
     handle_key = norm_handle(author_handle)
-    own = set(worker.spec.own_handles or ())
-    if worker.spec.account_handle:
-        own.add(worker.spec.account_handle)
-    if not handle_key or is_own_account(handle_key, own):
+    if not handle_key or _is_own_driver_handle(driver, worker, author_handle):
         return False
 
     platform = worker.spec.platform
@@ -282,6 +303,8 @@ def maybe_follow_inline_niche_creator(
     if not cur:
         return False
     live_author = _extract_live_author(worker, cur, platform)
+    if live_author and _is_own_driver_handle(driver, worker, live_author):
+        return False
     if not _author_matches(author_handle, live_author):
         log.warning(
             "niche_writes: skipping %s on %s because active creator %r != expected %r",

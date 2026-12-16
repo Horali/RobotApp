@@ -10,12 +10,13 @@ from datetime import datetime
 import time
 from pathlib import Path
 
-from ..adb import AdbPhone
+from ..adb import AdbLinkLostError, AdbPhone
 from ..config import Settings
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.instagram import HOME, INSTAGRAM, PROFILE, InstagramPoster
 from ..ui import Element, find, find_exact
+from ..window import LockHeld, OutsideWindow
 from .base import (
     SessionCutoff,
     WarmupResult,
@@ -67,6 +68,7 @@ from .seed_steer import (
 )
 from .watch_variety import (
     MAX_CONSECUTIVE_WATCHED_SKIPS,
+    is_safe_search_tile,
     niche_like_probability,
     plan_deep_scrolls,
     scroll_surface_deeper,
@@ -254,15 +256,19 @@ class InstagramWarmup:
                     self.driver.videos_seen += 1
                 setup_instagram_profile(self.driver, self.poster)
 
-            has_bridge_plan = self.driver.search_plan.plan.source == "bridge" and bool(self.driver.planned_queries(limit=1))
-            did_search = bool(spec.search_stream or spec.seed_and_steer or has_bridge_plan or spec.anchor_query or spec.search_queries)
+            has_plan_queries = (
+                self.driver.search_plan.plan.source in ("bridge", "brand_file")
+                and bool(self.driver.planned_queries(limit=1))
+            )
+            did_search = bool(spec.search_stream or spec.seed_and_steer or has_plan_queries or spec.anchor_query or spec.search_queries)
             if spec.search_stream:
                 self._run_search_stream()
             elif spec.seed_and_steer:
                 self._run_seed_phase()
-            elif has_bridge_plan or spec.anchor_query or spec.search_queries:
-                query = self.driver.next_planned_query() or spec.anchor_query or spec.search_queries[0]
-                self._search_steer(query, off_niche=False)
+            elif has_plan_queries or spec.anchor_query or spec.search_queries:
+                query = self.driver.next_planned_query() or (spec.anchor_query or "").strip()
+                if query:
+                    self._search_steer(query, off_niche=False)
 
             if not (did_search and self._refresh_feed_after_search()):
                 self._open_reels_tab()
@@ -275,7 +281,7 @@ class InstagramWarmup:
         except SessionCutoff as stop:
             log.info("instagram warmup ended early (%s): %s", stop.reason_code, stop)
             return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
-        except NeedsHuman:
+        except (NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("instagram warmup failed: %s", exc)
@@ -762,15 +768,29 @@ class InstagramWarmup:
                     log.warning("instagram seed: could not verify profile %r (expected %r); backing out", title, chosen)
                     break
 
+                chosen_pc = (
+                    self.driver.search_plan.plan_creator_for(chosen)
+                    or self.driver.search_plan.plan_creator_for(query)
+                )
+                if chosen_pc is not None and chosen_pc.id:
+                    self.driver.search_plan.set_active_source(chosen_pc.id, text=chosen_pc.text, kind="creator")
+                else:
+                    self.driver.search_plan.clear_active_query()
                 if not search_ok:
-                    self.driver.emit_search(query, ok=True, off_niche=False)
+                    self.driver.emit_search(
+                        query,
+                        ok=True,
+                        off_niche=False,
+                        kind="creator",
+                        preserve_active_source=True,
+                    )
                     search_ok = True
                 self.driver.report_screen_discoveries(profile, current_handle=chosen)
                 tiles = self._select_profile_reel_tiles(profile, expected_handle=chosen)
                 tiles = select_diverse_candidates(
                     tiles,
                     watched_memory=self.driver.watched_memory,
-                    brand=self.driver.brand_ref(),
+                    brand=self.driver.watched_brand_key(),
                     platform="instagram",
                     label_fn=lambda t: f"{t.text} {t.desc}".strip(),
                     rng=self.driver.variety_rng,
@@ -820,11 +840,12 @@ class InstagramWarmup:
                     break
         finally:
             self._seen_seed_reels = prev_seen
+            self.driver.search_plan.clear_active_query()
 
         if not search_ok:
             if not attempted:
                 self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": target.handle})
-            self.driver.emit_search(query, ok=False, off_niche=False)
+            self.driver.emit_search(query, ok=False, off_niche=False, kind="creator")
         self._open_reels_tab()
         return first or False
 
@@ -1310,10 +1331,11 @@ class InstagramWarmup:
                     if full:
                         from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
 
-                        self.driver.report_niche_video_discoveries(
-                            creator=write_author,
-                            title_or_caption=caption,
-                        )
+                        if seed:
+                            self.driver.report_niche_video_discoveries(
+                                creator=write_author,
+                                title_or_caption=caption,
+                            )
                         maybe_like_current_niche_item(
                             self, elements, target_id=write_tid, author_handle=write_author, caption=caption,
                         )
@@ -1398,172 +1420,179 @@ class InstagramWarmup:
             return sorted(
                 [
                     e for e in elements
-                    if e.enabled
-                    and e.clickable
-                    and height * 0.14 <= e.bounds[1] < height * 0.85
+                    if height * 0.14 <= e.bounds[1] < height * 0.85
                     and e.area >= (width * height) * 0.03
+                    and is_safe_search_tile(e, elements)
                 ],
                 key=lambda e: (e.bounds[1], e.bounds[0]),
             )
 
-        reels_sub = next(
-            (e for e in res_els if e.enabled and e.says("Reels") and e.bounds[1] < height * 0.35),
-            None,
-        )
-        if reels_sub is not None:
-            self.driver.safe_tap(reels_sub)
-            self.driver.sleep(2.0)
-            res_els = filter_app_elements(self.screen.elements())
-
-        tiles = _extract_tiles(res_els)
-        if not tiles:
-            hint = query.split()[0].lower()
-            suggestion = next(
-                (
-                    e for e in res_els
-                    if e.enabled
-                    and e.clickable
-                    and height * 0.14 <= e.bounds[1] < height * 0.70
-                    and hint in f"{e.text} {e.desc}".lower()
-                ),
+        try:
+            reels_sub = next(
+                (e for e in res_els if e.enabled and e.says("Reels") and e.bounds[1] < height * 0.35),
                 None,
             )
-            if suggestion is not None and self.driver.safe_tap(suggestion):
-                self.driver.sleep(2.2)
+            if reels_sub is not None:
+                self.driver.safe_tap(reels_sub)
+                self.driver.sleep(2.0)
                 res_els = filter_app_elements(self.screen.elements())
-                reels_sub = next(
-                    (e for e in res_els if e.enabled and e.says("Reels") and e.bounds[1] < height * 0.35),
+
+            tiles = _extract_tiles(res_els)
+            if not tiles:
+                hint = query.split()[0].lower()
+                suggestion = next(
+                    (
+                        e for e in res_els
+                        if e.enabled
+                        and e.clickable
+                        and height * 0.14 <= e.bounds[1] < height * 0.70
+                        and hint in f"{e.text} {e.desc}".lower()
+                    ),
                     None,
                 )
-                if reels_sub is not None:
-                    self.driver.safe_tap(reels_sub)
-                    self.driver.sleep(2.0)
+                if suggestion is not None and self.driver.safe_tap(suggestion):
+                    self.driver.sleep(2.2)
                     res_els = filter_app_elements(self.screen.elements())
-                tiles = _extract_tiles(res_els)
-        if not off_niche:
-            self.driver.report_screen_discoveries(res_els, current_query=query)
-            if getattr(self.driver, "watch_variety_deep_scroll", True):
-                deep_swipes = plan_deep_scrolls(self.driver.variety_rng, test_mode=self.spec.test_mode, min_swipes=1, max_swipes=2)
-                if deep_swipes:
-                    scroll_surface_deeper(self.driver, self.screen, swipes=deep_swipes, pause_s=1.2)
-                    deeper_tiles = _extract_tiles(filter_app_elements(self.screen.elements()))
-                    if deeper_tiles:
-                        tiles = deeper_tiles
-            tiles = select_diverse_candidates(
-                tiles,
-                watched_memory=self.driver.watched_memory,
-                brand=self.driver.brand_ref(),
-                platform="instagram",
-                label_fn=lambda e: f"{e.text} {e.desc}".strip(),
-                rng=self.driver.variety_rng,
-                now=self.driver.wall_clock(),
-                test_mode=self.spec.test_mode,
-            )
-            for _ in range(2):
-                if tiles:
-                    break
-                scroll_surface_deeper(self.driver, self.screen, swipes=1, pause_s=1.2)
-                more_tiles = _extract_tiles(filter_app_elements(self.screen.elements()))
+                    reels_sub = next(
+                        (e for e in res_els if e.enabled and e.says("Reels") and e.bounds[1] < height * 0.35),
+                        None,
+                    )
+                    if reels_sub is not None:
+                        self.driver.safe_tap(reels_sub)
+                        self.driver.sleep(2.0)
+                        res_els = filter_app_elements(self.screen.elements())
+                    tiles = _extract_tiles(res_els)
+            if not off_niche:
+                self.driver.report_screen_discoveries(res_els, current_query=query)
+                if getattr(self.driver, "watch_variety_deep_scroll", True):
+                    deep_swipes = plan_deep_scrolls(self.driver.variety_rng, test_mode=self.spec.test_mode, min_swipes=1, max_swipes=2)
+                    if deep_swipes:
+                        scroll_surface_deeper(self.driver, self.screen, swipes=deep_swipes, pause_s=1.2)
+                        deeper_els = filter_app_elements(self.screen.elements())
+                        self.driver.check_environment(deeper_els)
+                        deeper_tiles = _extract_tiles(deeper_els)
+                        if deeper_tiles:
+                            tiles = deeper_tiles
                 tiles = select_diverse_candidates(
-                    more_tiles,
+                    tiles,
                     watched_memory=self.driver.watched_memory,
-                    brand=self.driver.brand_ref(),
+                    brand=self.driver.watched_brand_key(),
                     platform="instagram",
                     label_fn=lambda e: f"{e.text} {e.desc}".strip(),
                     rng=self.driver.variety_rng,
                     now=self.driver.wall_clock(),
                     test_mode=self.spec.test_mode,
                 )
-        if not tiles or not self.driver.safe_tap(tiles[0]):
-            self.driver.emit_search(query, ok=False, off_niche=off_niche)
-            return False
-        self.driver.sleep(2.0)
-
-        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
-        count = max_reels if max_reels is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
-        watched = False
-        watched_count = 0
-        watched_skips = 0
-        for _ in range(count + MAX_CONSECUTIVE_WATCHED_SKIPS):
-            if watched_count >= count:
-                break
-            cur = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(cur)
-            if self.spec.seed_and_steer and not is_real_video_player("instagram", cur):
-                break
-            pre_creator, pre_caption = self._extract_meta(cur)
-            if (
-                not off_niche
-                and (pre_creator or pre_caption)
-                and watched_skips < MAX_CONSECUTIVE_WATCHED_SKIPS
-                and self.driver.has_watched_video(creator=pre_creator, title=pre_caption)
-            ):
-                watched_skips += 1
-                self.driver.swipe_next_feed_item()
-                continue
-            watched_skips = 0
-            dur, _ = plan_short_watch_s(
-                self.driver.human,
-                is_niche=not off_niche,
-                off_niche_owed=1 if off_niche else 0,
-                skipped_prev=False,
-                skips_so_far=0,
-                seen_so_far=watched_count,
-                test_mode=self.spec.test_mode,
-            )
-            if off_niche:
-                dur = min(dur, self._non_niche_watch_left())
-                if dur < 1.5:
-                    break
-            self.driver.begin_item("off" if off_niche else "niche", texts=[f"{e.text} {e.desc}" for e in cur])
-            first_watch = not watched
-            try:
-                self.driver.watch_slice_loop(dur)
-                watched = True
-                watched_count += 1
-                self.driver.videos_seen += 1
-                if off_niche:
-                    self.driver.off_niche_videos += 1
-                else:
-                    after_els = filter_app_elements(self.screen.elements())
-                    creator, caption = self._extract_meta(after_els)
-                    if creator or caption:
-                        self.driver.record_watched_video(creator=creator, title=caption or query)
-                    sig = extract_niche_signals(
-                        "instagram",
-                        after_els,
-                        creator=creator,
-                        caption=caption,
-                        screen_size=self.screen.size(),
+                for _ in range(2):
+                    if tiles:
+                        break
+                    scroll_surface_deeper(self.driver, self.screen, swipes=1, pause_s=1.2)
+                    more_els = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(more_els)
+                    more_tiles = _extract_tiles(more_els)
+                    tiles = select_diverse_candidates(
+                        more_tiles,
+                        watched_memory=self.driver.watched_memory,
+                        brand=self.driver.watched_brand_key(),
+                        platform="instagram",
+                        label_fn=lambda e: f"{e.text} {e.desc}".strip(),
+                        rng=self.driver.variety_rng,
+                        now=self.driver.wall_clock(),
+                        test_mode=self.spec.test_mode,
                     )
-                    niche_creator = sig.primary_handle or creator
-                    niche_text = sig.text or f"{creator} {caption}".strip()
-                    matched = self.driver.is_niche_text(niche_text, creator=niche_creator)
-                    if matched:
-                        self.driver.report_niche_video_discoveries(
-                            creator=niche_creator or creator,
-                            title_or_caption=caption,
-                            search_topic=sig.search_topic,
+            if not tiles or not self.driver.safe_tap(tiles[0]):
+                self.driver.emit_search(query, ok=False, off_niche=off_niche)
+                return False
+            self.driver.sleep(2.0)
+
+            target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+            count = max_reels if max_reels is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
+            watched = False
+            watched_count = 0
+            watched_skips = 0
+            for _ in range(count + MAX_CONSECUTIVE_WATCHED_SKIPS):
+                if watched_count >= count:
+                    break
+                cur = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(cur)
+                if self.spec.seed_and_steer and not is_real_video_player("instagram", cur):
+                    break
+                pre_creator, pre_caption = self._extract_meta(cur)
+                if (
+                    not off_niche
+                    and (pre_creator or pre_caption)
+                    and watched_skips < MAX_CONSECUTIVE_WATCHED_SKIPS
+                    and self.driver.has_watched_video(creator=pre_creator, title=pre_caption)
+                ):
+                    watched_skips += 1
+                    self.driver.swipe_next_feed_item()
+                    continue
+                watched_skips = 0
+                dur, _ = plan_short_watch_s(
+                    self.driver.human,
+                    is_niche=not off_niche,
+                    off_niche_owed=1 if off_niche else 0,
+                    skipped_prev=False,
+                    skips_so_far=0,
+                    seen_so_far=watched_count,
+                    test_mode=self.spec.test_mode,
+                )
+                if off_niche:
+                    dur = min(dur, self._non_niche_watch_left())
+                    if dur < 1.5:
+                        break
+                self.driver.begin_item("off" if off_niche else "niche", texts=[f"{e.text} {e.desc}" for e in cur])
+                first_watch = not watched
+                try:
+                    self.driver.watch_slice_loop(dur)
+                    watched = True
+                    watched_count += 1
+                    self.driver.videos_seen += 1
+                    if off_niche:
+                        self.driver.off_niche_videos += 1
+                    else:
+                        after_els = filter_app_elements(self.screen.elements())
+                        creator, caption = self._extract_meta(after_els)
+                        if caption:
+                            self.driver.record_watched_video(creator=creator, title=caption)
+                        sig = extract_niche_signals(
+                            "instagram",
+                            after_els,
+                            creator=creator,
+                            caption=caption,
+                            screen_size=self.screen.size(),
                         )
-                    if (
-                        not is_own_account(creator, self.spec.own_handles | {self.spec.account_handle})
-                        and (matched or not self.spec.niche_keywords)
-                        and self.driver.watch_s >= self.spec.engage_after_s
-                    ):
-                        tid = stable_target_id("instagram", creator, caption or query)
-                        if tid:
-                            rem_s = max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if target_watch_s > self.driver.watch_s else max(1.0, float(count - watched_count + 1))
-                            self._maybe_engage(after_els, tid, creator, caption or query, rem_s)
-            finally:
-                if first_watch and watched:
-                    self.driver.emit_search(query, ok=True, off_niche=off_niche)
-                else:
-                    self.driver.end_item()
-            if watched_count < count:
-                self.driver.swipe_next_feed_item()
-        if not watched:
-            self.driver.emit_search(query, ok=False, off_niche=off_niche)
-        return watched
+                        niche_creator = sig.primary_handle or creator
+                        niche_text = sig.text or f"{creator} {caption}".strip()
+                        matched = self.driver.is_niche_text(niche_text, creator=niche_creator)
+                        is_own = self.driver.is_own_handle(creator) or self.driver.is_own_handle(niche_creator)
+                        if matched and not is_own:
+                            self.driver.report_niche_video_discoveries(
+                                creator=niche_creator or creator,
+                                title_or_caption=caption,
+                                search_topic=sig.search_topic,
+                            )
+                        if (
+                            not is_own
+                            and (matched or not self.spec.niche_keywords)
+                            and self.driver.watch_s >= self.spec.engage_after_s
+                        ):
+                            tid = stable_target_id("instagram", creator, caption or query)
+                            if tid:
+                                rem_s = max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if target_watch_s > self.driver.watch_s else max(1.0, float(count - watched_count + 1))
+                                self._maybe_engage(after_els, tid, creator, caption or query, rem_s)
+                finally:
+                    if first_watch and watched:
+                        self.driver.emit_search(query, ok=True, off_niche=off_niche)
+                    else:
+                        self.driver.end_item()
+                if watched_count < count:
+                    self.driver.swipe_next_feed_item()
+            if not watched:
+                self.driver.emit_search(query, ok=False, off_niche=off_niche)
+            return watched
+        finally:
+            self.driver.search_plan.clear_active_query()
 
     def _non_niche_watch_left(self) -> float:
         if not self.spec.seed_and_steer or not self._seeded:
@@ -1574,8 +1603,7 @@ class InstagramWarmup:
 
     def _chain_creator_reels(self, elements: list[Element]) -> bool:
         handle, caption = reel_metadata(elements)
-        own = self.spec.own_handles | {self.spec.account_handle}
-        if not handle or not caption or handle in self._chained_creators or is_own_account(handle, own):
+        if not handle or not caption or handle in self._chained_creators or self.driver.is_own_handle(handle):
             return False
         sig = extract_niche_signals(
             "instagram",
@@ -1594,17 +1622,17 @@ class InstagramWarmup:
         if author is None or not self.driver.safe_tap(author):
             return False
         self.driver.end_item()
+        self.driver.search_plan.clear_active_query()
         self._chained_creators.add(handle)
         self.driver.sleep(1.5)
         profile = filter_app_elements(self.screen.elements())
         self.driver.check_environment(profile)
         if handles_equal(self._profile_title(profile) or "", handle):
-            self.driver.report_screen_discoveries(profile, current_handle=handle)
             tiles = self._select_profile_reel_tiles(profile, expected_handle=handle)
             tiles = select_diverse_candidates(
                 tiles,
                 watched_memory=self.driver.watched_memory,
-                brand=self.driver.brand_ref(),
+                brand=self.driver.watched_brand_key(),
                 platform="instagram",
                 label_fn=lambda t: f"{t.text} {t.desc}".strip(),
                 rng=self.driver.variety_rng,
@@ -1618,6 +1646,7 @@ class InstagramWarmup:
         return True
 
     def _reels_loop(self) -> None:
+        self.driver.search_plan.clear_active_query()
         target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
         if target_watch_s <= 0:
             return
@@ -1814,9 +1843,14 @@ class InstagramWarmup:
             )
             tid_rec = stable_target_id("instagram", creator, caption)
             last_feed_key = feed_key
+            is_own_fresh = (
+                self.driver.is_own_handle(creator)
+                or self.driver.is_own_handle(f_creator)
+                or self.driver.is_own_handle(f_niche_creator)
+            )
             if not is_skip and watch_s > 0 and (creator or caption):
                 self.driver.record_watched_video(video_id=tid_rec, creator=creator, title=caption)
-            if matched and f_niche_creator:
+            if matched and f_niche_creator and not is_own_fresh:
                 self.driver.observe_niche_clip(
                     creator=f_niche_creator,
                     caption=caption,
@@ -1824,26 +1858,27 @@ class InstagramWarmup:
                     clip_id=tid_rec,
                     ocr_text=f_sig.ocr_text,
                 )
-            if matched:
+            if matched and not is_own_fresh:
                 self.driver.report_niche_video_discoveries(
                     creator=f_niche_creator or creator,
                     title_or_caption=caption,
                     search_topic=f_sig.search_topic,
                 )
-            if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
+            if not is_own_fresh and not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)
                 if tid:
                     self._maybe_engage(
                         fresh_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
                     )
 
-            if (matched and self.spec.seed_and_steer and self.driver.watch_s < target_watch_s
+            if (not is_own_fresh and matched and self.spec.seed_and_steer and self.driver.watch_s < target_watch_s
                 and self.driver.niche_watch_share() < _TARGET_NICHE_SHARE):
                 if self._chain_creator_reels(fresh_els):
                     self.driver.swipe_next_feed_item()
                     continue
             elif (
-                not self._is_nsf2_long_session()
+                not is_own_fresh
+                and not self._is_nsf2_long_session()
                 and matched
                 and should_visit_niche_profile(
                     self.driver, visits_done=profile_visits, max_visits=1, watch_left_s=target_watch_s - self.driver.watch_s,
@@ -1889,7 +1924,7 @@ class InstagramWarmup:
                     self.driver.swipe_next_feed_item()
 
     def _maybe_engage(self, els: list[Element], tid: str, creator: str, caption: str, est_left: float) -> None:
-        if not tid:
+        if not tid or self.driver.is_own_handle(creator):
             return
         width, _ = self.screen.size()
         state = {"els": els, "liked_here": False, "did_action": False}

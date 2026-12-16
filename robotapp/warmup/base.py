@@ -576,6 +576,21 @@ class WarmupSessionDriver:
         q = self.search_plan.next_query(for_re_search=for_re_search, advance=for_re_search)
         return q.text if q is not None else None
 
+    def is_own_handle(self, handle: str) -> bool:
+        """True when ``handle`` matches any of our brand/account/live handles (NFKC-normalized)."""
+        from .plan import is_own_account
+
+        own = set(self.spec.own_handles or ())
+        if self.spec.account_handle:
+            own.add(self.spec.account_handle)
+        if self.handle:
+            own.add(self.handle)
+        return is_own_account(handle, own)
+
+    def watched_brand_key(self) -> str:
+        """Stable non-empty brand key for 5-day watched-video memory."""
+        return (self.spec.brand_id or "").strip() or (self.spec.brand or "").strip()
+
     def has_watched_video(
         self,
         *,
@@ -586,7 +601,7 @@ class WarmupSessionDriver:
     ) -> bool:
         """True when this video was already watched for this brand/app within the last 5 days."""
         return self.watched_memory.has_watched(
-            self.brand_ref(),
+            self.watched_brand_key(),
             self.spec.platform,
             video_id=video_id,
             creator=creator,
@@ -605,7 +620,7 @@ class WarmupSessionDriver:
     ) -> None:
         """Record a watched video in the 5-day per-brand watched-video memory."""
         self.watched_memory.record_watched(
-            self.brand_ref(),
+            self.watched_brand_key(),
             self.spec.platform,
             video_id=video_id,
             creator=creator,
@@ -627,6 +642,8 @@ class WarmupSessionDriver:
         own = set(self.spec.own_handles)
         if self.spec.account_handle:
             own.add(self.spec.account_handle)
+        if self.handle:
+            own.add(self.handle)
         cands = extract_niche_video_discoveries(
             self.spec.platform,
             creator=creator,
@@ -650,6 +667,8 @@ class WarmupSessionDriver:
         own = set(self.spec.own_handles)
         if self.spec.account_handle:
             own.add(self.spec.account_handle)
+        if self.handle:
+            own.add(self.handle)
         cands = []
         if self.spec.platform == "instagram" and current_handle:
             cands.extend(
@@ -717,7 +736,7 @@ class WarmupSessionDriver:
         return bool(exempt)
 
     def brand_ref(self) -> str:
-        return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
+        return self.spec.brand_id if known_brand(self.spec.brand_id) else (self.spec.brand or self.spec.brand_id)
 
     def is_niche_text(self, text: str, *, creator: str = "", ocr_text: str = "") -> bool:
         """Brand creator list + persona keywords + learned creators (``creators.is_niche``)."""
@@ -959,6 +978,8 @@ class WarmupSessionDriver:
         need = float(rules.per_platform("min_watch_pct_before_write", self.spec.platform))
         if item is None or item.get("mode") == "quick_skip":
             return self._refuse(action, "watch_pct")
+        if item.get("kind") != "niche":
+            return self._refuse(action, "non_niche")
         if self.effective_item_pct() < need:
             floor_s = float(rules.rule("long_form_min_watch_s_before_write"))
             if not (item.get("long_form") and not self.spec.test_mode and item["watched_s"] >= floor_s):
@@ -1869,13 +1890,28 @@ class WarmupSessionDriver:
             }
         )
 
-    def emit_search(self, query: str, *, ok: bool = True, off_niche: bool = False) -> None:
+    def emit_search(
+        self,
+        query: str,
+        *,
+        ok: bool = True,
+        off_niche: bool = False,
+        kind: str | None = None,
+        preserve_active_source: bool = False,
+    ) -> None:
         """Emit a search event for ``warmup_actions`` logging."""
         self.end_item()
         if not off_niche:
-            self.search_plan.mark_query_used(query, ok=ok)
+            self.search_plan.mark_query_used(
+                query,
+                ok=ok,
+                kind=kind,
+                preserve_active_source=preserve_active_source,
+            )
             if ok:
                 self.searches += 1
+        else:
+            self.search_plan.clear_active_query()
         self.emit(
             {
                 "t": "search",

@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -458,21 +459,30 @@ def test_r5_ig_only_rotates_after_an_opt_in_lookalike_miss(tmp_path, monkeypatch
     assert warmup._recent_seed_handles() == prior
 
 
-@pytest.mark.parametrize(("queries", "expected"), [
-    (["hololive", "nijisanji", "holostars"], ["nijisanji", "holostars"]),
-    (["hololive", "nijisanji"], ["nijisanji", "hololive"]),
+@pytest.mark.parametrize(("queries", "expected", "prior_cores"), [
+    (["hololive", "nijisanji", "holostars"], ["nijisanji", "holostars"], 1),
+    (["hololive", "nijisanji"], ["nijisanji", "hololive"], 2),
 ])
-def test_off_niche_reels_re_searches_rotate_queries(monkeypatch, queries, expected):
+def test_off_niche_reels_re_searches_rotate_queries(monkeypatch, queries, expected, prior_cores):
     warmup, screen, driver = _warmup(watch_time_s=600)
     warmup.spec.seed_and_steer = False
     warmup.spec.test_mode = True
     warmup.spec.niche_searches = 99
     warmup.spec.search_queries = list(queries)
+    for idx in range(prior_cores):
+        driver.query_memory.record_used(
+            driver.brand_ref(),
+            "instagram",
+            queries[0],
+            kind="core",
+            now=driver.wall_clock() - timedelta(minutes=30 * (idx + 1)),
+        )
     screen.screen_state = "reels"
     seen: list[str] = []
 
     def search(query, **_kwargs):
         seen.append(query)
+        driver.search_plan.mark_query_used(query, ok=True)
         if len(seen) == 2:
             driver.watch_s = 600
 

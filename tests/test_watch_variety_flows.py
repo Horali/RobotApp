@@ -268,13 +268,12 @@ def test_two_sessions_in_a_row_never_repeat_side_search_or_video_and_never_act_o
         raw = req.data.decode("utf-8") if req.data else ""
         body = json.loads(raw) if raw else {}
         if req.get_method() == "GET":
-            # Deliberately put side queries first to prove Session 2 skips the side query used in Session 1!
             return _FakeResp(
                 {
                     "queries": [
-                        {"id": "q-side-1", "text": "koseki bijou clips", "kind": "side"},
-                        {"id": "q-side-2", "text": "fuwamoco karaoke", "kind": "side"},
-                        {"id": "q-core-1", "text": "hololive", "kind": "core"},
+                        {"id": 1, "text": "hololive", "kind": "core"},
+                        {"id": 10, "text": "koseki bijou clips", "kind": "side"},
+                        {"id": 11, "text": "fuwamoco karaoke", "kind": "side"},
                     ],
                     "creators": [],
                 }
@@ -288,6 +287,12 @@ def test_two_sessions_in_a_row_never_repeat_side_search_or_video_and_never_act_o
     qmem = tmp_path / "query_memory.json"
     wmem = tmp_path / "watched_videos.json"
     outbox = tmp_path / "bridge_outbox.jsonl"
+    # Pre-seed 3 earlier core searches today so the next 2 sessions can legally run side queries at >= 60% core share.
+    from robotapp.warmup.search_plan import QueryMemory
+
+    seed_qmem = QueryMemory(qmem)
+    for k in range(3):
+        seed_qmem.record_used(VTUBERS, platform, "hololive", kind="core", plan_id="1", now=T0 - timedelta(minutes=10 * (k + 1)))
 
     def run_one(session_num: int, clock_dt: datetime):
         spec = WarmupSpec.from_json(
@@ -339,7 +344,7 @@ def test_two_sessions_in_a_row_never_repeat_side_search_or_video_and_never_act_o
     s2_niche_q = [e["query"] for e in ev2 if e.get("t") == "search" and not e.get("off_niche")]
     assert s1_niche_q == ["koseki bijou clips"]
     assert s2_niche_q == ["fuwamoco karaoke"]
-    assert [u["id"] for u in posted_used] == ["q-side-1", "q-side-2"]
+    assert [u["id"] for u in posted_used] == [10, 11]
 
     # 2. No repeated video opened from results across the 2 sessions!
     assert scr1.opened_cards and scr2.opened_cards

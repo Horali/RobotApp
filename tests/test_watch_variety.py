@@ -117,6 +117,7 @@ class _DummyChannelScreen:
             ]
         if self.state == "channel_home":
             return [
+                Element(text="@KosekiBijou", bounds=(40, 260, 420, 330)),
                 Element(text="Home", bounds=(40, 460, 240, 540), clickable=True, selected=True),
                 Element(text="Videos", bounds=(260, 460, 480, 540), clickable=True, selected=False),
                 Element(text="Shorts", bounds=(500, 460, 720, 540), clickable=True, selected=False),

@@ -17,9 +17,10 @@ from typing import Any, Callable, TypeVar
 
 from ..ui import Element
 from . import rules
-from .base import filter_app_elements, is_safe_warmup_target
+from .base import _is_fatal_stop, filter_app_elements, is_safe_warmup_target
 from .plan import action_probability, is_own_account, norm_handle, parse_duration_s, plan_long_watch_s
-from .watched_memory import WatchedVideoMemory, extract_card_creator_and_title
+from .seed_steer import handles_equal, is_real_video_player, strip_bidi
+from .watched_memory import WatchedVideoMemory, strip_youtube_card_metadata
 
 log = logging.getLogger("robotapp")
 
@@ -65,17 +66,56 @@ _YT_WATCH_NOISE_TITLE_RE = re.compile(
 )
 _YT_WATCH_NOISE_CREATOR_RE = re.compile(r"^(?:tap to watch\b|go to channel\b|action menu\b|more options\b)", re.IGNORECASE)
 _YT_SUBSCRIBE_PREFIX_RE = re.compile(r"^subscribe\s+to\s+", re.IGNORECASE)
+_SEARCH_TILE_AD_RE = re.compile(
+    r"\b(?:sponsored|ad|ads|promoted|promotion|shop\s+now|install|download\s+now|paid\s+partnership|learn\s+more)\b",
+    re.IGNORECASE,
+)
+_SEARCH_TILE_LIVE_BADGE_RE = re.compile(r"(?:^|[\s·•|:\[\(])LIVE(?:$|[\s·•|:\]\)])")
+_SEARCH_TILE_LIVE_PHRASE_RE = re.compile(
+    r"(?:^live(?:\s*[:·•|-]|\s*$)|\b(?:live\s+now|tap\s+to\s+watch\s+live|watching\s+live|"
+    r"is\s+live|went\s+live|live\s+room|live\s+video|live\s+stream)\b)",
+    re.IGNORECASE,
+)
+_YT_HEADER_HANDLE_RE = re.compile(r"@([A-Za-z0-9._-]{2,40})")
+
+
+def _text_is_ad_or_live_tile(raw_text: str) -> bool:
+    clean = " ".join(strip_bidi(raw_text or "").split()).strip()
+    if not clean:
+        return False
+    if _SEARCH_TILE_AD_RE.search(clean):
+        return True
+    if _SEARCH_TILE_LIVE_BADGE_RE.search(clean):
+        return True
+    return bool(_SEARCH_TILE_LIVE_PHRASE_RE.search(clean.casefold()))
+
+
+def is_safe_search_tile(el: Element, all_els: list[Element] | None = None) -> bool:
+    """Return False for ads (Sponsored/Ad/Shop Now/Install/Promoted), LIVE cards, or unsafe targets."""
+    if not (el.enabled and el.clickable and is_safe_warmup_target(el)):
+        return False
+    if _text_is_ad_or_live_tile(f"{el.text} {el.desc}"):
+        return False
+    if all_els:
+        x1, y1, x2, y2 = el.bounds
+        for child in all_els:
+            if child is el or not child.area:
+                continue
+            cx1, cy1, cx2, cy2 = child.bounds
+            if x1 <= cx1 and y1 <= cy1 and cx2 <= x2 and cy2 <= y2:
+                if not is_safe_warmup_target(child):
+                    return False
+                if _text_is_ad_or_live_tile(f"{child.text} {child.desc}"):
+                    return False
+    return True
 
 
 def clean_youtube_watch_meta(title: str, creator: str, card_label: str = "") -> tuple[str, str]:
     """Replace YouTube watch-page chrome noise (seekbar timestamps, 'Go to channel') with card metadata."""
-    card_creator, card_title = extract_card_creator_and_title(card_label)
-    raw_card_title = ""
-    if card_label and " - " in card_label:
-        raw_card_title = card_label.split(" - ", 1)[0].strip()
+    card_creator, raw_card_title = strip_youtube_card_metadata(card_label)
     clean_t = " ".join((title or "").strip().split())
     if not clean_t or _YT_WATCH_NOISE_TITLE_RE.match(clean_t):
-        clean_t = raw_card_title or card_title or card_label.strip()
+        clean_t = raw_card_title or card_label.strip()
 
     clean_c = " ".join((creator or "").strip().split())
     if clean_c:
@@ -256,14 +296,12 @@ def watched_to_end(driver: Any) -> bool:
 
 
 def niche_like_probability(driver: Any, remaining_likes: int, est_items_left: float) -> float:
-    """Like chance inside research caps: slightly higher on niche videos watched to the end, zero off-niche."""
+    """Like chance inside research caps: fail closed unless current item is verified niche."""
     if remaining_likes <= 0:
         return 0.0
     item = getattr(driver, "item", None)
-    if isinstance(item, dict):
-        kind = str(item.get("kind") or "")
-        if kind in ("off", "owed", "ad") or item.get("mode") == "quick_skip":
-            return 0.0
+    if not isinstance(item, dict) or item.get("kind") != "niche" or item.get("mode") == "quick_skip":
+        return 0.0
     base = action_probability(remaining_likes, est_items_left, driver.spec.test_mode)
     if driver.spec.test_mode:
         return base
@@ -272,6 +310,56 @@ def niche_like_probability(driver: Any, remaining_likes: int, est_items_left: fl
     boost = float(rules.rule("niche_end_like_boost"))
     floor = float(rules.per_platform("niche_end_like_rate", driver.spec.platform))
     return min(1.0, max(base * boost, floor))
+
+
+def _channel_page_matches_creator(
+    page: list[Element],
+    creator: str,
+    *,
+    header_bottom: int,
+    height: int,
+) -> bool:
+    """Fail-closed check that an opened YouTube channel header matches ``creator``."""
+    clean_creator = norm_handle(creator)
+    if not clean_creator:
+        return False
+    if any(
+        e.says("filters") or e.resource_id.endswith((":id/search_query", ":id/search_edit_text", ":id/chip_bar_container"))
+        for e in page
+    ):
+        return False
+    cap_y = min(header_bottom, int(height * 0.68))
+    header_els = [e for e in page if e.bounds[1] < cap_y]
+    header_handles: set[str] = set()
+    for e in header_els:
+        for raw in (e.text, e.desc):
+            if not raw:
+                continue
+            for m in _YT_HEADER_HANDLE_RE.finditer(strip_bidi(raw)):
+                h = norm_handle(m.group(1))
+                if h:
+                    header_handles.add(h)
+    if header_handles:
+        return any(handles_equal(h, clean_creator) for h in header_handles) and all(
+            handles_equal(h, clean_creator) for h in header_handles
+        )
+    creator_low = strip_bidi(creator or "").lstrip("@").strip().casefold()
+    creator_compact = re.sub(r"[^a-z0-9]+", "", clean_creator)
+    for e in header_els:
+        for raw in (e.text, e.desc):
+            val = strip_bidi(raw or "").strip()
+            if not val:
+                continue
+            low = val.casefold()
+            if low.startswith(("subscribe", "go to channel", "action menu", "more options")):
+                continue
+            if norm_handle(val) == clean_creator or (creator_low and low == creator_low):
+                return True
+            if len(creator_compact) >= 4:
+                val_compact = re.sub(r"[^a-z0-9]+", "", low)
+                if val_compact == creator_compact:
+                    return True
+    return False
 
 
 def open_youtube_channel_older_upload(
@@ -286,10 +374,17 @@ def open_youtube_channel_older_upload(
     driver = worker.driver
     screen = worker.screen
     clean_creator = norm_handle(creator)
-    own = set(worker.spec.own_handles or ())
-    if worker.spec.account_handle:
-        own.add(worker.spec.account_handle)
-    if not clean_creator or is_own_account(clean_creator, own) or watch_left_s < 12.0:
+    is_own_fn = getattr(driver, "is_own_handle", None)
+    if callable(is_own_fn):
+        own_hit = bool(is_own_fn(creator))
+    else:
+        own = set(worker.spec.own_handles or ())
+        if worker.spec.account_handle:
+            own.add(worker.spec.account_handle)
+        if getattr(driver, "handle", None):
+            own.add(driver.handle)
+        own_hit = is_own_account(clean_creator, own)
+    if not clean_creator or own_hit or watch_left_s < 12.0:
         return False
 
     width, height = screen.size()
@@ -316,6 +411,8 @@ def open_youtube_channel_older_upload(
     driver.end_item()
     driver.sleep(1.5)
     watched_any = False
+    fatal_exc = False
+    brand_key = driver.watched_brand_key() if callable(getattr(driver, "watched_brand_key", None)) else driver.brand_ref()
     try:
         page = filter_app_elements(screen.elements())
         driver.check_environment(page)
@@ -323,11 +420,16 @@ def open_youtube_channel_older_upload(
             (
                 e
                 for e in page
-                if e.enabled and height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Videos")
+                if e.enabled
+                and is_safe_warmup_target(e)
+                and height * 0.08 <= e.bounds[1] <= height * 0.72
+                and e.says("Videos")
             ),
             None,
         )
         if videos_tab is None:
+            return False
+        if not _channel_page_matches_creator(page, creator, header_bottom=videos_tab.bounds[1], height=height):
             return False
         if not videos_tab.selected:
             if not driver.safe_tap(videos_tab):
@@ -348,11 +450,21 @@ def open_youtube_channel_older_upload(
         tab_els = filter_app_elements(screen.elements())
         driver.check_environment(tab_els)
         raw_cards = worker._video_cards(tab_els, width, height)
-        raw_cards = [c for c in raw_cards if "members only" not in f"{c.text} {c.desc}".casefold()]
+        niche_cards: list[Element] = []
+        for c in raw_cards:
+            lbl = f"{c.text} {c.desc}".strip()
+            if (
+                not is_safe_warmup_target(c)
+                or "members only" in lbl.casefold()
+                or _text_is_ad_or_live_tile(lbl)
+                or not driver.is_niche_text(lbl, creator=creator)
+            ):
+                continue
+            niche_cards.append(c)
         cards = select_diverse_candidates(
-            raw_cards,
+            niche_cards,
             watched_memory=getattr(driver, "watched_memory", None),
-            brand=driver.brand_ref(),
+            brand=brand_key,
             platform="youtube",
             label_fn=lambda c: f"{c.text} {c.desc}".strip(),
             rng=driver.rng,
@@ -366,10 +478,16 @@ def open_youtube_channel_older_upload(
 
         card = cards[0]
         card_label = f"{card.text} {card.desc}".strip()
+        if not driver.is_niche_text(card_label, creator=creator):
+            return False
         if not driver.safe_tap(card):
             return False
         driver.sleep(2.0)
         worker._skip_preroll_if_present()
+        after = filter_app_elements(screen.elements())
+        driver.check_environment(after)
+        if not is_real_video_player("youtube", after, long_form=True):
+            return False
         parsed_dur = parse_duration_s(card_label)
         want = plan_long_watch_s(driver.rng, parsed_dur, test_mode=worker.spec.test_mode)
         dwell = min(want, max(6.0, watch_left_s))
@@ -393,11 +511,16 @@ def open_youtube_channel_older_upload(
         finally:
             driver.end_item()
         return watched_any
+    except BaseException as exc:
+        if _is_fatal_stop(exc):
+            fatal_exc = True
+        raise
     finally:
-        # Cleanly back out of the watch/channel screens so the caller's loop resumes safely.
-        for _ in range(3):
-            cur = filter_app_elements(screen.elements())
-            if any(e.enabled and e.bounds[1] > height * 0.85 and (e.says("Shorts") or e.says("Home")) for e in cur):
-                break
-            screen.press_back()
-            driver.sleep(1.0)
+        if not fatal_exc:
+            # Cleanly back out of the watch/channel screens so the caller's loop resumes safely.
+            for _ in range(3):
+                cur = filter_app_elements(screen.elements())
+                if any(e.enabled and e.bounds[1] > height * 0.85 and (e.says("Shorts") or e.says("Home")) for e in cur):
+                    break
+                screen.press_back()
+                driver.sleep(1.0)

@@ -281,7 +281,7 @@ class YouTubeWarmup:
 
             # Half Search + long-form watching, half Shorts feed (or seed-channel route first)
             has_plan_queries = (
-                self.driver.search_plan.plan.source == "bridge"
+                self.driver.search_plan.plan.source in ("bridge", "brand_file")
                 and bool(self.driver.planned_queries(limit=1))
             )
             long_target_s = total_watch_s * 0.50 if (has_plan_queries or spec.anchor_query or spec.search_queries) else 0.0
@@ -1076,133 +1076,137 @@ class YouTubeWarmup:
         else:
             candidates = self.driver.planned_queries(limit=2)
             if not candidates:
-                for q in [self.spec.anchor_query, *self.spec.search_queries]:
-                    q = (q or "").strip()
-                    if q and q not in candidates:
-                        candidates.append(q)
-                    if len(candidates) >= 2:
-                        break
-        cards: list[Element] = []
-        used_query = ""
-        for q in candidates:
-            if not self.driver.take_niche_search():
-                break
-            self.driver.search_plan.note_query_started(q)
-            cards = self._run_search_query(q)
-            if cards:
-                used_query = q
-                break
-        if not cards:
-            return
+                anchor = (self.spec.anchor_query or "").strip()
+                candidates = [anchor] if anchor else []
+        try:
+            cards: list[Element] = []
+            used_query = ""
+            for q in candidates:
+                if not self.driver.take_niche_search():
+                    break
+                self.driver.search_plan.note_query_started(q)
+                cards = self._run_search_query(q)
+                if cards:
+                    used_query = q
+                    break
+            if not cards:
+                return
 
-        width, height = self.screen.size()
-        self.driver.report_screen_discoveries(filter_app_elements(self.screen.elements()), current_query=used_query)
-        if getattr(self.driver, "watch_variety_deep_scroll", True):
-            deep_swipes = plan_deep_scrolls(self.driver.variety_rng, test_mode=self.spec.test_mode, min_swipes=1, max_swipes=3)
-            if deep_swipes:
-                scroll_surface_deeper(self.driver, self.screen, swipes=deep_swipes, pause_s=1.2)
-                deeper_cards = self._video_cards(filter_app_elements(self.screen.elements()), width, height)
-                if deeper_cards:
-                    cards = deeper_cards
+            width, height = self.screen.size()
+            self.driver.report_screen_discoveries(filter_app_elements(self.screen.elements()), current_query=used_query)
+            if getattr(self.driver, "watch_variety_deep_scroll", True):
+                deep_swipes = plan_deep_scrolls(self.driver.variety_rng, test_mode=self.spec.test_mode, min_swipes=1, max_swipes=3)
+                if deep_swipes:
+                    scroll_surface_deeper(self.driver, self.screen, swipes=deep_swipes, pause_s=1.2)
+                    deeper_els = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(deeper_els)
+                    deeper_cards = self._video_cards(deeper_els, width, height)
+                    if deeper_cards:
+                        cards = deeper_cards
 
-        diverse_cards = select_diverse_candidates(
-            cards,
-            watched_memory=self.driver.watched_memory,
-            brand=self.driver.brand_ref(),
-            platform="youtube",
-            label_fn=lambda c: f"{c.text} {c.desc}".strip(),
-            rng=self.driver.variety_rng,
-            now=self.driver.wall_clock(),
-            test_mode=self.spec.test_mode,
-        )
-        for _ in range(2):
-            if diverse_cards or self.driver.watch_s >= phase_target_s:
-                break
-            scroll_surface_deeper(self.driver, self.screen, swipes=1, pause_s=1.2)
-            more = self._video_cards(filter_app_elements(self.screen.elements()), width, height)
             diverse_cards = select_diverse_candidates(
-                more,
+                cards,
                 watched_memory=self.driver.watched_memory,
-                brand=self.driver.brand_ref(),
+                brand=self.driver.watched_brand_key(),
                 platform="youtube",
                 label_fn=lambda c: f"{c.text} {c.desc}".strip(),
                 rng=self.driver.variety_rng,
                 now=self.driver.wall_clock(),
                 test_mode=self.spec.test_mode,
             )
-        if not diverse_cards:
-            self.poster._back_to_feed()
-            return
-
-        total_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
-        max_videos = 1 if self.spec.test_mode else 4
-        for card in diverse_cards[:max_videos]:
-            if self.driver.watch_s >= phase_target_s:
-                break
-            card_label = f"{card.text} {card.desc}".strip()
-            parsed_dur = parse_duration_s(card_label)
-            if not self.driver.safe_tap(card):
-                continue
-            self.driver.sleep(2.5)
-            self._skip_preroll_if_present()
-            # S2 (2026-12-13): open a long-form clip so the write gate knows its length (rules.py).
-            self.driver.begin_item("niche", est_len_s=parsed_dur, len_src="ui" if parsed_dur else "", long_form=True)
-
-            want_s = plan_long_watch_s(self.driver.rng, parsed_dur, test_mode=self.spec.test_mode)
-            want_s = min(want_s, max(6.0, phase_target_s - self.driver.watch_s))
-            half = want_s / 2.0
-            self.driver.watch_slice_loop(half)
-            # Gentle mid-watch scroll on description/comments below player
-            if not self.spec.test_mode and hasattr(self.screen, "swipe_curve"):
-                height = self.screen.size()[1]
-                plan = self.driver.human.curve_swipe(
-                    (width * 0.5, height * 0.72),
-                    (width * 0.5, height * 0.52),
-                    width=width,
-                    height=height,
-                    duration_s=0.3,
+            for _ in range(2):
+                if diverse_cards or self.driver.watch_s >= phase_target_s:
+                    break
+                scroll_surface_deeper(self.driver, self.screen, swipes=1, pause_s=1.2)
+                more_els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(more_els)
+                more = self._video_cards(more_els, width, height)
+                diverse_cards = select_diverse_candidates(
+                    more,
+                    watched_memory=self.driver.watched_memory,
+                    brand=self.driver.watched_brand_key(),
+                    platform="youtube",
+                    label_fn=lambda c: f"{c.text} {c.desc}".strip(),
+                    rng=self.driver.variety_rng,
+                    now=self.driver.wall_clock(),
+                    test_mode=self.spec.test_mode,
                 )
-                self.screen.swipe_curve(plan)
-            self.driver.watch_slice_loop(max(0.0, want_s - half))
-            self.driver.videos_seen += 1
+            if not diverse_cards:
+                self.poster._back_to_feed()
+                return
 
-            watch_els = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(watch_els)
-            title, creator = self._extract_watch_meta(watch_els)
-            title, creator = clean_youtube_watch_meta(title, creator, card_label)
-            self.driver.record_watched_video(creator=creator, title=title, card_label=card_label)
-            if not is_own_account(creator, self.spec.own_handles):
-                combined = f"{title} {creator}".strip()
-                sig = extract_niche_signals(
-                    "youtube",
-                    watch_els,
-                    creator=creator,
-                    caption=title,
-                    screen_size=self.screen.size(),
-                )
-                niche_text = sig.text or combined
-                creator_ref = creator or sig.primary_handle
-                is_matched = self.driver.is_niche_text(niche_text, creator=creator_ref)
-                if is_matched:
-                    self.driver.report_niche_video_discoveries(
-                        creator=creator_ref,
-                        title_or_caption=title,
-                        search_topic=sig.search_topic,
+            total_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+            max_videos = 1 if self.spec.test_mode else 4
+            for card in diverse_cards[:max_videos]:
+                if self.driver.watch_s >= phase_target_s:
+                    break
+                card_label = f"{card.text} {card.desc}".strip()
+                parsed_dur = parse_duration_s(card_label)
+                if not self.driver.safe_tap(card):
+                    continue
+                self.driver.sleep(2.5)
+                self._skip_preroll_if_present()
+                # S2 (2026-12-13): open a long-form clip so the write gate knows its length (rules.py).
+                self.driver.begin_item("niche", est_len_s=parsed_dur, len_src="ui" if parsed_dur else "", long_form=True)
+
+                want_s = plan_long_watch_s(self.driver.rng, parsed_dur, test_mode=self.spec.test_mode)
+                want_s = min(want_s, max(6.0, phase_target_s - self.driver.watch_s))
+                half = want_s / 2.0
+                self.driver.watch_slice_loop(half)
+                # Gentle mid-watch scroll on description/comments below player
+                if not self.spec.test_mode and hasattr(self.screen, "swipe_curve"):
+                    height = self.screen.size()[1]
+                    plan = self.driver.human.curve_swipe(
+                        (width * 0.5, height * 0.72),
+                        (width * 0.5, height * 0.52),
+                        width=width,
+                        height=height,
+                        duration_s=0.3,
                     )
-                if (is_matched or not self.spec.niche_keywords) and (
-                    self.driver.watch_s >= self.spec.engage_after_s
-                ):
-                    tid = stable_target_id("youtube", creator, title)
-                    if tid:
-                        self.driver.observe_niche_clip(
-                            creator=creator_ref,
-                            caption=title,
-                            niche_text=niche_text,
-                            clip_id=tid,
-                        )
-                        est_left = max(1.0, (total_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if total_watch_s > self.driver.watch_s else 2.0
-                        self._maybe_engage_watch(watch_els, tid, creator, title, est_left=est_left)
-            self.poster._back_to_feed()
+                    self.screen.swipe_curve(plan)
+                self.driver.watch_slice_loop(max(0.0, want_s - half))
+                self.driver.videos_seen += 1
+
+                watch_els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(watch_els)
+                title, creator = self._extract_watch_meta(watch_els)
+                title, creator = clean_youtube_watch_meta(title, creator, card_label)
+                self.driver.record_watched_video(creator=creator, title=title, card_label=card_label)
+                if not self.driver.is_own_handle(creator):
+                    combined = f"{title} {creator}".strip()
+                    sig = extract_niche_signals(
+                        "youtube",
+                        watch_els,
+                        creator=creator,
+                        caption=title,
+                        screen_size=self.screen.size(),
+                    )
+                    niche_text = sig.text or combined
+                    creator_ref = creator or sig.primary_handle
+                    if not self.driver.is_own_handle(creator_ref):
+                        is_matched = self.driver.is_niche_text(niche_text, creator=creator_ref)
+                        if is_matched:
+                            self.driver.report_niche_video_discoveries(
+                                creator=creator_ref,
+                                title_or_caption=title,
+                                search_topic=sig.search_topic,
+                            )
+                        if (is_matched or not self.spec.niche_keywords) and (
+                            self.driver.watch_s >= self.spec.engage_after_s
+                        ):
+                            tid = stable_target_id("youtube", creator, title)
+                            if tid:
+                                self.driver.observe_niche_clip(
+                                    creator=creator_ref,
+                                    caption=title,
+                                    niche_text=niche_text,
+                                    clip_id=tid,
+                                )
+                                est_left = max(1.0, (total_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S) if total_watch_s > self.driver.watch_s else 2.0
+                                self._maybe_engage_watch(watch_els, tid, creator, title, est_left=est_left)
+                self.poster._back_to_feed()
+        finally:
+            self.driver.search_plan.clear_active_query()
 
     def _close_miniplayer(self, els: list[Element]) -> bool:
         """Close a floating minimized YouTube player if it covers channel content."""
@@ -1530,8 +1534,21 @@ class YouTubeWarmup:
             if not allowlisted_exact:
                 log.warning("youtube seed: wrong channel %r (expected %r); backing out", actual, handle)
                 break
+            ch_pc = (
+                self.driver.search_plan.plan_creator_for(handle)
+                or self.driver.search_plan.plan_creator_for(target.query)
+            )
+            if ch_pc is not None and ch_pc.id:
+                self.driver.search_plan.set_active_source(ch_pc.id, text=ch_pc.text, kind="creator")
+            else:
+                self.driver.search_plan.clear_active_query()
             if not verified_result:
-                self.driver.emit_search(target.query, ok=True)
+                self.driver.emit_search(
+                    target.query,
+                    ok=True,
+                    kind="creator",
+                    preserve_active_source=True,
+                )
                 verified_result = True
             # Leave room for a second creator when one is visible in the same results.
             channel_deadline = seed_deadline_t
@@ -1569,7 +1586,8 @@ class YouTubeWarmup:
         if not attempted_profile:
             self._emit_seed_search_attempt(target.handle)
         if not verified_result:
-            self.driver.emit_search(target.query, ok=False)
+            self.driver.emit_search(target.query, ok=False, kind="creator")
+        self.driver.search_plan.clear_active_query()
         self._return_to_home()
         return seeded
 
@@ -2140,6 +2158,7 @@ class YouTubeWarmup:
         max_long: int = 2,
         verified_state: Nsf2VerifiedLoopState | None = None,
         seen_clips: set[str] | None = None,
+        allow_discoveries: bool = True,
     ) -> int:
         if self._is_nsf2_long_session():
             return self._watch_seed_channel_long_session(
@@ -2201,11 +2220,20 @@ class YouTubeWarmup:
                 )
                 niche_text = sig.text or combined
                 creator_ref = creator or sig.primary_handle
-                guarded_ok = not self._uses_guarded_screen() or (
-                    bool(creator)
-                    and not _LITHO_AD_RE.search(combined)
-                    and self._matches_seed_creator(handle, title, creator, cur)
-                    and self.driver.clip_kind(niche_text, creator=creator_ref) == "niche"
+                is_ad = bool(_LITHO_AD_RE.search(combined)) or any(
+                    _LITHO_AD_RE.search(strip_bidi(v))
+                    for e in cur
+                    for v in (e.text, e.desc)
+                    if v
+                )
+                clip_is_niche = (not is_ad) and self.driver.clip_kind(niche_text, creator=creator_ref) == "niche"
+                guarded_ok = (not is_ad) and (
+                    not self._uses_guarded_screen()
+                    or (
+                        bool(creator)
+                        and self._matches_seed_creator(handle, title, creator, cur)
+                        and clip_is_niche
+                    )
                 )
                 already_watched = bool(caption) and self.driver.has_watched_video(creator=creator, title=caption)
                 if caption and key not in seen and not already_watched and guarded_ok and self._seed_playing(cur, shorts=True):
@@ -2231,26 +2259,28 @@ class YouTubeWarmup:
                                     "watch_s": round(spent, 2),
                                 })
                                 can_subscribe |= (
-                                    not can_subscribe and full and self.spec.day_index > 1
+                                    not can_subscribe and full and clip_is_niche and self.spec.day_index > 1
                                     and self.driver.remaining("subscribes") > 0 and self.driver.can_write("subscribe")
                                 )
-                                self.driver.observe_niche_clip(
-                                    creator=creator_ref,
-                                    caption=caption,
-                                    niche_text=niche_text,
-                                    clip_id=clip_tid,
-                                )
-                                self.driver.report_niche_video_discoveries(
-                                    creator=creator_ref,
-                                    title_or_caption=caption,
-                                    search_topic=sig.search_topic,
-                                )
-                                if full and self.spec.day_index > 1:
-                                    from .niche_writes import maybe_like_current_niche_item
-
-                                    maybe_like_current_niche_item(
-                                        self, cur, target_id=clip_tid, author_handle=creator_ref or handle, caption=caption,
+                                if clip_is_niche:
+                                    self.driver.observe_niche_clip(
+                                        creator=creator_ref,
+                                        caption=caption,
+                                        niche_text=niche_text,
+                                        clip_id=clip_tid,
                                     )
+                                    if allow_discoveries:
+                                        self.driver.report_niche_video_discoveries(
+                                            creator=creator_ref,
+                                            title_or_caption=caption,
+                                            search_topic=sig.search_topic,
+                                        )
+                                    if full and self.spec.day_index > 1:
+                                        from .niche_writes import maybe_like_current_niche_item
+
+                                        maybe_like_current_niche_item(
+                                            self, cur, target_id=clip_tid, author_handle=creator_ref or handle, caption=caption,
+                                        )
                         finally:
                             self.driver.end_item()
                 self._back_to_channel(handle)
@@ -2269,12 +2299,13 @@ class YouTubeWarmup:
                 if remaining <= (45.0 if index else 0.0):
                     break
                 els = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(els)
                 cards = self._video_cards(els, width, height)
                 cards = [card for card in cards if "members only" not in f"{card.text} {card.desc}".casefold()]
                 cards = select_diverse_candidates(
                     cards,
                     watched_memory=self.driver.watched_memory,
-                    brand=self.driver.brand_ref(),
+                    brand=self.driver.watched_brand_key(),
                     platform="youtube",
                     label_fn=lambda c: f"{c.text} {c.desc}".strip(),
                     rng=self.driver.variety_rng,
@@ -2375,7 +2406,7 @@ class YouTubeWarmup:
 
     def _visit_feed_channel(self, els: list[Element], creator: str) -> bool:
         handle = norm_handle_strict(creator)
-        if not handle or handle in self._feed_channels or is_own_account(handle, self._own_handles()):
+        if not handle or handle in self._feed_channels or self.driver.is_own_handle(handle):
             return False
         seed = platform_seed_allowlist(self.driver.brand_ref(), "youtube").get(handle)
         if seed is None or not self._seed_playing(els, shorts=True):
@@ -2393,11 +2424,12 @@ class YouTubeWarmup:
             return False
         self._feed_channels.add(handle)
         self.driver.end_item()
+        self.driver.search_plan.clear_active_query()
         self.driver.sleep(1.5)
         if self._verify_seed_channel(handle, title) == handle:
             max_long = int(not any(e.says("Shorts") and e.bounds[1] < height * 0.72
                                    for e in filter_app_elements(self.screen.elements())))
-            self._watch_seed_channel(handle, title, deadline, max_long=max_long)
+            self._watch_seed_channel(handle, title, deadline, max_long=max_long, allow_discoveries=False)
         for _ in range(5):
             current = filter_app_elements(self.screen.elements())
             if self._seed_playing(current, shorts=True):
@@ -2412,6 +2444,7 @@ class YouTubeWarmup:
         return True
 
     def _shorts_loop(self, total_target_s: float) -> None:
+        self.driver.search_plan.clear_active_query()
         if not self._open_shorts_tab():
             return
         skip_streak = 0
@@ -2581,9 +2614,14 @@ class YouTubeWarmup:
             )
             tid = stable_target_id("youtube", creator, title)
             last_feed_key = feed_key
+            is_own_fresh = (
+                self.driver.is_own_handle(creator)
+                or self.driver.is_own_handle(f_creator)
+                or self.driver.is_own_handle(fresh_creator_ref)
+            )
             if not is_skip and watch_s > 0 and (creator or title):
                 self.driver.record_watched_video(video_id=tid, creator=creator, title=title)
-            if matched and tid:
+            if matched and tid and not is_own_fresh:
                 self.driver.observe_niche_clip(
                     creator=fresh_creator_ref,
                     caption=title,
@@ -2597,7 +2635,8 @@ class YouTubeWarmup:
                     search_topic=fresh_sig.search_topic,
                 )
             if (
-                not self._is_nsf2_long_session()
+                not is_own_fresh
+                and not self._is_nsf2_long_session()
                 and not is_skip
                 and (matched or not self.spec.niche_keywords)
                 and self.driver.watch_s >= self.spec.engage_after_s
@@ -2607,12 +2646,13 @@ class YouTubeWarmup:
                         fresh_els, tid, creator, title, max(1.0, (total_target_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
                     )
 
-            if (self.spec.seed_and_steer and matched and self.driver.niche_watch_share() < 0.85
+            if (not is_own_fresh and self.spec.seed_and_steer and matched and self.driver.niche_watch_share() < 0.85
                     and self._visit_feed_channel(fresh_els, creator)):
                 self.driver.swipe_next_feed_item()
                 continue
             if (
-                not self._is_nsf2_long_session()
+                not is_own_fresh
+                and not self._is_nsf2_long_session()
                 and matched
                 and should_visit_niche_profile(
                     self.driver, visits_done=profile_visits, max_visits=1, watch_left_s=total_target_s - self.driver.watch_s,
@@ -2659,7 +2699,7 @@ class YouTubeWarmup:
                     self.driver.swipe_next_feed_item()
 
     def _run_randomized_engage(self, els: list[Element], tid: str, creator: str, title: str, est_left: float, *, is_shorts: bool) -> None:
-        if not tid:
+        if not tid or self.driver.is_own_handle(creator):
             return
         actions = [
             lambda cur: self._like_if_due(cur, tid, creator, title, est_left),
