@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -129,12 +130,13 @@ def test_u2screen_rebinds_and_retries_on_remote_disconnected(monkeypatch: pytest
 
     els = screen._read_elements_once()
     assert len(els) == 1 and els[0].text == "OK"
-    screen.tap_xy(50, 50)
+    with pytest.raises(http.client.RemoteDisconnected):
+        screen.tap_xy(50, 50)
     screen.press_back()
     screen.swipe_curve(SwipePlan(points=[(500, 1800), (500, 500)], duration_s=0.3, segment_steps=10))
 
     assert dev.restarts == 4
-    assert dev.calls == {"dump": 2, "click": 2, "press": 2, "swipe": 2}
+    assert dev.calls == {"dump": 2, "click": 1, "press": 2, "swipe": 2}
 
 
 def test_u2screen_never_swallows_session_cutoff(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -663,11 +665,14 @@ def test_c_c10_1_vpn_and_pip_recovery_re_raises_fatal_stops(monkeypatch: pytest.
     from robotapp.window import LockHeld, OutsideWindow, WIB
 
     class _StubAdbPhone(AdbPhone):
-        def __init__(self) -> None:
+        def __init__(self, *, fail_shell: bool = True) -> None:
             self.serial = "adb-wifi"
+            self._fail_shell = fail_shell
 
         def shell(self, cmd: str, timeout: int = 60) -> str:
-            raise OutsideWindow("blackout during statusbar collapse")
+            if self._fail_shell:
+                raise OutsideWindow("blackout during statusbar collapse")
+            return ""
 
         def force_stop(self, package: str, user: int = 0) -> str:
             raise LockHeld("lock lost")
@@ -708,13 +713,48 @@ def test_c_c10_1_vpn_and_pip_recovery_re_raises_fatal_stops(monkeypatch: pytest.
     with pytest.raises(OutsideWindow):
         driver._resume_app_after_vpn(clock.now() + 5.0)
 
-    # 3. _dismiss_foreign_pip must re-raise LockHeld on secondary user, and no-op on User 0 (C-C3-2)
+    # 3. _dismiss_foreign_pip must re-raise fatal stops (OutsideWindow from shell, LockHeld from force_stop)
+    #    on secondary user, skip force_stop during active upload, and no-op on User 0 (C-C3-2).
     mixed = [
         Element(resource_id="com.zhiliaoapp.musically:id/desc", text="clip", bounds=(0, 0, 100, 100)),
         Element(resource_id="com.google.android.youtube:id/reel_play_pause_button", desc="Play video", bounds=(700, 1600, 900, 1900)),
     ]
-    with pytest.raises(LockHeld):
+    with pytest.raises(OutsideWindow):
         driver._dismiss_foreign_pip(mixed)
+
+    driver_lock = WarmupSessionDriver(
+        spec, _StubAdbPhone(fail_shell=False), FakeScreen(), lambda e: None,
+        clock=clock.now, sleep=clock.sleep,
+        wall_clock=lambda: datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB),
+    )
+    driver_lock.app_package = "com.zhiliaoapp.musically"
+    with pytest.raises(LockHeld):
+        driver_lock._dismiss_foreign_pip(mixed)
+
+    stopped_upload: list[str] = []
+
+    class _UploadingAdbPhone(AdbPhone):
+        def __init__(self) -> None:
+            self.serial = "adb-wifi"
+
+        def shell(self, cmd: str, timeout: int = 60) -> str:
+            return (
+                "NotificationRecord(0x1: pkg=com.google.android.youtube user=UserHandle{11} "
+                "android.title=String (Uploading video...) android.progress=45 android.progressMax=100)"
+            )
+
+        def force_stop(self, package: str, user: int = 0) -> str:
+            stopped_upload.append(package)
+            return ""
+
+    driver_up = WarmupSessionDriver(
+        spec, _UploadingAdbPhone(), FakeScreen(), lambda e: None,
+        clock=clock.now, sleep=clock.sleep,
+        wall_clock=lambda: datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB),
+    )
+    driver_up.app_package = "com.zhiliaoapp.musically"
+    assert driver_up._dismiss_foreign_pip(mixed) is False
+    assert stopped_upload == []
 
     spec_u0 = WarmupSpec(
         job_id="j_u0", brand="g2g", brand_id="f3a1aa5a", user=0, proxy_id="", profile_id="p_u0",
@@ -833,6 +873,148 @@ def test_h_c10_1_max_watch_s_85_preserves_full_and_can_write_on_long_short_clips
     assert spent <= 20.5
     assert full is False
     assert driver.can_write("like") is False
+
+
+def test_h_c3_2_ig_comments_sheet_ignores_caption_reply_and_h_n2_refresh_stops_on_app_exit() -> None:
+    import robotapp.warmup.nichebench as bench
+    from robotapp.adb import AdbPhone
+    from robotapp.warmup.first_post import refresh_feed_tab
+
+    # H-C3-2: a Reel caption containing "Reply" must NOT be mistaken for an open comments sheet.
+    reel_with_reply_caption = [
+        Element(resource_id="com.instagram.android:id/clips_caption_text", text="Reply to @fan about hololive", bounds=(40, 1900, 820, 2000)),
+        Element(text="Reply", resource_id="com.instagram.android:id/clips_caption_text", bounds=(40, 1900, 200, 1960), clickable=True),
+    ]
+    assert bench._is_ig_comments_sheet(reel_with_reply_caption) is False
+
+    real_sheet = [
+        Element(text="Comments", bounds=(400, 400, 680, 480)),
+        Element(text="Reply", bounds=(80, 1000, 220, 1050), clickable=True),
+    ]
+    assert bench._is_ig_comments_sheet(real_sheet) is True
+
+    # H-N2: refresh_feed_tab must stop pressing Back if fore_app() left the target app.
+    class _ExitedPhone(AdbPhone):
+        def __init__(self) -> None:
+            self.serial = "adb-wifi"
+            self._link_lost_since = None
+            self.in_app = True
+
+        def fore_app(self) -> tuple[str, int]:
+            return ("com.instagram.android" if self.in_app else "com.transsion.XOSLauncher", 11)
+
+        def focused_window(self) -> str:
+            return "com.instagram.android/com.instagram.mainactivity.InstagramMainActivity" if self.in_app else "com.transsion.XOSLauncher/.Launcher"
+
+        def battery(self) -> Any:
+            return SimpleNamespace(level=80, temperature_c=35.0)
+
+    class _BackExitScreen:
+        def __init__(self, phone: _ExitedPhone) -> None:
+            self.phone = phone
+            self.backs = 0
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def elements(self) -> list[Element]:
+            return [Element(resource_id="com.instagram.android:id/search_box", text="Search", bounds=(40, 100, 900, 200))]
+
+        def press_back(self) -> None:
+            self.backs += 1
+            self.phone.in_app = False
+
+    from datetime import datetime
+    from robotapp.window import WIB
+
+    phone = _ExitedPhone()
+    screen = _BackExitScreen(phone)
+    clock = _SimClock()
+    spec = WarmupSpec(
+        job_id="j_hn2", brand="vtubers", brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11, proxy_id="", profile_id="p_hn2", platform="instagram", day_index=1,
+        targets={"watch_time_s": 120}, test_mode=True,
+    )
+    driver = WarmupSessionDriver(
+        spec, phone, screen, lambda e: None,
+        clock=clock.now, sleep=clock.sleep,
+        wall_clock=lambda: datetime(2026, 12, 16, 1, 0, 0, tzinfo=WIB),
+    )
+    worker = SimpleNamespace(
+        driver=driver, screen=screen, spec=spec, package="com.instagram.android",
+        poster=SimpleNamespace(_back_to_feed=lambda: None),
+    )
+    assert refresh_feed_tab(worker, wait_s=0.1) is False
+    assert screen.backs == 1
+
+
+def test_c_c3_1_run_live_finally_skips_force_stop_during_blackout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+    from datetime import datetime
+    import robotapp.warmup.nichebench as bench
+    from robotapp.window import OutsideWindow
+
+    cur_t = [datetime(2026, 12, 16, 5, 29, 55, tzinfo=bench.WIB)]
+    force_stops: list[str] = []
+
+    class _BlackoutWorker:
+        package = "com.zhiliaoapp.musically"
+
+        def __init__(self, driver: Any) -> None:
+            self.driver = driver
+            self.spec = driver.spec
+            self.screen = driver.screen
+            self.poster = SimpleNamespace(_open=lambda: None, _back_to_feed=lambda: None, _handle=lambda **_kw: bench.HANDLES["tiktok"])
+
+        def _run_seed_phase(self) -> bool:
+            cur_t[0] = datetime(2026, 12, 16, 5, 30, 5, tzinfo=bench.WIB)
+            raise OutsideWindow("05:30 blackout reached")
+
+    fake_screen = SimpleNamespace(
+        size=lambda: (1080, 2460),
+        elements=lambda **_kw: [],
+        detach=lambda: None,
+    )
+    monkeypatch.setattr(bench, "frozen_checksum", lambda: "chk")
+    monkeypatch.setattr(bench, "PhoneLock", lambda **_kw: SimpleNamespace(acquire=lambda **_k: True, release=lambda: True))
+    monkeypatch.setattr(bench, "check_main_status_idle", lambda: None)
+    monkeypatch.setattr(bench, "default_ledger_path", lambda _root: tmp_path / "ledger.json")
+    monkeypatch.setattr(bench, "can_live_search", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(
+        bench,
+        "open_pinned_probe_phone",
+        lambda *_a, **_k: SimpleNamespace(
+            serial="usb-test",
+            transport_kind="usb",
+            expected_model=bench.MODEL,
+            guard=SimpleNamespace(check=lambda *_a: None, cleanup=nullcontext),
+            battery=lambda: SimpleNamespace(temperature_c=38.0, level=80),
+            shell=lambda cmd, **_k: "11" if "get-current-user" in cmd else "60000",
+            switch_user=lambda _u: None,
+            stop_user=lambda _u: None,
+            force_stop=lambda pkg, user=0: force_stops.append(f"{pkg}:{user}"),
+        ),
+    )
+    monkeypatch.setattr(bench, "wake_screen_stealth", lambda *_a, **_k: None)
+    monkeypatch.setattr(bench, "ensure_standby_active", lambda *_a, **_k: None)
+    monkeypatch.setattr(bench, "ensure_vpn", lambda *_a, **_k: True)
+    monkeypatch.setattr(bench, "vpn_state", lambda *_a, **_k: {"up": True, "sfa_alive": True})
+    monkeypatch.setattr(bench, "vpn_ready", lambda _s: True)
+    monkeypatch.setattr(bench.U2Screen, "connect", staticmethod(lambda *_a, **_k: fake_screen))
+    monkeypatch.setattr(bench, "verify_u2_binding", lambda *_a, **_k: None)
+    monkeypatch.setattr(bench, "verify_probe_account", lambda *_a, **_k: bench.HANDLES["tiktok"])
+    monkeypatch.setattr(bench, "cleanup_probe", lambda *_a, **_k: None)
+    monkeypatch.setattr(bench.timezone, "set_zone", lambda *_a, **_k: None)
+    monkeypatch.setitem(bench.RUNNERS, "tiktok", _BlackoutWorker)
+    monkeypatch.setattr(bench, "WatchEvidence", lambda *_a, **_k: SimpleNamespace(
+        score=lambda _res: None, metric_events=[], playback_evidence=[], nsf2_metrics={"searches": 0, "niche_watches": 0}, stream_verified=set(),
+    ))
+
+    bench.run_live(
+        "tiktok", minutes=6.0, sample_feed=3, label="tt_blackout", out_dir=tmp_path / "out",
+        allow_writes=False, vtubers_build_probe=True, verified_mdns=True, now=lambda: cur_t[0], sleep=lambda _s: None,
+    )
+    assert force_stops == []
 
 
 

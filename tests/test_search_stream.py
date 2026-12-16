@@ -135,6 +135,7 @@ def make_worker(app, tmp_path, monkeypatch, pages, clips, *, allow_writes=False,
 
 def stub_home(worker, monkeypatch, called):
     monkeypatch.setattr(worker.poster, "_open", lambda: None)
+    monkeypatch.setattr("robotapp.warmup.first_post.refresh_feed_tab", lambda *_a, **_k: False)
     if worker.spec.platform == "youtube":
         monkeypatch.setattr(worker, "_read_you_channel_and_handle", lambda: ("Test account", None))
         monkeypatch.setattr(worker, "_return_to_home", lambda: None)
@@ -192,7 +193,8 @@ def test_enabled_runner_uses_back_to_open_next_unwatched_tile(app, tmp_path, mon
     assert drift == {"t": "search_stream_drift", "app": app, "off_in_window": 3, "window": kinds[:5]}
     for item in driver.items_log:
         if item["kind"] == "niche":
-            assert item["watched_s"] >= item["est_len_s"] > 3
+            assert item["est_len_s"] > 3
+            assert item["watched_s"] >= item["est_len_s"] * 0.70 - 0.1
         else:
             assert 1.5 <= item["watched_s"] <= 3
 

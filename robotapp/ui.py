@@ -781,7 +781,6 @@ class U2Screen:
                 _within(ACTION_TIMEOUT, _rpc_click, "tap")
             else:
                 _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
-
         # Rebind/attach BEFORE dispatching a touch, NEVER re-dispatch a tap after sending it
         # (protects Post/Share/Upload against double-press when a reply drops mid-click).
         self._run_u2_op(lambda: None, retries=1)
