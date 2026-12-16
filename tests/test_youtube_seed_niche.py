@@ -938,3 +938,48 @@ def test_seed_channel_opens_channel_filter_when_tall_sponsored_blocks_view_chann
     assert yt._seed_channel(target, seed_deadline_t=clock.now() + 180.0) is True
     assert filter_calls == [1]
     assert yt._seeded_handles == ["hololiveenglish"]
+
+
+def test_open_search_edit_backs_out_of_toolbarless_sponsored_feed() -> None:
+    """yt_fx_38 screen-0023: when a full-screen Sponsored feed hides Search, press Back and retry."""
+    clock = SimClock()
+    hidden_toolbar = [
+        Element(resource_id="com.google.android.youtube:id/view_pager", bounds=(0, 0, 1080, 2340)),
+        Element(desc="Sponsored - Google AI Pro", bounds=(0, 2172, 1080, 2340), clickable=True),
+    ]
+    with_search = [
+        Element(desc="Search", bounds=(828, 108, 954, 252), clickable=True),
+        Element(desc="Home", bounds=(0, 2196, 270, 2340), clickable=True),
+    ]
+    search_open = [
+        Element(text="Search YouTube", resource_id="com.google.android.youtube:id/search_edit_text", bounds=(168, 132, 672, 228), clickable=True),
+    ]
+
+    class _FullscreenAdScreen(XmlReplayScreen):
+        def __init__(self) -> None:
+            super().__init__("youtube", clock=clock, start_screen="home")
+            self._size = (1080, 2460)
+            self.stage = "ad"
+            self.backs = 0
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.stage == "ad":
+                return list(hidden_toolbar)
+            if self.stage == "with_search":
+                return list(with_search)
+            return list(search_open)
+
+        def press_back(self):
+            self.backs += 1
+            if self.stage == "ad":
+                self.stage = "with_search"
+
+        def tap(self, element):
+            if element.says("Search"):
+                self.stage = "search_open"
+
+    scr = _FullscreenAdScreen()
+    yt = runner(clock, scr, watch_time=600)
+    assert yt._open_search_edit(allow_existing_query=False) is True
+    assert scr.backs == 1
+    assert scr.stage == "search_open"

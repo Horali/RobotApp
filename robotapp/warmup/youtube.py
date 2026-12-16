@@ -531,7 +531,7 @@ class YouTubeWarmup:
 
     def _open_search_edit(self, *, allow_existing_query: bool = False) -> bool:
         _, height = self.screen.size()
-        for _ in range(3):
+        for attempt in range(3):
             cur = filter_app_elements(self.screen.elements())
             if self._has_search_input(cur):
                 return True
@@ -545,7 +545,25 @@ class YouTubeWarmup:
                 or next((e for e in cur if e.enabled and e.bounds[1] < height * 0.25 and e.says("Search")), None)
                 or self._find_search_button_with_ocr()
             )
-            if btn is None or not self.driver.safe_tap(btn):
+            if btn is None:
+                if attempt < 2:
+                    self.driver.check_environment(cur)
+                    if getattr(self.driver, "recovered_focus", False):
+                        continue
+                    home_tab = next(
+                        (e for e in cur if e.enabled and e.bounds[1] > height * 0.85 and e.says("Home")),
+                        None,
+                    )
+                    if home_tab is not None and self.driver.safe_tap(home_tab):
+                        self.driver.pause(1.5)
+                        continue
+                    if hasattr(self.screen, "press_back"):
+                        self.screen.press_back()
+                        self.driver.pause(1.2)
+                        self.driver.check_environment()
+                        continue
+                return False
+            if not self.driver.safe_tap(btn):
                 return False
             self.driver.pause(1.2)
             after = filter_app_elements(self.screen.elements())
