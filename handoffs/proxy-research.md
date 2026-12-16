@@ -1,37 +1,51 @@
-# Proxy research for 6 new brands (no buying)
+# Proxy research for 6 new brands (no budget now)
 
 Status: waiting
-Needs user: pick a proxy option
-Updated: 2026-12-16 19:12
+Needs user: no (waiting for proxy budget; see buy-first list)
+Updated: 2026-12-16 20:19
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 
 ## Goal and why
-Queen Hora plans 6 new brands: phone (Infinix) = 3 US (1 hers, 2 for friend Une) + 1 Indonesian; laptop (Chameleon/Camoufox) = 2 US. Today only `us-ps-2-newyork` (`id dbe4201d`, exit `65.195.107.138`, **Proxy-Seller** Dedicated US ISP) works, and Speed, Timmy, and vtubers share it. Virginia (`208.214.162.185`) expired. Each new brand needs its own clean static IP, and Une's 2 brands must not share IPs with Queen Hora's. Research only: never buy, sign up, enter payment details, or print credentials.
+Owner update (`2026-12-16 20:20 WIB`): zero budget for new proxies right now. Keep the 1 working New York proxy (`us-ps-2-newyork`, `id dbe4201d`, `65.195.107.138`) for all US brands, and run the 1 Indonesia brand on home Wi-Fi (like G2G). Friend Une's 2 US phone brands are the top priority. Research only: never buy, sign up, change proxy settings, or print credentials.
+
+## 1. Current NY proxy plan: extra sessions, ports, or IPs? (Facts)
+- **No extra exit IPs and no sticky-session pool at no cost.** Current plan is **Proxy-Seller** Dedicated US ISP (`$3.00/IP/mo`, Verizon Business `AS701`; `ClipMaker/docs/decisions.md` `2026-11-10`, `https://proxy-seller.com/isp-proxy/`).
+- Each ISP order allocates **strictly 1 static dedicated IPv4**. Its 2 protocol ports (HTTP `50100`, SOCKS5 `50101`) exit on the **exact same IP (`65.195.107.138`)**.
+- Sticky-session suffixes (`_s_`, `_ttl_`) and rotating IP pools exist **only** on Proxy-Seller's paid **Residential** (per-GB) plan (`https://proxy-seller.com/residential-proxies/`), not on static ISP.
+- Keep "100% uptime" auto-replace **OFF**: it swaps the single IP instead of adding one, breaking `verify_static_ip_lock()`. Concurrent threads per ISP IP are capped under FUP (`https://proxy-seller.com/trust-center/public-offer/`).
+
+## 2. Ranked "buy first when money comes" list (2026 prices and sources)
+1. **Priority #1 — `$3.50/mo` (or `$2.99-$3.00/mo`): 1 separate US static ISP IP for Une's 2 phone brands.** Moves Une off `us-ps-2-newyork` first. Pick **ProxyEmpire** (`$3.50/IP/mo`, 1-IP min, 100 GB FUP, no upfront KYC, zero `/24` overlap with Proxy-Seller; `https://proxyempire.io/static-residential-proxies/`). Cheaper alt: **MarsProxies** (`$2.99/IP/mo`, `$2.99` 1d test; `https://www.marsproxies.com/isp-proxies`) or **Proxy-Seller** (`~$3.00/IP/mo`, ask support for non-AS701 ASN inside 24h; `https://proxy-seller.com/isp-proxy/`).
+2. **Priority #2 — `+$3.50/mo` (`$7.00/mo` total): 2nd US static ISP IP so Une's 2 brands do not share 1 IP.** One IP per Une brand via **ProxyEmpire** (`$3.50/IP`) or **Oxylabs** Dedicated ISP (`$3.30/IP` via `$15/mo` Starter credit if solo KYC passes; `https://oxylabs.io/products/isp-proxies`).
+3. **Priority #3 — `+$3.50-$10.50/mo` (`$10.50-$17.50/mo` total): Dedicated US static ISP IPs for Queen Hora's 3 new US brands** (1 phone + 2 Chameleon laptop), moving them off `us-ps-2-newyork` (`ProxyEmpire` `$3.50/IP` or `Oxylabs` `$2.78-$3.30/IP` w/ AT&T/Comcast ASN pick).
+4. **Priority #4 — `+$2-$4/mo` (optional): Isolate the 1 Indonesia brand from G2G** via 1 Proxy-Seller ID Static ISP (`~$3/mo`, verify live stock; `https://proxy-seller.com/isp-proxy/`) or an external 4G MiFi + `by.U`/Indosat SIM (`~$2-$4/mo`; `https://www.telkomsel.com`). Never insert an ID SIM into the Infinix.
+5. **Priority #5 — Revenue-stage upgrades:** `$45-$75` OpenWrt router (`router_ssid` drops `tun0`), a `$40-$60` used Android phone (splits Une's Widevine L1 from the Infinix), or 1 US 4G/5G mobile line (`IPRoyal $130/mo`, `LTESocks ~$145/mo`, `MobileHop $180/mo` OpenVPN; `https://iproyal.com/mobile-proxies`, `https://ltesocks.io`, `https://mobilehop.com/pricing`).
+- **Avoid always:** NetNut (FBI/Google seized `2026-07-02`), 10 IPIDEA botnet brands (seized `2026-01-28`), Decodo Dedicated ISP (blocks Gmail/YouTube/Play), Bright Data (corporate KYC + raw-IP SOCKS5 block), and shared `$6` plans.
+
+## 3. Zero-cost ways to lower account linking on 1 shared IP (`$0`)
+1. **Serialize all US brands — zero overlap:** Never run a phone US Space and a laptop Chameleon US profile at the same time on `us-ps-2-newyork`. Leave **15-30+ min** idle gaps between brands to avoid FUP thread caps and timing correlation.
+2. **Stagger schedules and signups:** Spread posts across `06:00-10:00 WIB` (`6-10 PM EST`) in varying order. Never create or log in multiple new brands on the same day from `us-ps-2-newyork`: space new signups by **48-72+ hours** and keep max 2 login tries/day per app.
+3. **Zero identity or social graph overlap:** Use unique, natural non-sequential Gmails (stop `horalixscripts3/6/7/8`), unique passwords, separate recovery emails, and 1 YouTube channel per Google account. Never cross-like, cross-follow, comment, or share drafts between brands.
+4. **Strict device, Space, and browser isolation:** Use 1 Android Space per phone brand (`SIM ABSENT`, `America/New_York` TZ matching `65.195.107.138`, `en-US`, location OFF, `ipv4_only`, `always_on_vpn_lockdown=1`, zero `global http_proxy`) and 1 `pw_persistent` Chameleon profile per laptop brand (unique fingerprint seed, isolated cache, `geoip=True`, WebRTC host leaks blocked). Put the new ID brand in its own clean Space (not User 0 / G2G) with `Asia/Jakarta` TZ and no VPN.
+5. **Zero content or metadata overlap:** Use distinct niches and VOD moments (enforce ClipMaker D22), strip FFmpeg SEI/EXIF metadata, use natural filenames (never `robot-*.mp4`), and keep distinct `AccountPersona` pacing and captions.
+6. **Protect Une's accounts from test-batch blast radius:** Never run aggressive/spam `vtubers` tests or override switches (`ROBOTAPP_BUILD_MODE` posting, rapid retries) while Une shares `us-ps-2-newyork`. Follow full 3-day warmup and `<= 1 post/day` (Weeks 1-2). Keep laptop brands to YouTube/IG and limit phone TikTok count on the shared Infinix.
 
 ## Current state
-- Research complete and pushed in `docs/proxy-research-2026-12.md` (123 lines, `<= 200` limit).
-- Compared 10 Static ISP vendors + 4 Dedicated US 4G/5G Mobile benchmarks with verified `2026-12-16` official prices/terms (`Fact`) separated from `2025-2026` Reddit/BHW/Trustpilot/NodeSeek/V2EX reports (`Opinion`).
-- Flagged major 2026 disqualifications: **NetNut** (FBI/Google seized `2026-07-02`), **10 IPIDEA botnet brands** (seized `2026-01-28`), **Decodo Dedicated ISP** (blocks Gmail/YouTube/Google Play with no KYC unblock), **Bright Data** (corporate KYC + SOCKS5 raw-IP block), **SOAX** (Static ISP discontinued), **DataImpulse** (no Static ISP).
-- **Safest recommended option recorded (Queen Hora away):** Best Value split-vendor setup = **3 US IPs on ProxyEmpire** (`$10.50/mo`, Queen Hora's 1 phone + 2 laptop) + **2 US IPs on Proxy-Seller** (`$6.00/mo`, Une's 2 phone brands) + **Home Wi-Fi (`$0`)** for the 1 Indonesian brand (`$16.50/mo` total; or `+$3/mo` = `$19.50/mo` with 1 Proxy-Seller ID ISP if full isolation from G2G is wanted). Start with a 1-IP test order first.
+- Full 10-vendor + 4-mobile research is pushed in `docs/proxy-research-2026-12.md` (`ef78733`).
+- All 3 no-budget owner items are recorded above; ready to execute Priority #1 once budget is available.
 
 ## Next steps
-1. Queen Hora reviews `docs/proxy-research-2026-12.md` and picks a tier: **Best Value (`$16.50-$19.50/mo`)**, **Best Value Alt Oxylabs (`~$16.50-$20/mo`, needs solo KYC)**, **Cheaper (`$14.50-$15/mo`)**, or **Premium Hybrid (`~$146-$198/mo`)**.
-2. Pay from the real Indonesian IP (never a US VPN) via Jago/Jenius/BRImo Visa, USD-billed PayPal, or self-custody USDC (CoinGate dropped USDT Mar 2025) / USDT (Cryptomus).
-3. Buy 1 test IP first, turn auto-replace OFF and auto-renew ON, and run the Section 5 ASN/Spur/ProxyCheck/`robot leak`/upload-speed audit within the vendor's 24h swap window before scaling to all 5 US IPs.
+1. Follow Section 3 zero-cost isolation rules immediately while sharing `us-ps-2-newyork` and home Wi-Fi.
+2. When `$3.50/mo` is available, buy Priority #1 (1 US Static ISP IP for Une) from your real Indonesian IP (no US VPN), run the `docs/proxy-research-2026-12.md` Section 5 audit inside the 24h swap window, and move Une's brands onto it.
 
 ## Open problems
-- Live Indonesia Static ISP stock and cart prices on Proxy-Seller, IPRoyal, and MarsProxies are dashboard-gated.
-- Oxylabs solo KYC pass rate from Indonesia (~25% rejection overall) and Gmail/YouTube target status on Dedicated ISP need a pre-purchase support check.
-- Real `sing-box` `UDP ASSOCIATE` behavior on Oxylabs, IPRoyal, and MarsProxies US ISP ports needs a 1-IP live test (Proxy-Seller docs claim UDP, but our `2026-11-22` test measured `0x07` refused).
-- Hardware separation caveat: even on separate IPs, Une's 2 US brands on the same Infinix still share TEE Widevine L1 (`docs/debate/08-test-T2.md`).
+- Shared IP (`us-ps-2-newyork`, Verizon Business `AS701`, SOCKS5 UDP `0x07` refused) plus shared Infinix Widevine L1 (`docs/debate/08-test-T2.md`) remain active linkage risks until Priorities #1-#5 are funded.
+- CoinGate dropped USDT in March 2025 (use USDC on Polygon/Arbitrum/Base) and Coinbase Commerce closed March 31, 2026; Cryptomus still takes USDT.
 
 ## Decisions and lessons
-- Current NY vendor confirmed from `ClipMaker/docs/decisions.md` (`2026-11-10`): **Proxy-Seller** Dedicated US ISP (`$3/IP/mo`, BRImo Visa, Verizon Business `AS701`, port `53` blocked, UDP `0x07`).
-- Never insert an Indonesian SIM into the Infinix (`robotapp/leakcheck.py` requires `gsm.sim.state=ABSENT` for the 3 US Spaces). For mobile-grade ID isolation, use an external 4G MiFi hotspot or a separate ID ISP proxy.
-- Split Queen Hora's 3 US brands and Une's 2 US brands across two vendors so they cannot land in the same `/24` subnet.
-- Keep `verify_static_ip_lock()` intact: daily warmup burns `~10-20 GB/mo` per brand, so Static Residential (ISP) with `>=100 GB/IP` or unlimited FUP beats pay-per-GB rotating residential (`$150-$800/mo`).
+- Proxy-Seller Dedicated US ISP gives 1 static IPv4 (`65.195.107.138`) across both `50100`/`50101` ports — no free extra IPs or sticky pool.
+- Priority #1 spend is isolating Une's 2 US brands on a different vendor (`ProxyEmpire` `$3.50/mo`) to avoid both IP and `/24` subnet overlap with Queen Hora's brands.
 
 ## Where to look
-- Full report: `docs/proxy-research-2026-12.md`
-- Phone VPN & leak checks: `robotapp/vpn.py`, `robotapp/leakcheck.py`, `docs/proxy-udp-handoff-prompt.md`, `docs/proxy-vendor-ticket-2026-11-22.md`
-- Laptop proxy code: `../CustomBrowser/app/src/daemon/{proxies,gost-relay,proxy-mux,fast-camoufox}.ts`, `../CustomBrowser/app/ui/src/ProxiesView.tsx`, `../ClipMaker/daemon_client.py`
+- Full vendor matrix, sources, and pre-use audit checklist: `docs/proxy-research-2026-12.md`
+- Local proxy baseline & leak checks: `ClipMaker/docs/decisions.md` (`2026-11-10`), `robotapp/vpn.py`, `robotapp/leakcheck.py`, `docs/proxy-udp-handoff-prompt.md`
