@@ -58,6 +58,39 @@ YouTube reads its signed-in identity from Android's `AccountManager` in Space 11
 | Signup | 5+ | Code / Password / Nickname | [tiktok_signup_code_form.xml](../tests/fixtures/accounts/tiktok_signup_code_form.xml) | `Check your email`, `Resend code`, 6-digit OTP box (`[96,700][984,840]`), password creation, nickname/username | Live: poll Gmail notifications -> Gmail UI Inbox sync/read/delete, type 6-digit OTP, then password & nickname | **Stop at code screen** (`tiktok_signup_code_form`) or **before final `Sign up` / `Confirm`** |
 | Signup | 6 (if flagged) | Phone-Number Wall | [tiktok_signup_phone_wall.xml](../tests/fixtures/accounts/tiktok_signup_phone_wall.xml) | `For security purposes, link your phone number to your account.`, `Enter your phone number`, country picker `id=r_l` (`US +1`), `Continue` (`id=fvg`) | Default: stop immediately with `NeedsHuman`. With `--use-fallback-phone`: pick country/prefix from `.env`, type number, tap `Continue`, ask SMS `--code` | **Stop before `Continue`** (`tiktok_signup_phone_wall:Continue`) |
 
+### 3.1 TikTok "Continue with Google" (Signup, Login & Switch)
+
+Use this path when a brand's Gmail is added **by hand** as an Android Google account inside the target user space (`User N`). The robot never fetches or types a password in this flow.
+
+#### Preparing a Space by Hand for Google Sign-In
+
+1. Make sure the user space (`User N`) has its proxy VPN up with lockdown enabled.
+2. Switch to `User N` on the phone and open **Settings > Passwords & accounts (or Users & Accounts) > Add account > Google**.
+3. Sign in to the brand's Gmail account by hand on the phone (turn off Google Drive backup / location if prompted).
+4. Return the phone to `User 0` (`Asia/Jakarta`, lock free).
+5. Confirm Android lists the Gmail in `User N` (read-only): `adb -s <infinix-serial> shell dumpsys account` should show `Account {name=<gmail>, type=com.google}` under `User UserInfo{N:...}`.
+6. Optional: set `email_type: "google-signin"` on the TikTok entry in the brand/account record (`Registry.link_account_email(..., email_type="google-signin")` or Chameleon email record) so `--method auto` selects Google automatically.
+7. Run a safe dry-run first, then the live command (outside `05:30-10:00 WIB`, inside `10:00-23:30 WIB`):
+   - Dry-run signup: `robot account signup --app tiktok --user N --email <gmail> --method google --dry-run`
+   - Live signup: `robot account signup --app tiktok --user N --email <gmail> --method google`
+   - Dry-run / live login: `robot account login --app tiktok --user N --email <gmail> --method google [--dry-run]`
+   - Switch active account: `robot account switch --app tiktok --user N --email <gmail> --method google [--dry-run]`
+
+#### Screen Map & Safety Guards
+
+| Step | Screen | Fixture | Action | Guard / `--dry-run` Stop |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | Read-only space check | *`dumpsys account`* | Verify `<gmail>` exists in `User N` before entering space or launching TikTok | Missing Gmail -> `NeedsHuman` (`before_submit=True`): `"add the Gmail by hand in Settings > Accounts of user N"`. `@devloop.store` rejected. |
+| 1 | Auth Choice | [tiktok_signup_choice.xml](../tests/fixtures/accounts/tiktok_signup_choice.xml), [tiktok_login_choice.xml](../tests/fixtures/accounts/tiktok_login_choice.xml) | Navigate from `Welcome back` / wrong mode if needed, tap `Continue with Google` | Never runs `ensure_gmail` auto-add or password lookup |
+| 2 | GMS Intro Sheet (optional) | [tiktok_gms_signin_sheet.xml](../tests/fixtures/accounts/tiktok_gms_signin_sheet.xml) | Live: tap `Continue` (`id=continue_button`) | `--dry-run`: **stop before `Continue`** (`tiktok_google_intro:Continue`) |
+| 3 | GMS Account Chooser (1 or 2+ accounts) | [tiktok_gms_chooser_one_account.xml](../tests/fixtures/accounts/tiktok_gms_chooser_one_account.xml), [tiktok_gms_chooser_two_accounts.xml](../tests/fixtures/accounts/tiktok_gms_chooser_two_accounts.xml) | Match row by exact email token (`_EMAIL_RE`); live: tap matching row | **Wrong-account guard**: never tap another account or `Add another account`; stop with dump if missing. `--dry-run`: **stop before tapping row** (`tiktok_google_chooser:select_account`) |
+| 4 | Google OAuth Consent / Single-Account Card | [tiktok_gms_consent.xml](../tests/fixtures/accounts/tiktok_gms_consent.xml) | Verify displayed email matches `<gmail>` (refuse ambiguous multi-account cards); live: tap `Continue` / `Allow` / `Continue as ...` | `--dry-run`: **stop before consent tap** (`tiktok_google_consent:<button>`) |
+| 5 | Existing Account vs New Signup | *feed / profile / birthday / nickname* | Signup: complete adult birthday + nickname/username, or report `tiktok_google_existing_account` if Google already had a TikTok account. Login: read `@handle` | Login **never creates a new account** (stops with `NeedsHuman` `google_login_no_account` if TikTok opens signup birthday/nickname). CAPTCHA, SMS, `"Verify it's you"`, password/code walls, or unknown screens (>35s) stop and save a sanitized incident dump |
+
+> **Instagram note:** Instagram has **no Google sign-up or login** (Facebook, email, or phone only). Keep email + code (`GmailCodeReader` / `_poll_gmail_notification_code` for Gmail, or `DevloopCodeReader` for `@devloop.store`); passing `--app instagram --method google` is rejected.
+
+> **Picker safety rule:** The Google account picker matches the brand's **exact** Gmail address via `_EMAIL_RE` token extraction. It never taps the first account in the list and stops with a sanitized incident dump if the exact address is missing.
+
 ---
 
 ## 4. Instagram (`com.instagram.android`)

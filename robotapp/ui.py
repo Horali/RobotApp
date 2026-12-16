@@ -33,6 +33,7 @@ class Element:
     clickable: bool = False
     selected: bool = False
     checked: bool = False
+    package: str = ""
 
     @property
     def center(self) -> tuple[int, int]:
@@ -73,18 +74,19 @@ class Signature:
     none_of: tuple[str, ...] = ()
 
     def matches(self, elements: list[Element]) -> bool:
-        haystack = " \u241f ".join(f"{e.text} \u241f {e.desc}" for e in elements).lower()
+        app_elements = [e for e in elements if not is_system_ui(e)]
+        haystack = " \u241f ".join(f"{e.text} \u241f {e.desc}" for e in app_elements).lower()
         if self.all_of and not all(needle.lower() in haystack for needle in self.all_of):
             return False
         if self.any_of and not any(needle.lower() in haystack for needle in self.any_of):
             return False
-        if self.none_of and self._shows_other_screen(elements):
+        if self.none_of and self._shows_other_screen(app_elements):
             return False
         return True
 
     def _shows_other_screen(self, elements: list[Element]) -> bool:
         for element in elements:
-            if (element.resource_id or "").startswith("com.android.systemui:"):
+            if is_system_ui(element):
                 continue
             if any(element.says(label) for label in self.none_of):
                 return True
@@ -145,6 +147,17 @@ def is_system_nav(e: Element) -> bool:
     if e.resource_id.startswith("com.android.systemui:"):
         return True
     return (e.desc or "").strip().lower() in _NAV_BUTTONS and not (e.text or "").strip()
+
+
+def is_system_ui(e: Element) -> bool:
+    """True for Android SystemUI chrome and status-bar notification icons (never app screen content)."""
+    if (e.package or "") == "com.android.systemui":
+        return True
+    if (e.resource_id or "").startswith("com.android.systemui:"):
+        return True
+    if " notification:" in f"{e.text} {e.desc}".lower():
+        return True
+    return is_system_nav(e)
 
 
 ATTACH_TIMEOUT = 60.0   # one uiautomator2 attach; a healthy one takes 2-10 s
@@ -249,6 +262,7 @@ def parse_hierarchy_xml(xml: str) -> list[Element]:
                 clickable=node.get("clickable", "false") == "true",
                 selected=node.get("selected", "false") == "true",
                 checked=node.get("checked", "false") == "true",
+                package=node.get("package", ""),
             )
         )
     return out

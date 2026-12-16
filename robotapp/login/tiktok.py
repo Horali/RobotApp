@@ -26,9 +26,14 @@ from ..secrets import Chameleon
 from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
 from .common import (
     AccountResult,
+    DevloopCodeReader,
     GmailCodeReader,
+    code_reader_for_email,
     derive_signup_identity,
+    is_devloop_email,
     non_system_elements,
+    normalize_auth_method,
+    require_google_account_in_space,
     resolve_fallback_phone,
     sanitize_hierarchy_xml,
     stop_with_dump,
@@ -37,6 +42,7 @@ from .common import (
 log = logging.getLogger("robotapp")
 
 TIKTOK = "com.zhiliaoapp.musically"
+GMS_PACKAGE = "com.google.android.gms"
 HOME = Signature("tiktok home", any_of=("For You", "Following", "Inbox"))
 WELCOME_BACK = Signature("tiktok welcome back", any_of=("Welcome back", "Add another account"))
 # musically in a fresh space opens straight on its login landing (measured 2026-11-21) - no guest
@@ -46,6 +52,263 @@ LANDING = Signature(
 )
 LOGIN_CHOICE = Signature("login choice", any_of=("Use phone / email / username", "Continue with Google", "Log in"))
 EMAIL_FORM = Signature("email form", any_of=("Email / Username", "Email or username", "Log in with email"))
+GOOGLE_ACCOUNT_CHOOSER = Signature("google account chooser", any_of=("Choose an account", "Pick an account"))
+GOOGLE_SIGNIN_INTRO = Signature("google signin intro", any_of=("Sign in with Google",), all_of=("How it works",))
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_SMS_WORD_RE = re.compile(r"\bsms\b")
+_RESOURCE_HANDLE_RE = re.compile(r"^@\d{6,}$")
+
+
+def _extract_tiktok_handle(elements: list[Element]) -> str | None:
+    """Return the first real ``@handle`` from app elements, ignoring numeric Android resource IDs like ``@2131829834``."""
+    for elem in non_system_elements(elements):
+        txt = (elem.text or "").strip()
+        if txt.startswith("@") and len(txt) > 1 and " " not in txt and _RESOURCE_HANDLE_RE.fullmatch(txt) is None:
+            return txt
+    return None
+
+# Security / verification walls specific to Google OAuth sign-in: never type passwords or guess.
+GOOGLE_STOP_WORDS = (
+    "verify it's you",
+    "verify it's really you",
+    "verify your identity",
+    "2-step verification",
+    "2-step",
+    "enter your password",
+    "enter password",
+    "confirm your password",
+    "re-enter your password",
+    "couldn't sign you in",
+    "couldn't find your google account",
+    "this device isn't recognized",
+    "confirm your screen lock",
+    "use your phone",
+    "security key",
+    "account has been disabled",
+    "your account has been disabled",
+    "access blocked",
+    "sign-in error",
+    "something went wrong",
+    "maximum number of attempts",
+    "send code via sms",
+    "via sms",
+    "sms code",
+    "sms verification",
+    "link your phone number",
+    "add your phone number",
+    "enter your phone number",
+    "phone number verification",
+    "verify your phone number",
+    "selfie",
+    "video selfie",
+    "government id",
+)
+
+_GOOGLE_CONSENT_PHRASES = (
+    "wants to access your google account",
+    "wants to access",
+    "google will share your",
+    "share your name, email",
+    "confirm you want to sign in",
+    "sign in to tiktok with google",
+    "use your google account to sign in",
+    "by continuing, google will share",
+    "allow tiktok to",
+    "signing in to tiktok",
+)
+
+
+def _norm_screen_text(elements: list[Element]) -> str:
+    return " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(elements)).lower().replace("\u2019", "'")
+
+
+def _extract_visible_emails(elements: list[Element]) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for elem in non_system_elements(elements):
+        for raw in (elem.text, elem.desc):
+            for match in _EMAIL_RE.findall(raw or ""):
+                addr = match.strip().lower()
+                if addr and addr not in seen:
+                    seen.add(addr)
+                    found.append(addr)
+    return found
+
+
+def _has_gms_elements(elements: list[Element]) -> bool:
+    return any((e.resource_id or "").startswith("com.google.android.gms:") for e in elements)
+
+
+def _find_continue_with_google(elements: list[Element]) -> Element | None:
+    """Locate TikTok's 'Continue with Google' button on the login or signup choice screen."""
+    exact: list[Element] = []
+    partial: list[Element] = []
+    for elem in non_system_elements(elements):
+        if not elem.enabled:
+            continue
+        if elem.bounds != (0, 0, 0, 0) and elem.bounds[1] < 280:
+            continue
+        if elem.says("Continue with Google"):
+            exact.append(elem)
+            continue
+        low = ((elem.text or "") + " " + (elem.desc or "")).lower().replace("\u2019", "'")
+        if any(p in low for p in ("continue with google", "sign up with google", "log in with google")):
+            partial.append(elem)
+    for pool in (exact, partial):
+        if not pool:
+            continue
+        clickable = next((e for e in pool if e.clickable), None)
+        return clickable if clickable is not None else pool[0]
+    return None
+
+
+def _find_google_consent_button(elements: list[Element]) -> Element | None:
+    """Find the primary consent/confirm button on a GMS or Google OAuth consent screen."""
+    gms_btn = next(
+        (e for e in non_system_elements(elements) if e.enabled and e.resource_id == "com.google.android.gms:id/continue_button"),
+        None,
+    )
+    if gms_btn is not None:
+        return gms_btn
+    continue_as: list[Element] = []
+    for elem in non_system_elements(elements):
+        if not elem.enabled:
+            continue
+        if elem.bounds != (0, 0, 0, 0) and elem.bounds[1] < 280:
+            continue
+        for raw in (elem.text, elem.desc):
+            if (raw or "").strip().lower().startswith("continue as "):
+                continue_as.append(elem)
+                break
+    if continue_as:
+        clickable = next((e for e in continue_as if e.clickable), None)
+        return clickable if clickable is not None else continue_as[0]
+
+    for label in ("Continue", "Allow", "Agree and share", "Agree", "Accept", "Confirm"):
+        matches = [
+            e
+            for e in non_system_elements(elements)
+            if e.enabled and (e.bounds == (0, 0, 0, 0) or e.bounds[1] >= 280) and e.says(label)
+        ]
+        if matches:
+            clickable = next((e for e in matches if e.clickable), None)
+            return clickable if clickable is not None else matches[0]
+    return None
+
+
+def _is_google_intro_screen(elements: list[Element], fore: str = "") -> bool:
+    """True on GMS's first-time 'Sign in with Google / How it works' interstitial (no email list)."""
+    if fore != GMS_PACKAGE and not _has_gms_elements(elements):
+        return False
+    txt = _norm_screen_text(elements)
+    if "choose an account" in txt or "pick an account" in txt:
+        return False
+    if _extract_visible_emails(elements):
+        return False
+    return "sign in with google" in txt and ("how it works" in txt or "no more passwords to remember" in txt)
+
+
+def _is_google_consent_screen(elements: list[Element], fore: str = "") -> bool:
+    """True on a Google OAuth consent screen or single-account 'Continue as ...' confirmation card."""
+    if _is_google_intro_screen(elements, fore):
+        return False
+    btn = _find_google_consent_button(elements)
+    if btn is None:
+        return False
+    txt = _norm_screen_text(elements)
+    if "choose an account" in txt or "pick an account" in txt:
+        return False
+    btn_txt = ((btn.text or "") + " " + (btn.desc or "")).strip().lower()
+    if btn_txt.startswith("continue as ") and (fore == GMS_PACKAGE or _has_gms_elements(elements) or "google" in txt):
+        return True
+    if any(phrase in txt for phrase in _GOOGLE_CONSENT_PHRASES):
+        return True
+    if (fore == GMS_PACKAGE or _has_gms_elements(elements)) and "sign in with google" in txt and _extract_visible_emails(elements):
+        return True
+    return False
+
+
+def _is_google_chooser_screen(elements: list[Element], fore: str = "") -> bool:
+    """True on Google's 'Choose an account' picker (1 or more Android Google accounts)."""
+    if _is_google_intro_screen(elements, fore) or _is_google_consent_screen(elements, fore):
+        return False
+    if WELCOME_BACK.matches(elements) and fore != GMS_PACKAGE and not _has_gms_elements(elements):
+        return False
+    if GOOGLE_ACCOUNT_CHOOSER.matches(elements):
+        return True
+    if any((e.resource_id or "").endswith(":id/account_name") for e in elements):
+        return True
+    if fore == GMS_PACKAGE or _has_gms_elements(elements):
+        txt = _norm_screen_text(elements)
+        if _extract_visible_emails(elements) or "add another account" in txt or "use another account" in txt:
+            return True
+    return False
+
+
+def _find_google_chooser_row(elements: list[Element], expected_email: str) -> tuple[Element | None, list[str]]:
+    """Return ``(matching_row, visible_emails)`` verified by exact email text; never returns another account."""
+    target = (expected_email or "").strip().lower()
+    visible = _extract_visible_emails(elements)
+    if not target or target not in visible:
+        return None, visible
+
+    candidates: list[tuple[int, int, Element]] = []
+    for elem in non_system_elements(elements):
+        if not elem.enabled:
+            continue
+        combined = f"{elem.text or ''} {elem.desc or ''}"
+        low = combined.lower()
+        if "add another account" in low or "use another account" in low:
+            continue
+        row_emails = {m.strip().lower() for m in _EMAIL_RE.findall(combined)}
+        if row_emails != {target}:
+            continue
+        rid = (elem.resource_id or "").lower()
+        exact_match = (elem.text or "").strip().lower() == target or (elem.desc or "").strip().lower() == target
+        if "account_name" in rid or "secondary_account" in rid:
+            rank = 0
+        elif exact_match:
+            rank = 1
+        elif elem.clickable:
+            rank = 2
+        else:
+            rank = 3
+        area = elem.area if elem.area > 0 else 10**12
+        candidates.append((rank, area, elem))
+
+    if not candidates:
+        return None, visible
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[0][2], visible
+
+
+def _is_birthday_screen(elements: list[Element]) -> bool:
+    """True on TikTok's launch birthdate wall or post-signup 'When's your birthday?' screen."""
+    if BIRTHDAY.matches(elements) or any(e.desc == "Month picker" for e in elements):
+        return True
+    txt = _norm_screen_text(elements)
+    return any(p in txt for p in ("when's your birthday", "what's your birthday", "enter your birthday"))
+
+
+def _is_profile_screen(elements: list[Element]) -> bool:
+    """True on TikTok's Profile tab, never on the For You feed (which also has a 'Following' tab)."""
+    if find_exact(elements, "Profile menu") is not None:
+        return True
+    if find_exact(elements, "Edit profile") is not None or find(elements, "Followers") is not None:
+        return True
+    return find(elements, "For You") is None and find_exact(elements, "Following") is not None
+
+
+def _find_profile_tab(elements: list[Element], height: int) -> Element | None:
+    """Pick the bottom-bar Profile tab, preferring the clickable container over its inner label."""
+    matches = [
+        e
+        for e in non_system_elements(elements)
+        if e.enabled and e.says("Profile") and e.bounds[1] >= height * 0.82
+    ]
+    clickable = next((e for e in matches if e.clickable), None)
+    return clickable if clickable is not None else (matches[0] if matches else None)
 
 
 def _is_phone_tab_active(elements: list[Element]) -> bool:
@@ -142,7 +405,23 @@ class TikTokLogin:
         self.incidents_dir = incidents_dir
         self.handle: str | None = None
 
-    def login(self, profile_id: str, email: str, package: str, platform: str = "tiktok") -> LoginResult:
+    def login(
+        self,
+        profile_id: str,
+        email: str,
+        package: str,
+        platform: str = "tiktok",
+        *,
+        method: str = "email",
+    ) -> LoginResult:
+        if normalize_auth_method(method) == "google":
+            res = self._google_auth_account(
+                email=email,
+                action="login",
+                package=package,
+                dry_run=False,
+            )
+            return LoginResult(handle=res.handle, logged_in=res.logged_in, reason=res.reason)
         from ..post.permissions import grant_all
 
         grant_all(self.phone, package, self.user)
@@ -226,6 +505,21 @@ class TikTokLogin:
         handle = self._read_handle()
         return LoginResult(handle=handle, logged_in=handle is not None)
 
+    def _is_wrong_foreground(self, elements: list[Element], package: str) -> bool:
+        """True when the screen clearly shows the home launcher or another unrelated app instead of ``package``."""
+        if any("launcher" in (e.package or "").lower() for e in non_system_elements(elements)):
+            return True
+        try:
+            raw_fore = self.phone.fore_app()
+            fore = (raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")).lower()
+        except Exception:  # noqa: BLE001
+            fore = ""
+        if not fore:
+            return False
+        if package.lower() in fore or GMS_PACKAGE in fore:
+            return False
+        return "launcher" in fore or "systemui" in fore
+
     def _nudge_blank_launch(
         self,
         elements: list[Element],
@@ -258,9 +552,16 @@ class TikTokLogin:
                 fore = (raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")).lower()
             except Exception:  # noqa: BLE001
                 fore = ""
-            if fore and package.lower() not in fore and (
-                "launcher" in fore
-                or not any(k in fore for k in ("gms", "vending", "permissioncontroller", "hoffnung", "packageinstaller"))
+            if (
+                any("launcher" in (e.package or "").lower() for e in non_system_elements(elements))
+                or (
+                    fore
+                    and package.lower() not in fore
+                    and (
+                        "launcher" in fore
+                        or not any(k in fore for k in ("gms", "vending", "permissioncontroller", "hoffnung", "packageinstaller"))
+                    )
+                )
             ):
                 log.warning("tiktok login: foreground is %r after %.1fs; relaunching %s", fore, elapsed_s, package)
                 try:
@@ -565,13 +866,24 @@ class TikTokLogin:
         dry_run: bool = False,
         switch: bool = False,
         expected_handle: str = "",
+        method: str = "email",
         job_id: str = "",
     ) -> AccountResult:
-        """Log in to TikTok with `email` and `secret` (or Gmail OTP). Supports `--dry-run` and `--switch`."""
+        """Log in to TikTok with `email` and `secret` (or Gmail OTP), or via Continue with Google."""
+        if normalize_auth_method(method) == "google":
+            return self._google_auth_account(
+                email=email,
+                action="switch" if switch else "login",
+                package=package,
+                dry_run=dry_run,
+                switch=switch,
+                expected_handle=expected_handle,
+                job_id=job_id,
+            )
         t0 = time.monotonic()
         act_name = "switch" if switch else "login"
         sec_strings = (secret.reveal(),) if secret is not None else ()
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="tiktok")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="tiktok", email=email)
 
         try:
             for _attempt in range(2 if switch else 1):
@@ -588,6 +900,15 @@ class TikTokLogin:
                     if self._dismiss_google_onetap(elements, package):
                         continue
                     if self._dismiss_keyboard_terms(elements):
+                        continue
+                    if self._is_wrong_foreground(elements, package):
+                        nudged = self._nudge_blank_launch(
+                            elements,
+                            package=package,
+                            elapsed_s=max(8.0, time.monotonic() - launch_start),
+                            nudged=nudged,
+                        )
+                        time.sleep(1.5)
                         continue
                     nudged = self._nudge_blank_launch(
                         elements,
@@ -679,10 +1000,23 @@ class TikTokLogin:
                     self._tap_any(("Use phone / email / username", "Log in with email"), package=package)
                     break
 
-                if find_exact(elements, "Profile menu") is None:
+                if find_exact(elements, "Profile menu") is None and not _is_profile_screen(elements):
                     self._tap_profile_tab()
-                    time.sleep(1.5)
-                    elements = self.screen.elements()
+                    prof_deadline = time.monotonic() + 10.0
+                    last_prof_tap = time.monotonic()
+                    for _poll in range(8):
+                        time.sleep(1.5)
+                        self._dismiss_play_sheet(package)
+                        elements = self.screen.elements()
+                        if _is_profile_screen(elements) or find_exact(elements, "Log in") is not None or find(elements, "Use phone / email / username") is not None:
+                            break
+                        if time.monotonic() - last_prof_tap >= 3.0 and find(elements, "For You") is not None:
+                            prof_again = _find_profile_tab(elements, self.screen.size()[1])
+                            if prof_again is not None:
+                                self.screen.tap(prof_again)
+                                last_prof_tap = time.monotonic()
+                        if time.monotonic() >= prof_deadline:
+                            break
                 if find_exact(elements, "Profile menu") is not None:
                     cur_handle = (
                         next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
@@ -855,6 +1189,18 @@ class TikTokLogin:
                 )
         elif CODE_FORM.matches(post_els) and not PASSWORD_FORM.matches(post_els):
             if dry_run:
+                if is_devloop_email(email):
+                    DevloopCodeReader.poll_fresh_code(
+                        self.phone,
+                        user=self.user,
+                        email=email,
+                        app="tiktok",
+                        existing=existing_codes,
+                        dry_run=True,
+                        wait_s=3.0,
+                        emit=self.emit,
+                        code_provider=self.code_provider,
+                    )
                 self.phone.force_stop(package, self.user)
                 return AccountResult(
                     ok=True,
@@ -945,10 +1291,25 @@ class TikTokLogin:
         birth_month: int = 5,
         birth_day: int = 14,
         use_fallback_phone: bool = False,
+        method: str = "email",
         capture_dir: Path | None = None,
         job_id: str = "",
     ) -> AccountResult:
-        """Sign up a new TikTok account by email. Supports `--dry-run` before create or OTP."""
+        """Sign up a new TikTok account by email or Continue with Google. Supports `--dry-run`."""
+        if normalize_auth_method(method) == "google":
+            return self._google_auth_account(
+                email=email,
+                action="signup",
+                package=package,
+                dry_run=dry_run,
+                username=username,
+                display_name=display_name,
+                birth_year=birth_year,
+                birth_month=birth_month,
+                birth_day=birth_day,
+                capture_dir=capture_dir,
+                job_id=job_id,
+            )
         t0 = time.monotonic()
         identity = derive_signup_identity(
             email,
@@ -965,7 +1326,7 @@ class TikTokLogin:
             fb_country, fb_prefix, fb_secret = resolve_fallback_phone()
         sec_items = [s for s in (secret.reveal() if secret is not None else "", fb_secret.reveal() if fb_secret is not None else "") if s]
         sec_strings = tuple(sec_items)
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="tiktok")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="tiktok", email=email)
 
         self._clean_launch(package)
         self._birthday()
@@ -982,6 +1343,15 @@ class TikTokLogin:
             if self._dismiss_google_onetap(els, package):
                 continue
             if self._dismiss_keyboard_terms(els):
+                continue
+            if self._is_wrong_foreground(els, package):
+                nudged = self._nudge_blank_launch(
+                    els,
+                    package=package,
+                    elapsed_s=max(8.0, time.monotonic() - launch_start),
+                    nudged=nudged,
+                )
+                time.sleep(1.5)
                 continue
             self._stop_if_blocked(els, step="signup_landing", secrets=sec_strings, job_id=job_id)
             nudged = self._nudge_blank_launch(
@@ -1239,6 +1609,18 @@ class TikTokLogin:
                 if capture_dir is not None:
                     self._save_clean_fixture(capture_dir / "tiktok_signup_code_form.xml", sec_strings)
                 if dry_run:
+                    if is_devloop_email(email):
+                        DevloopCodeReader.poll_fresh_code(
+                            self.phone,
+                            user=self.user,
+                            email=email,
+                            app="tiktok",
+                            existing=existing_codes,
+                            dry_run=True,
+                            wait_s=3.0,
+                            emit=self.emit,
+                            code_provider=self.code_provider,
+                        )
                     self.phone.force_stop(package, self.user)
                     return AccountResult(
                         ok=True,
@@ -1401,6 +1783,923 @@ class TikTokLogin:
             user=self.user,
             secrets=sec_strings,
             job_id=job_id,
+        )
+
+    def _dismiss_gms_sheet_safely(self, elements: list[Element], package: str) -> None:
+        """Close an open GMS account chooser/consent sheet and stop TikTok cleanly (used by --dry-run)."""
+        cancel_btn = next(
+            (e for e in elements if e.enabled and e.resource_id == "com.google.android.gms:id/cancel"),
+            None,
+        ) or find_exact(elements, "Cancel")
+        try:
+            if cancel_btn is not None:
+                self.screen.tap(cancel_btn)
+            else:
+                self.screen.press_back()
+            time.sleep(0.8)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.phone.force_stop(package, self.user)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _stop_if_google_blocked(
+        self,
+        elements: list[Element],
+        *,
+        step: str,
+        job_id: str,
+        before_submit: bool = False,
+    ) -> None:
+        """Stop immediately with a sanitized dump on CAPTCHA, SMS, 'verify it's you', or password/code walls."""
+        if CAPTCHA.matches(elements):
+            raise stop_with_dump(
+                f"TikTok Google sign-in hit a CAPTCHA on {step}",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step=f"{step}_captcha",
+                screen=self.screen,
+                user=self.user,
+                job_id=job_id,
+                before_submit=before_submit,
+            )
+        text = _norm_screen_text(elements)
+        for word in GOOGLE_STOP_WORDS + STOP_WORDS:
+            if word == "sms":
+                if _SMS_WORD_RE.search(text) is None:
+                    continue
+            elif word not in text:
+                continue
+            raise stop_with_dump(
+                f"TikTok Google sign-in stopped: {word}",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step=f"{step}_stop",
+                screen=self.screen,
+                user=self.user,
+                job_id=job_id,
+                before_submit=before_submit,
+            )
+        if CODE_FORM.matches(elements):
+            raise stop_with_dump(
+                "TikTok Google sign-in stopped: unexpected verification code challenge",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step=f"{step}_code_wall",
+                screen=self.screen,
+                user=self.user,
+                job_id=job_id,
+                before_submit=before_submit,
+            )
+
+    def _complete_signup_birthday(self, *, job_id: str = "") -> None:
+        """Dial an adult birthday on TikTok's signup birthday gate (supports Continue or Next)."""
+        for _ in range(3):
+            elements = self.screen.elements()
+            if not _is_birthday_screen(elements):
+                return
+            has_wheels = self._wheel(elements, "Month picker") is not None or self._wheel(elements, "Year picker") is not None
+            if has_wheels and not self._adult_birthday(elements):
+                raise stop_with_dump(
+                    "TikTok birthdate wheels would not dial to an adult year",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="google_birthday_wheels",
+                    screen=self.screen,
+                    user=self.user,
+                    job_id=job_id,
+                )
+            cur = self.screen.elements()
+            button = (
+                self._find_action_btn(cur, ("Continue", "Next"))
+                or find_exact(cur, "Continue")
+                or find_exact(cur, "Next")
+            )
+            if button is None:
+                raise stop_with_dump(
+                    "TikTok birthday screen missing tappable Continue/Next button",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="google_birthday_missing_btn",
+                    screen=self.screen,
+                    user=self.user,
+                    job_id=job_id,
+                )
+            self.screen.tap(button)
+            deadline = time.monotonic() + 20.0
+            for _poll in range(15):
+                time.sleep(1.5)
+                if not _is_birthday_screen(self.screen.elements()):
+                    return
+                if time.monotonic() >= deadline:
+                    break
+            raise stop_with_dump(
+                "TikTok birthday screen did not clear after tapping Continue/Next",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step="google_birthday_stuck",
+                screen=self.screen,
+                user=self.user,
+                job_id=job_id,
+            )
+        raise stop_with_dump(
+            "TikTok birthday screen kept reappearing during Google signup",
+            incidents_dir=self.incidents_dir,
+            shots_dir=self.shots_dir,
+            app="tiktok",
+            step="google_birthday_loop",
+            screen=self.screen,
+            user=self.user,
+            job_id=job_id,
+        )
+
+    def _google_auth_account(
+        self,
+        *,
+        email: str,
+        action: str,
+        package: str = TIKTOK,
+        dry_run: bool = False,
+        switch: bool = False,
+        expected_handle: str = "",
+        username: str = "",
+        display_name: str = "",
+        birth_year: int = 2001,
+        birth_month: int = 5,
+        birth_day: int = 14,
+        capture_dir: Path | None = None,
+        job_id: str = "",
+    ) -> AccountResult:
+        """Sign up or log in to TikTok via 'Continue with Google' using the space's Android Google account.
+
+        Never fetches or types a password. Verifies the expected Google account exists in ``self.user``
+        before launching TikTok, verifies the GMS chooser row by exact email text, stops safely on
+        CAPTCHA/SMS/verify-it's-you/unknown screens, and stops before the GMS select/consent tap in
+        ``--dry-run`` so no real account is created and no live session changes.
+        """
+        t0 = time.monotonic()
+        space_google_accounts = require_google_account_in_space(self.phone, self.user, email)
+        identity = (
+            derive_signup_identity(
+                email,
+                username=username,
+                display_name=display_name,
+                birth_year=birth_year,
+                birth_month=birth_month,
+                birth_day=birth_day,
+            )
+            if action == "signup"
+            else None
+        )
+
+        # Stage 1-2: Launch TikTok and navigate to the login/signup choice screen with "Continue with Google".
+        choice_els: list[Element] = []
+        height = self.screen.size()[1]
+        for _attempt in range(2 if (action in ("login", "switch") and switch) else 1):
+            self._clean_launch(package)
+            self._birthday()
+
+            launch_start = time.monotonic()
+            deadline = launch_start + 60.0
+            nudged = False
+            els: list[Element] = []
+            while time.monotonic() < deadline:
+                self._dismiss_play_sheet(package)
+                els = self.screen.elements()
+                if self._dismiss_google_onetap(els, package):
+                    continue
+                if self._dismiss_keyboard_terms(els):
+                    continue
+                if self._is_wrong_foreground(els, package):
+                    nudged = self._nudge_blank_launch(
+                        els,
+                        package=package,
+                        elapsed_s=max(8.0, time.monotonic() - launch_start),
+                        nudged=nudged,
+                    )
+                    if nudged and time.monotonic() - launch_start >= 16.0:
+                        nudged = False  # allow one retry if launcher persists after first relaunch
+                    time.sleep(1.5)
+                    continue
+                self._stop_if_google_blocked(els, step="google_launch", job_id=job_id, before_submit=True)
+                nudged = self._nudge_blank_launch(
+                    els,
+                    package=package,
+                    elapsed_s=time.monotonic() - launch_start,
+                    nudged=nudged,
+                )
+                if _find_continue_with_google(els) is not None:
+                    break
+                agree = find_exact(els, "Agree and continue") or find_exact(els, "Skip") or find_exact(els, "Don't allow")
+                if agree is not None and not LANDING.matches(els) and not WELCOME_BACK.matches(els):
+                    self.screen.tap(agree)
+                    time.sleep(1.5)
+                    continue
+                if WELCOME_BACK.matches(els) or LANDING.matches(els) or HOME.matches(els) or PROFILE.matches(els):
+                    break
+                time.sleep(1.2)
+            else:
+                raise stop_with_dump(
+                    "TikTok did not reach landing or feed within 60s",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="google_launch_timeout",
+                    screen=self.screen,
+                    user=self.user,
+                    job_id=job_id,
+                    before_submit=True,
+                )
+
+            if WELCOME_BACK.matches(els):
+                if action == "signup":
+                    if not self._tap_signup_entry(els):
+                        raise stop_with_dump(
+                            "TikTok Welcome back screen missing 'Sign up' control",
+                            incidents_dir=self.incidents_dir,
+                            shots_dir=self.shots_dir,
+                            app="tiktok",
+                            step="google_welcome_missing_signup",
+                            screen=self.screen,
+                            user=self.user,
+                            job_id=job_id,
+                            before_submit=True,
+                        )
+                    tap_state = {"at": time.monotonic(), "retried": False}
+
+                    def _retry_wb_signup(cur: list[Element]) -> None:
+                        if (
+                            not tap_state["retried"]
+                            and WELCOME_BACK.matches(cur)
+                            and time.monotonic() - tap_state["at"] >= 4.0
+                            and self._tap_signup_entry(cur)
+                        ):
+                            tap_state["retried"] = True
+                            tap_state["at"] = time.monotonic()
+
+                    els = self._wait_until(
+                        lambda cur: _find_continue_with_google(cur) is not None,
+                        timeout_s=20.0,
+                        step="google_signup_choice",
+                        package=package,
+                        secrets=(),
+                        job_id=job_id,
+                        before_submit=True,
+                        on_poll=_retry_wb_signup,
+                    )
+                else:
+                    add_acct = find_exact(els, "Add another account") or find(els, "Add another account")
+                    if add_acct is None:
+                        raise stop_with_dump(
+                            "TikTok Welcome back screen missing 'Add another account'",
+                            incidents_dir=self.incidents_dir,
+                            shots_dir=self.shots_dir,
+                            app="tiktok",
+                            step="google_welcome_missing_add",
+                            screen=self.screen,
+                            user=self.user,
+                            job_id=job_id,
+                            before_submit=True,
+                        )
+                    self.screen.tap(add_acct)
+                    tap_state = {"at": time.monotonic(), "retried": False}
+
+                    def _retry_wb_add(cur: list[Element]) -> None:
+                        if not tap_state["retried"] and WELCOME_BACK.matches(cur) and time.monotonic() - tap_state["at"] >= 3.0:
+                            btn = find_exact(cur, "Add another account") or find(cur, "Add another account")
+                            if btn is not None:
+                                self.screen.tap(btn)
+                                tap_state["retried"] = True
+                                tap_state["at"] = time.monotonic()
+
+                    els = self._wait_until(
+                        lambda cur: _find_continue_with_google(cur) is not None,
+                        timeout_s=20.0,
+                        step="google_login_choice",
+                        package=package,
+                        secrets=(),
+                        job_id=job_id,
+                        before_submit=True,
+                        on_poll=_retry_wb_add,
+                    )
+
+            if _find_continue_with_google(els) is not None or (LANDING.matches(els) and not HOME.matches(els)):
+                # Ensure we are on the matching choice mode (Sign up vs Log in) when a mode toggle link is shown.
+                if action == "signup" and find(els, "Sign up for TikTok") is None and (
+                    find(els, "Log in to TikTok") is not None or find(els, "Don't have an account") is not None or find(els, "Don’t have an account") is not None
+                ):
+                    if self._tap_signup_entry(els):
+                        su_tap = {"at": time.monotonic()}
+
+                        def _retry_to_signup(cur: list[Element]) -> None:
+                            if time.monotonic() - su_tap["at"] >= 3.0 and self._tap_signup_entry(cur):
+                                su_tap["at"] = time.monotonic()
+
+                        els = self._wait_until(
+                            lambda cur: (
+                                find(cur, "Sign up for TikTok") is not None
+                                or find(cur, "Use phone or email") is not None
+                                or find(cur, "Already have an account") is not None
+                            )
+                            and _find_continue_with_google(cur) is not None,
+                            timeout_s=20.0,
+                            step="google_login_to_signup_choice",
+                            package=package,
+                            secrets=(),
+                            job_id=job_id,
+                            before_submit=True,
+                            on_poll=_retry_to_signup,
+                        )
+                elif action in ("login", "switch") and find(els, "Log in to TikTok") is None and (
+                    find(els, "Sign up for TikTok") is not None or find(els, "Already have an account") is not None
+                ):
+                    if self._tap_login_entry(els):
+                        li_tap = {"at": time.monotonic()}
+
+                        def _retry_to_login(cur: list[Element]) -> None:
+                            if time.monotonic() - li_tap["at"] >= 3.0 and self._tap_login_entry(cur):
+                                li_tap["at"] = time.monotonic()
+
+                        els = self._wait_until(
+                            lambda cur: (
+                                find(cur, "Log in to TikTok") is not None
+                                or find(cur, "Use phone / email / username") is not None
+                                or find(cur, "Don't have an account") is not None
+                                or find(cur, "Don’t have an account") is not None
+                            )
+                            and _find_continue_with_google(cur) is not None,
+                            timeout_s=20.0,
+                            step="google_signup_to_login_choice",
+                            package=package,
+                            secrets=(),
+                            job_id=job_id,
+                            before_submit=True,
+                            on_poll=_retry_to_login,
+                        )
+                choice_els = els
+                break
+
+            # Opened on feed or profile: check whether an account is already signed in.
+            if not _is_profile_screen(els):
+                prof = _find_profile_tab(els, height)
+                if prof is not None:
+                    self.screen.tap(prof)
+                    prof_deadline = time.monotonic() + 24.0
+                    last_prof_tap = time.monotonic()
+                    prof_taps = 1
+                    backed_once = False
+                    for _poll in range(16):
+                        time.sleep(1.5)
+                        els = self.screen.elements()
+                        if self._dismiss_play_sheet(package, elements=els):
+                            continue
+                        if self._dismiss_google_onetap(els, package):
+                            continue
+                        if (
+                            _is_profile_screen(els)
+                            or _find_continue_with_google(els) is not None
+                            or find_exact(els, "Sign up") is not None
+                            or find_exact(els, "Log in") is not None
+                            or any(e.enabled and "sign up" in (e.text or "").lower() for e in non_system_elements(els))
+                        ):
+                            break
+                        if find(els, "For You") is not None and time.monotonic() - last_prof_tap >= 4.0 and prof_taps < 3:
+                            if prof_taps == 1 and not backed_once:
+                                self.screen.press_back()
+                                backed_once = True
+                                time.sleep(0.5)
+                                els = self.screen.elements()
+                            prof_again = _find_profile_tab(els, height)
+                            if prof_again is not None:
+                                self.screen.tap(prof_again)
+                                prof_taps += 1
+                                last_prof_tap = time.monotonic()
+                        if time.monotonic() >= prof_deadline:
+                            break
+            if _find_continue_with_google(els) is not None:
+                choice_els = els
+                break
+            if find_exact(els, "Profile menu") is not None or (
+                _is_profile_screen(els) and _extract_tiktok_handle(els) is not None
+            ):
+                if action == "signup":
+                    err = RobotError("TikTok already has a logged-in account in this space; run logout first before signup")
+                    err.before_submit = True  # type: ignore[attr-defined]
+                    raise err
+                cur_handle = _extract_tiktok_handle(els) or self._read_handle()
+                if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
+                    return AccountResult(
+                        ok=True,
+                        action=action,
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=True,
+                        dry_run=dry_run,
+                        handle=cur_handle,
+                        stopped_on="already_logged_in",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                if not switch:
+                    err = RobotError("TikTok already has a logged-in account in this space; run logout first (or pass --switch)")
+                    err.before_submit = True  # type: ignore[attr-defined]
+                    raise err
+                if dry_run:
+                    lo = self.logout_account(package, email=email, dry_run=True, job_id=job_id)
+                    return AccountResult(
+                        ok=lo.ok,
+                        action="switch",
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=True,
+                        dry_run=True,
+                        handle=cur_handle,
+                        stopped_on=f"switch_logout->{lo.stopped_on}",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                self.logout_account(package, email=email, dry_run=False, job_id=job_id)
+                continue
+
+            if not _is_profile_screen(els) and find(els, "For You") is not None:
+                raise stop_with_dump(
+                    "TikTok stayed on For You feed after tapping Profile",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="google_profile_open_timeout",
+                    screen=self.screen,
+                    user=self.user,
+                    job_id=job_id,
+                    before_submit=True,
+                )
+
+            # Guest Profile screen: tap Sign up or Log in to reach the choice screen.
+            if action == "signup":
+                if not self._tap_signup_entry(els):
+                    raise stop_with_dump(
+                        "TikTok guest profile missing 'Sign up' control",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_guest_missing_signup",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+            else:
+                li_btn = find_exact(els, "Log in") or find(els, "Log in")
+                if li_btn is not None:
+                    self.screen.tap(li_btn)
+            choice_els = self._wait_until(
+                lambda cur: _find_continue_with_google(cur) is not None,
+                timeout_s=20.0,
+                step="google_choice_from_profile",
+                package=package,
+                secrets=(),
+                job_id=job_id,
+                before_submit=True,
+            )
+            break
+
+        if capture_dir is not None:
+            self._save_clean_fixture(capture_dir / f"tiktok_google_{action}_choice.xml")
+
+        google_btn = _find_continue_with_google(choice_els) or _find_continue_with_google(self.screen.elements())
+        if google_btn is None:
+            raise stop_with_dump(
+                "TikTok auth choice screen missing 'Continue with Google' button",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step="google_button_missing",
+                screen=self.screen,
+                user=self.user,
+                job_id=job_id,
+                before_submit=True,
+            )
+        self.screen.tap(google_btn)
+        google_tap_at = time.monotonic()
+
+        # Stage 3: Walk GMS intro / account chooser / consent, then TikTok birthday / nickname / profile.
+        account_picked = False
+        intro_taps = 0
+        consent_taps = 0
+        saw_signup_step = False
+        existing_account_detected = False
+        scrolled_chooser = False
+        choice_retry_done = False
+        cand_idx = 0
+        seen_names_tried: set[str] = set()
+        last_progress = time.monotonic()
+        unknown_polls = 0
+        choice_polls = 0
+        chooser_wait_polls = 0
+        deadline = time.monotonic() + 120.0
+
+        while time.monotonic() < deadline:
+            time.sleep(1.2)
+            try:
+                raw_fore = self.phone.fore_app()
+                fore = raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")
+            except Exception:  # noqa: BLE001
+                fore = ""
+            if fore != GMS_PACKAGE:
+                self._dismiss_play_sheet(package)
+            els = self.screen.elements()
+            if self._dismiss_keyboard_terms(els):
+                last_progress = time.monotonic()
+                unknown_polls = 0
+                continue
+
+            self._stop_if_google_blocked(els, step="google_signin", job_id=job_id, before_submit=(not account_picked))
+            txt = _norm_screen_text(els)
+
+            # 1. GMS first-time "Sign in with Google / How it works" intro sheet
+            if _is_google_intro_screen(els, fore):
+                unknown_polls = 0
+                if capture_dir is not None:
+                    self._save_clean_fixture(capture_dir / "tiktok_google_intro.xml")
+                cont = _find_google_consent_button(els)
+                if cont is None:
+                    raise stop_with_dump(
+                        "Google 'Sign in with Google' intro sheet missing Continue button",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_intro_missing_continue",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+                if dry_run:
+                    self._dismiss_gms_sheet_safely(els, package)
+                    return AccountResult(
+                        ok=True,
+                        action=action,
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=False,
+                        dry_run=True,
+                        stopped_on="tiktok_google_intro:Continue",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                if intro_taps >= 2:
+                    raise stop_with_dump(
+                        "Google 'Sign in with Google' intro sheet did not advance after tapping Continue",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_intro_stuck",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+                self.screen.tap(cont)
+                intro_taps += 1
+                last_progress = time.monotonic()
+                continue
+
+            # 2. GMS Account Chooser (1 or 2+ accounts) - verify expected Gmail by exact text
+            if _is_google_chooser_screen(els, fore):
+                unknown_polls = 0
+                if capture_dir is not None:
+                    self._save_clean_fixture(capture_dir / "tiktok_google_chooser.xml")
+                row, visible_emails = _find_google_chooser_row(els, email)
+                if row is None:
+                    if not scrolled_chooser and len(visible_emails) >= 3 and any((e.resource_id or "").endswith(":id/list") for e in els):
+                        self.screen.swipe_up()
+                        scrolled_chooser = True
+                        last_progress = time.monotonic()
+                        continue
+                    err = stop_with_dump(
+                        f"Google account chooser did not list expected account {email} "
+                        f"(visible: {', '.join(visible_emails) or 'none'}); refusing to pick another account",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_chooser_wrong_account",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+                    self._dismiss_gms_sheet_safely(els, package)
+                    raise err
+                if dry_run:
+                    self._dismiss_gms_sheet_safely(els, package)
+                    return AccountResult(
+                        ok=True,
+                        action=action,
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=False,
+                        dry_run=True,
+                        stopped_on="tiktok_google_chooser:select_account",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                if account_picked:
+                    chooser_wait_polls += 1
+                    if time.monotonic() - last_progress > 20.0 or chooser_wait_polls >= 15:
+                        raise stop_with_dump(
+                            "Google account chooser stayed open after tapping the expected account",
+                            incidents_dir=self.incidents_dir,
+                            shots_dir=self.shots_dir,
+                            app="tiktok",
+                            step="google_chooser_stuck",
+                            screen=self.screen,
+                            user=self.user,
+                            job_id=job_id,
+                        )
+                else:
+                    self.emit({"t": "info", "name": "google_chooser", "email": email, "visible": len(visible_emails)})
+                    self.screen.tap(row)
+                    account_picked = True
+                    chooser_wait_polls = 0
+                    last_progress = time.monotonic()
+                continue
+
+            # 3. Google OAuth Consent / Single-Account Confirm ("Continue as ...", "Allow", "Continue")
+            if _is_google_consent_screen(els, fore):
+                unknown_polls = 0
+                if capture_dir is not None:
+                    self._save_clean_fixture(capture_dir / "tiktok_google_consent.xml")
+                visible_emails = _extract_visible_emails(els)
+                if visible_emails and email.lower() not in visible_emails:
+                    err = stop_with_dump(
+                        f"Google consent screen shows wrong account ({', '.join(visible_emails)}) "
+                        f"instead of expected {email}; refusing to continue",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_consent_wrong_account",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+                    self._dismiss_gms_sheet_safely(els, package)
+                    raise err
+                if not visible_emails and not account_picked and len(space_google_accounts) != 1:
+                    err = stop_with_dump(
+                        f"Google consent screen hides email address while user {self.user} has "
+                        f"{len(space_google_accounts)} Google accounts; refusing to guess",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_consent_ambiguous_account",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+                    self._dismiss_gms_sheet_safely(els, package)
+                    raise err
+                consent_btn = _find_google_consent_button(els)
+                if consent_btn is None:
+                    unknown_polls += 1
+                    continue
+                btn_lbl = (consent_btn.text or consent_btn.desc or "Continue").strip()
+                if dry_run:
+                    self._dismiss_gms_sheet_safely(els, package)
+                    return AccountResult(
+                        ok=True,
+                        action=action,
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=False,
+                        dry_run=True,
+                        stopped_on=f"tiktok_google_consent:{btn_lbl}",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                if consent_taps >= 3:
+                    raise stop_with_dump(
+                        "Google consent screen repeated more than 3 times without advancing",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_consent_stuck",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                    )
+                self.emit({"t": "info", "name": "google_consent", "email": email, "button": btn_lbl})
+                self.screen.tap(consent_btn)
+                consent_taps += 1
+                account_picked = True
+                last_progress = time.monotonic()
+                continue
+
+            # 4. Still sitting on TikTok's choice screen waiting for GMS to open
+            if not account_picked and fore != GMS_PACKAGE and _find_continue_with_google(els) is not None:
+                choice_polls += 1
+                if not choice_retry_done and (time.monotonic() - google_tap_at >= 4.0 or choice_polls >= 4):
+                    retry_btn = _find_continue_with_google(els)
+                    if retry_btn is not None:
+                        self.screen.tap(retry_btn)
+                        choice_retry_done = True
+                        google_tap_at = time.monotonic()
+                        last_progress = time.monotonic()
+                        continue
+                if time.monotonic() - google_tap_at >= 18.0 or choice_polls >= 15:
+                    raise stop_with_dump(
+                        "TikTok did not open the Google sign-in chooser after tapping 'Continue with Google'",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_chooser_timeout",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                        before_submit=True,
+                    )
+                continue
+
+            # 5. Explicit existing-account prompt (e.g. Google already linked to a TikTok account)
+            if any(
+                k in txt
+                for k in (
+                    "already have a tiktok account",
+                    "already linked to an existing",
+                    "already associated with an existing",
+                    "existing tiktok account",
+                )
+            ):
+                unknown_polls = 0
+                login_btn = self._find_action_btn(els, ("Log in", "Continue"))
+                if dry_run and login_btn is not None:
+                    self.phone.force_stop(package, self.user)
+                    return AccountResult(
+                        ok=True,
+                        action=action,
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=False,
+                        dry_run=True,
+                        stopped_on=f"tiktok_google_existing_account:{login_btn.text or login_btn.desc or 'Log in'}",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                if login_btn is not None:
+                    existing_account_detected = True
+                    self.screen.tap(login_btn)
+                    last_progress = time.monotonic()
+                    continue
+
+            # 6. Post-Google Birthday gate
+            if _is_birthday_screen(els):
+                unknown_polls = 0
+                if action in ("login", "switch"):
+                    raise stop_with_dump(
+                        f"Google account {email} opened TikTok signup birthday screen during {action}; "
+                        "no existing TikTok account is linked (run signup instead)",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_login_no_account",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                    )
+                saw_signup_step = True
+                if capture_dir is not None:
+                    self._save_clean_fixture(capture_dir / "tiktok_google_signup_birthday.xml")
+                self._complete_signup_birthday(job_id=job_id)
+                last_progress = time.monotonic()
+                continue
+
+            # 7. Post-Google Nickname / Username creation screen
+            if any(k in txt for k in ("create nickname", "create username", "add your name", "what's your nickname", "nickname")):
+                unknown_polls = 0
+                if action in ("login", "switch"):
+                    raise stop_with_dump(
+                        f"Google account {email} opened TikTok signup nickname/username screen during {action}; "
+                        "no existing TikTok account is linked (run signup instead)",
+                        incidents_dir=self.incidents_dir,
+                        shots_dir=self.shots_dir,
+                        app="tiktok",
+                        step="google_login_no_account",
+                        screen=self.screen,
+                        user=self.user,
+                        job_id=job_id,
+                    )
+                saw_signup_step = True
+                if capture_dir is not None:
+                    self._save_clean_fixture(capture_dir / "tiktok_google_signup_username.xml")
+                final_btn = self._find_action_btn(els, ("Sign up", "Confirm", "Next", "Skip"))
+                if dry_run and final_btn is not None:
+                    self.phone.force_stop(package, self.user)
+                    return AccountResult(
+                        ok=True,
+                        action="signup",
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=False,
+                        dry_run=True,
+                        stopped_on=f"tiktok_signup_final:{final_btn.text or final_btn.desc or 'Confirm'}",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                assert identity is not None
+                if "username" in txt:
+                    candidates = identity["username_candidates"]
+                    val = str(candidates[min(cand_idx, len(candidates) - 1)])
+                    if val not in seen_names_tried:
+                        seen_names_tried.add(val)
+                        cand_idx += 1
+                        self._type_into_field(val, label="Username", package=package, dismiss_google_onetap=False)
+                elif find_exact(els, "Confirm") is not None or find_exact(els, "Next") is not None:
+                    if not seen_names_tried:
+                        seen_names_tried.add(str(identity["display_name"]))
+                        self._type_into_field(str(identity["display_name"]), label="Nickname", package=package, dismiss_google_onetap=False)
+                self._tap_any(("Confirm", "Sign up", "Next", "Continue", "Skip"), package=package, dismiss_google_onetap=False)
+                last_progress = time.monotonic()
+                continue
+
+            # 8. Reached logged-in TikTok Feed or Profile
+            if _is_profile_screen(els) or find(els, "For You") is not None:
+                handle = (_extract_tiktok_handle(els) if _is_profile_screen(els) else None) or self._read_handle()
+                if action == "signup" and (existing_account_detected or not saw_signup_step):
+                    self.emit({"t": "info", "name": "google_existing_account", "email": email, "handle": handle})
+                    return AccountResult(
+                        ok=handle is not None,
+                        action="signup",
+                        app="tiktok",
+                        user=self.user,
+                        email=email,
+                        logged_in=handle is not None,
+                        dry_run=False,
+                        handle=handle,
+                        stopped_on="tiktok_google_existing_account" if handle else "tiktok_missing_handle",
+                        elapsed_s=time.monotonic() - t0,
+                        reason="existing TikTok account linked to Google; logged in instead of signup",
+                    )
+                stopped = "tiktok_profile" if handle else ("tiktok_feed" if action == "signup" else "tiktok_missing_handle")
+                return AccountResult(
+                    ok=handle is not None,
+                    action=action,
+                    app="tiktok",
+                    user=self.user,
+                    email=email,
+                    logged_in=handle is not None,
+                    dry_run=False,
+                    handle=handle,
+                    stopped_on=stopped,
+                    elapsed_s=time.monotonic() - t0,
+                )
+
+            # 9. Routine benign TikTok onboarding / permission dialogs (never tap on GMS screens)
+            if fore != GMS_PACKAGE and not _has_gms_elements(els):
+                handled_popup = False
+                for label in ("Not now", "Don't allow", "Agree and continue", "Later", "Skip"):
+                    btn = find_exact(els, label)
+                    if btn is not None:
+                        self.screen.tap(btn)
+                        handled_popup = True
+                        last_progress = time.monotonic()
+                        unknown_polls = 0
+                        break
+                if handled_popup:
+                    continue
+
+            # 10. Unknown / stalled screen -> stop and save sanitized dump
+            unknown_polls += 1
+            if time.monotonic() - last_progress > 35.0 or unknown_polls >= 30:
+                raise stop_with_dump(
+                    "TikTok Google sign-in stalled on unrecognized screen",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="google_unknown_screen",
+                    screen=self.screen,
+                    user=self.user,
+                    job_id=job_id,
+                    before_submit=(not account_picked),
+                )
+
+        raise stop_with_dump(
+            "TikTok Google sign-in did not complete within 120s",
+            incidents_dir=self.incidents_dir,
+            shots_dir=self.shots_dir,
+            app="tiktok",
+            step="google_signin_timeout",
+            screen=self.screen,
+            user=self.user,
+            job_id=job_id,
+            before_submit=(not account_picked),
         )
 
     # -- screens -----------------------------------------------------------------------------------
@@ -1624,10 +2923,7 @@ class TikTokLogin:
             elements = wait_for(self.screen, PROFILE, 20)
         except ScreenTimeout:
             return None
-        for element in elements:
-            if element.text.startswith("@"):
-                return element.text.strip()
-        return None
+        return _extract_tiktok_handle(elements)
 
     # -- helpers -----------------------------------------------------------------------------------
     def _tap_profile_tab(self) -> None:
@@ -1699,10 +2995,18 @@ class TikTokLogin:
                 time.sleep(2.0)
         return True
 
-    def _type_into_field(self, value: str, label: str, package: str = "") -> None:
+    def _type_into_field(
+        self,
+        value: str,
+        label: str,
+        package: str = "",
+        *,
+        dismiss_google_onetap: bool = True,
+    ) -> None:
         for attempt in range(2):
             self._dismiss_play_sheet(package)
-            self._dismiss_google_onetap(self.screen.elements(), package)
+            if dismiss_google_onetap:
+                self._dismiss_google_onetap(self.screen.elements(), package)
             self._dismiss_keyboard_terms(self.screen.elements())
             elements = self.screen.elements()
             if self._dismiss_play_sheet(package, elements=elements):
@@ -1728,7 +3032,8 @@ class TikTokLogin:
                 self.screen.tap(field)
                 time.sleep(0.6)
                 self._dismiss_play_sheet(package)
-                self._dismiss_google_onetap(self.screen.elements(), package)
+                if dismiss_google_onetap:
+                    self._dismiss_google_onetap(self.screen.elements(), package)
                 self._dismiss_keyboard_terms(self.screen.elements())
             post_tap = self.screen.elements()
             log.debug(
@@ -1777,14 +3082,20 @@ class TikTokLogin:
         clickable = next((e for e in matches if e.clickable), None)
         return clickable if clickable is not None else (matches[0] if matches else None)
 
-    def _tap_any(self, labels: tuple[str, ...], package: str = "") -> None:
+    def _tap_any(
+        self,
+        labels: tuple[str, ...],
+        package: str = "",
+        *,
+        dismiss_google_onetap: bool = True,
+    ) -> None:
         for attempt in range(10):
             elements = self.screen.elements()
             if self._dismiss_play_sheet(package, elements=elements):
                 continue
             if self._dismiss_keyboard_terms(elements):
                 continue
-            if self._dismiss_google_onetap(elements, package):
+            if dismiss_google_onetap and self._dismiss_google_onetap(elements, package):
                 continue
             agree = find_exact(elements, "Agree and continue")
             if agree is not None:
@@ -1925,12 +3236,13 @@ class TikTokLogin:
         job_id: str,
         before_submit: bool = False,
         on_poll: Callable[[list[Element]], object] | None = None,
+        dismiss_google_onetap: bool = True,
     ) -> list[Element]:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             self._dismiss_play_sheet(package)
             els = self.screen.elements()
-            if self._dismiss_google_onetap(els, package):
+            if dismiss_google_onetap and self._dismiss_google_onetap(els, package):
                 continue
             self._dismiss_keyboard_terms(els)
             self._stop_if_blocked(els, step=step, secrets=secrets, job_id=job_id)
@@ -2306,7 +3618,7 @@ class TikTokLogin:
             raw_override = (cp() or "").strip()
         digits = re.sub(r"\D", "", raw_override)
         if len(digits) != 6:
-            digits = GmailCodeReader.poll_fresh_code(
+            digits = code_reader_for_email(email).poll_fresh_code(
                 self.phone,
                 user=self.user,
                 email=email,
@@ -2322,7 +3634,7 @@ class TikTokLogin:
             raise NeedsCode("tiktok")
         els = self.screen.elements()
         if not CODE_FORM.matches(els):
-            raise RuntimeError("TikTok verification code screen was lost while reading Gmail")
+            raise RuntimeError("TikTok verification code screen was lost while reading verification code")
         code_box = next(
             (
                 e

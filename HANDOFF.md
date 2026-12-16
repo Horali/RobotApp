@@ -11,6 +11,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Read `PLAN.md` first (Progress section = current state), then the task file.
 
 ## Hard rules
+- vtubers (user 11) is a TEST brand (owner, 2026-12-15): no search, write or session caps on it, account risk accepted. All other brands keep every limit.
 - Post only 06:00–10:00 WIB; warm up accounts only 00:00–05:00 WIB (`04:45` launch cutoff, `04:55` hard stop). `WindowGuard(mode="warmup")` blocks all posting. `ROBOTAPP_BUILD_MODE=1` only for build/inspection, never posting. One-day exception: only on the owner's order, via the dated `window_override.json` (see ClipMaker `docs/decisions.md` 2026-12-11).
 - Never press Post/Share/Upload twice (journal enforces one claim per upload).
 - Never touch User 0, except G2G (f3a1aa5a): the user allowed User 0 for G2G only (2026-12-02).
@@ -57,8 +58,8 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
-- Niche seed feed 2 exploration, branch `explore/niche-seed-feed-2` ([NSF2], Status: `active`; main and ClipMaker read-only): `handoffs/niche-seed-feed-2.md`.
-- Agent setup pilot: Astra orchestrator, Gemini workers, 3 code units (Status: `waiting` for the owner's go): `handoffs/agent-setup-pilot.md`.
+- Devloop `@devloop.store` email codes & alias integration (branch `feat/devloop-email-codes`, Status: `waiting` on `wrangler login` deploy; touches Devloop, ClipMaker, CustomBrowser): `handoffs/devloop-email-codes.md`.
+- Niche seed feed round 2 ([NSF2], branch `explore/niche-seed-feed-2`, worktree `RobotApp-nsf2`, Status: `active`; Astra orchestrator + Gemini workers, replaces the agent setup pilot): `docs/niche-seed-feed-2-goal-prompt.md`, task file `handoffs/niche-seed-feed-2.md` on the branch.
 - Niche text matching, Option 1 (Status: `waiting` until [NSF] lands): `handoffs/niche-text-match.md`.
 - Niche miss rate and image checks, Option 2 (Status: `waiting` on Option 1): `handoffs/niche-image-check.md`.
 - S11 warmup search and gate repairs (Status: `active`; vtubers only): `handoffs/warmup-s11.md`.
