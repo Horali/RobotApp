@@ -431,7 +431,8 @@ class TikTokWarmup:
         now_dt = self.driver.wall_clock()
         if now_dt is None:
             return deadline
-        hard_left_s = max(0.0, (must_finish_by - now_dt).total_seconds())
+        tail_s = 2.0 if self.spec.test_mode else 12.0
+        hard_left_s = max(0.0, (must_finish_by - now_dt).total_seconds() - tail_s)
         return min(deadline, self.driver.clock() + hard_left_s)
 
     def _swipe_up_vertical(
@@ -905,12 +906,18 @@ class TikTokWarmup:
         non_niche_exhausted = False
         brand = self.driver.brand_ref()
 
+        min_watch_s = 1.0 if self.spec.test_mode else 3.0
+
         def _done_for_count() -> bool:
             return verified_state.exhausted() if verified_state is not None else watched_full >= count
 
         for page_idx in range(max_pages):
             eff_deadline = self._effective_deadline(deadline)
-            if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
+            if (
+                _done_for_count()
+                or (eff_deadline - self.driver.clock()) < min_watch_s
+                or self.driver.watch_s >= target_watch_s
+            ):
                 break
             if not self._in_tiktok_app():
                 break
@@ -941,7 +948,11 @@ class TikTokWarmup:
             profile_lost = False
             for tile in tiles:
                 eff_deadline = self._effective_deadline(deadline)
-                if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
+                if (
+                    _done_for_count()
+                    or (eff_deadline - self.driver.clock()) < min_watch_s
+                    or self.driver.watch_s >= target_watch_s
+                ):
                     break
                 if not self._in_tiktok_app():
                     profile_lost = True
@@ -973,7 +984,11 @@ class TikTokWarmup:
                 dup_skips = 0
                 for step_idx in range(max_player_steps):
                     eff_deadline = self._effective_deadline(deadline)
-                    if _done_for_count() or self.driver.clock() >= eff_deadline or self.driver.watch_s >= target_watch_s:
+                    if (
+                        _done_for_count()
+                        or (eff_deadline - self.driver.clock()) < min_watch_s
+                        or self.driver.watch_s >= target_watch_s
+                    ):
                         break
                     if step_idx > 0:
                         self.driver._do_swipe_plan(self.driver.human.feed_swipe(width, height))

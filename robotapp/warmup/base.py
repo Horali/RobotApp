@@ -877,6 +877,19 @@ class WarmupSessionDriver:
             if now - self._last_pip_dismiss.get(pkg, -1e9) < 3.0:
                 continue
             self._last_pip_dismiss[pkg] = now
+            if hasattr(self.phone, "shell"):
+                from ..upload_watch import parse_upload_notifications
+
+                try:
+                    notif_dump = self.phone.shell("dumpsys notification --noredact", timeout=8) or ""
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
+                    if isinstance(self.phone, AdbPhone):
+                        continue
+                    notif_dump = ""
+                if notif_dump and parse_upload_notifications(notif_dump, pkg, user=self.spec.user).active:
+                    continue
             try:
                 self.phone.force_stop(pkg, user=self.spec.user)
                 dismissed = True
@@ -1143,7 +1156,9 @@ class WarmupSessionDriver:
         ):
             try:
                 screen_h = int(self.screen.size()[1]) if hasattr(self.screen, "size") else 2460
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
                 screen_h = 2460
             tt_val, tt_bar = find_seekbar_info(elements, "tiktok", screen_h)
             if tt_bar is not None and tt_val is None:
@@ -1272,7 +1287,9 @@ class WarmupSessionDriver:
     def _feed_fingerprint(self) -> tuple[str, ...] | None:
         try:
             els = self.screen.elements()
-        except Exception:  # noqa: BLE001 - a missed read never counts as stuck
+        except Exception as exc:  # noqa: BLE001 - a missed read never counts as stuck
+            if _is_fatal_stop(exc):
+                raise
             return None
         words = sorted(
             f"{e.text}|{e.desc}"

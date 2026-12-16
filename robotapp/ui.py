@@ -576,25 +576,23 @@ class U2Screen:
                 logging.getLogger("robotapp").warning("ui.tap_xy: InputDriver failed (%s); falling back to u2", exc)
         self._ensure_attached()
         press_ms = self.human.tap_press_ms()
-        for attempt in (0, 1):
-            try:
-                jsonrpc = getattr(self.device, "jsonrpc", None)
-                if jsonrpc is not None and hasattr(jsonrpc, "click"):
-                    def _rpc_click() -> None:
-                        try:
-                            rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
-                            jsonrpc.click(rx, ry, press_ms)
-                        except TypeError:
-                            self.device.click(x, y)
+        try:
+            jsonrpc = getattr(self.device, "jsonrpc", None)
+            if jsonrpc is not None and hasattr(jsonrpc, "click"):
+                def _rpc_click() -> None:
+                    try:
+                        rx, ry = self.device.pos_rel2abs(x, y) if hasattr(self.device, "pos_rel2abs") else (x, y)
+                        jsonrpc.click(rx, ry, press_ms)
+                    except TypeError:
+                        self.device.click(x, y)
 
-                    _within(ACTION_TIMEOUT, _rpc_click, "tap")
-                else:
-                    _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
-                break
-            except Exception as exc:  # noqa: BLE001
-                if attempt or not self._is_transient_u2_error(exc) or not self._rebind_u2():
-                    raise
-                time.sleep(0.5)
+                _within(ACTION_TIMEOUT, _rpc_click, "tap")
+            else:
+                _within(ACTION_TIMEOUT, lambda: self.device.click(x, y), "tap")
+        except Exception as exc:  # noqa: BLE001 - never replay a tap that may already have dispatched
+            if self._is_transient_u2_error(exc):
+                self._rebind_u2()
+            raise
         time.sleep(self.human.post_tap_pause_s())
 
     def tap(self, element: Element) -> None:

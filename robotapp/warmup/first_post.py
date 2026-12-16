@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 
 from ..adb import AdbPhone
 from ..errors import NeedsHuman
-from .base import SessionCutoff, filter_app_elements
+from ..fake import FakePhone
+from .base import SessionCutoff, _is_fatal_stop, filter_app_elements
 from .feed_enrich import enrich_feed_niche
 from .instagram import reel_metadata
 from .niche_extract import extract_niche_signals
@@ -490,19 +491,51 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
     labels, id_suffixes = cfg
     _, height = screen.size()
 
+    app_pkg = str(getattr(worker, "package", "") or getattr(driver, "app_package", "") or "")
+
+    def _in_target_app() -> bool:
+        if not app_pkg or isinstance(driver.phone, FakePhone) or not hasattr(driver.phone, "fore_app"):
+            return True
+        try:
+            pkg = driver.phone.fore_app()[0]
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_stop(exc):
+                raise
+            return False
+        return not pkg or pkg == app_pkg
+
+    def _already_on_home_feed(els: list[Element]) -> bool:
+        return bool(
+            platform == "tiktok"
+            and callable(getattr(worker, "_on_foryou", None))
+            and worker._on_foryou(els)
+        )
+
     driver.check_environment()
     if platform == "tiktok" and callable(getattr(worker, "_return_to_foryou", None)):
         worker._return_to_foryou()
-    worker.poster._back_to_feed()
-    app = filter_app_elements(screen.elements())
-    driver.check_environment(app)
+        app = filter_app_elements(screen.elements())
+        driver.check_environment(app)
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+        if tab is None and not _already_on_home_feed(app):
+            worker.poster._back_to_feed()
+            app = filter_app_elements(screen.elements())
+            driver.check_environment(app)
+            tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+    else:
+        worker.poster._back_to_feed()
+        app = filter_app_elements(screen.elements())
+        driver.check_environment(app)
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
 
-    tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
     for _ in range(3):
-        if tab is not None:
+        if tab is not None or not app or _already_on_home_feed(app) or not _in_target_app():
             break
         screen.press_back()
         driver.sleep(1.0)
+        if not _in_target_app():
+            tab = None
+            break
         app = filter_app_elements(screen.elements())
         driver.check_environment(app)
         tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
