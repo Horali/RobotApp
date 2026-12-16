@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 21:22
+Updated: 2026-12-16 21:29
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -17,13 +17,13 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 5. `yt_fx_22` (`kosekibijou`): `scale=0.65` blurred OCR text/spaces and punctuation jittered (`1a239ed`: `scale=1.0` + `_canonicalize_ocr_shorts_caption`).
 6. `yt_fx_23`: GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 bloat ANR (`b3dbe8d`, PM cleaned User 0). `yt_fx_35`: Shorts refresh spinner swapped feed 2s after read + stale pre-watch `Subscribe` -> `write_guard` (`07396cd`: wait for spinner + refresh live screen/OCR & verify creator before writes across all 3 platforms). `yt_fx_36`: tall `Sponsored` card above featured `View Channel` on All-results falsely set `filtered=True`, skipped `_open_channel_filter`, and scrolled into Shorts-less clipper `ahoyvtuber` (`5db1c13`: track `filter_applied` separately & require unblocked `View Channel`).
 
-## Live proof streak (target: 3/3 in a row, branch `1ba90c1`)
-1. Prior clean passes: `yt_fx_31` **PASS**, `yt_fx_34` **PASS**. `yt_fx_37` (`kosekibijou`, 2/5 verified, `len_from_ui=5/5`, `0` ANR, `0` stuck swipes) was put to sleep mid-watch at `21:14:23` by old `run_c10_probes.ps1` `keyevent 223` (now exited & replaced by Python `run_c10_probes.py`). Added all-app `screen_locked` wake+resume self-heal & `#sponsore` skip in `1ba90c1` (`73/73` tests pass).
-2. Fresh consecutive 3/3 streak on `1ba90c1`: queuing `yt_fx_38` (1/3), then `yt_fx_39` (2/3), `yt_fx_40` (3/3).
+## Live proof streak (target: 3/3 in a row, branch `0212683`)
+1. Prior clean passes: `yt_fx_31` **PASS**, `yt_fx_34` **PASS**. `yt_fx_37` fixed in `1ba90c1` (old `run_c10_probes.ps1` sleep bug exited; added all-app `screen_locked` wake+resume & `#sponsore` skip). `yt_fx_38` hit toolbar-less Sponsored Home screen hiding `Search`; fixed in `0212683` (`_open_search_edit` retries via `Home` / `Back`, `90/90` tests pass).
+2. Fresh consecutive 3/3 streak on `0212683`: queuing `yt_fx_39` (1/3), then `yt_fx_40` (2/3), `yt_fx_41` (3/3).
 
-## Current state (2026-12-16 21:22)
-- Branch `explore/nsf2-youtube` (`1ba90c1`) is clean, 0 peer commits ahead, pushed to `Horali` (`73/73` tests pass).
-- Queuing `yt_fx_38` (1/3) via `data/run_yt_probe.ps1` (Infinix cool at `38.6 C`, `49%` battery unplugged, lock free).
+## Current state (2026-12-16 21:29)
+- Branch `explore/nsf2-youtube` (`0212683`) is clean, 0 peer commits ahead, pushed to `Horali` (`90/90` tests pass).
+- Queuing `yt_fx_39` (1/3) via `data/run_yt_probe.ps1` (Infinix sleeping at `46%` battery unplugged, lock free).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
