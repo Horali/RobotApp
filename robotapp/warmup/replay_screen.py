@@ -313,6 +313,7 @@ class XmlReplayScreen(FakeScreen):
         own_handle: str = "",
         force_wrong_profile: str = "",
         hide_without_ocr: tuple[str, ...] | list[str] = (),
+        synthesize_you_handle: bool = True,
     ) -> None:
         super().__init__()
         self.app = app
@@ -323,6 +324,7 @@ class XmlReplayScreen(FakeScreen):
         self.allow_writes = allow_writes
         default_own = {"tiktok": "vtubersclips70", "instagram": "horalixscripts8", "youtube": "vtubersclips90"}.get(app, "vtubersclips70")
         self.own_handle = (own_handle or default_own).lstrip("@")
+        self.synthesize_you_handle = bool(synthesize_you_handle)
         self.force_wrong_profile = norm_handle_text(force_wrong_profile)
         self.hide_without_ocr = {s.strip().lower() for s in hide_without_ocr if s and s.strip()}
         self.ocr_reads = 0
@@ -457,7 +459,7 @@ class XmlReplayScreen(FakeScreen):
             return load_xml_elements(FIXTURES_ROOT / "accounts" / "youtube_home.xml")
         if self.screen_state == "you":
             els = load_xml_elements(FIXTURES_ROOT / "accounts" / "youtube_you_tab.xml")
-            if self.own_handle and not any((e.text or "").strip().startswith("@") for e in els):
+            if self.synthesize_you_handle and self.own_handle and not any((e.text or "").strip().startswith("@") for e in els):
                 els = list(els) + [
                     Element(text=f"@{self.own_handle}", bounds=(220, 360, 620, 415)),
                 ]

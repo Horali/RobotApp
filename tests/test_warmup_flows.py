@@ -374,7 +374,7 @@ def test_youtube_extract_handle_ignores_email_and_separates_channel_name() -> No
     spec = _spec(
         "youtube",
         brand="TestYT",
-        brand_id="test_yt_extract_brand",
+        brand_id="",
         account_handle="HoraliCript",
         targets={"watch_time_s": 0, "likes": 0, "saves": 0, "subscribes": 0, "comments": 0},
     )

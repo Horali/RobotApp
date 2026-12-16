@@ -895,7 +895,7 @@ class CapturedScreen(XmlReplayScreen):
     """
 
     def __init__(self, result: CaseResult, frames: dict[str, list[Element]], clock: SimClock):
-        super().__init__(result.app, clock=clock, own_handle=HANDLES[result.app])
+        super().__init__(result.app, clock=clock, own_handle=HANDLES[result.app], synthesize_you_handle=False)
         self.result = result
         self.frames = frames
         self._size = (1080, 2460)

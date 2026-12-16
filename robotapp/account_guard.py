@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import adb as adb_mod
+from .adb import AdbLinkLostError
 from .errors import AbortPost, NeedsHuman, NonRecoverableStop
 from .ui import Element, ScreenTimeout
+from .window import LockHeld, OutsideWindow
 
 log = logging.getLogger("robotapp")
 
@@ -67,11 +69,21 @@ def resolve_expected_account(
     from .warmup.seed_steer import norm_handle_strict
 
     clean_plat = brand_files.normalize_platform(platform)
-    raw_ref = (brand_id or "").strip() or (brand or "").strip()
+    clean_brand_id = (brand_id or "").strip()
+    raw_ref = clean_brand_id or (brand or "").strip()
+    if isinstance(user, bool):
+        return ExpectedAccount(
+            ok=False,
+            brand_id=clean_brand_id,
+            platform=clean_plat or str(platform or "").strip().lower(),
+            user=-1,
+            reason="invalid_user",
+            detail=f"invalid phone slot user {user!r} (bool not allowed)",
+        )
     if brand_files.is_off_limits_ref(brand_id) or brand_files.is_off_limits_ref(brand):
         return ExpectedAccount(
             ok=False,
-            brand_id=(brand_id or "").strip(),
+            brand_id=clean_brand_id,
             platform=clean_plat or str(platform or "").strip().lower(),
             user=int(user),
             reason="off_limits_brand",
@@ -80,15 +92,25 @@ def resolve_expected_account(
     if clean_plat not in SUPPORTED_APPS:
         return ExpectedAccount(
             ok=False,
-            brand_id=(brand_id or "").strip(),
+            brand_id=clean_brand_id,
             platform=str(platform or "").strip().lower(),
             user=int(user),
             reason="unsupported_platform",
             detail=f"unsupported platform {platform!r}",
         )
 
-    doc = brand_files.find_brand(brand_id, brands_dir=brands_dir) if brand_id else None
-    if doc is None and not brand_id and brand:
+    doc = brand_files.find_brand(clean_brand_id, brands_dir=brands_dir) if clean_brand_id else None
+    if doc is None and clean_brand_id:
+        return ExpectedAccount(
+            ok=False,
+            brand_id=clean_brand_id,
+            platform=clean_plat,
+            user=int(user),
+            source="brand_file",
+            reason="brand_file_not_found",
+            detail=f"brand file not found for brand_id {clean_brand_id!r}",
+        )
+    if doc is None and not clean_brand_id and brand:
         doc = brand_files.find_brand(brand, brands_dir=brands_dir)
 
     clean_spec = norm_handle_strict(spec_handle or "")
@@ -215,6 +237,14 @@ def _check_active_android_user(phone: Any, expected_user: int) -> tuple[bool, st
     if hasattr(phone, "shell"):
         try:
             raw = str(phone.shell("am get-current-user") or "").strip()
+        except (OutsideWindow, LockHeld, AdbLinkLostError):
+            raise
+        except NonRecoverableStop as exc:
+            if exc.scope == "phone":
+                raise
+            if isinstance(phone, adb_mod.AdbPhone):
+                return False, f"Android active user could not be read ({type(exc).__name__})"
+            return True, ""
         except Exception as exc:  # noqa: BLE001
             if isinstance(phone, adb_mod.AdbPhone):
                 return False, f"Android active user could not be read ({type(exc).__name__})"
@@ -231,6 +261,13 @@ def _check_active_android_user(phone: Any, expected_user: int) -> tuple[bool, st
             cur = phone.current_user()
             if isinstance(cur, int) and not isinstance(cur, bool) and cur != int(expected_user):
                 return False, f"expected Android user {expected_user}, active user is {cur}"
+        except (OutsideWindow, LockHeld, AdbLinkLostError):
+            raise
+        except NonRecoverableStop as exc:
+            if exc.scope == "phone":
+                raise
+            if isinstance(phone, adb_mod.AdbPhone):
+                return False, f"Android current_user() failed ({type(exc).__name__})"
         except Exception as exc:  # noqa: BLE001
             if isinstance(phone, adb_mod.AdbPhone):
                 return False, f"Android current_user() failed ({type(exc).__name__})"
@@ -281,6 +318,12 @@ def _read_on_screen_identity(
             log.warning("youtube account guard: You tab empty on first read; restarting app once before failing closed")
             try:
                 poster._open()
+            except (OutsideWindow, LockHeld, AdbLinkLostError):
+                raise
+            except NonRecoverableStop as open_stop:
+                if open_stop.scope == "phone":
+                    raise
+                raise exc from None
             except Exception:  # noqa: BLE001
                 raise exc from None
             handle, you_els, used = _read_youtube_identity_only(worker, expected_handle=expected_handle)
@@ -289,6 +332,12 @@ def _read_on_screen_identity(
     if you_els and poster is not None and hasattr(poster, "_channel_in") and screen is not None:
         try:
             channel = poster._channel_in(you_els, screen.size()[1])
+        except (OutsideWindow, LockHeld, AdbLinkLostError):
+            raise
+        except NonRecoverableStop as stop:
+            if stop.scope == "phone":
+                raise
+            channel = None
         except Exception:  # noqa: BLE001
             channel = None
     return handle, channel, you_els, used
@@ -575,31 +624,47 @@ def _open_for_identity_check(
         els = list(screen.elements()) if hasattr(screen, "elements") else []
         if platform == "tiktok" and (TT_LANDING.matches(els) or TT_WELCOME_BACK.matches(els)) and not TT_HOME.matches(els):
             return False
-        if platform == "instagram" and (IG_LOGIN.matches(els) or IG_FORM.matches(els)) and not IG_HOME.matches(els):
-            return False
+        if platform == "instagram" and not IG_HOME.matches(els):
+            if IG_LOGIN.matches(els) or IG_FORM.matches(els):
+                return False
+            low = " ".join((e.text or "") + " " + (e.desc or "") for e in els).lower()
+            if any(m in low for m in ("use another profile", "log into another account", "log in to another account")):
+                return False
         if platform == "youtube" and any("incognito" in ((e.text or "") + " " + (e.desc or "")).lower() for e in els):
             return False
         return True
 
     if platform == "instagram" and hasattr(poster, "_open"):
-        # InstagramPoster._open handles Meta's saved-profile chooser (guarded by _expect_handle),
-        # 90s cold starts, blocker dismissal, and immediately raises AbortPost on LOGIN screens.
-        poster._open()
+        # Read-only identity check: NEVER auto-tap "Continue" on Meta's saved-profile chooser!
+        try:
+            sig = inspect.signature(poster._open)
+        except (TypeError, ValueError):
+            sig = None
+        if sig is not None and "allow_saved_chooser" in sig.parameters:
+            poster._open(allow_saved_chooser=False)
+        else:
+            poster._open()
         return True
 
     wake_screen_stealth(phone, user_id=user)
     try:
         grant_all(phone, package, user)
+    except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+        raise
     except Exception:  # noqa: BLE001
         pass
     try:
         phone.force_stop(package, user)
+    except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+        raise
     except Exception:  # noqa: BLE001
         pass
     detach = getattr(screen, "detach", None)
     if callable(detach):
         try:
             detach()
+        except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+            raise
         except Exception:  # noqa: BLE001
             pass
     sleep(0.3)
@@ -610,6 +675,8 @@ def _open_for_identity_check(
         fore_pkg = ""
         try:
             fore_pkg = str((phone.fore_app() or ("", 0))[0] or "")
+        except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+            raise
         except Exception:  # noqa: BLE001
             fore_pkg = ""
         els = list(screen.elements())
@@ -617,6 +684,8 @@ def _open_for_identity_check(
             if hasattr(poster, "_clear_dialog"):
                 try:
                     poster._clear_dialog(els)
+                except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+                    raise
                 except Exception:  # noqa: BLE001
                     pass
             sleep(1.0)
@@ -640,12 +709,16 @@ def _open_for_identity_check(
             if hasattr(poster, "_dismiss_popups"):
                 try:
                     poster._dismiss_popups(els)
+                except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+                    raise
                 except Exception:  # noqa: BLE001
                     pass
             return True
         if hasattr(poster, "_clear_dialog"):
             try:
                 poster._clear_dialog(els)
+            except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+                raise
             except Exception:  # noqa: BLE001
                 pass
         sleep(1.0)
@@ -732,6 +805,8 @@ def read_app_handle_readonly(
                     if "force_ocr" in sig.parameters:
                         ocr_els = list(screen.elements(force_ocr=True))
                         return fn(ocr_els), ocr_els, True
+                except (OutsideWindow, LockHeld, AdbLinkLostError, NeedsHuman, NonRecoverableStop):
+                    raise
                 except Exception:  # noqa: BLE001
                     pass
                 return None, els, False
@@ -748,7 +823,14 @@ def read_app_handle_readonly(
                 user=user,
                 sleep=sleep,
             )
-        except (AbortPost, NeedsHuman, ScreenTimeout) as exc:
+        except NonRecoverableStop as exc:
+            if exc.kind == "logged_out":
+                log.info("account_guard: %s user %d open detected logged_out (%s)", clean_plat, user, exc)
+                return None, None
+            raise
+        except NeedsHuman:
+            raise
+        except (AbortPost, ScreenTimeout) as exc:
             log.info("account_guard: %s user %d open stopped (%s: %s)", clean_plat, user, type(exc).__name__, exc)
             return None, None
         if not opened:
@@ -762,7 +844,14 @@ def read_app_handle_readonly(
                 allow_yt_restart=False,
             )
             return handle, channel
-        except (AbortPost, NeedsHuman, ScreenTimeout) as exc:
+        except NonRecoverableStop as exc:
+            if exc.kind == "logged_out":
+                log.info("account_guard: %s user %d identity read detected logged_out (%s)", clean_plat, user, exc)
+                return None, None
+            raise
+        except NeedsHuman:
+            raise
+        except (AbortPost, ScreenTimeout) as exc:
             log.info("account_guard: %s user %d identity read stopped (%s: %s)", clean_plat, user, type(exc).__name__, exc)
             return None, None
     finally:

@@ -169,6 +169,7 @@ def test_gmail_route_swap_adds_gmail_first_switches_all_three_and_never_clears_d
 
     order: list[str] = []
     gmails_in_space: set[str] = set()
+    on_screen: dict[str, str | None] = {"youtube": "@oldbrand", "tiktok": "@oldbrand", "instagram": "@oldbrand"}
     monkeypatch.setattr("robotapp.slot_swap.account_in_space", lambda _p, _u, em: em.lower() in gmails_in_space)
 
     class _FakeGoogle:
@@ -189,6 +190,7 @@ def test_gmail_route_swap_adds_gmail_first_switches_all_three_and_never_clears_d
             assert switch is True and email == "brandmain@gmail.com"
             assert email.lower() in gmails_in_space
             order.append(f"youtube:{email}")
+            on_screen["youtube"] = "@gyt"
             return AccountResult(True, "switch", "youtube", user, email, True, False, "done", handle="@gyt")
 
     class _FakeTT:
@@ -199,6 +201,7 @@ def test_gmail_route_swap_adds_gmail_first_switches_all_three_and_never_clears_d
             assert switch is True and method == "google" and secret is None
             assert email == "brandmain@gmail.com" and expected_handle == "gtt"
             order.append(f"tiktok:{method}:{email}")
+            on_screen["tiktok"] = "@gtt"
             return AccountResult(True, "switch", "tiktok", 11, email, True, False, "done", handle="@gtt")
 
     class _FakeIG:
@@ -209,6 +212,7 @@ def test_gmail_route_swap_adds_gmail_first_switches_all_three_and_never_clears_d
             assert switch is True and email == "brandmain@gmail.com" and expected_handle == "gig"
             assert isinstance(secret, Secret) and secret.reveal() == "IgSecret!1"
             order.append(f"instagram:{email}")
+            on_screen["instagram"] = "@gig"
             return AccountResult(True, "switch", "instagram", 11, email, True, False, "done", handle="@gig")
 
     try:
@@ -222,7 +226,7 @@ def test_gmail_route_swap_adds_gmail_first_switches_all_three_and_never_clears_d
             bridge=bridge,
             brands_dir=bdir,
             sleep=lambda _s: None,
-            read_handle_fn=lambda *_a, **_k: ("@oldbrand", None),
+            read_handle_fn=lambda _p, _s, *, platform, **_k: (on_screen[platform], None),
             google_cls=_FakeGoogle,  # type: ignore[arg-type]
             youtube_cls=_FakeYT,  # type: ignore[arg-type]
             tiktok_cls=_FakeTT,  # type: ignore[arg-type]
@@ -271,12 +275,14 @@ def test_devloop_route_uses_devloop_emails_for_tt_ig_and_gmail_for_yt(monkeypatc
         },
     )
     calls: list[tuple[str, str, str]] = []
+    on_screen: dict[str, str | None] = {"youtube": None, "tiktok": None, "instagram": None}
     monkeypatch.setattr("robotapp.slot_swap.account_in_space", lambda _p, _u, _em: True)
 
     class _YT:
         def __init__(self, *a, **kw) -> None: ...
         def login_account(self, email, secret, user, **_kw):
             calls.append(("youtube", "google", email))
+            on_screen["youtube"] = "@dyt"
             return AccountResult(True, "switch", "youtube", user, email, True, False, "done", handle="@dyt")
 
     class _TT:
@@ -284,6 +290,7 @@ def test_devloop_route_uses_devloop_emails_for_tt_ig_and_gmail_for_yt(monkeypatc
         def login_account(self, email, secret, pkg, *, method="", **_kw):
             assert secret is not None and secret.reveal() == "TtDevSecret!1"
             calls.append(("tiktok", method, email))
+            on_screen["tiktok"] = "@dtt"
             return AccountResult(True, "switch", "tiktok", 12, email, True, False, "done", handle="@dtt")
 
     class _IG:
@@ -291,6 +298,7 @@ def test_devloop_route_uses_devloop_emails_for_tt_ig_and_gmail_for_yt(monkeypatc
         def login_account(self, email, secret, pkg, **_kw):
             assert secret is not None and secret.reveal() == "IgDevSecret!1"
             calls.append(("instagram", "email", email))
+            on_screen["instagram"] = "@dig"
             return AccountResult(True, "switch", "instagram", 12, email, True, False, "done", handle="@dig")
 
     outcome = run_swap_job(
@@ -302,7 +310,7 @@ def test_devloop_route_uses_devloop_emails_for_tt_ig_and_gmail_for_yt(monkeypatc
         chameleon=chameleon,
         brands_dir=bdir,
         sleep=lambda _s: None,
-        read_handle_fn=lambda *_a, **_k: (None, None),
+        read_handle_fn=lambda _p, _s, *, platform, **_k: (on_screen[platform], None),
         youtube_cls=_YT,  # type: ignore[arg-type]
         tiktok_cls=_TT,  # type: ignore[arg-type]
         instagram_cls=_IG,  # type: ignore[arg-type]

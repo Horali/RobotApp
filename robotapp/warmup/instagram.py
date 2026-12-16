@@ -11,12 +11,13 @@ import time
 from pathlib import Path
 
 from ..account_guard import preflight_warmup_account, verify_warmup_account
-from ..adb import AdbPhone
+from ..adb import AdbLinkLostError, AdbPhone
 from ..config import Settings
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.instagram import HOME, INSTAGRAM, PROFILE, InstagramPoster
 from ..ui import Element, find, find_exact
+from ..window import LockHeld, OutsideWindow
 from .base import (
     SessionCutoff,
     WarmupResult,
@@ -259,7 +260,7 @@ class InstagramWarmup:
         except SessionCutoff as stop:
             log.info("instagram warmup ended early (%s): %s", stop.reason_code, stop)
             return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
-        except NeedsHuman:
+        except (NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("instagram warmup failed: %s", exc)

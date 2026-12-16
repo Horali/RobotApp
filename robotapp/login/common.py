@@ -493,6 +493,48 @@ def _top_resumed_component(phone: Any) -> str:
     return m.group(1) if m else ""
 
 
+_EMAIL_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?![A-Za-z0-9._%+-])"
+)
+
+
+def extract_email_tokens(text: str) -> list[str]:
+    """Return lowercased full email tokens found in ``text`` (never partial substrings)."""
+    return [m.group(1).strip().lower() for m in _EMAIL_TOKEN_RE.finditer(text or "")]
+
+
+def text_has_exact_email(text: str, email: str) -> bool:
+    """True when ``email`` appears as an exact standalone email token in ``text``."""
+    target = (email or "").strip().lower()
+    return bool(target) and target in extract_email_tokens(text)
+
+
+def _find_exact_email_row(elements: list[Element], email: str) -> Element | None:
+    """Return the picker row matching ``email`` as its sole exact email token, never a substring match."""
+    target = (email or "").strip().lower()
+    if not target:
+        return None
+    exact: list[Element] = []
+    token_only: list[Element] = []
+    for elem in non_system_elements(elements):
+        if not elem.enabled:
+            continue
+        combined = f"{elem.text or ''} {elem.desc or ''}"
+        tokens = set(extract_email_tokens(combined))
+        if tokens != {target}:
+            continue
+        if (elem.text or "").strip().lower() == target or (elem.desc or "").strip().lower() == target:
+            exact.append(elem)
+        else:
+            token_only.append(elem)
+    for pool in (exact, token_only):
+        if not pool:
+            continue
+        clickable = next((e for e in pool if e.clickable), None)
+        return clickable if clickable is not None else pool[0]
+    return None
+
+
 def sync_gmail_inbox(
     phone: Any,
     screen: Any,
@@ -531,7 +573,7 @@ def sync_gmail_inbox(
             break
         txt = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
         if any(k in txt for k in ("primary", "inbox", "search in mail", "compose")) or (
-            email and email.lower() in txt and "take me to gmail" not in txt
+            email and text_has_exact_email(txt, email) and "take me to gmail" not in txt
         ):
             break
 
@@ -550,13 +592,13 @@ def sync_gmail_inbox(
         ),
         None,
     )
-    if avatar is not None and email and email.lower() not in (avatar.desc or "").lower():
+    if avatar is not None and email and not text_has_exact_email(avatar.desc or "", email):
         screen.tap(avatar)
         pick_deadline = time.monotonic() + 6.0
         while time.monotonic() < pick_deadline:
             sleep_fn(1.5)
             p_els = screen.elements()
-            row = find(p_els, email)
+            row = _find_exact_email_row(p_els, email)
             if row is not None and row.enabled:
                 screen.tap(row)
                 sleep_fn(3.0)

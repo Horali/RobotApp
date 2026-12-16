@@ -940,10 +940,11 @@ def _call_handle(fn, expected: str) -> str | None:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
         return fn()
+    extra_kw = {"strict_ocr": True} if "strict_ocr" in sig.parameters else {}
     if "expected" in sig.parameters or any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
     ):
-        return fn(expected=expected)
+        return fn(expected=expected, **extra_kw)
     pos = [
         p
         for p in sig.parameters.values()
@@ -952,8 +953,8 @@ def _call_handle(fn, expected: str) -> str | None:
     if any(p.default is inspect.Parameter.empty for p in pos) or any(
         p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
     ):
-        return fn(expected)
-    return fn()
+        return fn(expected, **extra_kw)
+    return fn(**extra_kw)
 
 
 def _call_back_to_feed(poster, initial_elements: list[Element] | None = None) -> None:
@@ -974,17 +975,11 @@ def _call_back_to_feed(poster, initial_elements: list[Element] | None = None) ->
 _ANDROID_RES_ID_HANDLE_RE = re.compile(r"^@\d{5,}$")
 _STRICT_HANDLE_TOKEN_RE = re.compile(r"^@([A-Za-z0-9._]{2,32})$")
 _OCR_AT_HANDLE_RE = re.compile(r"@\s?([A-Za-z0-9._|-]{3,35})")
-_OCR_LOOKALIKE_TRANS = str.maketrans({"0": "o", "1": "l", "i": "l", "|": "l", "5": "s", "8": "b"})
 _TT_PROBE_PROFILE_SIG = Signature(
     "tiktok probe profile",
     any_of=("Edit profile", "Followers", "Follower", "Profile menu", "Profile views", "Profile photo", "Share profile"),
     none_of=("For You",),
 )
-
-
-def _ocr_fold_key(raw: str) -> str:
-    cleaned = norm_handle_strict(strip_bidi(raw or ""))
-    return cleaned.translate(_OCR_LOOKALIKE_TRANS)
 
 
 def _match_ocr_handle_in_header(
@@ -995,12 +990,12 @@ def _match_ocr_handle_in_header(
     expected_handle: str,
     allow_bare: bool = False,
 ) -> str | None:
-    """Confirm `expected_handle` from header OCR elements only (never fabricates a wrong handle)."""
+    """Confirm `expected_handle` from header OCR elements by exact match only (never folds lookalikes or fabricates)."""
     want = norm_handle_strict(expected_handle)
     if not want:
         return None
-    want_key = _ocr_fold_key(want)
     y_limit = height * max_y_frac
+    title_bar_y_limit = height * 0.14
     for el in filter_app_elements(elements):
         if el.bounds[1] >= y_limit:
             continue
@@ -1012,12 +1007,12 @@ def _match_ocr_handle_in_header(
                 cand = match.group(1).strip("._|-")
                 if not cand or _ANDROID_RES_ID_HANDLE_RE.fullmatch(f"@{cand}"):
                     continue
-                if norm_handle_strict(cand) == want or _ocr_fold_key(cand) == want_key:
-                    return f"@{want}"
-            if allow_bare:
-                for tok in re.findall(r"[A-Za-z0-9._]{3,32}", txt):
-                    if norm_handle_strict(tok) == want or _ocr_fold_key(tok) == want_key:
-                        return want
+                if norm_handle_strict(cand) == want:
+                    return f"@{cand}"
+            if allow_bare and el.bounds[1] < title_bar_y_limit and (el.bounds[3] == 0 or el.bounds[3] <= height * 0.16):
+                # Bare tokens are allowed ONLY inside the actual title bar strip, and must match exact full token!
+                if norm_handle_strict(txt) == want:
+                    return txt
     return None
 
 
@@ -1131,7 +1126,9 @@ def _read_instagram_identity_only(worker, *, expected_handle: str = "") -> tuple
         ocr_els = _read_screen_ocr(worker, screen)
         if ocr_els:
             handle = _match_ocr_handle_in_header(
-                ocr_els, height=height, max_y_frac=0.25, expected_handle=expected_handle, allow_bare=True,
+                ocr_els, height=height, max_y_frac=0.14, expected_handle=expected_handle, allow_bare=True,
+            ) or _match_ocr_handle_in_header(
+                ocr_els, height=height, max_y_frac=0.25, expected_handle=expected_handle, allow_bare=False,
             )
     return handle, elements, True
 
@@ -1272,14 +1269,7 @@ def _extract_youtube_handle_robust(
 ) -> str | None:
     from .youtube import extract_youtube_handle
 
-    exact = extract_youtube_handle(elements, height)
-    if exact is not None:
-        return exact
-    if expected_handle:
-        return _match_ocr_handle_in_header(
-            elements, height=height, max_y_frac=0.60, expected_handle=expected_handle, allow_bare=False,
-        )
-    return None
+    return extract_youtube_handle(elements, height)
 
 
 def _read_youtube_identity_only(

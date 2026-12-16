@@ -18,6 +18,7 @@ Implements ``ClipMaker/docs/brand-setup-contract.md`` Step 2:
 from __future__ import annotations
 
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import login_policy, timezone
+from .adb import AdbLinkLostError
 from .account_guard import (
     AccountGuardResult,
     _check_active_android_user,
@@ -35,7 +37,7 @@ from .bridge_events import BridgeClient, BridgeError
 from .config import Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
 from .fake import FakePhone
-from .journal import ABORTED_BEFORE_SUBMIT, Journal
+from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import Secret
 from .login.common import (
     AccountResult,
@@ -56,7 +58,7 @@ from .spaces import restore_screen_timeout, restore_stock_ime, wake_screen_steal
 from .vpn import ensure_standby_active, vpn_state, whitelist_doze
 from .warmup import brand_files
 from .warmup.seed_steer import norm_handle_strict
-from .window import OutsideWindow, PhoneLock, describe_swap, swap_window_allowed
+from .window import LockHeld, OutsideWindow, PhoneLock, describe_swap, swap_window_allowed
 
 log = logging.getLogger("robotapp")
 
@@ -186,6 +188,14 @@ def _check_thermal_and_battery(phone: Any, *, phase: str = "start") -> tuple[boo
     """Enforce thermal (<43 C start, <45 C run) and battery (>=25% start, >=20% run) gates."""
     try:
         bat = phone.battery()
+    except (OutsideWindow, LockHeld, AdbLinkLostError):
+        raise
+    except NonRecoverableStop as exc:
+        if exc.scope == "phone":
+            raise
+        if isinstance(phone, FakePhone):
+            return True, "", None, None
+        return False, f"could not read phone battery ({type(exc).__name__})", None, None
     except Exception as exc:  # noqa: BLE001
         if isinstance(phone, FakePhone):
             return True, "", None, None
@@ -414,7 +424,12 @@ def _emit_swap_event(
         "detail": detail,
         "handle": clean_handle,
     })
-    if bridge is not None:
+    if (
+        bridge is not None
+        and (brand_id or "").strip()
+        and not isinstance(user, bool)
+        and int(user) in brand_files.PHONE_SPACE_USERS
+    ):
         bridge.record_event(
             brand_id=brand_id,
             user=int(user),
@@ -459,7 +474,12 @@ def _emit_guard_bridge_event(
         "detail": detail,
         "source": source,
     })
-    if bridge is not None:
+    if (
+        bridge is not None
+        and (brand_id or "").strip()
+        and not isinstance(user, bool)
+        and int(user) in brand_files.PHONE_SPACE_USERS
+    ):
         bridge.record_event(
             brand_id=brand_id,
             user=int(user),
@@ -511,6 +531,11 @@ def _prepare_space_for_brand(
         for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
             try:
                 phone.force_stop(pkg, 0)
+            except (OutsideWindow, LockHeld, AdbLinkLostError):
+                raise
+            except NonRecoverableStop as exc:
+                if exc.scope == "phone":
+                    raise
             except Exception:  # noqa: BLE001
                 pass
         loc_tz = str((brand_doc.get("locale") or {}).get("timezone") or "").strip()
@@ -523,10 +548,21 @@ def _prepare_space_for_brand(
     if not is_fake:
         try:
             prev_timeout = wake_screen_stealth(phone, user_id=user, extend_timeout_ms=300000)
+        except (OutsideWindow, LockHeld, AdbLinkLostError):
+            raise
+        except NonRecoverableStop as exc:
+            if exc.scope == "phone":
+                raise
+            _wake_screen(phone)
         except Exception:  # noqa: BLE001
             _wake_screen(phone)
         try:
             restore_stock_ime(phone, user)
+        except (OutsideWindow, LockHeld, AdbLinkLostError):
+            raise
+        except NonRecoverableStop as exc:
+            if exc.scope == "phone":
+                raise
         except Exception:  # noqa: BLE001
             pass
 
@@ -587,10 +623,16 @@ def run_swap_job(
     job_id = str(job.get("job_id") or f"swap-local-{uuid.uuid4().hex[:8]}").strip()
     raw_brand = str(job.get("brand_id") or "").strip().lower()
     raw_user = job.get("user")
-    try:
-        user = int(raw_user)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    if isinstance(raw_user, bool):
         user = -1
+    else:
+        try:
+            user = int(raw_user)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            user = -1
+
+    effective_report = bool(report_to_bridge) and not bool(dry_run)
+    event_bridge = bridge if effective_report else None
 
     # 1. Hard window gate (never bypassed by build mode).
     if not swap_window_allowed():
@@ -599,37 +641,39 @@ def run_swap_job(
     # 2. Validate brand & slot assignment (fail closed).
     if not raw_brand or brand_files.is_off_limits_ref(raw_brand):
         detail = f"refusing off-limits or empty brand {raw_brand!r}"
-        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=report_to_bridge)
+        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=effective_report)
         return SwapJobOutcome(job_id=job_id, brand_id=raw_brand, user=user, state="failed", detail=detail, dry_run=dry_run)
 
     if user not in brand_files.PHONE_SPACE_USERS:
         detail = f"invalid phone slot user {raw_user!r}; expected one of {brand_files.PHONE_SPACE_USERS}"
-        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=report_to_bridge)
+        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=effective_report)
         return SwapJobOutcome(job_id=job_id, brand_id=raw_brand, user=user, state="failed", detail=detail, dry_run=dry_run)
 
     brand_doc = brand_files.find_brand(raw_brand, brands_dir=brands_dir)
     if brand_doc is None:
         detail = f"brand file not found for {raw_brand!r}"
-        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=report_to_bridge)
+        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=effective_report)
         return SwapJobOutcome(job_id=job_id, brand_id=raw_brand, user=user, state="failed", detail=detail, dry_run=dry_run)
 
     brand_id = str(brand_doc["brand_id"])
     assigned_user = (brand_doc.get("device") or {}).get("phone_space_user")
-    if assigned_user is None or int(assigned_user) != user:
+    if isinstance(assigned_user, bool) or assigned_user is None or int(assigned_user) != user:
         detail = f"brand {brand_id} is assigned to space {assigned_user!r}, not slot user {user}"
-        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=report_to_bridge)
+        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=effective_report)
         return SwapJobOutcome(job_id=job_id, brand_id=brand_id, user=user, state="failed", detail=detail, dry_run=dry_run)
 
     if user == 0 and str(brand_doc.get("proxy_id") or "").strip():
         detail = f"brand {brand_id} in User 0 must not have a proxy_id"
-        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=report_to_bridge)
+        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=effective_report)
         return SwapJobOutcome(job_id=job_id, brand_id=brand_id, user=user, state="failed", detail=detail, dry_run=dry_run)
 
+    all_enabled_apps = _enabled_apps_for_brand(brand_doc, requested_apps=None)
     target_apps = _enabled_apps_for_brand(brand_doc, requested_apps=requested_apps)
     if not target_apps:
         detail = f"brand {brand_id} has no enabled phone platforms"
-        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=report_to_bridge)
+        _safe_bridge_update(bridge, job_id, state="failed", detail=detail, report_to_bridge=effective_report)
         return SwapJobOutcome(job_id=job_id, brand_id=brand_id, user=user, state="failed", detail=detail, dry_run=dry_run)
+    is_partial_subset = set(target_apps) < set(all_enabled_apps)
 
     # 3. Thermal & battery start check: if too hot or low battery, defer WITHOUT failing the queued job!
     ok_bat, bat_why, temp_c, level = _check_thermal_and_battery(phone, phase="start")
@@ -654,14 +698,15 @@ def run_swap_job(
             dry_run=dry_run,
         )
 
-    effective_report = report_to_bridge and not dry_run
     _safe_bridge_update(bridge, job_id, state="running", detail="starting", report_to_bridge=effective_report)
+    marked_running = True
 
     incidents_dir = settings.data_dir / "incidents"
     device_id = login_policy.phone_device_id(phone)
     app_outcomes: dict[str, SwapAppOutcome] = {}
     packages_touched: list[str] = []
     ensured_gmails: set[str] = set()
+    failed_gmails: dict[str, tuple[str, str]] = {}
     prev_timeout: str | None = None
     space_entered = False
 
@@ -671,13 +716,13 @@ def run_swap_job(
         )
         space_entered = True
         if not ok_space:
-            _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=None, state="failed", detail=space_why, job_id=job_id)
+            _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=None, state="failed", detail=space_why, job_id=job_id)
             _safe_bridge_update(bridge, job_id, state="failed", detail=space_why, report_to_bridge=effective_report)
             return SwapJobOutcome(job_id=job_id, brand_id=brand_id, user=user, state="failed", detail=space_why, dry_run=dry_run)
 
         user_ok, user_why = _check_active_android_user(phone, user)
         if not user_ok:
-            _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=None, state="failed", detail=user_why, job_id=job_id)
+            _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=None, state="failed", detail=user_why, job_id=job_id)
             _safe_bridge_update(bridge, job_id, state="failed", detail=user_why, report_to_bridge=effective_report)
             return SwapJobOutcome(job_id=job_id, brand_id=brand_id, user=user, state="failed", detail=user_why, dry_run=dry_run)
 
@@ -686,7 +731,7 @@ def run_swap_job(
                 raise OutsideWindow(f"slot swap hit 05:30-10:00 WIB block before {app} ({describe_swap()})")
             ok_run_bat, run_bat_why, _, _ = _check_thermal_and_battery(phone, phase="run")
             if not ok_run_bat:
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="failed", detail=run_bat_why, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="failed", detail=run_bat_why, job_id=job_id)
                 _safe_bridge_update(bridge, job_id, state="failed", app=app, detail=run_bat_why, report_to_bridge=effective_report)
                 return SwapJobOutcome(
                     job_id=job_id,
@@ -710,21 +755,40 @@ def run_swap_job(
             if not expected_handle:
                 detail = f"needs_signup: brand {brand_id} has empty handle for {app}"
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
                 continue
 
             # Step A: Read on-screen handle first; skip logout/login when already on the brand's account.
-            current_handle, _ = reader(
-                phone,
-                screen,
-                platform=app,
-                user=user,
-                expected_handle=expected_handle,
-                package=pkg,
-                emit=emit,
-                shots_dir=settings.shots_dir,
-                sleep=sleep,
-            )
+            try:
+                current_handle, _ = reader(
+                    phone,
+                    screen,
+                    platform=app,
+                    user=user,
+                    expected_handle=expected_handle,
+                    package=pkg,
+                    emit=emit,
+                    shots_dir=settings.shots_dir,
+                    sleep=sleep,
+                )
+            except (OutsideWindow, LockHeld, AdbLinkLostError):
+                raise
+            except NonRecoverableStop as exc:
+                if exc.scope == "phone":
+                    raise
+                st, det = classify_swap_exception(exc, app=app)
+                if st == "needs_you" and det.startswith("captcha"):
+                    login_policy.record_captcha_stop(journal, f"{job_id}-{app}-guard", platform=app, user=user, why=det)
+                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                continue
+            except NeedsHuman as exc:
+                st, det = classify_swap_exception(exc, app=app)
+                if st == "needs_you" and det.startswith("captcha"):
+                    login_policy.record_captcha_stop(journal, f"{job_id}-{app}-guard", platform=app, user=user, why=det)
+                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                continue
             if norm_handle_strict(current_handle or "") == expected_handle:
                 verified = current_handle if str(current_handle).startswith("@") else f"@{expected_handle}"
                 app_outcomes[app] = SwapAppOutcome(
@@ -737,7 +801,7 @@ def run_swap_job(
                     dry_run=dry_run,
                 )
                 _emit_guard_bridge_event(
-                    bridge,
+                    event_bridge,
                     emit,
                     brand_id=brand_id,
                     user=user,
@@ -748,7 +812,7 @@ def run_swap_job(
                     reason="ok",
                     detail=f"already logged into {verified} in user {user}",
                 )
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="ready", detail="already_ready", handle=verified, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="ready", detail="already_ready", handle=verified, job_id=job_id)
                 _safe_bridge_update(bridge, job_id, state="running", app=app, detail="already_ready", handle=verified, report_to_bridge=effective_report)
                 continue
 
@@ -758,19 +822,19 @@ def run_swap_job(
             except RobotError as exc:
                 st, det = classify_swap_exception(exc, app=app)
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                 continue
 
             if not email:
                 detail = f"password_missing: no sign-in email found for {brand_id}/{app}"
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
                 continue
 
             if (app == "youtube" or (app == "tiktok" and method == "google")) and is_devloop_email(email):
                 detail = f"password_missing: {app} Google sign-in requires @gmail.com, got {email}"
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
                 continue
 
             # Step C: Pre-login safety checks (open CAPTCHA stop + 3/day cap).
@@ -779,22 +843,47 @@ def run_swap_job(
                 if open_captcha:
                     detail = f"captcha: prior CAPTCHA stop on {app} ({open_captcha})"
                     app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
-                    _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
+                    _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
                     continue
 
                 tries = journal.account_tries_today(app, user)
                 if tries >= SWAP_MAX_DAILY_TRIES:
                     detail = f"daily_login_limit: {tries} {app} login attempts already used today in user {user}"
                     app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
-                    _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
+                    _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
                     continue
 
             # Step D: Gmail route prerequisite — ensure Gmail is signed into the Android space first!
-            needs_gmail_in_space = email.lower().endswith("@gmail.com")
-            if needs_gmail_in_space and email.lower() not in ensured_gmails:
+            em_low = email.lower()
+            needs_gmail_in_space = em_low.endswith("@gmail.com")
+            if needs_gmail_in_space and em_low in failed_gmails:
+                st, det = failed_gmails[em_low]
+                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                continue
+            if needs_gmail_in_space and em_low not in ensured_gmails:
                 if account_in_space(phone, user, email):
-                    ensured_gmails.add(email.lower())
+                    ensured_gmails.add(em_low)
                 else:
+                    gmail_profile_key = email_acct_id or em_low
+                    if not dry_run:
+                        open_g_captcha = (
+                            login_policy.has_open_captcha_stop(journal, platform="google", user=user, profile_id=gmail_profile_key)
+                            or login_policy.has_open_captcha_stop(journal, platform="google", user=user, profile_id="")
+                        )
+                        if open_g_captcha:
+                            det = f"captcha: prior CAPTCHA stop on google ({open_g_captcha})"
+                            failed_gmails[em_low] = ("needs_you", det)
+                            app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=det, dry_run=dry_run)
+                            _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=det, job_id=job_id)
+                            continue
+                        g_tries = journal.account_tries_today("google", user)
+                        if g_tries >= SWAP_MAX_DAILY_TRIES:
+                            det = f"daily_login_limit: {g_tries} google login attempts already used today in user {user}"
+                            failed_gmails[em_low] = ("needs_you", det)
+                            app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=det, dry_run=dry_run)
+                            _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=det, job_id=job_id)
+                            continue
                     try:
                         g_secret = _fetch_gmail_password(
                             chameleon,
@@ -804,9 +893,27 @@ def run_swap_job(
                         )
                     except (NotSaved, ChameleonError, RobotError) as exc:
                         st, det = classify_swap_exception(exc, app="google")
+                        failed_gmails[em_low] = (st, det)
                         app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
-                        _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                        _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                         continue
+                    gmail_job_id = f"{job_id}-gmail-{uuid.uuid4().hex[:6]}"
+                    journal.start_job(
+                        gmail_job_id,
+                        "account_login",
+                        brand=brand_doc["name"],
+                        payload={
+                            "platform": "google",
+                            "user": user,
+                            "email": email,
+                            "brand_id": brand_id,
+                            "profile": gmail_profile_key,
+                            "swap_job_id": job_id,
+                            "method": "google_add",
+                            "dry_run": dry_run,
+                            "device_id": device_id,
+                        },
+                    )
                     try:
                         emit({"t": "info", "name": "swap_ensure_gmail", "job_id": job_id, "user": user, "app": app, "email": email})
                         _safe_bridge_update(bridge, job_id, state="running", app=app, detail="adding_gmail", report_to_bridge=effective_report)
@@ -825,15 +932,39 @@ def run_swap_job(
                             email_account_id=email_acct_id,
                             dry_run=dry_run,
                             incidents_dir=incidents_dir,
-                            job_id=f"{job_id}-gmail",
+                            job_id=gmail_job_id,
                         )
-                        ensured_gmails.add(email.lower())
+                        if dry_run:
+                            journal.mark(gmail_job_id, ABORTED_BEFORE_SUBMIT, platform="google", detail={"dry_run": True})
+                        journal.set_state(gmail_job_id, "done")
+                        ensured_gmails.add(em_low)
+                    except (OutsideWindow, LockHeld, AdbLinkLostError):
+                        journal.set_state(gmail_job_id, "failed")
+                        raise
+                    except NonRecoverableStop as exc:
+                        if exc.scope == "phone":
+                            journal.set_state(gmail_job_id, "failed")
+                            raise
+                        st, det = classify_swap_exception(exc, app="google")
+                        if st == "needs_you" and det.startswith("captcha"):
+                            login_policy.record_captcha_stop(
+                                journal, gmail_job_id, platform="google", user=user, profile_id=gmail_profile_key, why=det,
+                            )
+                        journal.set_state(gmail_job_id, "needs_human" if st == "needs_you" else "failed")
+                        failed_gmails[em_low] = (st, det)
+                        app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
+                        _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                        continue
                     except (NeedsHuman, NeedsCode, RobotError, ChameleonError, Exception) as exc:  # noqa: BLE001
                         st, det = classify_swap_exception(exc, app="google")
                         if st == "needs_you" and det.startswith("captcha"):
-                            login_policy.record_captcha_stop(journal, f"{job_id}-gmail", platform=app, user=user, profile_id=profile_id, why=det)
+                            login_policy.record_captcha_stop(
+                                journal, gmail_job_id, platform="google", user=user, profile_id=gmail_profile_key, why=det,
+                            )
+                        journal.set_state(gmail_job_id, "needs_human" if st == "needs_you" else "failed")
+                        failed_gmails[em_low] = (st, det)
                         app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
-                        _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                        _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                         continue
                     finally:
                         del g_secret
@@ -857,7 +988,7 @@ def run_swap_job(
                 except (NotSaved, ChameleonError, RobotError) as exc:
                     st, det = classify_swap_exception(exc, app=app)
                     app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
-                    _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                    _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                     continue
 
             # Step F: Execute existing switch=True login flow (never clears app data, never signs up).
@@ -943,6 +1074,27 @@ def run_swap_job(
                         expected_handle=expected_handle,
                         job_id=sub_job_id,
                     )
+            except (OutsideWindow, LockHeld, AdbLinkLostError):
+                journal.set_state(sub_job_id, "failed")
+                raise
+            except NonRecoverableStop as exc:
+                if exc.scope == "phone":
+                    journal.set_state(sub_job_id, "failed")
+                    raise
+                st, det = classify_swap_exception(exc, app=app)
+                if st == "needs_you" and det.startswith("captcha"):
+                    login_policy.record_captcha_stop(
+                        journal,
+                        sub_job_id,
+                        platform=app,
+                        user=user,
+                        profile_id=profile_id,
+                        why=det,
+                    )
+                journal.set_state(sub_job_id, "needs_human" if st == "needs_you" else "failed")
+                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                continue
             except (NeedsHuman, NeedsCode, RobotError, ChameleonError, Exception) as exc:  # noqa: BLE001
                 st, det = classify_swap_exception(exc, app=app)
                 if st == "needs_you" and det.startswith("captcha"):
@@ -956,7 +1108,7 @@ def run_swap_job(
                     )
                 journal.set_state(sub_job_id, "needs_human" if st == "needs_you" else "failed")
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                 continue
             finally:
                 app_secret = None
@@ -974,12 +1126,11 @@ def run_swap_job(
                 det = str((res.reason if res else "") or (res.stopped_on if res else "") or f"{app} login did not complete")
                 journal.set_state(sub_job_id, "failed")
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="failed", detail=det, handle=res.handle if res else None)
-                _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="failed", detail=det, handle=res.handle if res else None, job_id=job_id)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="failed", detail=det, handle=res.handle if res else None, job_id=job_id)
                 continue
 
-            # Step G: Post-login fail-closed handle verification!
-            actual_handle = res.handle
-            if not norm_handle_strict(actual_handle or ""):
+            # Step G: Post-login fail-closed handle verification (ALWAYS re-read via read-only reader!).
+            try:
                 actual_handle, _ = reader(
                     phone,
                     screen,
@@ -991,6 +1142,29 @@ def run_swap_job(
                     shots_dir=settings.shots_dir,
                     sleep=sleep,
                 )
+            except (OutsideWindow, LockHeld, AdbLinkLostError):
+                journal.set_state(sub_job_id, "failed")
+                raise
+            except NonRecoverableStop as exc:
+                if exc.scope == "phone":
+                    journal.set_state(sub_job_id, "failed")
+                    raise
+                st, det = classify_swap_exception(exc, app=app)
+                if st == "needs_you" and det.startswith("captcha"):
+                    login_policy.record_captcha_stop(journal, sub_job_id, platform=app, user=user, profile_id=profile_id, why=det)
+                journal.set_state(sub_job_id, "needs_human" if st == "needs_you" else "failed")
+                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                continue
+            except NeedsHuman as exc:
+                st, det = classify_swap_exception(exc, app=app)
+                if st == "needs_you" and det.startswith("captcha"):
+                    login_policy.record_captcha_stop(journal, sub_job_id, platform=app, user=user, profile_id=profile_id, why=det)
+                journal.set_state(sub_job_id, "needs_human" if st == "needs_you" else "failed")
+                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
+                continue
+
             norm_actual = norm_handle_strict(actual_handle or "")
             if not norm_actual or norm_actual != expected_handle:
                 actual_disp = f"@{norm_actual}" if norm_actual else "unreadable"
@@ -1004,7 +1178,7 @@ def run_swap_job(
                     handle=f"@{norm_actual}" if norm_actual else None,
                 )
                 _emit_guard_bridge_event(
-                    bridge,
+                    event_bridge,
                     emit,
                     brand_id=brand_id,
                     user=user,
@@ -1016,7 +1190,7 @@ def run_swap_job(
                     detail=detail,
                 )
                 _emit_swap_event(
-                    bridge,
+                    event_bridge,
                     emit,
                     brand_id=brand_id,
                     user=user,
@@ -1046,7 +1220,7 @@ def run_swap_job(
                 handle=verified,
             )
             _emit_guard_bridge_event(
-                bridge,
+                event_bridge,
                 emit,
                 brand_id=brand_id,
                 user=user,
@@ -1057,10 +1231,10 @@ def run_swap_job(
                 reason="ok",
                 detail=f"verified {app} switched to {verified} in user {user}",
             )
-            _emit_swap_event(bridge, emit, brand_id=brand_id, user=user, app=app, state="ready", detail="switched", handle=verified, job_id=job_id)
+            _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="ready", detail="switched", handle=verified, job_id=job_id)
             _safe_bridge_update(bridge, job_id, state="running", app=app, detail="switched", handle=verified, report_to_bridge=effective_report)
 
-        # Compute terminal job state: NEVER report `ready` unless EVERY target app succeeded!
+        # Compute terminal job state: NEVER report `ready` unless EVERY enabled app succeeded!
         needs_you_list = [o for o in app_outcomes.values() if o.state == "needs_you"]
         failed_list = [o for o in app_outcomes.values() if o.state == "failed"]
         if needs_you_list:
@@ -1112,6 +1286,30 @@ def run_swap_job(
 
         last_app = target_apps[-1]
         last_handle = app_outcomes[last_app].handle if last_app in app_outcomes else None
+        if is_partial_subset and not dry_run:
+            partial_detail = f"partial_ready:{','.join(target_apps)}"
+            outcome = SwapJobOutcome(
+                job_id=job_id,
+                brand_id=brand_id,
+                user=user,
+                state="running",
+                app=last_app,
+                detail=partial_detail,
+                handle=last_handle,
+                apps=app_outcomes,
+                dry_run=False,
+            )
+            _safe_bridge_update(
+                bridge,
+                job_id,
+                state="running",
+                app=last_app,
+                detail=partial_detail,
+                handle=last_handle,
+                report_to_bridge=effective_report,
+            )
+            return outcome
+
         outcome = SwapJobOutcome(
             job_id=job_id,
             brand_id=brand_id,
@@ -1133,13 +1331,35 @@ def run_swap_job(
             report_to_bridge=effective_report,
         )
         return outcome
+    except OutsideWindow:
+        if marked_running:
+            _safe_bridge_update(
+                bridge,
+                job_id,
+                state="queued",
+                detail="deferred_outside_window",
+                report_to_bridge=effective_report,
+            )
+        raise
+    except AdbLinkLostError:
+        if marked_running:
+            _safe_bridge_update(
+                bridge,
+                job_id,
+                state="queued",
+                detail="deferred_adb_link_lost",
+                report_to_bridge=effective_report,
+            )
+        raise
     finally:
         if space_entered:
             if prev_timeout is not None and not isinstance(phone, FakePhone):
                 try:
-                    restore_screen_timeout(phone, prev_timeout, user_id=user)
-                except Exception:  # noqa: BLE001
-                    pass
+                    restore_screen_timeout(phone, user, prev_timeout)
+                except (OutsideWindow, LockHeld, AdbLinkLostError):
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("swap: could not restore screen timeout for user %d: %s", user, exc)
             _cleanup_space(
                 phone,
                 screen=screen,
@@ -1185,8 +1405,13 @@ def run_queued_swap_jobs(
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     lock.acquire(wait_s=lock_wait_s)
     outcomes: list[SwapJobOutcome] = []
-    journal = Journal(settings.db_path)
+    journal: Journal | None = None
     try:
+        try:
+            write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "running", "pid": os.getpid()})
+        except OSError as exc:
+            log.warning("swap: could not write running status.json: %s", exc)
+        journal = Journal(settings.db_path)
         for job in jobs:
             phone, screen = phone_factory()
             outcome = run_swap_job(
@@ -1211,7 +1436,19 @@ def run_queued_swap_jobs(
             if outcome.deferred:
                 break
     finally:
-        lock.release()
+        if journal is not None:
+            try:
+                journal.close()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("swap: could not close journal: %s", exc)
+        try:
+            lock.release()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("swap: could not release phone lock: %s", exc)
+        try:
+            write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "idle"})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("swap: could not write idle status.json: %s", exc)
     return outcomes
 
 
@@ -1238,12 +1475,17 @@ def run_guard_check(
     if not swap_window_allowed():
         raise OutsideWindow(f"guard check is blocked during 05:30-10:00 WIB ({describe_swap()})")
 
+    if isinstance(user, bool):
+        raise RobotError(f"invalid phone slot user {user!r} (bool not allowed)")
     doc = brand_files.find_brand(brand_ref, brands_dir=brands_dir)
     if doc is None:
         raise RobotError(f"brand file not found for {brand_ref!r}")
     brand_id = str(doc["brand_id"])
     assigned = (doc.get("device") or {}).get("phone_space_user")
+    if isinstance(assigned, bool):
+        assigned = None
     target_user = int(user) if user is not None else (int(assigned) if assigned is not None else -1)
+    bridge_for_guard = bridge if target_user in brand_files.PHONE_SPACE_USERS else None
 
     target_apps = _enabled_apps_for_brand(doc, requested_apps=apps if apps else None)
     if not target_apps:
@@ -1281,7 +1523,7 @@ def run_guard_check(
                 detail=exp.detail,
             )
             _emit_guard_bridge_event(
-                bridge,
+                bridge_for_guard,
                 emit,
                 brand_id=res.brand_id,
                 user=res.user,
@@ -1407,9 +1649,11 @@ def run_guard_check(
         if space_entered:
             if prev_timeout is not None and not isinstance(phone, FakePhone):
                 try:
-                    restore_screen_timeout(phone, prev_timeout, user_id=target_user)
-                except Exception:  # noqa: BLE001
-                    pass
+                    restore_screen_timeout(phone, target_user, prev_timeout)
+                except (OutsideWindow, LockHeld, AdbLinkLostError):
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("guard-check: could not restore screen timeout for user %d: %s", target_user, exc)
             _cleanup_space(
                 phone,
                 screen=screen,

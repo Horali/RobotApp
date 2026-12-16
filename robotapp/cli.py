@@ -2932,7 +2932,12 @@ def cmd_swap_jobs(args: argparse.Namespace, settings: Settings) -> int:
         except LockHeld as exc:
             emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
             return EXIT_LOCKED
+        journal: Journal | None = None
         try:
+            try:
+                write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "running", "pid": os.getpid()})
+            except OSError as exc:
+                log.warning("could not write running status.json: %s", exc)
             phone, scr = _phone_factory()
             journal = Journal(settings.db_path)
             outcome = run_swap_job(
@@ -2957,7 +2962,19 @@ def cmd_swap_jobs(args: argparse.Namespace, settings: Settings) -> int:
                 return EXIT_ERROR
             return EXIT_OK
         finally:
-            lock.release()
+            if journal is not None:
+                try:
+                    journal.close()
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("could not close swap journal: %s", exc)
+            try:
+                lock.release()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not release phone lock: %s", exc)
+            try:
+                write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "idle"})
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not write idle status.json: %s", exc)
 
     if not bridge.configured:
         emit({"t": "error", "reason": "CLIPMAKER_BRIDGE_URL is not configured (or pass --bridge-url / --brand / --file)"})
@@ -3008,18 +3025,25 @@ def cmd_guard_check(args: argparse.Namespace, settings: Settings) -> int:
 
     phone, _ = build(args, settings, mode="swap")
     scr = screen_for(phone, settings)
-    results = run_guard_check(
-        brand_ref=args.brand,
-        user=getattr(args, "user", None),
-        apps=apps,
-        phone=phone,
-        screen=scr,
-        settings=settings,
-        chameleon=chameleon,
-        bridge=bridge,
-        emit=emit,
-        sleep=(lambda _s: None) if is_fake else time.sleep,
-    )
+    try:
+        results = run_guard_check(
+            brand_ref=args.brand,
+            user=getattr(args, "user", None),
+            apps=apps,
+            phone=phone,
+            screen=scr,
+            settings=settings,
+            chameleon=chameleon,
+            bridge=bridge,
+            emit=emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    except NonRecoverableStop as stop:
+        emit(stop.as_event())
+        return EXIT_NEEDS
+    except NeedsHuman as nh:
+        emit(nh.as_event())
+        return EXIT_NEEDS
     all_ok = bool(results) and all(r.ok for r in results)
     emit({
         "t": "guard_check_done",

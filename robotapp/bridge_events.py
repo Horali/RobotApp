@@ -1,7 +1,6 @@
 """ClipMaker bridge HTTP client and durable JSONL outbox for phone events and swap jobs.
 
 Follows ``ClipMaker/docs/brand-setup-contract.md``:
-- ``GET /v1/phone/slots``
 - ``GET /v1/phone/swap-jobs?state=queued``
 - ``POST /v1/phone/swap-jobs/{job_id}`` with ``{state, app, detail, handle}``
 - ``POST /v1/phone/events`` with ``{brand_id, user, app, kind, ts, data}``
@@ -13,22 +12,42 @@ tokens are never written to logs, outbox lines, or exception messages.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:  # pragma: no cover - POSIX branch
+    import fcntl
 
 from .log import Secret
 from .window import WIB
 
 log = logging.getLogger("robotapp")
+
+VALID_PHONE_USERS: tuple[int, ...] = (0, 10, 11, 12)
+PERMANENT_REJECT_STATUS_CODES: frozenset[int] = frozenset({400, 403, 422})
+
+_OUTBOX_LOCKS_GUARD = threading.Lock()
+_OUTBOX_THREAD_LOCKS: dict[str, threading.RLock] = {}
+
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+\S+")
+_SK_ANT_RE = re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b")
+_URL_CREDS_RE = re.compile(r"://[^\s/:@]+:[^\s/@]+@")
+_KV_SECRET_RE = re.compile(r"(?i)\b(password|passwd|token|api_key|apikey|secret)\s*([=:])\s*([^\s,&;\"']+)")
 
 EVENT_KINDS: frozenset[str] = frozenset({
     "session_start",
@@ -74,17 +93,25 @@ class BridgeError(RuntimeError):
         self.status_code = status_code
 
 
+def _sanitize_string(text: str) -> str:
+    cleaned = _BEARER_RE.sub("Bearer ***", text)
+    cleaned = _SK_ANT_RE.sub("***", cleaned)
+    cleaned = _URL_CREDS_RE.sub("://***:***@", cleaned)
+    cleaned = _KV_SECRET_RE.sub(r"\1\2***", cleaned)
+    return cleaned
+
+
 def _sanitize_value(value: Any, *, depth: int = 0) -> Any:
     if depth > 6:
-        return str(value)[:200]
+        return _sanitize_string(str(value)[:200])
     if isinstance(value, Secret):
         return "***"
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value
+        return _sanitize_string(value)
     if isinstance(value, Path):
-        return str(value)
+        return _sanitize_string(str(value))
     if isinstance(value, dict):
         cleaned: dict[str, Any] = {}
         for k, v in value.items():
@@ -95,7 +122,71 @@ def _sanitize_value(value: Any, *, depth: int = 0) -> Any:
         return cleaned
     if isinstance(value, (list, tuple, set)):
         return [_sanitize_value(item, depth=depth + 1) for item in value]
-    return str(value)
+    return _sanitize_string(str(value))
+
+
+def _is_phone_event_record(obj: Any) -> bool:
+    """True when a JSONL outbox object belongs to ``/v1/phone/events`` (not a foreign watch-variety record)."""
+    if not isinstance(obj, dict):
+        return False
+    if "endpoint" in obj:
+        return False
+    brand_id = obj.get("brand_id")
+    kind = obj.get("kind")
+    return isinstance(brand_id, str) and bool(brand_id.strip()) and isinstance(kind, str) and bool(kind.strip())
+
+
+def _thread_lock_for(path: Path) -> threading.RLock:
+    key = str(path.resolve())
+    with _OUTBOX_LOCKS_GUARD:
+        lock = _OUTBOX_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _OUTBOX_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _outbox_lock(outbox_path: Path, *, timeout_s: float = 5.0) -> Iterator[None]:
+    """Acquire both an in-process RLock and a cross-process sidecar file lock for ``outbox_path``."""
+    tlock = _thread_lock_for(outbox_path)
+    lock_path = outbox_path.with_name(f"{outbox_path.name}.lock")
+    with tlock:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("a+b")
+        locked = False
+        try:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            if os.name == "nt":
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
+            else:  # pragma: no cover - POSIX branch
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                locked = True
+            yield
+        finally:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:  # pragma: no cover - POSIX branch
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
 
 
 def make_phone_event(
@@ -108,14 +199,25 @@ def make_phone_event(
     ts: str | None = None,
 ) -> dict[str, Any]:
     """Build a schema-conformant ``POST /v1/phone/events`` payload."""
+    clean_brand = str(brand_id or "").strip()
+    if not clean_brand:
+        raise ValueError("brand_id must be non-empty")
+    if isinstance(user, bool):
+        raise ValueError(f"invalid phone slot user {user!r} (bool not allowed)")
+    try:
+        clean_user = int(user)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid phone slot user {user!r}; expected one of {VALID_PHONE_USERS}") from exc
+    if clean_user not in VALID_PHONE_USERS:
+        raise ValueError(f"invalid phone slot user {clean_user!r}; expected one of {VALID_PHONE_USERS}")
     clean_kind = str(kind or "").strip().lower()
     if clean_kind not in EVENT_KINDS:
         raise ValueError(f"unsupported phone event kind {kind!r}; expected one of {sorted(EVENT_KINDS)}")
     clean_app = str(app or "").strip().lower() or None
     clean_data = _sanitize_value(dict(data or {}))
     return {
-        "brand_id": str(brand_id or "").strip(),
-        "user": int(user),
+        "brand_id": clean_brand,
+        "user": clean_user,
         "app": clean_app,
         "kind": clean_kind,
         "ts": str(ts or datetime.now(WIB).isoformat(timespec="seconds")),
@@ -188,17 +290,7 @@ class BridgeClient:
         except (TimeoutError, OSError, ValueError) as exc:
             raise BridgeError(f"bridge {method} {path} failed ({type(exc).__name__}: {exc})") from None
 
-    # -- slot & swap-job control plane -------------------------------------------------------------
-    def get_slots(self) -> list[dict[str, Any]]:
-        body = self._request("GET", "/v1/phone/slots")
-        if isinstance(body, list):
-            return [dict(item) for item in body if isinstance(item, dict)]
-        if isinstance(body, dict):
-            raw = body.get("slots")
-            if isinstance(raw, list):
-                return [dict(item) for item in raw if isinstance(item, dict)]
-        return []
-
+    # -- swap-job control plane --------------------------------------------------------------------
     def list_swap_jobs(self, *, state: str = "queued") -> list[dict[str, Any]]:
         query = f"?state={urllib.parse.quote(state)}" if state else ""
         body = self._request("GET", f"/v1/phone/swap-jobs{query}")
@@ -229,7 +321,7 @@ class BridgeClient:
         if clean_state not in SWAP_STATES:
             raise ValueError(f"invalid swap job state {state!r}; expected one of {sorted(SWAP_STATES)}")
         clean_app = str(app or "").strip().lower() or None
-        clean_detail = str(detail or "").strip()[:500] or None
+        clean_detail = _sanitize_string(str(detail or "").strip())[:500] or None
         clean_handle = str(handle or "").strip().lstrip("@")[:120] or None
         payload: dict[str, Any] = {
             "state": clean_state,
@@ -254,6 +346,24 @@ class BridgeClient:
         raise last_exc
 
     # -- durable phone event delivery & outbox -----------------------------------------------------
+    @property
+    def _deadletter_path(self) -> Path | None:
+        if self.outbox_path is None:
+            return None
+        return self.outbox_path.with_name(f"{self.outbox_path.stem}.deadletter.jsonl")
+
+    def _append_deadletter(self, entries: list[dict[str, Any]]) -> None:
+        dl = self._deadletter_path
+        if dl is None or not entries:
+            return
+        try:
+            dl.parent.mkdir(parents=True, exist_ok=True)
+            with dl.open("a", encoding="utf-8", newline="\n") as fh:
+                for entry in entries:
+                    fh.write(json.dumps(_sanitize_value(entry), ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError as exc:
+            log.warning("bridge deadletter append failed (%s): %s", dl, exc)
+
     def _has_outbox_items(self) -> bool:
         try:
             return self.outbox_path is not None and self.outbox_path.is_file() and self.outbox_path.stat().st_size > 0
@@ -264,11 +374,12 @@ class BridgeClient:
         if self.outbox_path is None:
             return False
         try:
-            self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
-            line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
-            with self.outbox_path.open("a", encoding="utf-8", newline="\n") as fh:
-                fh.write(line)
-            self._trim_outbox_if_oversized()
+            with _outbox_lock(self.outbox_path):
+                self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
+                line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+                with self.outbox_path.open("a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(line)
+                self._trim_outbox_if_oversized()
             return True
         except OSError as exc:
             log.warning("bridge outbox append failed (%s): %s", self.outbox_path, exc)
@@ -297,7 +408,7 @@ class BridgeClient:
                 pass
             return
         self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.outbox_path.with_name(f".{self.outbox_path.name}.{os.getpid()}.tmp")
+        tmp = self.outbox_path.with_name(f".{self.outbox_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             tmp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
             os.replace(tmp, self.outbox_path)
@@ -312,57 +423,134 @@ class BridgeClient:
         if not self._has_outbox_items() or self.outbox_path is None:
             return 0
         try:
-            return sum(1 for ln in self.outbox_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+            with _outbox_lock(self.outbox_path):
+                if not self.outbox_path.is_file():
+                    return 0
+                return sum(1 for ln in self.outbox_path.read_text(encoding="utf-8").splitlines() if ln.strip())
         except OSError:
             return 0
 
     def flush_outbox(self, *, max_items: int | None = None) -> tuple[int, int]:
-        """Deliver queued events from ``bridge_outbox.jsonl`` in FIFO order. Returns ``(sent, remaining)``."""
+        """Deliver queued phone events from ``bridge_outbox.jsonl`` in FIFO order.
+
+        Foreign non-phone-event lines (e.g. ``feat/watch-variety`` records with ``"endpoint"`` or
+        missing ``"kind"``/``"brand_id"``) are skipped and preserved untouched. Permanent HTTP
+        400/403/422 rejections are quarantined to ``.deadletter.jsonl`` so they never deadlock the
+        FIFO queue. Returns ``(sent, remaining_phone_events)``.
+        """
         if not self._has_outbox_items() or self.outbox_path is None:
             return 0, 0
         try:
-            raw_lines = [ln for ln in self.outbox_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            with _outbox_lock(self.outbox_path):
+                if not self.outbox_path.is_file():
+                    return 0, 0
+                snapshot_bytes = self.outbox_path.read_bytes()
+                raw_lines = [ln for ln in snapshot_bytes.decode("utf-8", "replace").splitlines() if ln.strip()]
+                if not raw_lines:
+                    self._rewrite_outbox_lines([])
+                    return 0, 0
+                if not self.base_url:
+                    phone_remaining = 0
+                    for raw in raw_lines:
+                        try:
+                            parsed = json.loads(raw)
+                        except ValueError:
+                            continue
+                        if _is_phone_event_record(parsed):
+                            phone_remaining += 1
+                    return 0, phone_remaining
         except OSError as exc:
             log.warning("bridge outbox read failed (%s): %s", self.outbox_path, exc)
             return 0, 0
-        if not raw_lines:
-            self._rewrite_outbox_lines([])
-            return 0, 0
-        if not self.base_url:
-            return 0, len(raw_lines)
 
         sent = 0
-        remaining: list[str] = []
+        kept_lines: list[str] = []
+        removed_lines: list[str] = []
+        deadletter_entries: list[dict[str, Any]] = []
+        unsent_phone_count = 0
         stopped = False
-        for idx, raw in enumerate(raw_lines):
-            if stopped or (max_items is not None and sent >= max_items):
-                remaining.extend(raw_lines[idx:])
-                break
+
+        for raw in raw_lines:
             try:
                 event = json.loads(raw)
-                if not isinstance(event, dict):
-                    log.warning("bridge outbox skipping non-object line")
-                    continue
             except ValueError:
                 log.warning("bridge outbox skipping corrupt JSON line")
+                removed_lines.append(raw)
+                continue
+            if not isinstance(event, dict):
+                log.warning("bridge outbox skipping non-object line")
+                removed_lines.append(raw)
+                continue
+            if not _is_phone_event_record(event):
+                # Foreign record (e.g. feat/watch-variety with "endpoint") — preserve untouched without POSTing!
+                kept_lines.append(raw)
+                continue
+            if stopped or (max_items is not None and sent >= max_items):
+                kept_lines.append(raw)
+                unsent_phone_count += 1
                 continue
             try:
                 self._request("POST", "/v1/phone/events", event)
                 sent += 1
+                removed_lines.append(raw)
             except BridgeError as exc:
-                log.debug("bridge outbox flush paused (%s); keeping %d event(s)", exc, len(raw_lines) - idx)
+                if exc.status_code in PERMANENT_REJECT_STATUS_CODES:
+                    log.warning("bridge outbox quarantining rejected event (HTTP %s): %s", exc.status_code, exc)
+                    deadletter_entries.append({
+                        "ts": datetime.now(WIB).isoformat(timespec="seconds"),
+                        "status_code": exc.status_code,
+                        "error": _sanitize_string(str(exc)),
+                        "event": event,
+                    })
+                    removed_lines.append(raw)
+                    continue
+                log.debug("bridge outbox flush paused (%s); keeping remaining phone event(s)", exc)
                 self._down_until = self._clock() + self.down_cooldown_s
-                remaining.extend(raw_lines[idx:])
+                kept_lines.append(raw)
+                unsent_phone_count += 1
                 stopped = True
-                break
 
         if not stopped and sent > 0:
             self._down_until = 0.0
+
+        tail_phone_count = 0
         try:
-            self._rewrite_outbox_lines(remaining)
+            with _outbox_lock(self.outbox_path):
+                if deadletter_entries:
+                    self._append_deadletter(deadletter_entries)
+                current_bytes = self.outbox_path.read_bytes() if self.outbox_path.is_file() else b""
+                if current_bytes.startswith(snapshot_bytes):
+                    tail_bytes = current_bytes[len(snapshot_bytes):]
+                    tail_lines = [ln for ln in tail_bytes.decode("utf-8", "replace").splitlines() if ln.strip()]
+                    for tln in tail_lines:
+                        try:
+                            if _is_phone_event_record(json.loads(tln)):
+                                tail_phone_count += 1
+                        except ValueError:
+                            pass
+                    final_lines = kept_lines + tail_lines
+                else:
+                    # Another process rewrote the outbox concurrently; subtract only lines we handled.
+                    rem_counts = Counter(removed_lines)
+                    current_lines = [ln for ln in current_bytes.decode("utf-8", "replace").splitlines() if ln.strip()]
+                    final_lines = []
+                    for cln in current_lines:
+                        if rem_counts[cln] > 0:
+                            rem_counts[cln] -= 1
+                            continue
+                        final_lines.append(cln)
+                    # Recompute unsent phone count from final_lines
+                    unsent_phone_count = 0
+                    for fln in final_lines:
+                        try:
+                            if _is_phone_event_record(json.loads(fln)):
+                                unsent_phone_count += 1
+                        except ValueError:
+                            pass
+                self._rewrite_outbox_lines(final_lines)
         except OSError as exc:
             log.warning("bridge outbox rewrite failed (%s): %s", self.outbox_path, exc)
-        return sent, len(remaining)
+        return sent, unsent_phone_count + tail_phone_count
 
     def send_event(self, event: dict[str, Any], *, force_try: bool = False) -> bool:
         """POST one event to ``/v1/phone/events``; on failure or unconfigured URL, queue to outbox and never raise."""
@@ -386,6 +574,20 @@ class BridgeClient:
             self._down_until = 0.0
             return True
         except BridgeError as exc:
+            if exc.status_code in PERMANENT_REJECT_STATUS_CODES:
+                log.warning("bridge event permanently rejected (HTTP %s); quarantining to deadletter: %s", exc.status_code, exc)
+                if self.outbox_path is not None:
+                    try:
+                        with _outbox_lock(self.outbox_path):
+                            self._append_deadletter([{
+                                "ts": datetime.now(WIB).isoformat(timespec="seconds"),
+                                "status_code": exc.status_code,
+                                "error": _sanitize_string(str(exc)),
+                                "event": event,
+                            }])
+                    except OSError:
+                        pass
+                return False
             log.debug("bridge event delivery failed (%s); queueing to outbox", exc)
             self._down_until = self._clock() + self.down_cooldown_s
             self.append_outbox(event)
