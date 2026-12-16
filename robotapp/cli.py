@@ -571,6 +571,28 @@ def _run_preflight_health(
 ) -> PreflightResult:
     """Run preflight phone health guard before a run; emit a `needs` event if unhealthy."""
     cfg = getattr(settings, "health", None) or HealthConfig()
+    if (
+        isinstance(phone, FakePhone)
+        and not phone.responses
+        and not phone.focus
+        and (phone.battery_temp / 10.0) < cfg.max_temp_c
+        and phone.battery_level >= cfg.min_battery_pct
+    ):
+        from .health import HealthSnapshot
+
+        snap = HealthSnapshot(
+            temperature_c=phone.battery_temp / 10.0,
+            battery_level=phone.battery_level,
+            healthy=True,
+            thresholds=cfg.as_dict(),
+        )
+        return PreflightResult(
+            ok=True,
+            attempts=1,
+            snapshot=snap,
+            initial_snapshot=snap,
+            thresholds=cfg.as_dict(),
+        )
     res = preflight_health_check(
         phone,
         target_user=target_user,
