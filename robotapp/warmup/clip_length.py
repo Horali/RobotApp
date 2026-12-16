@@ -18,7 +18,10 @@ NICHE_WATCH_FACTOR: tuple[float, float] = (0.70, 1.30)
 _SHORT_CROP_BOX: tuple[float, float, float, float] = (0.14, 0.18, 0.78, 0.64)
 
 _SEEK_PAIR_RE = re.compile(r"\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*/\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b")
-_SEEK_WORDS_OF_RE = re.compile(r"\bof\s+((?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+)\b", re.IGNORECASE)
+_SEEK_WORDS_OF_RE = re.compile(
+    r"\b(?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]+)+\bof\s+((?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+)\b",
+    re.IGNORECASE,
+)
 _HOURS_RE = re.compile(r"\b(\d+)\s*hours?\b", re.IGNORECASE)
 _MINUTES_RE = re.compile(r"\b(\d+)\s*minutes?\b", re.IGNORECASE)
 _SECONDS_RE = re.compile(r"\b(\d+)\s*seconds?\b", re.IGNORECASE)
@@ -346,8 +349,10 @@ class LiveClipLengthTracker:
 
         if self.platform == "tiktok" and allow_screen_read and elapsed_s > 0 and self.resolved_len_s is None:
             try:
+                t_before = float(self.clock()) if self.clock is not None else now_t
                 els = self.screen.elements()
-                t_el = float(self.clock()) if self.clock is not None else now_t
+                t_after = float(self.clock()) if self.clock is not None else t_before
+                t_el = 0.5 * (t_before + t_after)
                 cur_val, cur_bounds = find_seekbar_info(els, "tiktok", self._screen_h)
                 if self.bar_bounds is None and cur_bounds is not None:
                     self.bar_bounds = cur_bounds
@@ -367,6 +372,8 @@ class LiveClipLengthTracker:
                                         return self._resolve(est, "loop")
                             # Video looped or restarted: never subtract pre-loop baseline from post-loop progress.
                             self.first_tt_progress = (t_el, cur_val) if cur_val > 0.0 else None
+                            if cur_val <= 0.0:
+                                self.last_tt_progress = None
                         elif prev_val > 0.0:
                             dv_prev = cur_val - prev_val
                             if 2.0 <= dt_prev <= 12.0 and 200.0 <= dv_prev <= 8500.0:
@@ -395,21 +402,25 @@ class LiveClipLengthTracker:
 
         if self.platform == "instagram" and allow_screen_read and elapsed_s > 0 and self.resolved_len_s is None:
             try:
+                t_before = float(self.clock()) if self.clock is not None else now_t
                 els = self.screen.elements()
+                t_after = float(self.clock()) if self.clock is not None else t_before
+                t_ig = 0.5 * (t_before + t_after)
                 cur_ms, cur_bounds = find_seekbar_info(els, "instagram", self._screen_h)
                 if self.bar_bounds is None and cur_bounds is not None:
                     self.bar_bounds = cur_bounds
                 if cur_ms is not None:
                     if self.last_scrubber is None:
-                        self.last_scrubber = (now_t, cur_ms)
+                        self.last_scrubber = (t_ig, cur_ms)
                     else:
                         prev_t, prev_ms = self.last_scrubber
-                        dt = now_t - prev_t
+                        dt = t_ig - prev_t
                         if cur_ms + 800.0 < prev_ms and 0.5 <= dt <= 15.0:
                             real_len = (prev_ms / 1000.0 + dt) - (cur_ms / 1000.0)
                             if 3.0 <= real_len <= 240.0:
+                                self.last_scrubber = (t_ig, cur_ms)
                                 return self._resolve(real_len, "loop")
-                        self.last_scrubber = (now_t, cur_ms)
+                        self.last_scrubber = (t_ig, cur_ms)
             except Exception as exc:  # noqa: BLE001
                 if _is_control_stop(exc):
                     raise

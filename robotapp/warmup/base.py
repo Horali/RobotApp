@@ -1588,7 +1588,11 @@ class WarmupSessionDriver:
         image_reason: str = "",
     ) -> tuple[float, bool]:
         """Watch one niche short clip for 70-130% of its UI or live-measured length."""
-        texts = [f"{e.text} {e.desc}" for e in elements]
+        texts = [
+            f"{e.text} {e.desc}"
+            for e in elements
+            if not (e.resource_id or "").lower().endswith((":id/desc", ":id/clips_caption_text", ":id/title"))
+        ]
         est_len_s, len_src = estimate_clip_len_s(texts, self.spec.platform, test_mode=self.spec.test_mode)
         if (
             self.spec.platform == "tiktok"
