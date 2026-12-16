@@ -919,6 +919,66 @@ def test_shorts_ocr_crops_fullscreen_shorts_only_and_offsets_bounds(monkeypatch)
     assert out[0].bounds == (170, 876 + y0, 496, 920 + y0)
 
 
+def test_watch_slice_loop_skips_detach_while_playback_proof_active(tmp_path):
+    class _DetachScreen:
+        def __init__(self):
+            self.detached = 0
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return []
+
+        def detach(self):
+            self.detached += 1
+
+    clock = SimClock(start=0.0)
+    scr = _DetachScreen()
+    driver, _ = _make_yt_driver(scr, clock, tmp_path=tmp_path, watch_time_s=600, nsf2_long_session=True)
+    driver._playback_proof_active = True
+    driver.watch_slice_loop(10.0)
+    assert scr.detached == 0
+    driver._playback_proof_active = False
+    driver.watch_slice_loop(10.0)
+    assert scr.detached == 1
+
+
+def test_with_optional_ocr_recovers_from_recents_before_ocr(tmp_path):
+    recents = [
+        Element(resource_id="com.transsion.XOSLauncher:id/recent_overview_panel", bounds=(0, 0, 1080, 2460)),
+        Element(desc="Clear all", resource_id="com.transsion.XOSLauncher:id/ts_btn_recents_clear", bounds=(477, 2190, 603, 2316), clickable=True),
+    ]
+    restored = [
+        Element(text="@vtubersclips90", desc="@vtubersclips90", bounds=(312, 420, 720, 480)),
+    ]
+
+    class _RecentsScreen:
+        def __init__(self):
+            self.resumed = False
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(restored if self.resumed else recents)
+
+    clock = SimClock(start=0.0)
+    scr = _RecentsScreen()
+    driver, _ = _make_yt_driver(scr, clock, tmp_path=tmp_path, watch_time_s=600, nsf2_long_session=True)
+    driver.app_package = "com.google.android.youtube"
+    driver.phone.fore_app = lambda: ("com.transsion.XOSLauncher", 11)
+    driver.phone.start_app = lambda _pkg, _user=0: setattr(scr, "resumed", True)
+    worker = YouTubeWarmup(driver)
+    found, _, used_ocr = worker._with_optional_ocr(
+        lambda els: next((e.text for e in els if e.text == "@vtubersclips90"), None)
+    )
+    assert found == "@vtubersclips90"
+    assert used_ocr is False
+
+
+
+
 
 
 

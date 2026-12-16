@@ -419,13 +419,21 @@ class YouTubeWarmup:
         return out
 
     def _with_optional_ocr(self, finder):
+        def safe_filter(raw: list[Element]) -> list[Element]:
+            filtered = filter_app_elements(raw)
+            if self.driver._detect_focus_hijack("youtube", filtered):
+                self.driver.check_environment(filtered)
+                if getattr(self.driver, "recovered_focus", False):
+                    filtered = filter_app_elements(self.screen.elements())
+            return filtered
+
         try:
-            return find_with_ocr_fallback(self.screen, finder, filter_fn=filter_app_elements)
+            return find_with_ocr_fallback(self.screen, finder, filter_fn=safe_filter)
         except (AbortPost, NeedsHuman, NonRecoverableStop, SessionCutoff):
             raise
         except Exception as exc:  # noqa: BLE001 - OCR may be unavailable
             log.debug("youtube: OCR fallback unavailable (%s)", type(exc).__name__)
-            elements = filter_app_elements(self.screen.elements())
+            elements = safe_filter(self.screen.elements())
             return finder(elements), elements, False
 
     def _find_search_button_with_ocr(self) -> Element | None:

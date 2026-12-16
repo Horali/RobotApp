@@ -870,7 +870,7 @@ class WarmupSessionDriver:
         ):
             return "sfa_foreground"
         if any(
-            e.resource_id.endswith(":id/folder_icon_name")
+            e.resource_id.endswith((":id/folder_icon_name", ":id/ts_btn_recents_clear", ":id/recent_overview_panel"))
             or e.resource_id.startswith(("com.transsion.XOSLauncher:", "com.android.launcher"))
             or "folder: xos family" in (e.desc or "").lower()
             for e in elements
@@ -1092,7 +1092,11 @@ class WarmupSessionDriver:
             self._active_len_tracker = None
             return 0.0
         tracker = self._active_len_tracker
-        if total_s >= 4.0 and (tracker is None or not tracker.is_active()):
+        if (
+            total_s >= 4.0
+            and (tracker is None or not tracker.is_active())
+            and not getattr(self, "_playback_proof_active", False)
+        ):
             detach = getattr(self.screen, "detach", None)
             if callable(detach):
                 try:
