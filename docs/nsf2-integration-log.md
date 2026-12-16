@@ -485,3 +485,38 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 
 ### 5. Review highlights (details in `docs/nsf2-review.md`)
 - **`explore/niche-image-check` (`a888c1c`, `6ebc4f6`) now has `0` open CRITICAL and `0` open HIGH findings!** Verified closed: `H-N3 #2` (`tools/nsf2_evidence.py:139-149, 352`), `H-C10-3` & `M-C12-5` (`niche_image.py:126-159, 1194-1212, 1249-1455` multi-line `FOC`/ANR/`SYSTEM_POPUP`, `mLastResumedActivity` filter, `_no_relink_rounds`, `TimeoutExpired`), `H-C10-4` (`feed_enrich.py:426-436, 754-950`), `H-C10-5` (`niche_image.py:133-141, 1093-1120` in-canvas `vision:ocr` & YT Litho `rid=""` subtitles), `H-C10-6` / `M-C12-4` parity on IG/TT/`first_post`/`nichebench`, `cli.py:2534, 2575` (`getattr(stop, "kind", ...)` & stripped `image_reason`), and `nichebench.py:209` (`has_img`). Only a minor MEDIUM residual remains on plain `NeedsHuman` at `cli.py:2524` (plus LOW `cli.py:3024` `LockHeld` exit code).
+
+---
+
+## Cycle 15 — 2026-12-16 19:43–20:07 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 15 Tip SHA | Status in Cycle 15 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `f71d25b` | `c4ef781` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `cdc1dd5` | `cdc1dd5` | Already up to date |
+| `origin/explore/nsf2-youtube` | `d1b91d5` | `5e4385d` | Merged cleanly -> `f30438c` (0 conflicts; 2 new commits: `b3dbe8d`, `5e4385d`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `6ebc4f6` | `6ebc4f6` | Already up to date (`0` CRITICAL/HIGH) |
+
+### 2. Conflicts and resolutions
+- **0 conflicts** (`f30438c`). All 5 branches are ancestors of `f30438c`.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`b68fc24` / `c4ef781` vs `f30438c`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result: **`2172 passed, 0 failed, 0 skipped, 0 errors`** (`2172` total, duration `20m 28s`, `EXIT_CODE=0`) — **3rd consecutive 100% GREEN full-suite run!**
+- **Delta since Cycle 14 (`2171 passed, 0 failed`):** `+1` new test in `tests/test_nsf2_yt_shorts_ocr.py` (`test_submit_results_query_and_u2_write_recover_from_send_keys_timeout`, plus 3 new OCR spacing assertions); `0` regressions.
+
+### 5. Review highlights (details in `docs/nsf2-review.md`)
+- `explore/nsf2-youtube` (`b3dbe8d`, `5e4385d`) introduced **`0` new CRITICAL or HIGH issues**.
+- Logged minor MEDIUM **`M-C15-1`**: `ui.py:1063` checks an explicit 5-tuple instead of `_is_fatal_guard_error(exc)` (omitting `SessionCutoff`), and `ui.py:928, 935` (`_tap_u2_field`, called by `_recover_text_focus`) catches bare `Exception: pass` around `self.tap_xy(...)`. `M-C12-3` remains open on OCR-only caption normalization (`5e4385d`).
