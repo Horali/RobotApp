@@ -1,8 +1,8 @@
 # NSF2 YouTube: seed passes live
 
-Status: waiting
-Needs user: Resume after 10:00 WIB (hard 05:30-10:00 WIB morning-post window) to run 3 consecutive live YouTube seed probes (`yt_fx_14..16`) on `5274f17`.
-Updated: 2026-12-16 05:24
+Status: active
+Needs user: no
+Updated: 2026-12-16 11:38
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
@@ -17,12 +17,12 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 5. `yt_fx_13` (2/3 verified on `kosekibijou`, 0 cleanup errors, `feed_refreshed=true`): full-frame RapidOCR (12–39s/call) + 60s double `tail_s` left time for only 3 Shorts, so 1 Japanese hashtag OCR flicker left 2/3. Fixed in `1d909c8` / `a86ec4a` (40–94% Shorts OCR crop, 4 ONNX threads, 5–15s `tail_s`).
 
 ## Live proof streak (target: 3/3 in a row)
-1. Prior passes: `yt_fx_7` (4 verified) and `yt_fx_8` (5 verified).
-2. Next at 10:00 WIB: merge latest `origin/explore/niche-seed-feed-2` and `origin/explore/nsf2-fixes`, then run `yt_fx_14`, `yt_fx_15`, `yt_fx_16` via `data\run_yt_probe.ps1` over USB `0953925324001286`.
+1. **PASS 1/3 — `yt_fx_14`** (`20261216-112527-902364-youtube-yt_fx_14`, `26b9bb1`): `seed_ok=true`, `passed=true`, **4 distinct verified seed watches** (5/6 playback-verified) on `hololiveenglish`, `124.2s` verified niche watch (`100%` share), `len_from_ui=4`, `avg_pct=1.089`, `feed_refreshed=true`, `organic_feed_confirmed=true`, `0` VPN drops, `0` cleanup errors.
+2. **Run 2/3 (`yt_fx_15`)**: launching now; then `yt_fx_16` for 3/3 in a row.
 
-## Current state (2026-12-16 05:24)
-- Branch `explore/nsf2-youtube` (`5274f17`) is clean, pushed to `Horali`, merged with latest `niche-seed-feed-2` (`5e66dc3`) and `nsf2-fixes` (`d2343f9`); all targeted YouTube/OCR/guard/focus tests pass.
-- Stopped queuing `yt_fx_14` at 05:23 WIB: phone finished higher-priority probes at 05:22 WIB at 44.4 C (above 43 C start cap) with only 6 min left before the hard 05:30-10:00 WIB no-phone-use window. Zero probe/wait processes running.
+## Current state (2026-12-16 11:38)
+- Branch `explore/nsf2-youtube` is clean, merged with latest `niche-seed-feed-2` (`fddd6a7`) and `nsf2-fixes` (`d12d75f`), pushed to `Horali`.
+- `yt_fx_14` passed 1/3 cleanly (6 Shorts watched vs 3 before OCR crop); launching `yt_fx_15` now.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
