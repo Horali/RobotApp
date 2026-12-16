@@ -73,3 +73,12 @@
 - Fix `YouTubeWarmup._video_cards` on `Videos`-only channels (`r3b_yt` `ahoyvtuber`).
 - Fix IG `_open_seed_accounts` (tap clickable parent & verify `selected=True`) and `remember_miss` on `rows=[]` exit, plus YT `--search-stream` Litho 2x2 Shorts grid / `sample_probe_feed` Shorts OCR fallback; then re-run live verification (IG lookalike, YT seed & `--search-stream`, TT `>= 6m`) once the daily search cap resets (`2026-12-16 00:00 WIB`).
 - Bound VPN recovery/UI read latency within the 10-second recovery window.
+
+## 2026-12-16: 6-brand warmup plan (owner decisions)
+- Proxy: no budget now. All US brands share the 1 New York proxy (`dbe4201d`). The owner accepts this risk. The first buy when money comes: a separate US IP for Une's 2 brands.
+- The Indo brand uses User 0 on the home Wi-Fi (no proxy).
+- Instagram has no Google sign-up, so it uses email + code. Une's Instagram uses his Gmail address. The robot reads the code from the Gmail notification in the space. TikTok gets "Continue with Google" for Une's Gmails. YouTube uses the Gmail.
+- The phone has no SIM. If an app asks for a phone number, the robot stops and the owner does that step.
+- All brands use one gaming edit style. `feat/edit-variety` stays unmerged.
+- The owner wants Une's Instagram password to be his Gmail password. Suggested instead: a separate password in the Chameleon secret store, or at least 2-Step Verification on the Gmail.
+- Open (asked 2026-12-16): one brand per space, or the `switch` command on a time slot (8 brands on 4 spaces); retire G2G, Speed, Timmy and vtubers from the phone; Indo brand hours (evening suggested, because 00:00-05:00 WIB is night in Indonesia).
