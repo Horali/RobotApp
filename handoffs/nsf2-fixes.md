@@ -1,9 +1,9 @@
 # NSF2 fixes: watch behavior and live passes
 
-Status: waiting
+Status: active
 Needs user: no
-Updated: 2026-12-16 12:49
-Agent: T3 Code, Antigravity ULTRA Gemini 4 Neon (subagents allowed for read/code; main only touches phone)
+Updated: 2026-12-16 14:38
+Agent: T3 Code, Antigravity ULTRA 2 Gemini 4 Neon (no subagents; main only)
 Touches: none
 
 ## Goal and why
@@ -48,10 +48,11 @@ Never press Post/Share/Upload/Download. Never type passwords or codes. Never sol
 - Merge (`eed7506`) + test alignment (`7e7bae4`): merged `origin/explore/niche-seed-feed-2`.
 - Fix 6 (`86e0be6`): IG `For you` / `Features` search-stream grid, swipe-creator match, settle check, `_feed_fingerprint` volatile filter. Live IG `fx_b6_ig_stream_2` (`allow-writes`): PASS (`search_stream_ok=True`, 7 verified watches, loops `17.0-28.4s`, watch `19.8-45.5s`, 5 likes).
 - Fix 5 (`8baabc1`, `9e9ce75`): TikTok `:id/vxb` seekbar length, wall-clock loop, `"Ad"` filter, human player swipe, long-session `stable_watch_id` dedup, feed `window_cutoff` guard. Live TT `fx_b5_tt_10_7` (`allow-writes`): **PASS 10/10** (`seed_ok=True`, `10.0` verified watches/search on `@fbkfoxhololive`, `0` unverified/dups, `feed_refreshed=True`, `2/6` organic VTuber feed hits watched, 4/4 off skipped, 3 likes, 1 follow, `98.6%` niche share). **Batch B complete.**
-- Batch C (`746c217`, `0476747`, `4d2f3cb`, `9ed0c4e`, `96aaa59`, `bbc2b52`, `a169387`, `d2343f9`, `d12d75f`, `e45af72`, `cd8625e`, `4d19ce4`): TT account guard, `u2` `RemoteDisconnected` rebind, IG search/follow/skip + lookalike-miss fallback + comments-sheet back-out, `refresh_feed_tab` back-out, foreign PiP overlay self-healing (`_dismiss_foreign_pip`) + app stop before cleanup, clip-length progress-bar wrap reset + 85s short-form cap, WiFi ADB VPN resume budget + startup `vpn_state` retry, feed_items cutoff preservation, TT scrolled profile, `feed_enrich` budget, merged latest `origin/explore/niche-seed-feed-2`.
-- **ALL DONE-WHEN LIVE PASSES COMPLETE** (branch `explore/nsf2-fixes` at `4d19ce4`, clean & pushed, ready for `nsf2-integration` merge):
-  - **Instagram seed 3/3 PASS**: `fx_done_ig_1` (8 verified on `@moonahoshinova`, 3 likes, 1 follow), `fx_done_ig_2b` (6 verified on `@kaelakovalskia`, `feed_refreshed=True`, watched+liked organic `@miyuki.yoruna`, 6 likes, 1 follow), `fx_done_ig_3b` (3 verified on `@airani_iofifteen`, `feed_refreshed=True`, `feed_hits=2/3`, watched organic `@nemifuu`, 5 likes, 2 follows, `vpn_drops=0`).
-  - **TikTok seed 3/3 PASS** (plus `fx_b5_tt_10_7` 10/10): `fx_done_tt_1` (8/8 on `@azki_hololive`, `feed_refreshed=True`, `feed_hits=1/5`, 2 likes, 1 follow), `fx_done_tt_2` (4/4 on `@suisei_hosimati_hololive`, `feed_refreshed=True`, 2 likes, 1 follow), `fx_done_tt_3d` (6 verified on `@nekomataokayu_hololive`, 4 `progress_bar` lengths `28.5-44.1s`, `feed_refreshed=True`, 5/5 off skipped, 2 likes, 1 follow, `vpn_drops=0`).
+- Batch C (`746c217`..`4d19ce4`): TT account guard, `u2` rebind, IG lookalike fallback + comments-sheet back-out, `refresh_feed_tab` back-out, PiP dismissal, clip-length wrap reset + 85s cap, VPN resume/startup retry, merged `niche-seed-feed-2`.
+- Cycle 10 review fixes (`781fe0d`, `0edc2d8`, `db8b175`, `cdc1dd5`): closed `C-C10-1`, `H-C10-1`, `H-C10-2`, `H-C10-7`, `C-C3-1`, `C-C3-2` (User 0 + upload-notif guard), `H-C3-2`, `H-N2`, `H-N11`, `C1` `tap_xy` no-retry, `M-C10-1`, `M-C10-2`, and all 13 `nsf2-fixes` test failures (157/157 targeted pass; full suite running).
+- **ALL DONE-WHEN LIVE PASSES COMPLETE** (`explore/nsf2-fixes` at `cdc1dd5`, clean & pushed; 1 TT + 1 IG live re-check after YouTube streak):
+  - **Instagram seed 3/3 PASS**: `fx_done_ig_1` (8 verified), `fx_done_ig_2b` (6 verified, organic `@miyuki.yoruna`), `fx_done_ig_3b` (3 verified, `2/3` organic, `@nemifuu`).
+  - **TikTok seed 3/3 PASS** (plus `fx_b5_tt_10_7` 10/10): `fx_done_tt_1` (8/8, organic `#ceciliaimmergreen`), `fx_done_tt_2` (4/4), `fx_done_tt_3d` (6 verified, 4 `progress_bar`).
 
 ## Done when
 Batch A works live (the watch times vary, the feed refreshes, niche feed items get watched, and likes or follows happen), Instagram seed passes 3/3 live, then TikTok seed 3/3. Report to Queen Hora after each batch. Same failure 5 times in a row: stop and report.
