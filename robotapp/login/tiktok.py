@@ -101,6 +101,21 @@ GOOGLE_STOP_WORDS = (
     "selfie",
     "video selfie",
     "government id",
+    "verification code",
+    "security code",
+    "enter the code",
+    "two-step verification",
+    "two-factor",
+    "2fa",
+    "authenticator",
+    "suspended your account",
+    "account suspended",
+    "account has been suspended",
+    "account is banned",
+    "confirm you're human",
+    "confirm you are human",
+    "confirm your info",
+    "help us confirm",
 )
 
 _GOOGLE_CONSENT_PHRASES = (

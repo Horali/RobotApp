@@ -180,6 +180,26 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "device": {
+            "properties": {
+              "phone_space_user": { "const": 0 }
+            },
+            "required": ["phone_space_user"]
+          }
+        },
+        "required": ["device"]
+      },
+      "then": {
+        "properties": {
+          "proxy_id": { "const": "" }
+        }
+      }
+    }
+  ],
   "$defs": {
     "creator": {
       "type": "object",

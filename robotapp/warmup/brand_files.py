@@ -220,6 +220,7 @@ _DIR_CACHE: dict[
 # Explicitly registered runtime brand files (e.g. from WarmupSpec.brand_file): brand_key -> (path_str, mtime_ns, doc)
 _REGISTERED: dict[str, tuple[str, int, dict[str, Any]]] = {}
 _SAVE_LOCK = threading.RLock()
+_LOCK_DEPTH: dict[tuple[int, str], int] = {}
 
 
 def clear_cache() -> None:
@@ -460,6 +461,8 @@ def _opt_email(value: Any, path: str, pattern: re.Pattern[str], domain_label: st
     if not isinstance(value, str):
         raise BrandFileError(f"{path}: expected string or null")
     clean = value.strip().lower()
+    if not clean:
+        return None
     if not pattern.fullmatch(clean):
         raise BrandFileError(f"{path}: must be a {domain_label} address, got {value!r}")
     return clean
@@ -477,9 +480,11 @@ def _validate_signin(value: Any, platforms_out: dict[str, dict[str, Any]]) -> di
         gmail = _opt_email(d.get("gmail"), "signin.gmail", _GMAIL_RE, "@gmail.com")
         if gmail is None:
             raise BrandFileError("signin.gmail: required @gmail.com address when signin.route='gmail'")
-        if d.get("tiktok_email") is not None:
+        raw_tt = d.get("tiktok_email")
+        if raw_tt is not None and (not isinstance(raw_tt, str) or raw_tt.strip()):
             raise BrandFileError("signin.tiktok_email: must be null when signin.route='gmail'")
-        if d.get("instagram_email") is not None:
+        raw_ig = d.get("instagram_email")
+        if raw_ig is not None and (not isinstance(raw_ig, str) or raw_ig.strip()):
             raise BrandFileError("signin.instagram_email: must be null when signin.route='gmail'")
         tiktok_email: str | None = None
         instagram_email: str | None = None
@@ -1310,10 +1315,24 @@ def dumps_brand_data(data: dict[str, Any]) -> str:
 
 @contextmanager
 def _brands_file_lock(directory: Path, timeout_s: float = 10.0) -> Iterator[None]:
-    """Serialize brand-file mutations across threads (RLock) and processes (.brands.lock)."""
+    """Serialize brand-file mutations across threads (RLock) and processes (.brands.lock).
+
+    Reentrant for the same thread and directory so callers wrapping a read-modify-save sequence
+    in ``_brands_file_lock(bdir)`` can call ``save_brand_file()`` without deadlocking on Windows.
+    """
+    resolved = directory.resolve()
+    lock_key = (threading.get_ident(), str(resolved))
     with _SAVE_LOCK:
-        directory.mkdir(parents=True, exist_ok=True)
-        lock_path = directory / ".brands.lock"
+        depth = _LOCK_DEPTH.get(lock_key, 0)
+        if depth > 0:
+            _LOCK_DEPTH[lock_key] = depth + 1
+            try:
+                yield
+            finally:
+                _LOCK_DEPTH[lock_key] -= 1
+            return
+        resolved.mkdir(parents=True, exist_ok=True)
+        lock_path = resolved / ".brands.lock"
         fh = lock_path.open("a+b")
         locked = False
         try:
@@ -1347,8 +1366,10 @@ def _brands_file_lock(directory: Path, timeout_s: float = 10.0) -> Iterator[None
                         if time.monotonic() >= deadline:
                             raise BrandFileError(f"{lock_path}: timed out waiting for brand file lock") from exc
                         time.sleep(0.01)
+            _LOCK_DEPTH[lock_key] = 1
             yield
         finally:
+            _LOCK_DEPTH.pop(lock_key, None)
             if locked:
                 try:
                     if os.name == "nt":
