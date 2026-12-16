@@ -2249,6 +2249,236 @@ def test_m_c10_5_first_post_collect_and_low_notes(monkeypatch: pytest.MonkeyPatc
     assert called == []
 
 
+def test_cycle12_residuals_batched_focus_ocr_subtitles_seed_image_block_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Cycle 12 residuals: H-C10-3 multi-line FOC/ANR/mLastResumedActivity, H-C10-5 OCR/YT Litho, H-N3 #2 seed block, M-C12-5 TimeoutExpired."""
+    import json
+    import subprocess
+    from collections import Counter
+    import tools.nsf2_evidence as nsf2_ev
+    from robotapp import cli, warmup
+    from robotapp.config import Settings
+
+    guard = fake_guard()
+
+    # 1. H-C10-3: multi-line FOC with line-0 MainActivity and line-1 ChallengeActivity -> NonRecoverableStop
+    adb_phone = object.__new__(AdbPhone)
+    adb_phone.guard = guard
+    adb_phone.serial = "0953925324001286"
+    adb_phone.adb = Path("adb.exe")
+    adb_phone.shell = lambda _cmd, timeout=15: (  # type: ignore[method-assign]
+        "===USR===\n11\n"
+        "===FOC===\n"
+        "  mCurrentFocus=Window{1 u11 com.instagram.android/.MainActivity}\n"
+        "  mFocusedWindow=Window{2 u11 com.instagram.android/com.instagram.challenge.ChallengeActivity}\n"
+        "===ACT===\n"
+        "  topResumedActivity=ActivityRecord{abc u11 com.instagram.android/.MainActivity t9}\n"
+    )
+    with pytest.raises(NonRecoverableStop):
+        capture_screen_frame_rgb(SimpleNamespace(phone=adb_phone, guard=guard), platform="instagram", expected_user=11)
+
+    # 2. H-C10-3: ANR overlay over Instagram -> returns None (fail closed), even if topResumedActivity is Instagram
+    adb_phone.shell = lambda _cmd, timeout=15: (  # type: ignore[method-assign]
+        "===USR===\n11\n"
+        "===FOC===\n"
+        "  mCurrentFocus=Window{9 u0 Application Not Responding: system}\n"
+        "===ACT===\n"
+        "  topResumedActivity=ActivityRecord{abc u11 com.instagram.android/.MainActivity t9}\n"
+    )
+    assert capture_screen_frame_rgb(SimpleNamespace(phone=adb_phone, guard=guard), platform="instagram", expected_user=11) is None
+
+    # 3. H-C10-3: stale mLastResumedActivity is ignored when no topResumedActivity / mResumedActivity exists
+    _, _, fore = niche_image._parse_batched_guard_output(
+        "===USR===\n11\n===FOC===\n===ACT===\n"
+        "  mLastResumedActivity=ActivityRecord{old u11 com.instagram.android/.MainActivity t1}\n"
+    )
+    assert fore == ("", 11)
+
+    # 4. M-C12-5: subprocess.TimeoutExpired returns None cleanly & disables RELINK_ROUNDS during optional check
+    seen_rounds: list[int] = []
+
+    def _timeout_shell(_cmd: str, timeout: int = 15) -> str:
+        seen_rounds.append(adb_phone.RELINK_ROUNDS)
+        raise subprocess.TimeoutExpired(cmd="adb", timeout=timeout)
+
+    adb_phone.shell = _timeout_shell  # type: ignore[method-assign]
+    assert capture_screen_frame_rgb(SimpleNamespace(phone=adb_phone, guard=guard), platform="instagram", expected_user=11) is None
+    assert seen_rounds == [0]
+    assert adb_phone.RELINK_ROUNDS == AdbPhone.RELINK_ROUNDS
+
+    # 5. H-C10-5: active-player vision:ocr subtitles, YT Shorts Litho rid="" captions, and TT :id/ptm do not abort
+    p_yt = _GuardedPhoneStub(guard=guard, focus=f"mCurrentFocus=Window{{1 u11 {YT_PKG}/.Main}}", fore=(YT_PKG, 11))
+    yt_litho_and_ocr = [
+        *_yt_shorts_elements("@mysteryclipper", "I'm not a robot forgot password 2FA logged out"),
+        Element(resource_id="vision:ocr", text="verify you are human forgot password", bounds=(100, 900, 900, 1000)),
+    ]
+    assert (
+        capture_screen_frame_rgb(
+            SimpleNamespace(phone=p_yt, guard=guard),
+            platform="youtube",
+            expected_user=11,
+            raw_elements=yt_litho_and_ocr,
+        )
+        is not None
+    )
+
+    p_tt = _GuardedPhoneStub(guard=guard, focus=f"mCurrentFocus=Window{{1 u11 {TT_PKG}/.Main}}", fore=(TT_PKG, 11))
+    tt_meta_els = [
+        *_tt_player_elements("mysteryclipper", "cool clip"),
+        Element(resource_id=f"{TT_PKG}:id/ptm", text="original sound - forgot password", bounds=(48, 1960, 760, 2020)),
+    ]
+    assert (
+        capture_screen_frame_rgb(
+            SimpleNamespace(phone=p_tt, guard=guard),
+            platform="tiktok",
+            expected_user=11,
+            raw_elements=tt_meta_els,
+        )
+        is not None
+    )
+
+    # 6. H-N3 #2: kind=="seed" rejects phase=="search_stream" image credit, sub-0.50 scores, and vetoed non-VTuber tags
+    canon = nsf2_ev._canon()
+    assert canon is not None
+    fp_crop = canon[1]
+
+    def _make_attempt(name: str, *, report_kind: str, watch_phase: str, img_reason: str) -> Path:
+        run_dir = tmp_path / name
+        (run_dir / "playback_crops").mkdir(parents=True)
+        frames = []
+        for idx, stage in enumerate(("start", "middle", "end")):
+            arr = np.zeros((160, 160, 3), dtype=np.uint8)
+            arr[:, :, idx] = np.linspace(15 + idx * 15, 240, 160, dtype=np.uint8)[None, :]
+            arr[:, :, (idx + 1) % 3] = np.linspace(30, 220, 160, dtype=np.uint8)[:, None]
+            im = Image.fromarray(arr, mode="RGB")
+            rel = f"playback_crops/watch-001-{stage}.png"
+            im.save(run_dir / rel)
+            fp = fp_crop(im, stage=stage, ts=float(idx * 5))
+            frames.append({"stage": stage, "crop_path": rel, "sha256": fp.sha256, "non_blank": True})
+        vid = "ig:holosolus:999"
+        mevs = [
+            {"kind": "search", "phase": watch_phase},
+            {
+                "kind": "watch",
+                "phase": watch_phase,
+                "video_id": vid,
+                "verified_playback": True,
+                "full_watch": True,
+                "eligible": True,
+                "is_niche": True,
+                "seconds": 15.0,
+            },
+        ]
+        metrics = nsf2_ev.score(mevs)
+        (run_dir / "playback_evidence.json").write_text(
+            json.dumps(
+                {
+                    "app": "instagram",
+                    "nsf2_metrics": metrics,
+                    "metric_events": mevs,
+                    "evidence": [
+                        {"t": "search_reserved", "app": "instagram", "ts": "2026-12-16T12:01:00+07:00", "query": "vtuber"},
+                        {
+                            "t": "playback_proof",
+                            "app": "instagram",
+                            "video_id": vid,
+                            "verified": True,
+                            "reason": "verified_motion_and_identity",
+                            "spent_s": 15.0,
+                            "start_identity": ["holosolus", "lock in"],
+                            "middle_identity": ["holosolus", "lock in"],
+                            "end_identity": ["holosolus", "lock in"],
+                            "identity_stable": True,
+                            "frames": frames,
+                            "pairs": [{"passed": True}, {"passed": True}],
+                            "niche_hit": True,
+                            "image_reason": img_reason,
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (run_dir / "report.json").write_text(
+            json.dumps(
+                {
+                    "mode": "live",
+                    "vtubers_build_probe": True,
+                    "seed_ok": report_kind == "seed",
+                    "vpn_drops": 0,
+                    "nsf2_metrics": metrics,
+                    "cases": [{"app": "instagram", "kind": report_kind, "passed": True, "vpn_drops": 0}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (run_dir / "events.json").write_text("[]", encoding="utf-8")
+        return run_dir
+
+    start = datetime(2026, 12, 16, 12, 0, 0, tzinfo=WIB)
+    key = ("instagram", "2026-12-16T12:01:00+07:00", "vtuber")
+    # kind=="seed" with phase=="search_stream" + image_reason MUST be rejected
+    d_seed_mix = _make_attempt("20261216-120000-000010-instagram-mix", report_kind="seed", watch_phase="search_stream", img_reason="image:shirakami_fubuki:0.97")
+    r_mix, _ = nsf2_ev.audit_attempt(d_seed_mix, "instagram", "mix", start, Counter({key: 1}), "ok", canon)
+    assert "unbacked_credit" in r_mix["problems"]
+    # Sub-threshold score (0.49) and vetoed non-VTuber character (hu_tao_(genshin_impact)) MUST be rejected
+    d_low = _make_attempt("20261216-120000-000011-instagram-low", report_kind="search_stream", watch_phase="search_stream", img_reason="image:shirakami_fubuki:0.49")
+    r_low, _ = nsf2_ev.audit_attempt(d_low, "instagram", "low", start, Counter({key: 1}), "ok", canon)
+    assert "unbacked_credit" in r_low["problems"]
+    d_nonvt = _make_attempt("20261216-120000-000012-instagram-nonvt", report_kind="search_stream", watch_phase="search_stream", img_reason="image:hu_tao_(genshin_impact):0.99")
+    r_nonvt, _ = nsf2_ev.audit_attempt(d_nonvt, "instagram", "nonvt", start, Counter({key: 1}), "ok", canon)
+    assert "unbacked_credit" in r_nonvt["problems"]
+
+    # 7. H-C12-2: plain NeedsHuman from worker.run() does not crash with AttributeError on stop.kind
+    tmp_nh = tmp_path / "cli_nh"
+    tmp_nh.mkdir()
+    sp = tmp_nh / "spec.json"
+    sp.write_text(
+        json.dumps(
+            {
+                "proto": 1,
+                "job_id": "job-nh-plain",
+                "brand": "vtubers",
+                "brand_id": organic_feed.VTUBERS_BRAND_ID,
+                "user": 11,
+                "proxy_id": "",
+                "profile_id": "prof-vt",
+                "platform": "youtube",
+                "day_index": 1,
+                "targets": {"watch_time_s": 10},
+                "niche_keywords": ["vtuber"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class _PlainNeedsHumanWorker:
+        package = YT_PKG
+
+        def __init__(self, drv, journal=None):
+            self.driver = drv
+            self.spec = drv.spec
+            self.phone = drv.phone
+            self.screen = drv.screen
+            self.poster = SimpleNamespace(_open=lambda: None, _back_to_feed=lambda: None)
+
+        def run(self):
+            raise NeedsHuman("manual login needed")
+
+    emitted: list[dict] = []
+    monkeypatch.setattr(warmup, "YouTubeWarmup", _PlainNeedsHumanWorker)
+    monkeypatch.setattr(cli, "build", lambda *_a, **_kw: (FakePhone(), None))
+    monkeypatch.setattr(cli, "emit", emitted.append)
+    for helper in ("_wake_screen", "enter_space", "restore_stock_ime", "_cleanup_space"):
+        monkeypatch.setattr(cli, helper, lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli.timezone, "to_us", lambda *_a: None)
+    rc_nh = cli.cmd_warmup(SimpleNamespace(file=str(sp), sample_feed_niche=False), Settings(data_dir=tmp_nh))
+    assert rc_nh == cli.EXIT_NEEDS
+    assert any(e.get("t") == "needs" and e.get("reason_code") == "needs_human" for e in emitted)
+
+
 # ---------------------------------------------------------------------------
 # Optional real-ONNX integration check on saved frames (skipped if weights absent)
 # ---------------------------------------------------------------------------
