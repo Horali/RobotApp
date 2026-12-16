@@ -1,0 +1,56 @@
+# Night Phone Dry Run Log — 2026-12-17 (`vtubers`, User 11)
+
+- **Branch:** `explore/night-dryrun` (worktree `C:\Users\child\PROJECTS\RobotApp-nightrun`, base `bc9b76e`)
+- **Target brand:** `vtubers Clips` (`a3fbbea9b9fb493bb1473577aa94ad95`, `caps.test_brand=true`, Android User 11, Infinix X6815D `adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`)
+- **Phone window (owner override 2026-12-17):** active until `09:00 WIB` (`00:00-04:55 WIB` natural warmup window; `04:55-09:00 WIB` `ROBOTAPP_BUILD_MODE=1` with `must_finish_by <= 08:55 WIB`; no `window_override.json`; hard stop at `09:00 WIB`).
+- **Hard rules kept intact:** zero `Post`/`Share`/`Upload` taps (`--dry-run` stops right before final button), zero CAPTCHA solving, zero app uninstalls / `pm clear`, zero loosened gates or `is_niche`, shared `PhoneLock` (`ROBOTAPP_DATA=C:\Users\child\PROJECTS\RobotApp\data`), start `< 43 C`, stop at `45 C`, leave phone in User 0 + `Asia/Jakarta` after every session.
+
+## Final Summary (updated live as sessions complete)
+
+| Day | TikTok (`tiktok_lean_5day`, `@vtubersclips70`) | Instagram (`instagram_mvp_6day`, `@horalixscripts8`) | YouTube (`youtube_aged_5day`, `@vtubersclips90`) |
+| --- | --- | --- | --- |
+| Neg Guard | PENDING | — | — |
+| Day 1 | PENDING | PENDING | PENDING |
+| Day 2 | PENDING | PENDING | PENDING |
+| Day 3 | PENDING | PENDING | PENDING |
+| Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
+| Day 5 | PENDING | PENDING | PENDING (+ first-post dry-run) |
+| Day 6 | N/A (5-day plan) | PENDING (+ first-post dry-run) | N/A (5-day plan) |
+
+## Warmup Plans & Day Caps (from `ClipMaker/presets/warmup/*.json` + `warmup_db.py` + `rules.py`)
+
+**Dry-run watch budget decision:** `test_mode=False` on every run so all real rules stay active (`70-130%` live clip length tracking, `engage_after_s=180s`, `min_watch_pct_before_write` IG `70%` / YT `75%` / TT `80%`, write gaps, Day-1 clamps, Day 1-2 comment bans, off-niche top-up at `70%`, profile setup, `first_post_checks`). Each session's `watch_time_s` is set to `420-720 s` (7-12 min) so all 16 day-app sessions + cooling + bug fixes + re-runs + negative guard + 3 first-post dry runs fit before `09:00 WIB` without 45 C thermal stalls. Nominal preset watch ranges are listed alongside every day below.
+
+### TikTok (`tiktok_lean_5day` v3.1.0, 5 days, `post_day=4`, `setup_from_day=2`)
+- **Step order:** `open app` -> `check handle (@vtubersclips70)` -> `[like_stick_check]` -> `[20-40s watch + profile_setup (1 field)]` -> `[seed_and_steer / search]` -> `[refresh_feed_tab]` -> `For You feed loop` -> `[first_post_checks]`.
+- **Day 1 (`cool_in`):** preset 12-18m (dry-run 480s), L 2-4 (3), F 0-1 (1; TT non-probe Day 1 blocks follows -> 0), S 0-1 (1), C 0, search 0-1 (1), off 2-3 (2), setup none.
+- **Day 2 (`niche_seeding_and_profile`):** preset 20-30m (dry-run 660s), L 5-8 (5), F 1-2 (2), S 1-2 (1), C 0, search 1-2 (2), off 2-3 (2), setup `["avatar"]`.
+- **Day 3 (`deep_warmup_and_health_check`):** preset 25-35m (dry-run 720s), L 6-9 (6), F 1-3 (2), S 1-2 (2), C 1, search 1-2 (2), off 1-2 (1), setup `["bio"]`, gate `like_stick_check`.
+- **Day 4 (`first_post_launch`):** preset 20-30m (dry-run 660s), L 5-8 (5), F 0-2 (1), S 1-2 (1), C 1, search 0-1 (1), off 1-2 (1), setup none, gates `like_stick_check`, `fyp_niche_min_60pct`, `account_check_clean`, `first_post_checks`, + `robot post tiktok --dry-run`.
+- **Day 5 (`post_launch_maintenance`):** preset 15-20m (dry-run 600s), L 4-7 (4), F 0-1 (1), S 1-2 (1), C 1, search 0-1 (1), off 1-2 (1), setup none, gate `check_post_1_24h_views`.
+
+### Instagram (`instagram_mvp_6day` v3.1.0, 6 days, `post_day=6`, `setup_from_day=2`)
+- **Step order:** `open app` -> `check handle (@horalixscripts8)` -> `[Reels 20-40s + profile_setup (1 field)]` -> `[seed_and_steer / search]` -> `[refresh_feed_tab / Reels tab]` -> `Reels feed loop` (niche share >= 80%) -> `[first_post_checks]`.
+- **ClipMaker `safety_caps`:** Days 1-2 `MODE_NEW` (1/3 likes/saves, 0 follows/comments); Days 1-7 `IG_NO_FOLLOW_DAYS=7` (0 follows); `saves <= floor(likes * 0.35)`.
+- **Day 1 (`cool_in_passive`):** preset 20-24m (dry-run 420s), L 0, S 0, F 0, C 0, search 0, off 0, setup none.
+- **Day 2 (`light_seed_avatar`):** preset 20-30m (dry-run 540s), L 2 (MODE_NEW), S 0 (`floor(2*0.35)=0`), F 0, C 0, search 1, off 2, setup `["avatar"]`.
+- **Day 3 (`niche_seed_bio`):** preset 24-30m (dry-run 600s), L 6, S 2, F 0 (IG_NO_FOLLOW_DAYS), C 1, search 1, off 1, setup `["bio"]`.
+- **Day 4 (`name_and_deepen`):** preset 25-35m (dry-run 600s), L 7, S 2, F 0 (IG_NO_FOLLOW_DAYS), C 1, search 1, off 1, setup `["name"]`.
+- **Day 5 (`deep_warm`):** preset 30-40m (dry-run 600s), L 8, S 2, F 0 (IG_NO_FOLLOW_DAYS), C 1, search 1, off 1, setup none.
+- **Day 6 (`first_reel_launch`):** preset 24-30m (dry-run 600s), L 6, S 2, F 0 (IG_NO_FOLLOW_DAYS), C 1, search 1, off 1, setup none, `first_post_checks`, + `robot post instagram --dry-run`.
+
+### YouTube (`youtube_aged_5day` v4.1.0, 5 days, `post_day=5`, `setup_from_day=3`)
+- **Step order:** `open app` -> `check channel (@vtubersclips90)` -> `[20-40s watch + profile_setup (1 field)]` -> `[seed_and_steer / search + long-form]` -> `Shorts feed loop` -> `[first_post_checks]`.
+- **Day 1 (`passive_longform`):** preset 12-18m (dry-run 480s), L 0, Sub 0, C 0, search 1 (long-form), setup none.
+- **Day 2 (`longform_and_shorts_seed`):** preset 20-30m (dry-run 540s), L 2, Sub 1, C 0, search 1, setup none.
+- **Day 3 (`channel_and_avatar_setup`):** preset 25-35m (dry-run 600s), L 3, Sub 1, C 0, search 1, setup `["avatar"]`.
+- **Day 4 (`description_and_verify`):** preset 25-35m (dry-run 600s), L 3, Sub 1, C 1, search 1, setup `["bio"]`, gate `feed_niche_min_70pct`.
+- **Day 5 (`first_short_mobile_app`):** preset 20-30m (dry-run 600s), L 3, Sub 1, C 1, search 1, setup none, `first_post_checks`, + `robot post youtube --dry-run`.
+
+## Bugs Found and Fixed
+
+*(Populated as found.)*
+
+## Session Log
+
+*(One entry per run: day, app, expected vs actual, PASS/FAIL, root cause, evidence path.)*
