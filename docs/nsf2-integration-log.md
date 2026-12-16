@@ -593,3 +593,43 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
   - **`H-C17-1`:** `filter_app_elements()` (`base.py:319`) strips all `com.android.systemui:*` elements, yet ~55/65 `check_environment(els)` call sites (22/23 in `youtube.py`/`youtube_route.py`, incl. `safe_filter` `L452-454` and `_open_search_edit` `L535,550`) pass filtered elements -> `screen_locked` gets `[]` (dead code) and skips the `focused_window()` fallback (`base.py:968`), which also misses `u0 NotificationShade`/keyguard during passive `watch_slice_loop`.
   - **`H-C17-2`:** `wake_screen_stealth()` (`spaces.py:121,127,196,215,220,233`) swallows fatal stops without `_is_fatal_adb_guard(exc)`, runs up to `76 s` (`171 s` unbatched) + `sleep(1.0)` with no `_remaining_window_s()` / `must_finish_by` clamp, lacks PIN/bouncer fail-closed & `user == 0` guards (up to 4x3 = 12 blind swipes), and chains `"cmd statusbar collapse ; input swipe 540 1900 540 600 250 ; input keyevent KEYCODE_MENU"` (plus broad `"showing=true"` in `dumpsys window policy`) so an unlocked pulled-down Notification Shade triggers a blind swipe + MENU onto the underlying app.
 - Logged **`M-C17-1`** (`youtube.py:550-564` filtered `cur` & 8 s-throttled post-Back `check_environment()`; `youtube.py:1616-1681` `_find_channel_results` missing `check_environment()` and Shorts player check); `H-C12-3` remains open (`_open_channel_filter` now up to ~26 s without `check_environment()` or deadline checks).
+
+---
+
+## Cycle 19 (FINAL Pre-Landing Merge & Ranked Review) — 2026-12-17 00:53–01:22 WIB
+
+### 1. Final branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Final Tip SHA | Status in Cycle 19 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `9ac3591` | `78b7098` | Not merged (PM lands it; reference for diff & merge-tree check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | FINAL (`Status: waiting`; already ancestor) |
+| `origin/explore/nsf2-fixes` | `cdc1dd5` | `30e2e7d` | FINAL (`Status: waiting`; merged -> `f9ca946`, 1 append conflict in `tests/test_nsf2_allow_writes.py`) |
+| `origin/explore/nsf2-youtube` | `404ee84` | `404ee84` | FINAL (`Status: waiting`; 3/3 live streak `yt_fx_41..43` PASS; already ancestor) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | FINAL (`Status: waiting`; live `robust_tt_3` PASS; already ancestor) |
+| `origin/explore/niche-image-check` | `6ebc4f6` | `a63d66b` | FINAL (`Status: waiting`; merged `8f772ff`+`780f831` -> `4a545d8`, docs `a63d66b` -> `6eda114`, `0` conflicts; live `img_ig_2` PASS) |
+
+### 2. Conflicts and resolutions
+- **1 conflict resolved (`f9ca946`):** `tests/test_nsf2_allow_writes.py` (append conflict between `07396cd`'s 2 YouTube `H5` tests and `30e2e7d`'s TikTok right-rail shift `H5` test — kept all 3 tests cleanly; `robotapp/warmup/niche_writes.py` and `robotapp/warmup/nichebench.py` auto-merged with `0` conflicts).
+- **0 conflicts** on `origin/explore/niche-image-check` (`4a545d8` and `6eda114`). All 5 final branch heads are ancestors of `6eda114`.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`78b7098` vs `6eda114`).
+- Result: **0 code conflicts** (`109` files changed, `+52,756 / -1,260`, `242` commits ahead of `origin/main`). One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result (run on `4a545d8`; subsequent `a63d66b` touched only `docs/niche-image-check-findings.md`): **`2181 passed, 0 failed, 0 skipped, 0 errors`** (`2181` total, duration `23m 11s`, `EXIT_CODE=0`) — **6th consecutive 100% GREEN full-suite run!**
+- **Delta since Cycle 17 (`2179 passed, 0 failed`):** `+2` new tests (`+1` `tests/test_nsf2_allow_writes.py`, `+1` `tests/test_niche_image.py`); `0` regressions.
+
+### 5. Final ranked review & cross-verification highlights (`docs/nsf2-review.md`)
+- Cross-verified every open CRITICAL and HIGH finding directly in `C:\Users\child\PROJECTS\RobotApp-integ` at `6eda114`:
+  - Confirmed **`base.py:1364-1369, 1500-1506`** (`C10` sites) and **`tools/nsf2_evidence.py:139-149, 352-353`** (`H-N3 #2`) are **CLOSED**.
+  - Confirmed `8f772ff` (`niche_image.py:_has_blocking_systemui_overlay`) has **`0` CRITICAL/HIGH regressions** (`55/56` benign real XMLs pass, `1/56` keyguard fixture blocks) -> `explore/niche-image-check` (`a63d66b`) remains at **`0` open CRITICAL and `0` open HIGH findings**.
+  - Clarified `H-C3-3` (`adb.py:547-552` `TimeoutError` does not replay; `_MUTATING_ADB_SHELL_RE` gaps remain OPEN) and logged minor **`M-C19-1`** on `30e2e7d` (`nichebench.py:2323` `write_author` prefers TikTok display name; `niche_writes.py:63-67, 216, 275` discards `_is_live` on stale fallback).
+  - Rewrote `docs/nsf2-review.md` as the **FINAL Ranked Review & `main` Landing Plan**, explicitly partitioning **`16` CRITICAL + `13` safety HIGH Tier A hard landing blockers**, **`11` Tier B quality HIGHs**, and **Tier C MEDIUM/LOW follow-ups**, with a 3-work-package hardening plan before PM merges to `main`.
+- **Next:** Running ONE integrated live TikTok `--feed-only` image check (`integ_img_tt_1`, `ROBOTAPP_NICHE_IMAGE_CHECK=1`, User 11) per PM instruction to prove the merged TikTok `account_guard` + SystemUI chrome fix live.
