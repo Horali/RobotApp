@@ -305,7 +305,14 @@ def _inspect_stealth(phone: Phone, report: Report) -> None:
         )
 
 
-def check(phone: Phone, apps: dict[str, str] | None = None, moment=None, *, mode: str = "post") -> Report:
+def check(
+    phone: Phone,
+    apps: dict[str, str] | None = None,
+    moment=None,
+    *,
+    mode: str = "post",
+    health_config: HealthConfig | None = None,
+) -> Report:
     """Gather the facts. Never raises for a missing phone: the report says what is wrong."""
     warmup = mode == "warmup"
     report = Report(window=describe_warmup(moment) if warmup else describe(moment))
@@ -330,7 +337,8 @@ def check(phone: Phone, apps: dict[str, str] | None = None, moment=None, *, mode
         return report
 
     _inspect_stealth(phone, report)
-    health_snap = read_health_snapshot(phone, config=HealthConfig(), light=False, battery=report.battery)
+    health_cfg = health_config if health_config is not None else HealthConfig.from_env()
+    health_snap = read_health_snapshot(phone, config=health_cfg, light=False, battery=report.battery)
     report.health = health_snap.as_dict()
     for issue in health_snap.issues:
         # Battery and temperature are already checked explicitly below; avoid duplicate problem lines.

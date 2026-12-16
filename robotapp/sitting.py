@@ -227,7 +227,12 @@ def run(
     the posts that were never pressed get no `done` event (ClipMaker puts them back on the line), and
     the stop is re-raised for `cmd_sitting` to answer with `EXIT_NEEDS`.
     """
-    journal.start_job(sitting.job_id, "sitting", brand=sitting.brand, payload={"posts": len(sitting.posts)})
+    journal.start_job(
+        sitting.job_id,
+        "sitting",
+        brand=sitting.brand,
+        payload={"posts": len(sitting.posts), "user": sitting.user},
+    )
     results: list[PostResult] = []
     inc_dir = incidents_dir or ((shots_dir.parent / "incidents") if shots_dir else Path("data") / "incidents")
     user = sitting.user if sitting.user is not None else _user_of(phone)
@@ -967,6 +972,14 @@ def _run_posts(
                     from .adb import _is_fatal_adb_guard
 
                     if _is_fatal_adb_guard(exc):
+                        emit(result.as_event())
+                        results.append(result)
+                        journal.set_state(
+                            sitting.job_id,
+                            "needs_human"
+                            if isinstance(exc, NeedsHuman)
+                            else ("done" if all(r.ok for r in results) else "finished_with_failures"),
+                        )
                         raise
                     log.warning("sitting: post_stay ended early (%s)", exc)
         if not dry_run and package:
@@ -1185,7 +1198,11 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
         if phone is not None and hasattr(phone, "online"):
             try:
                 is_online = bool(phone.online())
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 is_online = False
             if is_online:
                 link_dead_since = None
@@ -1213,7 +1230,11 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
         if progress is not None:
             try:
                 snap = progress() or {}
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 snap = {}
             if snap.get("moving"):
                 last_moved = now_t

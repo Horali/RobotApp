@@ -2503,11 +2503,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if battery.temperature_c >= max_start_c or battery.level < 26:
             raise SessionCutoff("startup_limits", f"requires under {max_start_c:g} C and at least 26% battery")
         guard.check("after battery")
-        from ..health import InRunHealthGuard, preflight_health_check
+        from ..health import HealthConfig, InRunHealthGuard, preflight_health_check
 
+        health_cfg = HealthConfig.from_env()
         preflight = preflight_health_check(
             phone,
             target_user=USER,
+            config=health_cfg,
             emit=events.append,
             sleep=sleep,
         )
@@ -2517,6 +2519,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         health_guard = InRunHealthGuard(
             phone,
             target_user=USER,
+            config=health_cfg,
             emit=events.append,
             sleep=sleep,
         )

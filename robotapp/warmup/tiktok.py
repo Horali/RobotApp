@@ -9,11 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..adb import AdbPhone
+from ..adb import AdbLinkLostError, AdbPhone
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.tiktok import HOME, PLAY_PACKAGE, PROFILE, TikTokPoster, _dismiss_control, _says_play_sheet, check_handle, tiktok_package
 from ..ui import Element, ScreenTimeout, find, find_exact
+from ..window import LockHeld, OutsideWindow
 from .base import (
     SessionCutoff,
     WarmupResult,
@@ -153,7 +154,7 @@ class TikTokWarmup:
         except SessionCutoff as stop:
             log.info("tiktok warmup ended early (%s): %s", stop.reason_code, stop)
             return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
-        except NeedsHuman:
+        except (NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("tiktok warmup failed: %s", exc)

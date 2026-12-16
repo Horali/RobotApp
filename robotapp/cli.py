@@ -217,6 +217,10 @@ def _close_popups(phone) -> None:
         if closed:
             log.info("closed system pop-ups with adb: %s", closed)
     except Exception as exc:  # noqa: BLE001 - best effort, never stop a sitting for it
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         log.warning("could not close system pop-ups: %s", exc)
 
 
@@ -554,6 +558,58 @@ def _cool_screen_off(
         _wake_screen(phone)
 
 
+def _close_preflight_resources(*, phone=None, screen=None, journal: Journal | None = None) -> None:
+    """Close screen, phone, and journal cleanly when preflight health skips before entering a space."""
+    if screen is not None:
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:  # noqa: BLE001
+                pass
+    if phone is not None:
+        phone_close = getattr(phone, "close", None)
+        if callable(phone_close):
+            try:
+                phone_close()
+            except Exception:  # noqa: BLE001
+                pass
+    if journal is not None:
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _journal_upload_protection(
+    settings: Settings,
+    *,
+    journal: Journal | None = None,
+    exclude_job_id: str = "",
+) -> tuple[set[str], set[int]]:
+    """Query the journal for active or `unsure_after_post` uploads so self-heal never kills them."""
+    if journal is not None:
+        try:
+            return journal.active_upload_protection(exclude_job_id=exclude_job_id)
+        except Exception:  # noqa: BLE001
+            return set(), set()
+    db_path = getattr(settings, "db_path", None)
+    if db_path is None or not Path(db_path).exists():
+        return set(), set()
+    tmp_journal: Journal | None = None
+    try:
+        tmp_journal = Journal(Path(db_path))
+        return tmp_journal.active_upload_protection(exclude_job_id=exclude_job_id)
+    except Exception:  # noqa: BLE001
+        return set(), set()
+    finally:
+        if tmp_journal is not None:
+            try:
+                tmp_journal.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # -- commands --------------------------------------------------------------------------------------
 def _run_preflight_health(
     phone,
@@ -593,6 +649,7 @@ def _run_preflight_health(
             initial_snapshot=snap,
             thresholds=cfg.as_dict(),
         )
+    prot_pkgs, prot_users = _journal_upload_protection(settings, journal=journal, exclude_job_id=job_id)
     res = preflight_health_check(
         phone,
         target_user=target_user,
@@ -600,6 +657,8 @@ def _run_preflight_health(
         screen=screen,
         emit=emit_fn,
         sleep=(lambda _s: None) if is_fake else time.sleep,
+        protected_packages=prot_pkgs,
+        protected_users=prot_users,
     )
     if not res.ok:
         event: dict[str, object] = {
@@ -639,30 +698,44 @@ def cmd_health(args: argparse.Namespace, settings: Settings) -> int:
     else:
         mode = "post"
     phone, _ = build(args, settings, mode=mode, sync_wifi=False)
-    is_fake = isinstance(phone, FakePhone)
-    cfg = getattr(settings, "health", None) or HealthConfig()
-    allow_heal = bool(getattr(args, "heal", False))
-    res = preflight_health_check(
-        phone,
-        target_user=getattr(args, "user", None),
-        config=cfg,
-        emit=None,
-        sleep=(lambda _s: None) if is_fake else time.sleep,
-        allow_heal=allow_heal,
-        readonly=not allow_heal,
-    )
-    if args.json:
-        emit({"t": "health_preflight", **res.as_dict()})
-    else:
-        print(res.format_report())
-    return EXIT_OK if res.ok else EXIT_NEEDS
+    try:
+        is_fake = isinstance(phone, FakePhone)
+        cfg = getattr(settings, "health", None) or HealthConfig()
+        allow_heal = bool(getattr(args, "heal", False))
+        prot_pkgs: set[str] = set()
+        prot_users: set[int] = set()
+        if allow_heal:
+            prot_pkgs, prot_users = _journal_upload_protection(settings)
+        res = preflight_health_check(
+            phone,
+            target_user=getattr(args, "user", None),
+            config=cfg,
+            emit=None,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+            protected_packages=prot_pkgs,
+            protected_users=prot_users,
+            allow_heal=allow_heal,
+            readonly=not allow_heal,
+        )
+        if args.json:
+            emit({"t": "health_preflight", **res.as_dict()})
+        else:
+            print(res.format_report())
+        return EXIT_OK if res.ok else EXIT_NEEDS
+    finally:
+        phone_close = getattr(phone, "close", None)
+        if callable(phone_close):
+            try:
+                phone_close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
     mode = "warmup" if getattr(args, "warmup", False) else "post"
     phone, _ = build(args, settings, mode=mode)
     apps = doctor.OWNER_APPS if args.owner else doctor.SPACE_APPS
-    report = doctor.check(phone, apps, mode=mode)
+    report = doctor.check(phone, apps, mode=mode, health_config=getattr(settings, "health", None))
     if args.json:
         emit(report.as_dict())
     else:
@@ -1353,6 +1426,7 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         is_fake=isinstance(phone, FakePhone),
     )
     if not preflight.ok:
+        _close_preflight_resources(phone=phone, screen=screen, journal=journal)
         return EXIT_NEEDS
 
     enter_space(phone, args.user)
@@ -1585,11 +1659,13 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         settings,
         target_user=args.user,
         emit_fn=emit,
+        journal=journal,
         platform=current_app,
         profile_id=profile_id,
         is_fake=isinstance(phone, FakePhone),
     )
     if not preflight.ok:
+        _close_preflight_resources(phone=phone, journal=journal)
         return EXIT_NEEDS
     health_stack = ExitStack()
     health_guard = health_stack.enter_context(
@@ -1876,8 +1952,11 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
         if screen is not None:
             try:
                 _tap_start_if_present(screen, emit, phone=phone, user=user)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
         time.sleep(2.0)
     raise RobotError(f"VPN for user {user} did not wake up under lockdown")
 
@@ -1951,6 +2030,7 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
         is_fake=is_fake,
     )
     if not preflight.ok:
+        _close_preflight_resources(phone=phone, screen=screen, journal=journal)
         return EXIT_NEEDS
     health_stack = ExitStack()
     health_stack.enter_context(
@@ -1963,8 +2043,8 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
             sleep=(lambda _s: None) if is_fake else time.sleep,
         )
     )
-    enter_space(phone, args.user)
     try:
+        enter_space(phone, args.user)
         if args.leakcheck:
             from .leakcheck import check_g2g, check_us
 
@@ -2018,18 +2098,21 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
                 phone, screen, journal, job_id, package=args.package or YOUTUBE_PACKAGE, user=args.user,
                 emit=emit, shots_dir=settings.shots_dir,
             )
-        try:
-            result = poster.post(spec, dry_run=args.dry_run)
-        except NeedsHuman as exc:
-            emit(exc.as_event())
-            journal.set_state(job_id, "needs_human")
-            return EXIT_NEEDS
+        result = poster.post(spec, dry_run=args.dry_run)
         journal.set_state(job_id, "done" if result.ok else result.outcome)
         emit(result.as_event())
         return EXIT_OK if result.ok or result.outcome == "dry_run" else EXIT_ERROR
+    except NeedsHuman as exc:
+        emit(exc.as_event())
+        journal.set_state(job_id, "needs_human")
+        return EXIT_NEEDS
     finally:
         health_stack.close()
         _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=False)
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def cmd_screen(args: argparse.Namespace, settings: Settings) -> int:
@@ -2357,11 +2440,17 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
         target_user=sitting.user,
         emit_fn=emit,
         screen=screen,
+        journal=journal,
+        job_id=sitting.job_id,
         brand=sitting.brand,
         is_fake=is_fake or isinstance(phone, FakePhone),
     )
     if not preflight.ok:
         _cleanup_space(phone, screen=screen, restore_tz=False)
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
         return EXIT_NEEDS
     health_stack = ExitStack()
     health_guard = health_stack.enter_context(
@@ -2667,6 +2756,10 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     )
     if not preflight.ok:
         _cleanup_space(phone, screen=screen, restore_tz=False, allow_relink_past_limit=True)
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
         return EXIT_NEEDS
     health_stack = ExitStack()
     health_stack.enter_context(

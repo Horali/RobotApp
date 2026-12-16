@@ -126,12 +126,19 @@ def is_popup_overlay_text(text: str) -> bool:
     return bool(low and any(p in low for p in _ENGAGE_POPUP_PHRASES))
 
 
+_SYSTEM_ANR_OVERLAY_RE = re.compile(
+    r"\b(?:process\s+system|system\s*ui|systemui|android\s+system|system_server|system|android)\s+(?:isn't|not)\s+responding\b"
+)
+
+
 def is_system_anr_overlay_text(text: str) -> bool:
     """True when OCR text shows a system / SystemUI ANR dialog."""
     low = " ".join((text or "").lower().replace("\u2019", "'").split())
     if not low or not any(p in low for p in ("isn't responding", "not responding")):
         return False
-    return any(m in low for m in ("process system", "system ui", "systemui", "android system"))
+    if _SYSTEM_ANR_OVERLAY_RE.search(low):
+        return True
+    return any(m in low for m in ("process system", "system ui", "systemui", "android system", "system_server"))
 
 
 def _is_distinctive_overlay_text(text: str) -> bool:
@@ -640,7 +647,11 @@ def engage_detailed(
                     time.sleep(pause_s)
                 try:
                     last_fp = probe()
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
                     last_fp = None
                 continue
         if cur_popup:
@@ -650,7 +661,11 @@ def engage_detailed(
             if not sys_anr and health_guard is not None and hasattr(phone, "focused_window"):
                 try:
                     sys_anr = is_system_anr_focus(phone.focused_window() or "")
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
                     sys_anr = False
             log.warning(
                 "engage: detected %s overlay on screen; dismissing safely with Back",
@@ -666,7 +681,11 @@ def engage_detailed(
                 health_guard.record_system_anr("engage_popup", cur_text or "system ANR overlay")
             try:
                 last_fp = probe()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 last_fp = None
             continue
 
