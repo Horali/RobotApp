@@ -2,9 +2,16 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 18:56
+Updated: 2026-12-16 19:08
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 Touches: ClipMaker, CustomBrowser
+
+## Current state
+- Step 1 DONE: Mapped all brand/niche readers across RobotApp, ClipMaker, and CustomBrowser in `docs/brand-files-map.md` (in `RobotApp-brandfiles`, `feat/brand-files`).
+- Next: Step 2 — design JSON schema + shared loader + drift check + convert the 4 current brands with 1:1 parity tests.
+
+## Decisions
+- Safest recommended design: store canonical brand files in `presets/brands/<brand_id>.json` (32-hex id or slug for test brands), validated by a strict zero-dependency schema validator module copied identically in RobotApp (`robotapp/warmup/brand_files.py`) and ClipMaker (`brand_files.py`) with a drift check (`tools/sync_brand_files.py` + `tools/sync_laptop_rules.py`). Keep `creators.py` legacy fallback for one release and keep `FROZEN_VTUBERS_TERMS` (273 terms) 100% bit-exact.
 
 ## Goal and why
 Queen Hora will run 6 new brands soon (2 for her friend Une, 4 her own; phone and laptop). Today a brand's niche lives in Python: `robotapp/warmup/creators.py` BRANDS dict (names, main creator, fan pages, related creators) plus a `personas` row in `warmup.db`; `plan.py` niche_keywords/niche_match reads them. Make each brand ONE data file (e.g. `presets/brands/<brand_id>.json`, schema-checked) with: name, niche keywords and search queries, creators/fan pages, platforms (tt/ig/yt), device (phone space user id or laptop Chameleon profile ids), proxy id, email type per platform (devloop alias, gmail, google-signin), language/region, caps (or "test brand: uncapped"). Robot (phone) and laptop warmup both read it. Then the Chameleon New Brand wizard writes it.
