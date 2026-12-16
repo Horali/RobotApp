@@ -130,7 +130,8 @@ def _watch_item(
         and niche_image.supports_brand(driver.brand_ref())
         and elements
         and not _has_ad_or_search(elements)
-        and not is_own_account(match_creator or creator, own_handles)
+        and not is_own_account(creator, own_handles)
+        and not is_own_account(match_creator, own_handles)
         and is_real_video_player(driver.spec.platform, elements, long_form=False)
     ):
         try:

@@ -1189,10 +1189,31 @@ class VisionScreen:
                 self.input_driver.serial = live
         return self.serial
 
-    def capture_frame(self) -> np.ndarray:
+    def capture_frame(self, *, timeout: float | None = None) -> np.ndarray:
         self.guard.check("read the screen")
         if self._capture_fn is not None:
             frame, cap_ms, method = self._capture_fn()
+        elif timeout is not None:
+            eff_t = max(1.0, float(timeout))
+            screencap_bytes = getattr(self.phone, "screencap_bytes", None)
+            if callable(screencap_bytes):
+                t0 = time.perf_counter()
+                blob = screencap_bytes(timeout=max(1, int(eff_t)))
+                frame = decode_screencap_bytes(blob)
+                cap_ms, method = (time.perf_counter() - t0) * 1000.0, "guarded_png"
+            else:
+                active_serial = self._sync_serial()
+                t0 = time.perf_counter()
+                done = subprocess.run(
+                    [str(self.adb), "-s", active_serial, "exec-out", "screencap", "-p"],
+                    capture_output=True,
+                    timeout=eff_t,
+                )
+                if done.returncode != 0 or not done.stdout:
+                    err = (done.stderr or b"").decode("utf-8", "replace").strip()
+                    raise RuntimeError(f"screencap failed ({done.returncode}): {err}")
+                frame = decode_screencap_bytes(done.stdout)
+                cap_ms, method = (time.perf_counter() - t0) * 1000.0, "bounded_png"
         else:
             active_serial = self._sync_serial()
             try:

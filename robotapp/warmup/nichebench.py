@@ -201,7 +201,8 @@ def score_feed(result: CaseResult, items: list[dict], limit: int) -> None:
         raw_text = str(item.get("text") or niche_text).strip()
         creator = str(item.get("creator") or "").strip()
         key = item.get("id")
-        if not key or key in seen or item.get("ad") or not real_feed_text(raw_text):
+        has_img = bool(str(item.get("image_reason") or "").strip())
+        if not key or key in seen or item.get("ad") or (not has_img and not real_feed_text(raw_text)):
             continue
         seen.add(key)
         result.feed_total += 1
@@ -2218,29 +2219,31 @@ def sample_probe_feed(
                 niche_text, "vtubers", creator_handle=creator_ref, ocr_text=sig.ocr_text,
             )
             image_reason = enriched.reason if enriched.source == "local_image" else ""
+            image_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
             effective_caption = caption or (
-                (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip() or image_reason)
+                (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip())
                 if reason
                 else ""
             )
             if not clean_creator or (not image_reason and not real_feed_text(effective_caption)):
                 continue
-            if require_organic_surface and norm_handle_strict(effective_caption) == clean_creator:
+            if require_organic_surface and not image_reason and norm_handle_strict(effective_caption) == clean_creator:
                 continue
+            id_caption = effective_caption or (f"img:{image_dhash}" if image_dhash else f"img:pos{index}:{image_reason}")
             if gate.platform == "tiktok":
                 post_time, music_text = _tiktok_extra_meta(elements)
-                item_id = stable_watch_id(gate.platform, clean_creator, effective_caption, post_time=post_time, music_text=music_text)
+                item_id = stable_watch_id(gate.platform, clean_creator, id_caption, post_time=post_time, music_text=music_text)
             else:
-                item_id = stable_watch_id(gate.platform, clean_creator, effective_caption)
+                item_id = stable_watch_id(gate.platform, clean_creator, id_caption)
             if item_id:
                 item_dict = {
                     "id": item_id,
-                    "text": f"{creator} {effective_caption}",
+                    "text": f"{creator} {effective_caption}".strip(),
                     "creator": creator_ref,
                     "caption": effective_caption,
                     "niche_text": niche_text,
                     "ocr_text": sig.ocr_text,
-                    "image_reason": enriched.reason if enriched.source == "local_image" else "",
+                    "image_reason": image_reason,
                     "niche": bool(reason),
                     "legacy_niche": legacy_niche,
                     "pre_enrich_niche": bool(pre_enrich_reason),

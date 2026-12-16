@@ -30,10 +30,10 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import doctor, timezone
-from .adb import AdbPhone
+from .adb import AdbLinkLostError, AdbPhone
 from .apk import ApkRejected, install as install_apk, install_bundle, verify as verify_apk
 from .config import REPO_ROOT, Settings
-from .errors import NeedsCode, NeedsHuman, RobotError
+from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
 from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
@@ -2519,6 +2519,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
                 and spec.user != 0 and not (is_fake or spec.test_mode or build_mode())):
             try:
                 feed = PhoneGateReader(worker).feed()
+            except (OutsideWindow, LockHeld, AdbLinkLostError, NonRecoverableStop):
+                raise
             except (SessionCutoff, NeedsHuman) as stop:
                 reason_code = stop.reason_code if isinstance(stop, SessionCutoff) else getattr(stop, "kind", "needs_human")
                 warmup_emit({"t": "warning", "name": "feed niche sample stopped", "reason_code": reason_code,

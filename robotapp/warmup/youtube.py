@@ -2245,7 +2245,18 @@ class YouTubeWarmup:
             sig = enriched.signals
             niche_text = sig.text or combined
             creator_ref = creator or sig.primary_handle
+            if "sponsored" in combined.lower():
+                self.driver.begin_item("ad", mode="ad")
+                ad_dwell = 1.2 if self.spec.test_mode else 3.0
+                self.driver.watch_slice_loop(min(ad_dwell, self._feed_watch_left(total_target_s)))
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                continue
+            if is_own_account(creator_ref, self._own_handles()) or is_own_account(creator, self._own_handles()):
+                self.driver.swipe_next_feed_item()
+                continue
             img_reason = enriched.reason if enriched.source == "local_image" else ""
+            img_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
             kind = self.driver.clip_kind(niche_text, creator=creator_ref, ocr_text=sig.ocr_text, image_reason=img_reason)
             matched = kind == "niche"
             off_item = kind == "off"
@@ -2316,6 +2327,7 @@ class YouTubeWarmup:
             from .organic_feed import observe_organic_feed_item
 
             post_img_reason = img_reason if same_creator else ""
+            post_img_dhash = img_dhash if same_creator else ""
             observe_organic_feed_item(
                 self.driver,
                 platform="youtube",
@@ -2324,6 +2336,7 @@ class YouTubeWarmup:
                 caption=f_title,
                 screen_size=self.screen.size(),
                 image_reason=post_img_reason,
+                image_dhash=post_img_dhash,
             )
             fresh_niche_text = fresh_sig.text or combined
             fresh_creator_ref = creator or fresh_sig.primary_handle

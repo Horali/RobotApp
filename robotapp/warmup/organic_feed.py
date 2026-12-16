@@ -7,6 +7,7 @@ with zero extra phone actions, zero extra UI reads, and strict active source pro
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -388,6 +389,7 @@ class OrganicFeedCollector:
         caption: str,
         screen_size: tuple[int, int] = (1080, 2400),
         image_reason: str = "",
+        image_dhash: str = "",
     ) -> bool:
         """Evaluate one already-read organic feed frame. Returns True if newly recorded."""
         if len(self.items) >= self.limit:
@@ -423,9 +425,22 @@ class OrganicFeedCollector:
         clean_image_reason = _clean_text(image_reason)
         if not clean_image_reason and not _is_meaningful_caption(resolved_caption, resolved_creator):
             return False
-        effective_caption = resolved_caption or clean_image_reason
 
-        item_id = stable_target_id(self.platform, resolved_creator, effective_caption)
+        if resolved_caption:
+            id_basis = resolved_caption
+        else:
+            clean_hash = _clean_text(image_dhash)
+            if clean_hash:
+                id_basis = f"img:{clean_hash}"
+            else:
+                el_sig = "#".join(
+                    f"{e.resource_id}|{e.text}|{e.desc}|{e.bounds}"
+                    for e in app_els
+                    if e.text or e.desc or e.resource_id
+                )
+                id_basis = f"img:{hashlib.sha256(f'{clean_image_reason}|{el_sig}'.encode('utf-8')).hexdigest()[:16]}"
+
+        item_id = stable_target_id(self.platform, resolved_creator, id_basis)
         if not item_id or item_id in self._seen_ids:
             return False
 
@@ -434,10 +449,10 @@ class OrganicFeedCollector:
             self.platform,
             app_els,
             creator=resolved_creator,
-            caption=effective_caption,
+            caption=resolved_caption,
             screen_size=screen_size,
         )
-        niche_text = sig.text or f"{resolved_creator} {effective_caption}"
+        niche_text = sig.text or f"{resolved_creator} {resolved_caption}".strip()
         niche = bool(clean_image_reason) or bool(
             creators.is_niche(
                 niche_text,
@@ -451,7 +466,7 @@ class OrganicFeedCollector:
             OrganicFeedItem(
                 item_id=item_id,
                 creator=resolved_creator,
-                caption=effective_caption,
+                caption=resolved_caption,
                 niche=niche,
             )
         )
@@ -473,6 +488,7 @@ def observe_organic_feed_item(
     caption: str,
     screen_size: tuple[int, int] = (1080, 2400),
     image_reason: str = "",
+    image_dhash: str = "",
 ) -> bool:
     """Passively record one already-read organic feed item for eligible vtubers User 11 runs.
 
@@ -499,6 +515,7 @@ def observe_organic_feed_item(
         caption=caption,
         screen_size=screen_size,
         image_reason=image_reason,
+        image_dhash=image_dhash,
     )
 
 

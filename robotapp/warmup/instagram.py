@@ -1510,6 +1510,22 @@ class InstagramWarmup:
 
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
+            if "sponsored" in combined.lower() or any(
+                (e.text or "").strip().lower() == "sponsored" or (e.desc or "").strip().lower() == "sponsored"
+                for e in app_els
+            ):
+                self.driver.begin_item("ad", mode="ad")
+                ad_s = 1.2 if self.spec.test_mode else self.driver.rng.uniform(2.5, 4.5)
+                self.driver.watch_slice_loop(min(ad_s, self._non_niche_watch_left()))
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                continue
+
+            if is_own_account(creator, self.spec.own_handles):
+                log.info("instagram warmup: skipping own account @%s", norm_handle(creator))
+                self.driver.swipe_next_feed_item()
+                continue
+
             live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
             enriched = enrich_feed_niche(
                 "instagram",
@@ -1545,13 +1561,16 @@ class InstagramWarmup:
                 self.driver.swipe_next_feed_item()
                 continue
 
-            if is_own_account(creator, self.spec.own_handles):
-                log.info("instagram warmup: skipping own account @%s", norm_handle(creator))
+            if is_own_account(niche_creator or creator, self.spec.own_handles) or is_own_account(
+                creator, self.spec.own_handles
+            ):
+                log.info("instagram warmup: skipping own account @%s", norm_handle(niche_creator or creator))
                 self.driver.swipe_next_feed_item()
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
             img_reason = enriched.reason if enriched.source == "local_image" else ""
+            img_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
             kind = self.driver.clip_kind(
                 niche_text, off_owed=off_owed, creator=niche_creator, ocr_text=sig.ocr_text, image_reason=img_reason,
             )
@@ -1635,6 +1654,7 @@ class InstagramWarmup:
             from .organic_feed import observe_organic_feed_item
 
             post_img_reason = img_reason if same_creator else ""
+            post_img_dhash = img_dhash if same_creator else ""
             observe_organic_feed_item(
                 self.driver,
                 platform="instagram",
@@ -1643,6 +1663,7 @@ class InstagramWarmup:
                 caption=f_caption,
                 screen_size=self.screen.size(),
                 image_reason=post_img_reason,
+                image_dhash=post_img_dhash,
             )
             matched = bool(post_img_reason) or self.driver.is_niche_text(
                 f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text,
@@ -1662,7 +1683,7 @@ class InstagramWarmup:
                         fresh_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
                     )
 
-            if (kind == "niche" and self.spec.seed_and_steer and self.driver.watch_s < target_watch_s
+            if (matched and self.spec.seed_and_steer and self.driver.watch_s < target_watch_s
                 and self.driver.niche_watch_share() < _TARGET_NICHE_SHARE):
                 if self._chain_creator_reels(fresh_els):
                     self.driver.swipe_next_feed_item()

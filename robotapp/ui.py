@@ -620,11 +620,14 @@ class U2Screen:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _read_elements_once(self) -> list[Element]:
-        self.guard.check("read the screen")
+    def _invalidate_frame_cache(self) -> None:
         self.last_frame = None
         self._last_frame_ts = 0.0
         self._last_frame_xml = ""
+
+    def _read_elements_once(self) -> list[Element]:
+        self.guard.check("read the screen")
+        self._invalidate_frame_cache()
         import xml.etree.ElementTree as ET
 
         xml = ""
@@ -755,6 +758,7 @@ class U2Screen:
     def tap_xy(self, x: int, y: int, *, target_w: float = 120.0) -> None:
         """Tap raw screen coordinates via /dev/uhid InputDriver when available, else u2 click."""
         self.guard.check("tap the screen")
+        self._invalidate_frame_cache()
         time.sleep(self.human.pre_tap_pause_s(x, y, target_w))
         if self.input_driver is not None:
             self._sync_serial()
@@ -813,6 +817,7 @@ class U2Screen:
 
     def long_press(self, element: Element) -> None:
         self.guard.check("long-press the screen")
+        self._invalidate_frame_cache()
         x, y = self.human.tap_point(element.bounds)
         if self.input_driver is not None:
             self._sync_serial()
@@ -1056,6 +1061,7 @@ class U2Screen:
         self.guard.check("type")
         if not text:
             return
+        self._invalidate_frame_cache()
         mean_s = ((min_ms + max_ms) / 2.0) / 1000.0
         std_s = max(0.015, (max_ms - min_ms) / 4000.0)
         steps = self.human.plan_keystrokes(
@@ -1070,6 +1076,7 @@ class U2Screen:
         """Human-speed Gaussian typing for passwords; the secret is dropped immediately after."""
         value = secret.reveal()
         self.guard.check("type")
+        self._invalidate_frame_cache()
         steps: list[KeystrokeStep] = []
         try:
             steps = self.human.plan_keystrokes(
@@ -1094,6 +1101,7 @@ class U2Screen:
         self.guard.check("type")
         if not text:
             return
+        self._invalidate_frame_cache()
         steps = self.human.plan_keystrokes(text, allow_typos=True, allow_thinking=True)
         self._run_u2_op(
             lambda: self._write_with_self_heal(text, steps, index=0, label="text", clear_before_send_keys=True),
@@ -1104,6 +1112,7 @@ class U2Screen:
     def clear_field(self, index: int = 0) -> None:
         """Clear the active or visible EditText, self-healing stolen focus instead of crashing on [focused=True]."""
         self.guard.check("clear text field")
+        self._invalidate_frame_cache()
 
         def _do_clear() -> None:
             candidates = []
@@ -1138,12 +1147,14 @@ class U2Screen:
 
     def press_back(self) -> None:
         self.guard.check("press back")
+        self._invalidate_frame_cache()
         self._run_u2_op(lambda: _within(ACTION_TIMEOUT, lambda: self.device.press("back"), "press back"), retries=1)
         jitter(250, 600)
 
     def hide_keyboard(self) -> None:
         """Close the IME so the screen's own buttons (a bottom "Next") can be tapped."""
         self.guard.check("hide keyboard")
+        self._invalidate_frame_cache()
         try:
             self._ensure_attached()
             _within(ACTION_TIMEOUT, self.device.hide_keyboard, "hide keyboard")
@@ -1157,6 +1168,7 @@ class U2Screen:
         self.guard.check("swipe the screen")
         if not plan.points:
             return
+        self._invalidate_frame_cache()
         if self.input_driver is not None:
             self._sync_serial()
             w, h = self.size()
@@ -1190,6 +1202,7 @@ class U2Screen:
 
     def swipe_up(self) -> None:
         self.guard.check("swipe the screen")
+        self._invalidate_frame_cache()
         width, height = self.size()
         if self.input_driver is not None:
             self._sync_serial()
@@ -1209,6 +1222,7 @@ class U2Screen:
     def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 20) -> None:
         """A controlled curved drag between two points: a wheel or a slider, where a full swipe is too coarse."""
         self.guard.check("type")
+        self._invalidate_frame_cache()
         width, height = self.size()
         dur = max(0.25, steps / 10.0) * self.human.rng.uniform(0.88, 1.15)
         if self.input_driver is not None:

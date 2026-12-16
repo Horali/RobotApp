@@ -106,6 +106,7 @@ class EnrichedFeedResult:
     ocr_used: bool = False
     settled: bool = False
     image_used: bool = False
+    image_dhash: str = ""
 
 
 def _clean(value: str | None) -> str:
@@ -701,6 +702,7 @@ def enrich_feed_niche(
     expanded = False
     ocr_used = False
     ui_mutated = False
+    screen_drifted = False
 
     # Step 1: Zero-tap settle on unhydrated initial frames (e.g. IG "See more"-only first Reel).
     needs_settle = (
@@ -748,6 +750,10 @@ def enrich_feed_niche(
                             source="settle",
                             settled=True,
                         )
+                else:
+                    screen_drifted = True
+            elif settle_raw:
+                screen_drifted = True
         except _FATAL_STOP:
             raise
         except Exception:  # noqa: BLE001 - best-effort settle
@@ -757,7 +763,8 @@ def enrich_feed_niche(
     extra_items = max(0, int(remaining_items) - 1)
     expand_min_s = 10.0 + extra_items * 5.5
     if (
-        allow_tap_expand
+        not screen_drifted
+        and allow_tap_expand
         and _supports_live_taps(screen)
         and _has_time_budget(deadline, now, min_s=expand_min_s)
         and is_caption_truncated(plat, cur_caption or sig.caption, app_els)
@@ -815,10 +822,24 @@ def enrich_feed_niche(
                                         caption_expanded=expanded,
                                         settled=settled,
                                     )
+                            else:
+                                screen_drifted = True
                         else:
-                            app_els = _recover_if_left_player(plat, screen, exp_els, sleep)
-                            raw_els = list(getattr(screen, "current", None) or app_els)
-                            ui_mutated = False
+                            rec_els = _recover_if_left_player(plat, screen, exp_els, sleep)
+                            if (
+                                rec_els
+                                and not _has_ad_or_search(rec_els)
+                                and is_real_video_player(plat, rec_els, long_form=False)
+                            ):
+                                r_creator, _ = _extract_platform_meta(plat, rec_els, screen_size)
+                                if _same_creator(cur_creator, r_creator):
+                                    app_els = rec_els
+                                    raw_els = list(getattr(screen, "current", None) or rec_els)
+                                    ui_mutated = False
+                                else:
+                                    screen_drifted = True
+                            else:
+                                screen_drifted = True
                 except _FATAL_STOP as exc:
                     if not _is_optional_tap_guard_cutoff(exc):
                         raise
@@ -828,7 +849,8 @@ def enrich_feed_niche(
     # Step 3: Selective local RapidOCR pass on unmatched sparse / landscape / high-prior / YT items.
     ocr_min_s = (18.0 if plat == "youtube" else 12.0) + extra_items * 7.5
     if (
-        allow_ocr
+        not screen_drifted
+        and allow_ocr
         and _supports_force_ocr(screen)
         and _has_time_budget(deadline, now, min_s=ocr_min_s)
         and should_run_feed_ocr(
@@ -841,7 +863,8 @@ def enrich_feed_niche(
         )
     ):
         try:
-            ocr_els = filter_app_elements(screen.elements(force_ocr=True))
+            ocr_raw = list(screen.elements(force_ocr=True))
+            ocr_els = filter_app_elements(ocr_raw)
             if (
                 ocr_els
                 and not _has_ad_or_search(ocr_els)
@@ -858,7 +881,7 @@ def enrich_feed_niche(
                     )
                     sig = merge_niche_signals(sig, o_sig)
                     app_els = ocr_els
-                    raw_els = list(getattr(screen, "current", None) or ocr_els)
+                    raw_els = ocr_raw
                     cur_creator = o_creator or cur_creator
                     cur_caption = sig.caption or o_caption or cur_caption
                     ocr_used = True
@@ -876,6 +899,10 @@ def enrich_feed_niche(
                             ocr_used=True,
                             settled=settled,
                         )
+                else:
+                    screen_drifted = True
+            elif ocr_raw:
+                screen_drifted = True
         except _FATAL_STOP:
             raise
         except TypeError:
@@ -888,26 +915,50 @@ def enrich_feed_niche(
     image_used = False
     image_min_s = 10.0 + min(extra_items, 6) * 1.5
     if (
-        image_enabled
+        not screen_drifted
+        and image_enabled
         and niche_image.supports_brand(brand)
         and (frame_provider is not None or not niche_image._is_replay_screen(screen))
         and _has_time_budget(deadline, now, min_s=image_min_s)
     ):
-        # Never validate Step 4 against stale pre_expand_els after Step 2 mutated the UI.
-        if ui_mutated and screen is not None and hasattr(screen, "elements"):
-            try:
-                post_raw = list(screen.elements())
-                raw_els = post_raw
-                app_els = filter_app_elements(post_raw)
-                ui_mutated = False
-            except _FATAL_STOP:
-                raise
-            except Exception:  # noqa: BLE001 - fail closed if post-collapse screen cannot be verified
-                app_els = []
+        # Never validate Step 4 against stale pre_expand_els or a different creator after Step 2 mutated the UI.
+        step4_raw_els = raw_els
+        step4_app_els = app_els
+        step4_ready = True
+        if ui_mutated:
+            if screen is not None and hasattr(screen, "elements"):
+                try:
+                    post_raw = list(screen.elements())
+                    post_app = filter_app_elements(post_raw)
+                    if (
+                        post_app
+                        and not _has_ad_or_search(post_app)
+                        and is_real_video_player(plat, post_app, long_form=False)
+                    ):
+                        p_creator, _ = _extract_platform_meta(plat, post_app, screen_size)
+                        if _same_creator(cur_creator, p_creator):
+                            step4_raw_els = post_raw
+                            step4_app_els = post_app
+                            raw_els = post_raw
+                            app_els = post_app
+                            ui_mutated = False
+                        else:
+                            step4_ready = False
+                            screen_drifted = True
+                    else:
+                        step4_ready = False
+                        screen_drifted = True
+                except _FATAL_STOP:
+                    raise
+                except Exception:  # noqa: BLE001 - fail closed without wiping caller app_els
+                    step4_ready = False
+            else:
+                step4_ready = False
         if (
-            app_els
-            and not _has_ad_or_search(app_els)
-            and is_real_video_player(plat, app_els, long_form=False)
+            step4_ready
+            and step4_app_els
+            and not _has_ad_or_search(step4_app_els)
+            and is_real_video_player(plat, step4_app_els, long_form=False)
         ):
             try:
                 img_res = niche_image.check_live_screen_niche(
@@ -918,15 +969,15 @@ def enrich_feed_niche(
                     platform=plat,
                     expected_user=expected_user,
                     expected_package=expected_package,
-                    raw_elements=raw_els,
+                    raw_elements=step4_raw_els,
                     deadline=deadline,
                     now=now,
-                    reuse_cached_frame=ocr_used,
+                    reuse_cached_frame=not ui_mutated,
                 )
                 image_used = img_res.frames_checked > 0
                 if img_res.matched and img_res.reason:
                     return EnrichedFeedResult(
-                        elements=app_els,
+                        elements=step4_app_els,
                         creator=cur_creator or sig.primary_handle,
                         caption=sig.caption or cur_caption,
                         signals=sig,
@@ -936,6 +987,7 @@ def enrich_feed_niche(
                         ocr_used=ocr_used,
                         settled=settled,
                         image_used=True,
+                        image_dhash=img_res.frame_dhash,
                     )
             except _FATAL_STOP:
                 raise

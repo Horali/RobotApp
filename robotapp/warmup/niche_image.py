@@ -29,6 +29,7 @@ import hashlib
 import importlib.util
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -46,8 +47,9 @@ from ..fake import FakePhone
 from ..recovery import CAPTCHA_WORDS, CODE_WORDS, LOGGED_OUT_WORDS, PASSWORD_WORDS, POSTING_WORDS, screen_words
 from ..window import WIB, LockHeld, OutsideWindow
 from . import creators
-from .base import SessionCutoff
+from .base import SessionCutoff, filter_app_elements
 from .plan import OFF_LIMITS_BRANDS
+from .seed_steer import is_real_video_player
 
 log = logging.getLogger("robotapp")
 
@@ -108,9 +110,8 @@ _ALLOWED_PACKAGES_BY_PLATFORM: dict[str, tuple[str, ...]] = {
     "youtube": ("com.google.android.youtube",),
     "tiktok": ("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
 }
-_CHALLENGE_WINDOW_TOKENS: tuple[str, ...] = ("challengeactivity", "checkpoint")
+_CHALLENGE_WINDOW_TOKENS: tuple[str, ...] = ("challengeactivity", "checkpoint", "captcha")
 _BLOCKED_WINDOW_TOKENS: tuple[str, ...] = (
-    "captcha",
     "loginactivity",
     "signin",
     "authactivity",
@@ -125,6 +126,32 @@ _BLOCKED_WINDOW_TOKENS: tuple[str, ...] = (
     "com.android.vending",
 )
 _STRONG_CAPTCHA_PHRASES: tuple[str, ...] = tuple(w for w in CAPTCHA_WORDS if w != "puzzle")
+_VIDEO_CAPTION_ONLY_IDS: tuple[str, ...] = (
+    ":id/clips_caption_text",
+    ":id/clips_caption_text_view",
+    ":id/caption_text_view",
+    ":id/clips_caption_component",
+    ":id/reel_main_title",
+    ":id/reel_player_title",
+)
+_TT_VIDEO_DESC_IDS: frozenset[str] = frozenset(
+    {
+        "com.zhiliaoapp.musically:id/desc",
+        "com.ss.android.ugc.trill:id/desc",
+    }
+)
+_MODAL_GUARD_IDS: tuple[str, ...] = (
+    "android:id/alertTitle",
+    "android:id/message",
+    ":id/alertTitle",
+)
+_GUARD_BATCH_CMD: str = (
+    "echo '===USR==='; am get-current-user; "
+    "echo '===FOC==='; dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'; "
+    "echo '===ACT==='; dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity'; "
+    "true"
+)
+_ACT_USER_PKG_RE = re.compile(r"u(\d+)\s+([\w.]+)/")
 _STAGE_RANK: dict[str, int] = {
     "skipped": 0,
     "blank": 1,
@@ -248,6 +275,7 @@ _VT_EXTRA_EXACT_BASES: frozenset[str] = frozenset(
         "veibae",
         "projekt_melody",
         "kson",
+        "henya_the_genius",
     }
 )
 
@@ -263,7 +291,6 @@ _VT_NON_CHARACTER_BASES: frozenset[str] = frozenset(
         "vtuber_debut",
         "vtuber_clips",
         "phase_connect",
-        "henya_the_genius",
     }
 )
 
@@ -297,6 +324,7 @@ class ImageCheckResult:
     veto_reason: str = ""
     latency_ms: float = 0.0
     frames_checked: int = 0
+    frame_dhash: str = ""
 
 
 def is_image_check_enabled() -> bool:
@@ -453,6 +481,16 @@ def frame_has_content(image: Image.Image) -> bool:
     # Count occupied 8-level luminance bins (32 bins total).
     unique_bins = sum(1 for b in range(0, 256, 8) if sum(hist[b : b + 8]) > 0)
     return unique_bins >= MIN_UNIQUE_LUMA_BINS
+
+
+def _compute_pil_dhash(image: Image.Image) -> str:
+    """Compute a fast 64-bit horizontal gradient dHash (16 hex chars) for captionless clip dedupe."""
+    small = np.asarray(image.convert("L").resize((9, 8), Image.Resampling.BILINEAR), dtype=np.int16)
+    bits = (small[:, 1:] > small[:, :-1]).reshape(-1)
+    val = 0
+    for bit in bits:
+        val = (val << 1) | int(bool(bit))
+    return f"{val:016x}"
 
 
 def preprocess_clip_image(image: Image.Image) -> np.ndarray:
@@ -683,20 +721,21 @@ class LocalImageNicheClassifier:
                 self.model_dir,
             )
 
-    def _ensure_stage1(self) -> bool:
-        if self._stage1 is not None:
-            return True
+    def _get_stage1(self) -> _Stage1State | None:
+        st = self._stage1
+        if st is not None:
+            return st
         if self._load_failed:
-            return False
+            return None
         paths = self.model_paths()
         if not _file_present(paths["clip_vision"]) or not _file_present(paths["clip_prompts"]) or not _onnxruntime_available():
             self._warn_once_missing()
-            return False
+            return None
         with self._lock:
             if self._stage1 is not None:
-                return True
+                return self._stage1
             if self._load_failed:
-                return False
+                return None
             try:
                 import onnxruntime as ort
 
@@ -718,32 +757,37 @@ class LocalImageNicheClassifier:
                 self._neg_embeds = neg_embeds
                 self._clip_input_name = input_name
                 self._clip_sess = sess
-                self._stage1 = _Stage1State(
+                st = _Stage1State(
                     sess=sess,
                     input_name=input_name,
                     pos_embeds=pos_embeds,
                     neg_embeds=neg_embeds,
                 )
+                self._stage1 = st
+                return st
             except Exception as exc:  # noqa: BLE001 - corrupt weights or missing runtime must fail closed
                 self._load_failed = True
                 self._warn_once_missing(f"failed to load stage-1 CLIP ONNX ({type(exc).__name__}: {exc})")
-                return False
-        return True
+                return None
 
-    def _ensure_stage2(self) -> bool:
-        if self._stage2 is not None:
-            return True
+    def _ensure_stage1(self) -> bool:
+        return self._get_stage1() is not None
+
+    def _get_stage2(self) -> _Stage2State | None:
+        st = self._stage2
+        if st is not None:
+            return st
         if self._load_failed:
-            return False
+            return None
         paths = self.model_paths()
         if not _file_present(paths["wd_model"]) or not _file_present(paths["wd_tags"]) or not _onnxruntime_available():
             self._warn_once_missing()
-            return False
+            return None
         with self._lock:
             if self._stage2 is not None:
-                return True
+                return self._stage2
             if self._load_failed:
-                return False
+                return None
             try:
                 import onnxruntime as ort
 
@@ -766,20 +810,24 @@ class LocalImageNicheClassifier:
                 self._wd_input_name = input_name
                 self._wd_size = wd_size
                 self._wd_sess = sess
-                self._stage2 = _Stage2State(
+                st = _Stage2State(
                     sess=sess,
                     input_name=input_name,
                     size=wd_size,
                     index=wd_index,
                 )
+                self._stage2 = st
+                return st
             except Exception as exc:  # noqa: BLE001 - corrupt weights/CSV must fail closed
                 self._load_failed = True
                 self._warn_once_missing(f"failed to load stage-2 WD ONNX ({type(exc).__name__}: {exc})")
-                return False
-        return True
+                return None
 
-    def _run_stage1_clip_margin(self, image: Image.Image) -> float:
-        st = self._stage1
+    def _ensure_stage2(self) -> bool:
+        return self._get_stage2() is not None
+
+    def _run_stage1_clip_margin(self, image: Image.Image, *, state: _Stage1State | None = None) -> float:
+        st = state if state is not None else self._stage1
         if st is None:
             raise RuntimeError("stage-1 CLIP session is not initialized")
         x = preprocess_clip_image(image)
@@ -790,8 +838,8 @@ class LocalImageNicheClassifier:
         neg_sim = float((vec @ st.neg_embeds.T).max())
         return pos_sim - neg_sim
 
-    def _run_stage2_wd_probs(self, image: Image.Image) -> np.ndarray:
-        st = self._stage2
+    def _run_stage2_wd_probs(self, image: Image.Image, *, state: _Stage2State | None = None) -> np.ndarray:
+        st = state if state is not None else self._stage2
         if st is None:
             raise RuntimeError("stage-2 WD session is not initialized")
         x = preprocess_wd_image(image, size=st.size)
@@ -820,15 +868,35 @@ class LocalImageNicheClassifier:
                 latency_ms=round((time.perf_counter() - t0) * 1000, 1),
                 frames_checked=1,
             )
+        frame_dhash = _compute_pil_dhash(cropped)
 
-        if not self._ensure_stage1():
-            return ImageCheckResult(
-                matched=False,
-                stage="unavailable",
-                latency_ms=round((time.perf_counter() - t0) * 1000, 1),
-            )
+        # Preserve monkeypatchability of _ensure_stage1/_ensure_stage2 while snapshotting state against close().
+        if type(self)._ensure_stage1 is not LocalImageNicheClassifier._ensure_stage1 or "_ensure_stage1" in self.__dict__:
+            if not self._ensure_stage1():
+                return ImageCheckResult(
+                    matched=False,
+                    stage="unavailable",
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                    frame_dhash=frame_dhash,
+                )
+            st1 = self._stage1
+        else:
+            st1 = self._get_stage1()
+            if st1 is None:
+                return ImageCheckResult(
+                    matched=False,
+                    stage="unavailable",
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                    frame_dhash=frame_dhash,
+                )
 
-        clip_margin = self._run_stage1_clip_margin(cropped)
+        if (
+            type(self)._run_stage1_clip_margin is not LocalImageNicheClassifier._run_stage1_clip_margin
+            or "_run_stage1_clip_margin" in self.__dict__
+        ):
+            clip_margin = self._run_stage1_clip_margin(cropped)
+        else:
+            clip_margin = self._run_stage1_clip_margin(cropped, state=st1)
         if clip_margin < self.clip_gate:
             return ImageCheckResult(
                 matched=False,
@@ -836,19 +904,39 @@ class LocalImageNicheClassifier:
                 clip_margin=round(clip_margin, 4),
                 latency_ms=round((time.perf_counter() - t0) * 1000, 1),
                 frames_checked=1,
+                frame_dhash=frame_dhash,
             )
 
-        if not self._ensure_stage2():
-            return ImageCheckResult(
-                matched=False,
-                stage="unavailable",
-                clip_margin=round(clip_margin, 4),
-                latency_ms=round((time.perf_counter() - t0) * 1000, 1),
-                frames_checked=1,
-            )
+        if type(self)._ensure_stage2 is not LocalImageNicheClassifier._ensure_stage2 or "_ensure_stage2" in self.__dict__:
+            if not self._ensure_stage2():
+                return ImageCheckResult(
+                    matched=False,
+                    stage="unavailable",
+                    clip_margin=round(clip_margin, 4),
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                    frames_checked=1,
+                    frame_dhash=frame_dhash,
+                )
+            st2 = self._stage2
+        else:
+            st2 = self._get_stage2()
+            if st2 is None:
+                return ImageCheckResult(
+                    matched=False,
+                    stage="unavailable",
+                    clip_margin=round(clip_margin, 4),
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                    frames_checked=1,
+                    frame_dhash=frame_dhash,
+                )
 
-        probs = self._run_stage2_wd_probs(cropped)
-        st2 = self._stage2
+        if (
+            type(self)._run_stage2_wd_probs is not LocalImageNicheClassifier._run_stage2_wd_probs
+            or "_run_stage2_wd_probs" in self.__dict__
+        ):
+            probs = self._run_stage2_wd_probs(cropped)
+        else:
+            probs = self._run_stage2_wd_probs(cropped, state=st2)
         wd_index = st2.index if st2 is not None else self._wd_index
         if wd_index is None:
             return ImageCheckResult(
@@ -857,6 +945,7 @@ class LocalImageNicheClassifier:
                 clip_margin=round(clip_margin, 4),
                 latency_ms=round((time.perf_counter() - t0) * 1000, 1),
                 frames_checked=1,
+                frame_dhash=frame_dhash,
             )
         matched, wd_score, top_tag, veto = score_wd_probabilities(
             probs,
@@ -873,6 +962,7 @@ class LocalImageNicheClassifier:
                 veto_reason=veto,
                 latency_ms=elapsed_ms,
                 frames_checked=1,
+                frame_dhash=frame_dhash,
             )
         if matched:
             return ImageCheckResult(
@@ -884,6 +974,7 @@ class LocalImageNicheClassifier:
                 top_tag=top_tag,
                 latency_ms=elapsed_ms,
                 frames_checked=1,
+                frame_dhash=frame_dhash,
             )
         return ImageCheckResult(
             matched=False,
@@ -893,6 +984,7 @@ class LocalImageNicheClassifier:
             top_tag=top_tag,
             latency_ms=elapsed_ms,
             frames_checked=1,
+            frame_dhash=frame_dhash,
         )
 
     def classify_frames(
@@ -923,6 +1015,7 @@ class LocalImageNicheClassifier:
                     top_tag=res.top_tag,
                     latency_ms=round((time.perf_counter() - t0) * 1000, 1),
                     frames_checked=checked,
+                    frame_dhash=res.frame_dhash,
                 )
             if res.stage == "unavailable":
                 return res
@@ -939,6 +1032,7 @@ class LocalImageNicheClassifier:
             veto_reason=best.veto_reason,
             latency_ms=round((time.perf_counter() - t0) * 1000, 1),
             frames_checked=checked,
+            frame_dhash=best.frame_dhash,
         )
 
 
@@ -980,11 +1074,92 @@ def _is_replay_screen(screen: Any) -> bool:
     return False
 
 
-def _has_non_recoverable_elements(raw_elements: Sequence[Any]) -> tuple[str, str] | None:
-    """Detect Guard-0 CAPTCHA/password/2FA/logged-out text without blindly stripping dialog titles."""
+def _is_video_caption_only_element(
+    el: Any,
+    *,
+    platform: str,
+    caption_boxes: Sequence[tuple[int, int, int, int]],
+    screen_h: int,
+    screen_w: int,
+    has_modal: bool,
+) -> bool:
+    """True only for unambiguous video-caption nodes on an active player (never modals or dialog titles)."""
+    if has_modal:
+        return False
+    rid = str(getattr(el, "resource_id", "") or "")
+    if any(rid.endswith(suf) for suf in _VIDEO_CAPTION_ONLY_IDS):
+        return True
+    bounds = getattr(el, "bounds", None)
+    if platform == "instagram" and caption_boxes and isinstance(bounds, (tuple, list)) and len(bounds) == 4:
+        if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+            for box in caption_boxes:
+                if (
+                    bounds[0] >= box[0] - 4
+                    and bounds[2] <= box[2] + 4
+                    and bounds[1] >= box[1] - 4
+                    and bounds[3] <= box[3] + 4
+                ):
+                    return True
+    if (
+        platform == "tiktok"
+        and rid in _TT_VIDEO_DESC_IDS
+        and isinstance(bounds, (tuple, list))
+        and len(bounds) == 4
+        and screen_h > 0
+        and bounds[1] >= screen_h * 0.55
+        and (screen_w <= 0 or bounds[2] <= screen_w * 0.90)
+    ):
+        return True
+    return False
+
+
+def _has_non_recoverable_elements(
+    raw_elements: Sequence[Any],
+    *,
+    platform: str = "",
+) -> tuple[str, str] | None:
+    """Detect Guard-0 CAPTCHA/password/2FA/logged-out text while ignoring benign active-player video captions."""
     if not raw_elements:
         return None
-    words = screen_words(list(raw_elements))
+    plat = (platform or "").strip().lower()
+    els_to_scan = list(raw_elements)
+    if plat in _ALLOWED_PACKAGES_BY_PLATFORM:
+        try:
+            app_els = filter_app_elements(els_to_scan)
+            active_player = is_real_video_player(plat, app_els, long_form=False)
+        except Exception:  # noqa: BLE001 - fail safe: scan all elements if player check fails
+            active_player = False
+        if active_player:
+            has_modal = any(
+                str(getattr(e, "resource_id", "") or "").endswith(_MODAL_GUARD_IDS)
+                for e in els_to_scan
+            )
+            caption_boxes = [
+                tuple(e.bounds)
+                for e in els_to_scan
+                if str(getattr(e, "resource_id", "") or "").endswith(":id/clips_caption_component")
+                and isinstance(getattr(e, "bounds", None), (tuple, list))
+                and len(e.bounds) == 4
+                and e.bounds[2] > e.bounds[0]
+                and e.bounds[3] > e.bounds[1]
+            ]
+            screen_w = max((int(e.bounds[2]) for e in els_to_scan if isinstance(getattr(e, "bounds", None), (tuple, list)) and len(e.bounds) == 4), default=0)
+            screen_h = max((int(e.bounds[3]) for e in els_to_scan if isinstance(getattr(e, "bounds", None), (tuple, list)) and len(e.bounds) == 4), default=0)
+            els_to_scan = [
+                e
+                for e in els_to_scan
+                if not _is_video_caption_only_element(
+                    e,
+                    platform=plat,
+                    caption_boxes=caption_boxes,
+                    screen_h=screen_h,
+                    screen_w=screen_w,
+                    has_modal=has_modal,
+                )
+            ]
+    if not els_to_scan:
+        return None
+    words = screen_words(els_to_scan)
     if any(w in words for w in _STRONG_CAPTCHA_PHRASES):
         return "captcha", "a human check (CAPTCHA / verify) is on screen"
     if any(w in words for w in PASSWORD_WORDS):
@@ -994,6 +1169,71 @@ def _has_non_recoverable_elements(raw_elements: Sequence[Any]) -> tuple[str, str
     if any(w in words for w in LOGGED_OUT_WORDS) and not any(w in words for w in POSTING_WORDS):
         return "logged_out", "the account is logged out"
     return None
+
+
+def _should_use_batched_guard(phone: Any) -> bool:
+    """True on real AdbPhone instances whose guard readers are not individually stubbed."""
+    if not isinstance(phone, AdbPhone):
+        return False
+    cls = type(phone)
+    for name in ("focused_window", "current_user", "fore_app"):
+        if name in getattr(phone, "__dict__", {}):
+            return False
+        if getattr(cls, name, None) is not getattr(AdbPhone, name, None):
+            return False
+    return callable(getattr(phone, "shell", None))
+
+
+def _parse_batched_guard_output(out: str) -> tuple[str, int | None, tuple[str, int] | None]:
+    """Parse batched `am get-current-user` + `dumpsys window` + `dumpsys activity` output."""
+    sections: dict[str, list[str]] = {"USR": [], "FOC": [], "ACT": []}
+    current: str | None = None
+    for raw_line in (out or "").splitlines():
+        line = raw_line.strip()
+        if line == "===USR===":
+            current = "USR"
+            continue
+        if line == "===FOC===":
+            current = "FOC"
+            continue
+        if line == "===ACT===":
+            current = "ACT"
+            continue
+        if current is not None and line:
+            sections[current].append(line)
+
+    cur_user: int | None = None
+    for line in sections["USR"]:
+        if line.isdigit():
+            cur_user = int(line)
+            break
+
+    focus = ""
+    for line in sections["FOC"]:
+        if not line.lower().endswith("=null"):
+            focus = line
+            break
+    if not focus and sections["FOC"]:
+        focus = sections["FOC"][0]
+
+    fore: tuple[str, int] | None = None
+    for preferred in (True, False):
+        for line in sections["ACT"]:
+            if preferred and "topresumedactivity" not in line.lower():
+                continue
+            m = _ACT_USER_PKG_RE.search(line)
+            if m:
+                fore = (m.group(2), int(m.group(1)))
+                break
+        if fore is not None:
+            break
+    if fore is None and focus:
+        m = _ACT_USER_PKG_RE.search(focus)
+        if m:
+            fore = (m.group(2), int(m.group(1)))
+    if fore is None and cur_user is not None:
+        fore = ("", cur_user)
+    return focus, cur_user, fore
 
 
 def _resolve_capture_timeout(
@@ -1021,6 +1261,7 @@ def _check_live_capture_guards(
     expected_package: str | None = None,
     raw_elements: Sequence[Any] | None = None,
     require_guard: bool = True,
+    timeout_s: int = MAX_CAPTURE_TIMEOUT_S,
 ) -> bool:
     """Enforce WindowGuard, Guard-0 challenge/CAPTCHA/login, Android user, and foreground app checks.
 
@@ -1048,15 +1289,57 @@ def _check_live_capture_guards(
     if not verified and (require_guard or isinstance(phone, AdbPhone)):
         raise OutsideWindow("live niche_image capture requires WindowGuard or screen.verify()")
 
+    plat = (platform or "").strip().lower()
     if raw_elements:
         if any(getattr(e, "resource_id", "").startswith("com.android.systemui:") for e in raw_elements):
             return False
-        hit = _has_non_recoverable_elements(raw_elements)
+        hit = _has_non_recoverable_elements(raw_elements, platform=plat)
         if hit is not None:
             kind, msg = hit
             raise NonRecoverableStop(msg, scope="brand", kind=kind)
 
     if phone is not None:
+        allowed_pkgs: tuple[str, ...] = (
+            (str(expected_package).strip(),)
+            if expected_package and str(expected_package).strip()
+            else _ALLOWED_PACKAGES_BY_PLATFORM.get(plat, ())
+        )
+        if _should_use_batched_guard(phone):
+            guard_timeout = max(1, min(int(timeout_s), 5))
+            try:
+                batched_out = phone.shell(_GUARD_BATCH_CMD, timeout=guard_timeout)
+            except _FATAL_CAPTURE_STOP:
+                raise
+            except AdbError:
+                return False
+            focus_raw, cur_user, fore = _parse_batched_guard_output(batched_out)
+            focus_low = focus_raw.lower()
+            if any(tok in focus_low for tok in _CHALLENGE_WINDOW_TOKENS):
+                raise NonRecoverableStop(
+                    "app challenge/checkpoint screen is in front",
+                    scope="brand",
+                    kind="captcha",
+                )
+            if any(tok in focus_low for tok in _BLOCKED_WINDOW_TOKENS):
+                return False
+            if cur_user is None:
+                return False
+            if expected_user is not None and cur_user != int(expected_user):
+                raise SessionCutoff("user_guard", f"Android user is {cur_user}, expected {expected_user}")
+            if expected_user is None and cur_user == 0:
+                return False
+            if allowed_pkgs or expected_user is not None:
+                if fore is None:
+                    return False
+                fore_pkg, fore_user = fore
+                if expected_user is not None and int(fore_user) != int(expected_user):
+                    raise SessionCutoff("user_guard", f"foreground user is {fore_user}, expected {expected_user}")
+                if expected_user is None and int(fore_user) == 0:
+                    return False
+                if allowed_pkgs and str(fore_pkg or "").strip() not in allowed_pkgs:
+                    return False
+            return True
+
         focus_fn = getattr(phone, "focused_window", None)
         if callable(focus_fn):
             try:
@@ -1087,12 +1370,6 @@ def _check_live_capture_guards(
             if expected_user is None and isinstance(phone, AdbPhone) and cur_user == 0:
                 return False
 
-        plat = (platform or "").strip().lower()
-        allowed_pkgs: tuple[str, ...] = (
-            (str(expected_package).strip(),)
-            if expected_package and str(expected_package).strip()
-            else _ALLOWED_PACKAGES_BY_PLATFORM.get(plat, ())
-        )
         fore_fn = getattr(phone, "fore_app", None)
         if callable(fore_fn) and (allowed_pkgs or expected_user is not None):
             try:
@@ -1119,7 +1396,7 @@ def _get_fresh_cached_frame(screen: Any, *, max_age_s: float = CACHED_FRAME_MAX_
         return None
     now_mono = time.monotonic()
 
-    # U2Screen caches `_last_frame_ts` + `_last_frame_xml` inside `_ocr_elements()` and clears on next read.
+    # U2Screen caches `_last_frame_ts` + `_last_frame_xml` inside `_ocr_elements()` and clears on next read or UI input.
     u2_ts = float(getattr(raw, "_last_frame_ts", 0.0) or 0.0)
     if u2_ts > 0.0 and (now_mono - u2_ts) <= max_age_s:
         if getattr(raw, "_last_frame_xml", None) == getattr(raw, "last_xml", None):
@@ -1163,23 +1440,49 @@ def capture_screen_frame_rgb(
         expected_package=expected_package,
         raw_elements=raw_elements,
         require_guard=True,
+        timeout_s=cap_timeout,
     ):
         return None
 
-    # 0. Reuse fresh frame just captured by Step 3 OCR / VisionScreen (avoids redundant ADB screenshot).
+    # 0. Reuse fresh frame just captured by OCR / VisionScreen (avoids redundant ADB screenshot).
     if reuse_cached_frame or getattr(raw, "_ocr_cache_dhash", None) is not None:
         cached = _get_fresh_cached_frame(screen)
         if cached is not None:
             return cached
 
-    # 1. VisionScreen or custom guarded screen exposing `capture_frame()`.
+    # Re-evaluate remaining deadline budget after guard checks before issuing a live screencap.
+    cap_timeout = _resolve_capture_timeout(deadline, now, max_timeout_s=max_timeout_s)
+    if cap_timeout is None:
+        return None
+
+    # 1. VisionScreen with a live ADB phone must route through bounded `cap_timeout` (never 45-90s capture_frame_adb).
+    raw_is_vision = type(raw).__name__ == "VisionScreen"
+    if raw_is_vision and getattr(raw, "_capture_fn", None) is None:
+        if phone is not None and callable(getattr(phone, "screencap_bytes", None)):
+            blob = phone.screencap_bytes(timeout=cap_timeout)
+            if blob:
+                from ..vision_screen import decode_screencap_bytes
+
+                return to_pil_rgb(decode_screencap_bytes(blob))
+            return None
+        cap = getattr(screen, "capture_frame", None)
+        if callable(cap):
+            result = cap(timeout=cap_timeout)
+            frame = result[0] if isinstance(result, tuple) else result
+            return to_pil_rgb(frame)
+        return None
+
+    # 2. Custom guarded screen or VisionScreen with `_capture_fn` exposing `capture_frame()`.
     cap = getattr(screen, "capture_frame", None)
     if callable(cap):
-        result = cap()
+        try:
+            result = cap(timeout=cap_timeout)
+        except TypeError:
+            result = cap()
         frame = result[0] if isinstance(result, tuple) else result
         return to_pil_rgb(frame)
 
-    # 2. Guarded phone `screencap_bytes(timeout=cap_timeout)` only (never raw unguarded capture_frame_adb).
+    # 3. Guarded phone `screencap_bytes(timeout=cap_timeout)` only (never raw unguarded capture_frame_adb).
     if phone is not None:
         screencap_bytes = getattr(phone, "screencap_bytes", None)
         if callable(screencap_bytes):

@@ -147,13 +147,19 @@ def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | No
         return None
     if not isinstance(frames, list) or len(frames) != 3 or {f.get("stage") for f in frames if isinstance(f, dict)} != STAGES:
         return None
-    if row.get("niche_hit") is not True or not is_niche(" ".join(ident), "vtubers"):
+    text_backed = bool(is_niche(" ".join(ident), "vtubers"))
+    raw_img_reason = row.get("image_reason")
+    image_backed = isinstance(raw_img_reason, str) and bool(
+        re.fullmatch(r"image:[a-z0-9_.'!()+/-]+:(?:0\.\d{2}|1\.00)", raw_img_reason.strip())
+    )
+    if row.get("niche_hit") is not True or not (text_backed or image_backed):
         return None
     hashes = [_crop_hash(run_dir, f, canon) for f in frames]
     if None in hashes or hashes != [f.get("sha256") for f in frames] or len(set(hashes)) != 3:
         return None
     return {"creator": norm_handle(ident[0]), "raw_author_cf": strip_bidi(ident[0]).casefold(),
-            "hashes": hashes, "spent": float(spent)}
+            "hashes": hashes, "spent": float(spent),
+            "text_backed": text_backed, "image_backed": image_backed}
 
 
 def _sig(metrics: Any) -> tuple | None:
@@ -318,8 +324,14 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
             def real(e: dict) -> bool:
                 """Backed by proof, no longer than the proof watched, and a seed watch of an opened seed creator."""
                 p = backed.get(e.get("video_id"))
-                return bool(p) and e["seconds"] <= p["spent"] + 0.01 and (
-                    e.get("phase") != "seed" or creator_handle(p) is not None)
+                if not p or e["seconds"] > p["spent"] + 0.01:
+                    return False
+                phase = e.get("phase")
+                if phase == "seed":
+                    return bool(p.get("text_backed")) and creator_handle(p) is not None
+                if phase == "search_stream":
+                    return bool(p.get("text_backed") or p.get("image_backed"))
+                return bool(p.get("text_backed"))
 
             # Unbacked watches keep their seconds as non-niche dwell, so they cannot raise the share.
             events_a = [dict(e, is_niche=False) if e.get("kind") == "watch" and e.get("video_id") and not real(e) else e

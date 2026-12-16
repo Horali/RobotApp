@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
 from datetime import datetime, timezone
 
-from ..adb import AdbPhone
-from ..errors import NeedsHuman
+from ..adb import AdbLinkLostError, AdbPhone
+from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
+from ..window import LockHeld, OutsideWindow
 from .base import SessionCutoff, _is_fatal_stop, filter_app_elements
 from .feed_enrich import enrich_feed_niche
 from .instagram import reel_metadata
@@ -43,6 +45,20 @@ VIDEO_TILE = re.compile(r"^(?:(?:reel|video)(?: by| at|,|:)|play video\b)", re.I
 
 def _words(text: str) -> str:
     return " ".join(text.casefold().replace("\u2019", "'").split())
+
+
+def _captionless_image_token(elements, image_reason: str, image_dhash: str = "") -> str:
+    """Stable per-clip ID basis for captionless image-rescued items without leaking image_reason into text."""
+    clean_hash = (image_dhash or "").strip()
+    if clean_hash:
+        return f"img:{clean_hash}"
+    parts = [
+        f"{getattr(e, 'resource_id', '')}|{getattr(e, 'text', '')}|{getattr(e, 'desc', '')}|{getattr(e, 'bounds', '')}"
+        for e in (elements or ())
+        if getattr(e, "text", "") or getattr(e, "desc", "") or getattr(e, "resource_id", "")
+    ]
+    digest = hashlib.sha256(f"{image_reason}|{'#'.join(parts)}".encode("utf-8")).hexdigest()[:16]
+    return f"img:{digest}"
 
 
 def _tiktok_studio_state(elements) -> str:
@@ -204,6 +220,8 @@ class PhoneGateReader:
 
         def read_item():
             elements = self.read()
+            if not elements:
+                return None
             if self.platform == "tiktok" and not self.worker._on_foryou(elements):
                 return None
             if repair_ig:
@@ -231,19 +249,22 @@ class PhoneGateReader:
                 creator = enriched.creator or creator
                 sig = enriched.signals
                 image_reason = enriched.reason if enriched.source == "local_image" else ""
+                image_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
                 caption = enriched.caption or caption or (
-                    (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip() or image_reason)
+                    (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip())
                     if enriched.reason
                     else ""
                 )
-                if not creator or not caption:
+                if not creator or (not caption and not image_reason):
                     return None
-                key = stable_target_id(self.platform, creator, caption)
+                id_caption = caption or _captionless_image_token(enriched.elements or elements, image_reason, image_dhash)
+                key = stable_target_id(self.platform, creator, id_caption)
+                text = f"{creator} {caption}".strip()
                 return {
                     "id": key,
-                    "text": f"{creator} {caption}",
+                    "text": text,
                     "creator": sig.primary_handle or creator,
-                    "niche_text": sig.text or f"{creator} {caption}",
+                    "niche_text": sig.text or text,
                     "ocr_text": sig.ocr_text,
                     "image_reason": image_reason,
                 }
@@ -274,15 +295,19 @@ class PhoneGateReader:
             sig = enriched.signals
             final_creator = enriched.creator or raw_creator
             image_reason = enriched.reason if enriched.source == "local_image" else ""
+            image_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
             final_caption = enriched.caption or raw_caption or (
-                (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip() or image_reason)
+                (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip())
                 if enriched.reason
                 else ""
             )
-            if not final_creator or not final_caption:
+            if not final_creator or (not final_caption and not image_reason):
                 return None
-            key = stable_target_id(self.platform, final_creator, final_caption)
-            text = f"{final_creator} {final_caption}"
+            id_caption = final_caption or _captionless_image_token(
+                enriched.elements or elements, image_reason, image_dhash,
+            )
+            key = stable_target_id(self.platform, final_creator, id_caption)
+            text = f"{final_creator} {final_caption}".strip()
             return {
                 "id": key,
                 "text": text,
@@ -447,7 +472,7 @@ def collect(worker, expected_likes: list[str]) -> dict:
     for name, check in checks.items():
         try:
             value = check()
-        except (NeedsHuman, SessionCutoff):
+        except (NeedsHuman, SessionCutoff, NonRecoverableStop, RobotError, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # the other readers can still provide evidence
             log.info("first-post %s read failed (%s)", name, type(exc).__name__)
