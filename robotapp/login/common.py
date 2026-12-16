@@ -22,6 +22,21 @@ from .devloop import DEVLOOP_DOMAIN, DevloopCodeReader, code_reader_for_email, i
 _PASSWORD_SCRUB_RE = re.compile(r"\b\d{6}\b")
 _OTP_SIX_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 _OTP_SPLIT_RE = re.compile(r"(?<!\d)(\d{3})\s(\d{3})(?!\d)")
+_GOOGLE_ACCOUNT_RE = re.compile(
+    r"account\s*\{\s*name\s*=\s*([^,}]+?)\s*,\s*type\s*=\s*com\.google\s*\}",
+    re.IGNORECASE,
+)
+_ACCOUNTS_SECTION_STOP_PREFIXES = (
+    "accountid,",
+    "active sessions:",
+    "registeredservicescache:",
+    "token cache:",
+    "account visibility:",
+    "previous accounts:",
+)
+_GOOGLE_METHOD_ALIASES = frozenset({"google", "google-signin", "google_signin"})
+_EMAIL_METHOD_ALIASES = frozenset({"email", "gmail", "devloop", "password", "code"})
+_RECORD_GOOGLE_VALUES = frozenset({"google-signin", "google_signin"})
 _YEAR_MIN = 1920
 _GMAIL_PKG = "com.google.android.gm"
 
@@ -316,22 +331,146 @@ def stop_with_dump(
     return err
 
 
-def account_in_space(phone: Any, user: int, email: str) -> bool:
-    """True when `email` is signed into Android's AccountManager for `user`."""
+def _read_google_accounts_in_space(phone: Any, user: int) -> tuple[list[str], bool]:
+    """Read signed-in ``com.google`` account emails for ``user`` from ``dumpsys account``."""
     try:
         out = phone.shell("dumpsys account", timeout=20)
     except Exception:  # noqa: BLE001
-        return False
+        return [], False
+    if out is None:
+        return [], False
     in_user = False
-    needle = f"account {{name={email.lower()}, type=com.google}}"
-    for raw in out.splitlines():
+    in_accounts_block = False
+    accounts: list[str] = []
+    seen: set[str] = set()
+    user_prefix = f"User UserInfo{{{user}:"
+    for raw in str(out).splitlines():
         stripped = raw.strip()
         if stripped.startswith("User UserInfo{"):
-            in_user = stripped.startswith(f"User UserInfo{{{user}:")
+            in_user = stripped.startswith(user_prefix)
+            in_accounts_block = in_user
             continue
-        if in_user and needle in stripped.lower():
-            return True
-    return False
+        if not in_user or not in_accounts_block:
+            continue
+        low = stripped.lower()
+        if any(low.startswith(prefix) for prefix in _ACCOUNTS_SECTION_STOP_PREFIXES):
+            in_accounts_block = False
+            continue
+        m = _GOOGLE_ACCOUNT_RE.search(stripped)
+        if m:
+            addr = m.group(1).strip().lower()
+            if addr and addr not in seen:
+                seen.add(addr)
+                accounts.append(addr)
+    return accounts, True
+
+
+def google_accounts_in_space(phone: Any, user: int) -> list[str]:
+    """Return deduplicated lowercase Google emails signed into Android AccountManager for ``user``."""
+    accounts, _ = _read_google_accounts_in_space(phone, user)
+    return accounts
+
+
+def account_in_space(phone: Any, user: int, email: str) -> bool:
+    """True when `email` is signed into Android's AccountManager for `user`."""
+    addr = (email or "").strip().lower()
+    if not addr:
+        return False
+    return addr in google_accounts_in_space(phone, user)
+
+
+def require_google_account_in_space(phone: Any, user: int, email: str) -> list[str]:
+    """Verify ``email`` is signed into Android ``user`` (read-only) before TikTok Google sign-in.
+
+    Returns the list of Google accounts present in ``user`` when verified; otherwise raises
+    ``RobotError`` for invalid/disallowed addresses or ``NeedsHuman(before_submit=True)`` with
+    instructions to add the Gmail by hand in ``Settings > Accounts of user N``.
+    """
+    addr = (email or "").strip()
+    check_account_allowed(email=addr)
+    if not addr or "@" not in addr:
+        raise RobotError("TikTok Google sign-in requires a target Google email address")
+    if is_devloop_email(addr):
+        raise RobotError("TikTok Google sign-in requires a Google/Gmail account, not @devloop.store")
+
+    present, dump_ok = _read_google_accounts_in_space(phone, user)
+    if not dump_ok:
+        err = NeedsHuman(
+            f"Could not read Android accounts for user {user} (dumpsys account failed); "
+            f"add the Gmail by hand in Settings > Accounts of user {user}"
+        )
+        err.before_submit = True  # type: ignore[attr-defined]
+        raise err
+    if addr.lower() not in present:
+        found = ", ".join(present) if present else "none"
+        err = NeedsHuman(
+            f"Google account {addr} is missing in user {user} (found: {found}); "
+            f"add the Gmail by hand in Settings > Accounts of user {user}"
+        )
+        err.before_submit = True  # type: ignore[attr-defined]
+        raise err
+    return present
+
+
+def normalize_auth_method(raw: str | None) -> str:
+    """Normalize an explicit or optional auth method flag to ``auto``, ``email``, or ``google``."""
+    val = (raw or "").strip().lower()
+    if not val or val == "auto":
+        return "auto"
+    if val in _GOOGLE_METHOD_ALIASES:
+        return "google"
+    if val in _EMAIL_METHOD_ALIASES:
+        return "email"
+    raise RobotError(f"unsupported auth method {raw!r}; expected auto, email, or google")
+
+
+def resolve_tiktok_auth_method(
+    method: str = "auto",
+    *,
+    email: str = "",
+    account_record: dict[str, Any] | None = None,
+    chameleon_email_item: dict[str, Any] | None = None,
+    profile_id: str = "",
+) -> str:
+    """Resolve TikTok auth method to ``google`` or ``email`` from CLI flag or account records.
+
+    Explicit ``--method google`` / ``--method email`` always wins. Under ``auto``, only explicit
+    ``google-signin`` metadata in the Registry/brand account record or Chameleon email record
+    enables Google sign-in; plain Gmail and ``@devloop.store`` stay on ``email``.
+    """
+    del email
+    explicit = normalize_auth_method(method)
+    if explicit in ("google", "email"):
+        return explicit
+
+    if isinstance(account_record, dict):
+        for key in ("email_type", "auth_method", "login_method", "method", "signin_method"):
+            val = str(account_record.get(key) or "").strip().lower()
+            if not val:
+                continue
+            if val in _GOOGLE_METHOD_ALIASES:
+                return "google"
+            if val in _EMAIL_METHOD_ALIASES:
+                return "email"
+
+    if isinstance(chameleon_email_item, dict):
+        assignments = [a for a in (chameleon_email_item.get("assignments") or []) if isinstance(a, dict)]
+        for assignment in assignments:
+            if str(assignment.get("platform") or "").strip().lower() != "tiktok":
+                continue
+            if profile_id and str(assignment.get("brand_profile_id") or "").strip() not in ("", profile_id):
+                continue
+            for key in ("email_type", "auth_method", "login_method", "method", "signin_method"):
+                val = str(assignment.get(key) or "").strip().lower()
+                if val in _GOOGLE_METHOD_ALIASES:
+                    return "google"
+                if val in _EMAIL_METHOD_ALIASES:
+                    return "email"
+        for key in ("email_type", "auth_method", "login_method", "method", "signin_method", "provider"):
+            val = str(chameleon_email_item.get(key) or "").strip().lower()
+            if val in _RECORD_GOOGLE_VALUES:
+                return "google"
+    return "email"
 
 
 def _extract_codes_from_text(text: str) -> list[str]:
