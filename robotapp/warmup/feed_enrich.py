@@ -656,6 +656,8 @@ def enrich_feed_niche(
     deadline: datetime | None = None,
     now: Callable[[], datetime] | None = None,
     remaining_items: int = 1,
+    expected_user: int | None = None,
+    expected_package: str | None = None,
 ) -> EnrichedFeedResult:
     """Enrich an unmatched feed item via settle, safe caption expand, and selective local OCR."""
     plat = (platform or "").strip().lower()
@@ -698,6 +700,7 @@ def enrich_feed_niche(
     settled = False
     expanded = False
     ocr_used = False
+    ui_mutated = False
 
     # Step 1: Zero-tap settle on unhydrated initial frames (e.g. IG "See more"-only first Reel).
     needs_settle = (
@@ -768,6 +771,7 @@ def enrich_feed_niche(
                 try:
                     tapped = _tap_point_safe(screen, raw_els, tx, ty, target)
                     if tapped:
+                        ui_mutated = True
                         sleep(0.45)
                         exp_raw = list(screen.elements())
                         exp_els = filter_app_elements(exp_raw)
@@ -814,6 +818,7 @@ def enrich_feed_niche(
                         else:
                             app_els = _recover_if_left_player(plat, screen, exp_els, sleep)
                             raw_els = list(getattr(screen, "current", None) or app_els)
+                            ui_mutated = False
                 except _FATAL_STOP as exc:
                     if not _is_optional_tap_guard_cutoff(exc):
                         raise
@@ -853,9 +858,11 @@ def enrich_feed_niche(
                     )
                     sig = merge_niche_signals(sig, o_sig)
                     app_els = ocr_els
+                    raw_els = list(getattr(screen, "current", None) or ocr_els)
                     cur_creator = o_creator or cur_creator
                     cur_caption = sig.caption or o_caption or cur_caption
                     ocr_used = True
+                    ui_mutated = False
                     reason = _eval(sig, cur_creator)
                     if reason:
                         return EnrichedFeedResult(
@@ -879,40 +886,61 @@ def enrich_feed_niche(
     # Step 4: Opt-in free local CPU image check (default OFF behind ROBOTAPP_NICHE_IMAGE_CHECK=1).
     image_enabled = niche_image.is_image_check_enabled() if allow_image_check is None else bool(allow_image_check)
     image_used = False
+    image_min_s = 10.0 + min(extra_items, 6) * 1.5
     if (
         image_enabled
         and niche_image.supports_brand(brand)
         and (frame_provider is not None or not niche_image._is_replay_screen(screen))
-        and _has_time_budget(deadline, now, min_s=10.0)
-        and app_els
-        and not _has_ad_or_search(app_els)
-        and is_real_video_player(plat, app_els, long_form=False)
+        and _has_time_budget(deadline, now, min_s=image_min_s)
     ):
-        try:
-            img_res = niche_image.check_live_screen_niche(
-                screen,
-                brand=brand,
-                classifier=image_classifier,
-                frame_provider=frame_provider,
-            )
-            image_used = img_res.frames_checked > 0
-            if img_res.matched and img_res.reason:
-                return EnrichedFeedResult(
-                    elements=app_els,
-                    creator=cur_creator or sig.primary_handle,
-                    caption=sig.caption or cur_caption,
-                    signals=sig,
-                    reason=img_res.reason,
-                    source="local_image",
-                    caption_expanded=expanded,
-                    ocr_used=ocr_used,
-                    settled=settled,
-                    image_used=True,
+        # Never validate Step 4 against stale pre_expand_els after Step 2 mutated the UI.
+        if ui_mutated and screen is not None and hasattr(screen, "elements"):
+            try:
+                post_raw = list(screen.elements())
+                raw_els = post_raw
+                app_els = filter_app_elements(post_raw)
+                ui_mutated = False
+            except _FATAL_STOP:
+                raise
+            except Exception:  # noqa: BLE001 - fail closed if post-collapse screen cannot be verified
+                app_els = []
+        if (
+            app_els
+            and not _has_ad_or_search(app_els)
+            and is_real_video_player(plat, app_els, long_form=False)
+        ):
+            try:
+                img_res = niche_image.check_live_screen_niche(
+                    screen,
+                    brand=brand,
+                    classifier=image_classifier,
+                    frame_provider=frame_provider,
+                    platform=plat,
+                    expected_user=expected_user,
+                    expected_package=expected_package,
+                    raw_elements=raw_els,
+                    deadline=deadline,
+                    now=now,
+                    reuse_cached_frame=ocr_used,
                 )
-        except _FATAL_STOP:
-            raise
-        except Exception:  # noqa: BLE001 - image fallback must stay fail-closed and non-fatal
-            pass
+                image_used = img_res.frames_checked > 0
+                if img_res.matched and img_res.reason:
+                    return EnrichedFeedResult(
+                        elements=app_els,
+                        creator=cur_creator or sig.primary_handle,
+                        caption=sig.caption or cur_caption,
+                        signals=sig,
+                        reason=img_res.reason,
+                        source="local_image",
+                        caption_expanded=expanded,
+                        ocr_used=ocr_used,
+                        settled=settled,
+                        image_used=True,
+                    )
+            except _FATAL_STOP:
+                raise
+            except Exception:  # noqa: BLE001 - image fallback must stay fail-closed and non-fatal
+                pass
 
     return EnrichedFeedResult(
         elements=app_els,

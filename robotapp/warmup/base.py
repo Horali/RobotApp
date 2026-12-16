@@ -578,6 +578,7 @@ class WarmupSessionDriver:
         mode: str = "",
         long_form: bool = False,
         texts: list[str] | None = None,
+        image_reason: str = "",
     ) -> dict[str, Any]:
         """Close the open clip (if any) and open a new one. Watch seconds then add to it."""
         self.end_item()
@@ -600,6 +601,9 @@ class WarmupSessionDriver:
         }
         if ui_len_s:
             self.item["ui_len_s"] = round(float(ui_len_s), 1)
+        clean_img_reason = (image_reason or "").strip()
+        if clean_img_reason:
+            self.item["image_reason"] = clean_img_reason
         return self.item
 
     def end_item(self) -> None:
@@ -1164,6 +1168,7 @@ class WarmupSessionDriver:
         min_watch_s: float = 3.0,
         max_watch_s: float = 85.0,
         keep_open: bool = False,
+        image_reason: str = "",
     ) -> tuple[float, bool]:
         """Watch one niche short clip for 70-130% of its UI or live-measured length."""
         texts = [f"{e.text} {e.desc}" for e in elements]
@@ -1189,7 +1194,9 @@ class WarmupSessionDriver:
             self.rng, est_len_s, test_mode=self.spec.test_mode, min_s=min_watch_s, max_s=eff_max_s,
         )
         mode = "full" if factor >= 1.0 else "watch"
-        item = self.begin_item("niche", est_len_s=est_len_s, len_src=len_src, mode=mode, texts=texts)
+        item = self.begin_item(
+            "niche", est_len_s=est_len_s, len_src=len_src, mode=mode, texts=texts, image_reason=image_reason,
+        )
         if self.spec.test_mode and item["est_len_s"] != est_len_s:
             planned_s, factor = plan_niche_watch_s(
                 self.rng, float(item["est_len_s"]), test_mode=True, min_s=min_watch_s, max_s=eff_max_s,

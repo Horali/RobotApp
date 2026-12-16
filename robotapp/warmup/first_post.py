@@ -224,11 +224,16 @@ class PhoneGateReader:
                     allow_image_check=None if live_enrich else False,
                     deadline=deadline,
                     now=wall_clock,
+                    expected_user=getattr(getattr(self.worker, "spec", None), "user", None),
+                    expected_package=getattr(self.driver, "app_package", None) or None,
                 )
                 creator = enriched.creator or creator
                 sig = enriched.signals
+                image_reason = enriched.reason if enriched.source == "local_image" else ""
                 caption = enriched.caption or caption or (
-                    (sig.display_name or sig.audio or sig.search_topic) if enriched.reason else ""
+                    (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip() or image_reason)
+                    if enriched.reason
+                    else ""
                 )
                 if not creator or not caption:
                     return None
@@ -239,7 +244,7 @@ class PhoneGateReader:
                     "creator": sig.primary_handle or creator,
                     "niche_text": sig.text or f"{creator} {caption}",
                     "ocr_text": sig.ocr_text,
-                    "image_reason": enriched.reason if enriched.source == "local_image" else "",
+                    "image_reason": image_reason,
                 }
             if self.platform == "youtube":
                 raw_creator, raw_caption = self.worker._extract_shorts_meta(elements)
@@ -262,11 +267,16 @@ class PhoneGateReader:
                 allow_image_check=None if live_enrich else False,
                 deadline=deadline,
                 now=wall_clock,
+                expected_user=getattr(getattr(self.worker, "spec", None), "user", None),
+                expected_package=getattr(self.driver, "app_package", None) or None,
             )
             sig = enriched.signals
             final_creator = enriched.creator or raw_creator
+            image_reason = enriched.reason if enriched.source == "local_image" else ""
             final_caption = enriched.caption or raw_caption or (
-                (sig.display_name or sig.audio or sig.search_topic) if enriched.reason else ""
+                (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip() or image_reason)
+                if enriched.reason
+                else ""
             )
             if not final_creator or not final_caption:
                 return None
@@ -278,7 +288,7 @@ class PhoneGateReader:
                 "creator": sig.primary_handle or final_creator,
                 "niche_text": sig.text or text,
                 "ocr_text": sig.ocr_text,
-                "image_reason": enriched.reason if enriched.source == "local_image" else "",
+                "image_reason": image_reason,
             }
 
         def advance():
