@@ -1,8 +1,8 @@
 # NSF2 YouTube: seed passes live
 
 Status: active
-Needs user: no
-Updated: 2026-12-16 21:54
+Needs user: plug in Infinix phone (battery 31% unplugged; yt_fx_42 auto-starts at >= 34% and < 39.5 C)
+Updated: 2026-12-16 22:11
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -18,12 +18,12 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 6. `yt_fx_23`: GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 bloat ANR (`b3dbe8d`, PM cleaned User 0). `yt_fx_35`: Shorts refresh spinner swapped feed 2s after read + stale pre-watch `Subscribe` -> `write_guard` (`07396cd`: wait for spinner + refresh live screen/OCR & verify creator before writes across all 3 platforms). `yt_fx_36`: tall `Sponsored` card above featured `View Channel` on All-results falsely set `filtered=True`, skipped `_open_channel_filter`, and scrolled into Shorts-less clipper `ahoyvtuber` (`5db1c13`: track `filter_applied` separately & require unblocked `View Channel`).
 
 ## Live proof streak (target: 3/3 in a row, branch `404ee84`)
-1. Prior clean pass on `0212683`: `yt_fx_39` **PASS** (`kosekibijou`, **5/7** verified, `185.5s`, `100%`, `len_from_ui=7/7`, `0` ANR). `yt_fx_40` hit a missed first `More options` tap -> fell back to scrolling All-results and accidentally opened a Sponsored video; fixed in `404ee84` (retry missed `More options` up to 3x + back out of accidental `Video player` in `_find_channel_results`, `91/91` tests pass).
-2. Fresh consecutive 3/3 streak on `404ee84`: queuing `yt_fx_41` (1/3), then `yt_fx_42` (2/3), `yt_fx_43` (3/3).
+1. **Run 1/3 (`yt_fx_41`) — PASS** (`hololiveenglish`, **6** distinct verified seed watches / 7 watched, `166.8s` verified / `180.9s` runner, `100%` verified share, `len_from_ui=7/7`, `feed_refreshed=true`, `7/7` off-niche quick skips, `2/2` stuck-swipe recovery, `0` VPN drops, `0` ANR, `0` cleanup errors).
+2. Next: run `yt_fx_42` (2/3) as soon as Infinix charges to `>= 34%` and cools `< 39.5 C`, then `yt_fx_43` (3/3).
 
-## Current state (2026-12-16 21:54)
-- Branch `explore/nsf2-youtube` (`404ee84`) is clean, 0 peer commits ahead, pushed to `Horali` (`91/91` tests pass).
-- Queuing `yt_fx_41` (1/3) via `data/run_yt_probe.ps1` (Infinix sleeping at `38%` battery unplugged, lock free).
+## Current state (2026-12-16 22:11)
+- Branch `explore/nsf2-youtube` (`404ee84`) is clean, 0 peer commits ahead, pushed to `Horali`.
+- `yt_fx_41` passed (1/3); `yt_fx_42` (2/3) is queued in `data/run_yt_probe.ps1` waiting for Infinix (`31%` unplugged, `41.4 C`, sleeping) to charge to `>= 34%` and `< 39.5 C`.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
