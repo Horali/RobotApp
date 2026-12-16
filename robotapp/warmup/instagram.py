@@ -1336,6 +1336,8 @@ class InstagramWarmup:
                 allow_image_check=None if live_enrich else False,
                 deadline=self.spec.must_finish_by,
                 now=self.driver.wall_clock,
+                expected_user=self.spec.user,
+                expected_package=self.driver.app_package or None,
             )
             app_els = enriched.elements
             creator = enriched.creator or creator
@@ -1365,7 +1367,11 @@ class InstagramWarmup:
             )
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
-            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+            item = self.driver.begin_item(
+                kind,
+                texts=[f"{e.text} {e.desc}" for e in app_els],
+                image_reason=img_reason,
+            )
             quick_skip = self.spec.seed_and_steer and kind == "off"
             if quick_skip:
                 item["mode"] = "quick_skip"
@@ -1429,6 +1435,7 @@ class InstagramWarmup:
                 )
             from .organic_feed import observe_organic_feed_item
 
+            post_img_reason = img_reason if same_creator else ""
             observe_organic_feed_item(
                 self.driver,
                 platform="instagram",
@@ -1436,8 +1443,11 @@ class InstagramWarmup:
                 creator=f_creator,
                 caption=f_caption,
                 screen_size=self.screen.size(),
+                image_reason=post_img_reason,
             )
-            matched = self.driver.is_niche_text(f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text)
+            matched = bool(post_img_reason) or self.driver.is_niche_text(
+                f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text,
+            )
             if matched and f_niche_creator:
                 self.driver.observe_niche_clip(
                     creator=f_niche_creator,

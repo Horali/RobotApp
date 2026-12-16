@@ -487,6 +487,7 @@ class WatchEvidence:
                 long_form = bool(item and item.get("long_form"))
                 item_mode = str(item.get("mode") or "") if item else ""
                 item_kind = str(item.get("kind") or "") if item else ""
+                item_image_reason = str(item.get("image_reason") or "").strip() if item else ""
                 active_profile = self._active_profile
                 search_count_at_start = self._search_count
                 start_state = read_player_state(long_form)
@@ -518,7 +519,7 @@ class WatchEvidence:
                     if identity is not None
                     else ""
                 )
-                niche_hit = (
+                text_niche_hit = (
                     bool(
                         creators.is_niche(
                             start_state.get("niche_text") or " ".join(identity),
@@ -529,14 +530,18 @@ class WatchEvidence:
                     if identity is not None
                     else False
                 )
-                self.playback_evidence.append({
+                niche_hit = text_niche_hit or (bool(item_image_reason) and identity is not None)
+                ev_row = {
                     "t": "playback_proof",
                     "video_id": video_id,
                     "requested_s": round(float(seconds), 3),
                     "spent_s": round(float(spent), 3),
                     "niche_hit": niche_hit,
                     **verdict.to_dict(),
-                })
+                }
+                if item_image_reason:
+                    ev_row["image_reason"] = item_image_reason
+                self.playback_evidence.append(ev_row)
                 self.pending = {
                     "identity": identity,
                     "extra_authors": start_state["extra_authors"],
@@ -544,7 +549,9 @@ class WatchEvidence:
                     "music_text": start_state["music_text"],
                     "spent": float(spent),
                     "requested_s": float(seconds),
+                    "text_niche_hit": text_niche_hit,
                     "niche_hit": niche_hit,
+                    "image_reason": item_image_reason,
                     "verdict": verdict,
                     "video_id": video_id,
                     "long_form": long_form,
@@ -561,6 +568,7 @@ class WatchEvidence:
             self.pending = None
             item = driver.item
             long_form = bool(item and item["long_form"])
+            item_image_reason = str(item.get("image_reason") or "").strip() if item else ""
 
             def read_frame():
                 state = read_player_state(long_form)
@@ -579,7 +587,7 @@ class WatchEvidence:
             # The legacy simulator advances its video index as the watch returns.
             if (frame is not None and seconds > 0 and spent >= seconds
                     and (isinstance(driver, ReplayWarmupDriver) or ((after := read_frame())[0] is not None and after[0][0] == frame[0]))):
-                niche_hit = creators.is_niche(
+                niche_hit = bool(item_image_reason) or creators.is_niche(
                     frame_niche_text or " ".join(frame[0]),
                     "vtubers",
                     creator_handle=frame[0][0],
@@ -674,7 +682,7 @@ class WatchEvidence:
                                     and handle in self.opened_allowed
                                     and handle in self.allowed
                                 )
-                                strict_niche = bool(pend["niche_hit"]) if identity is not None else None
+                                strict_niche = bool(pend["text_niche_hit"]) if identity is not None else None
                                 full_watch = bool(
                                     verified_playback
                                     and event.get("full_watch") is True
@@ -2016,6 +2024,8 @@ def sample_probe_feed(
             deadline=deadline,
             now=now,
             remaining_items=max(1, limit - index),
+            expected_user=getattr(getattr(worker, "spec", None), "user", None),
+            expected_package=getattr(gate.driver, "app_package", None) or None,
         )
         elements = enriched.elements
         creator = enriched.creator or creator
@@ -2027,10 +2037,13 @@ def sample_probe_feed(
         reason = enriched.reason or creators.niche_reason(
             niche_text, "vtubers", creator_handle=creator_ref, ocr_text=sig.ocr_text,
         )
+        image_reason = enriched.reason if enriched.source == "local_image" else ""
         effective_caption = caption or (
-            (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip()) if reason else ""
+            (sig.display_name or sig.audio or sig.search_topic or sig.ocr_text[:120].strip() or image_reason)
+            if reason
+            else ""
         )
-        if not clean_creator or not real_feed_text(effective_caption):
+        if not clean_creator or (not image_reason and not real_feed_text(effective_caption)):
             continue
         if require_organic_surface and norm_handle_strict(effective_caption) == clean_creator:
             continue

@@ -546,6 +546,7 @@ class WarmupSessionDriver:
         mode: str = "",
         long_form: bool = False,
         texts: list[str] | None = None,
+        image_reason: str = "",
     ) -> dict[str, Any]:
         """Close the open clip (if any) and open a new one. Watch seconds then add to it."""
         self.end_item()
@@ -568,6 +569,9 @@ class WarmupSessionDriver:
         }
         if ui_len_s:
             self.item["ui_len_s"] = round(float(ui_len_s), 1)
+        clean_img_reason = (image_reason or "").strip()
+        if clean_img_reason:
+            self.item["image_reason"] = clean_img_reason
         return self.item
 
     def end_item(self) -> None:

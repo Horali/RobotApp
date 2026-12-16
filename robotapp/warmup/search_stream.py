@@ -13,6 +13,7 @@ from ..ui import Element
 from ..window import LockHeld, OutsideWindow
 from . import niche_image
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements, is_already_liked
+from .feed_enrich import _has_ad_or_search
 from .niche_extract import extract_niche_signals
 from .plan import AVG_FEED_ITEM_S, action_probability, is_own_account, norm_handle, stable_target_id
 from .seed_steer import is_real_video_player, reserve_live_search
@@ -105,6 +106,8 @@ def _watch_item(
     watch_left: float,
     metadata: Callable[[list[Element]], tuple[str, str]],
     like_button: Callable[[list[Element]], Element | None],
+    *,
+    deadline: datetime | None = None,
 ) -> tuple[str, bool] | None:
     sig = extract_niche_signals(
         driver.spec.platform,
@@ -115,26 +118,43 @@ def _watch_item(
     )
     match_creator = sig.primary_handle or creator
     kind = driver.clip_kind(sig.text or f"{creator} {caption}".strip(), creator=match_creator)
+    img_reason = ""
+    own_handles = set(driver.spec.own_handles) | ({driver.spec.account_handle} if driver.spec.account_handle else set())
     if (
         kind != "niche"
+        and watch_left >= 10.0
         and niche_image.is_image_check_enabled()
         and isinstance(driver.phone, AdbPhone)
         and not driver.spec.test_mode
         and niche_image.supports_brand(driver.brand_ref())
+        and elements
+        and not _has_ad_or_search(elements)
+        and not is_own_account(match_creator or creator, own_handles)
+        and is_real_video_player(driver.spec.platform, elements, long_form=False)
     ):
         try:
-            img_res = niche_image.check_live_screen_niche(driver.screen, brand=driver.brand_ref())
+            img_res = niche_image.check_live_screen_niche(
+                driver.screen,
+                brand=driver.brand_ref(),
+                platform=driver.spec.platform,
+                expected_user=driver.spec.user,
+                expected_package=driver.app_package or None,
+                raw_elements=list(getattr(driver.screen, "current", None) or elements),
+                deadline=deadline or driver.spec.must_finish_by,
+                now=driver.wall_clock,
+            )
             if img_res.matched and img_res.reason:
+                img_reason = img_res.reason
                 kind = driver.clip_kind(
                     sig.text or f"{creator} {caption}".strip(),
                     creator=match_creator,
-                    image_reason=img_res.reason,
+                    image_reason=img_reason,
                 )
         except (SessionCutoff, NeedsHuman, NonRecoverableStop, RobotError, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception:  # noqa: BLE001 - best-effort fail-closed image check
             pass
-    item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements])
+    item = driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in elements], image_reason=img_reason)
     try:
         niche = kind == "niche"
         dwell = max(3.0, item["est_len_s"]) if niche else min(watch_left, driver.rng.uniform(1.5, 3.0))
@@ -268,7 +288,16 @@ def run_search_stream(
                 clip_id = stable_target_id(app, creator, caption) if caption else ""
                 if clip_id in state.watched_clips:
                     break
-                result = _watch_item(driver, elements, creator, caption, watch_left(), metadata, like_button)
+                result = _watch_item(
+                    driver,
+                    elements,
+                    creator,
+                    caption,
+                    watch_left(),
+                    metadata,
+                    like_button,
+                    deadline=finish_by,
+                )
                 if result is None:
                     return watched_any
                 kind, full = result

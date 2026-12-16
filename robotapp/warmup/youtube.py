@@ -2051,6 +2051,8 @@ class YouTubeWarmup:
                 allow_image_check=None if live_enrich else False,
                 deadline=self.spec.must_finish_by,
                 now=self.driver.wall_clock,
+                expected_user=self.spec.user,
+                expected_package=self.driver.app_package or None,
             )
             app_els = enriched.elements
             creator = enriched.creator or creator
@@ -2063,7 +2065,11 @@ class YouTubeWarmup:
             kind = self.driver.clip_kind(niche_text, creator=creator_ref, ocr_text=sig.ocr_text, image_reason=img_reason)
             matched = kind == "niche"
             off_item = kind == "off"
-            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
+            item = self.driver.begin_item(
+                kind,
+                texts=[f"{e.text} {e.desc}" for e in app_els],
+                image_reason=img_reason,
+            )
             plan = plan_item_watch(
                 self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
                 test_mode=self.spec.test_mode,
@@ -2117,6 +2123,7 @@ class YouTubeWarmup:
                 )
             from .organic_feed import observe_organic_feed_item
 
+            post_img_reason = img_reason if same_creator else ""
             observe_organic_feed_item(
                 self.driver,
                 platform="youtube",
@@ -2124,10 +2131,13 @@ class YouTubeWarmup:
                 creator=f_creator,
                 caption=f_title,
                 screen_size=self.screen.size(),
+                image_reason=post_img_reason,
             )
             fresh_niche_text = fresh_sig.text or combined
             fresh_creator_ref = creator or fresh_sig.primary_handle
-            matched = self.driver.is_niche_text(fresh_niche_text, creator=fresh_creator_ref, ocr_text=fresh_sig.ocr_text)
+            matched = bool(post_img_reason) or self.driver.is_niche_text(
+                fresh_niche_text, creator=fresh_creator_ref, ocr_text=fresh_sig.ocr_text,
+            )
             tid = stable_target_id("youtube", creator, title)
             if matched and tid:
                 self.driver.observe_niche_clip(
