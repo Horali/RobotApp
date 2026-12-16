@@ -281,6 +281,26 @@ def _is_birthday_screen(elements: list[Element]) -> bool:
     return any(p in txt for p in ("when's your birthday", "what's your birthday", "enter your birthday"))
 
 
+def _is_profile_screen(elements: list[Element]) -> bool:
+    """True on TikTok's Profile tab, never on the For You feed (which also has a 'Following' tab)."""
+    if find_exact(elements, "Profile menu") is not None:
+        return True
+    if find_exact(elements, "Edit profile") is not None or find(elements, "Followers") is not None:
+        return True
+    return find(elements, "For You") is None and find_exact(elements, "Following") is not None
+
+
+def _find_profile_tab(elements: list[Element], height: int) -> Element | None:
+    """Pick the bottom-bar Profile tab, preferring the clickable container over its inner label."""
+    matches = [
+        e
+        for e in non_system_elements(elements)
+        if e.enabled and e.says("Profile") and e.bounds[1] >= height * 0.82
+    ]
+    clickable = next((e for e in matches if e.clickable), None)
+    return clickable if clickable is not None else (matches[0] if matches else None)
+
+
 def _is_phone_tab_active(elements: list[Element]) -> bool:
     """True when TikTok's Phone tab (not Email / Username) is active on screen."""
     if any(e.selected and e.says("Phone") for e in elements):
@@ -970,10 +990,23 @@ class TikTokLogin:
                     self._tap_any(("Use phone / email / username", "Log in with email"), package=package)
                     break
 
-                if find_exact(elements, "Profile menu") is None:
+                if find_exact(elements, "Profile menu") is None and not _is_profile_screen(elements):
                     self._tap_profile_tab()
-                    time.sleep(1.5)
-                    elements = self.screen.elements()
+                    prof_deadline = time.monotonic() + 10.0
+                    last_prof_tap = time.monotonic()
+                    for _poll in range(8):
+                        time.sleep(1.5)
+                        self._dismiss_play_sheet(package)
+                        elements = self.screen.elements()
+                        if _is_profile_screen(elements) or find_exact(elements, "Log in") is not None or find(elements, "Use phone / email / username") is not None:
+                            break
+                        if time.monotonic() - last_prof_tap >= 3.0 and find(elements, "For You") is not None:
+                            prof_again = _find_profile_tab(elements, self.screen.size()[1])
+                            if prof_again is not None:
+                                self.screen.tap(prof_again)
+                                last_prof_tap = time.monotonic()
+                        if time.monotonic() >= prof_deadline:
+                            break
                 if find_exact(elements, "Profile menu") is not None:
                     cur_handle = (
                         next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
@@ -2104,33 +2137,35 @@ class TikTokLogin:
                 break
 
             # Opened on feed or profile: check whether an account is already signed in.
-            if find_exact(els, "Profile menu") is None:
-                prof = next(
-                    (e for e in non_system_elements(els) if e.enabled and e.says("Profile") and e.bounds[1] >= height * 0.82),
-                    None,
-                )
+            if not _is_profile_screen(els):
+                prof = _find_profile_tab(els, height)
                 if prof is not None:
                     self.screen.tap(prof)
-                    prof_deadline = time.monotonic() + 10.0
-                    for _poll in range(8):
+                    prof_deadline = time.monotonic() + 12.0
+                    last_prof_tap = time.monotonic()
+                    for _poll in range(9):
                         time.sleep(1.5)
                         self._dismiss_play_sheet(package)
                         els = self.screen.elements()
                         if self._dismiss_google_onetap(els, package):
                             continue
                         if (
-                            find_exact(els, "Profile menu") is not None
-                            or PROFILE.matches(els)
+                            _is_profile_screen(els)
                             or _find_continue_with_google(els) is not None
                             or find_exact(els, "Sign up") is not None
                             or find_exact(els, "Log in") is not None
                             or any(e.enabled and "sign up" in (e.text or "").lower() for e in non_system_elements(els))
                         ):
                             break
+                        if time.monotonic() - last_prof_tap >= 3.0 and find(els, "For You") is not None:
+                            prof_again = _find_profile_tab(els, height)
+                            if prof_again is not None:
+                                self.screen.tap(prof_again)
+                                last_prof_tap = time.monotonic()
                         if time.monotonic() >= prof_deadline:
                             break
             if find_exact(els, "Profile menu") is not None or (
-                PROFILE.matches(els) and any((e.text or "").startswith("@") for e in non_system_elements(els))
+                _is_profile_screen(els) and any((e.text or "").startswith("@") for e in non_system_elements(els))
             ):
                 if action == "signup":
                     err = RobotError("TikTok already has a logged-in account in this space; run logout first before signup")
@@ -2563,10 +2598,10 @@ class TikTokLogin:
                 continue
 
             # 8. Reached logged-in TikTok Feed or Profile
-            if PROFILE.matches(els) or find(els, "For You") is not None:
+            if _is_profile_screen(els) or find(els, "For You") is not None:
                 handle = (
-                    next((e.text.strip() for e in els if (e.text or "").startswith("@")), None)
-                    if PROFILE.matches(els)
+                    next((e.text.strip() for e in non_system_elements(els) if (e.text or "").startswith("@")), None)
+                    if _is_profile_screen(els)
                     else None
                 ) or self._read_handle()
                 if action == "signup" and (existing_account_detected or not saw_signup_step):

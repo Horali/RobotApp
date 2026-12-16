@@ -1063,3 +1063,49 @@ def test_status_bar_notification_never_matches_tiktok_home_and_launcher_restarts
     assert res.dry_run is True
     assert res.stopped_on == "tiktok_google_chooser:select_account"
     assert len(phone.started) >= 2  # initial launch + launcher self-heal relaunch
+
+
+def test_for_you_following_tab_is_not_profile_and_waits_for_real_profile(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """2026-12-16 live User 11 regression: 'Following' on For You feed must not end the Profile wait early."""
+    from robotapp.login.tiktok import _is_profile_screen
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    feed_els = [
+        el("For You", bounds=(500, 120, 680, 180)),
+        el("Following", bounds=(300, 120, 480, 180)),
+        el("", desc="Profile", rid="com.zhiliaoapp.musically:id/ose", bounds=(864, 2193, 1080, 2340), clickable=True),
+        el("Profile", bounds=(864, 2284, 1080, 2323), clickable=False),
+    ]
+    assert _is_profile_screen(feed_els) is False
+
+    profile_els = [
+        el("", desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True),
+        el("@vtubersclips70", bounds=(120, 500, 600, 580)),
+        el("Edit profile", bounds=(120, 680, 520, 780), clickable=True),
+        el("Following", bounds=(120, 820, 320, 880)),
+        el("Followers", bounds=(380, 820, 580, 880)),
+    ]
+    assert _is_profile_screen(profile_els) is True
+
+    # Simulate slow transition: 2 feed polls after tapping Profile, then real Profile appears -> detected as logged in!
+    phone = GoogleTestPhone(accounts_by_user={11: ["horalixscripts12@gmail.com"]})
+    state = {"tapped": False, "lag": 2}
+
+    def dynamic(_scr: GoogleReplayScreen) -> list[Element]:
+        if state["tapped"]:
+            if state["lag"] > 0:
+                state["lag"] -= 1
+                return feed_els
+            return profile_els
+        return feed_els
+
+    scr = GoogleReplayScreen("s", {"s": dynamic}, phone)
+    scr.set_transitions(
+        on_tap=lambda lbl, _e, _s: state.__setitem__("tapped", True) if lbl == "Profile" else None
+    )
+    tt = TikTokLogin(phone, scr, None, user=11, incidents_dir=tmp_path)
+    with pytest.raises(RobotError, match="already has a logged-in account"):
+        tt.signup_account("horalixscripts12@gmail.com", None, dry_run=True, method="google")
