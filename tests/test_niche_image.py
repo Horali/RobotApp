@@ -1462,6 +1462,794 @@ def test_watch_evidence_credits_image_matched_search_stream_without_breaking_see
 
 
 # ---------------------------------------------------------------------------
+# Cycle 10 regressions: H-C10-3..6, H-N3 #2, M-C10-3..5, and LOW notes
+# ---------------------------------------------------------------------------
+
+
+def test_h_c10_3_batched_adb_guard_and_bounded_vision_screen_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """H-C10-3: AdbPhone guard queries batch into 1 bounded shell call; VisionScreen never calls 45-90s capture_frame_adb."""
+    import robotapp.vision_screen as vs
+
+    def _boom_adb(*_a, **_kw):
+        raise AssertionError("must NEVER call unbounded capture_frame_adb")
+
+    monkeypatch.setattr(vs, "capture_frame_adb", _boom_adb)
+
+    guard = fake_guard()
+    shell_calls: list[tuple[str, int]] = []
+    screencap_timeouts: list[int] = []
+
+    adb_phone = object.__new__(AdbPhone)
+    adb_phone.guard = guard
+    adb_phone.serial = "0953925324001286"
+    adb_phone.adb = Path("adb.exe")
+
+    def _fake_shell(cmd: str, timeout: int = 15) -> str:
+        shell_calls.append((cmd, int(timeout)))
+        return (
+            "===USR===\n11\n"
+            "===FOC===\n"
+            "  mCurrentFocus=null\n"
+            "  mFocusedWindow=Window{123 u11 com.instagram.android/com.instagram.mainactivity.MainActivity}\n"
+            "===ACT===\n"
+            "  topResumedActivity=ActivityRecord{abc u11 com.instagram.android/.MainActivity t9}\n"
+        )
+
+    def _fake_screencap_bytes(timeout: int = 60) -> bytes:
+        screencap_timeouts.append(int(timeout))
+        return _png_bytes()
+
+    adb_phone.shell = _fake_shell  # type: ignore[method-assign]
+    adb_phone.screencap_bytes = _fake_screencap_bytes  # type: ignore[method-assign]
+
+    now_dt = datetime(2026, 12, 16, 12, 0, 0, tzinfo=WIB)
+    scr = SimpleNamespace(phone=adb_phone, guard=guard)
+    img = capture_screen_frame_rgb(
+        scr,
+        platform="instagram",
+        expected_user=11,
+        deadline=now_dt + timedelta(seconds=6),
+        now=lambda: now_dt,
+    )
+    assert img is not None
+    assert len(shell_calls) == 1
+    assert shell_calls[0][1] <= 5
+    assert screencap_timeouts == [5]
+
+    # VisionScreen without _capture_fn routes through bounded phone.screencap_bytes(timeout<=8s), never capture_frame_adb
+    vis = vs.VisionScreen.__new__(vs.VisionScreen)
+    vis.guard = guard
+    vis.phone = adb_phone
+    vis.serial = adb_phone.serial
+    vis.adb = adb_phone.adb
+    vis._capture_fn = None
+    vis.last_frame = None
+    vis._ocr_cache_ts = 0.0
+    vis._ocr_cache_dhash = None
+
+    shell_calls.clear()
+    screencap_timeouts.clear()
+    img_vis = capture_screen_frame_rgb(
+        vis,
+        platform="instagram",
+        expected_user=11,
+        deadline=now_dt + timedelta(seconds=5),
+        now=lambda: now_dt,
+    )
+    assert img_vis is not None
+    assert len(shell_calls) == 1 and shell_calls[0][1] <= 4
+    assert screencap_timeouts == [4]
+
+    # Direct VisionScreen.capture_frame(timeout=3) also uses bounded guarded screencap_bytes
+    screencap_timeouts.clear()
+    vis.stall_detector = vs.StallDetector()
+    frame_bgr = vis.capture_frame(timeout=3)
+    assert frame_bgr.ndim == 3 and screencap_timeouts == [3]
+
+
+def test_h_c10_4_step3_ocr_drift_and_step2_creator_change_block_step4(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """H-C10-4 + M-C10-5: Step 3 OCR drift and Step 2 creator drift skip Step 4 without wiping caller app_els."""
+    monkeypatch.setenv(IMAGE_CHECK_ENV, "1")
+    initial_els = _ig_player_elements("mysteryclipper", "hi")
+    ad_ocr_els = [
+        *_ig_player_elements("mysteryclipper", "hi"),
+        Element(text="Sponsored", bounds=(48, 1700, 240, 1740)),
+    ]
+
+    class _DriftOcrScreen(_LiveScreenStub):
+        def elements(self, force_ocr: bool = False):
+            assert force_ocr is True
+            return ad_ocr_els
+
+    scr = _DriftOcrScreen(_rich_image((1080, 2460)))
+    stub = _StubClassifier(ImageCheckResult(matched=True, reason="image:virtual_youtuber:0.95", frames_checked=1))
+    res = feed_enrich.enrich_feed_niche(
+        "instagram",
+        scr,
+        initial_els,
+        brand="vtubers",
+        creator="mysteryclipper",
+        caption="hi",
+        allow_tap_expand=False,
+        allow_ocr=True,
+        image_classifier=stub,
+    )
+    assert res.reason == "" and scr.capture_calls == 0 and stub.calls == []
+
+    # Step 2 expand/collapse drifts to a DIFFERENT creator -> Step 4 skips capture (no cross-clip graft)
+    trunc_els = [
+        *_ig_player_elements("creator_a", ""),
+        Element(resource_id=f"{IG_PKG}:id/clips_caption_component", bounds=(48, 1880, 860, 1950)),
+        Element(resource_id=f"{IG_PKG}:id/clips_caption_text", text="funny…", bounds=(48, 1880, 860, 1950), clickable=True),
+    ]
+    expanded_a = [
+        *_ig_player_elements("creator_a", ""),
+        Element(resource_id=f"{IG_PKG}:id/clips_caption_component", bounds=(48, 1600, 860, 1950)),
+        Element(resource_id=f"{IG_PKG}:id/clips_caption_text", text="funny clip still no keyword", bounds=(48, 1600, 860, 1950), clickable=True),
+    ]
+    drifted_b = _ig_player_elements("creator_b", "different clip")
+
+    class _CreatorDriftScreen(_LiveScreenStub):
+        def __init__(self) -> None:
+            super().__init__(_rich_image((1080, 2460)))
+            self._reads = iter([expanded_a, drifted_b])
+
+        def elements(self, force_ocr: bool = False):
+            return next(self._reads, drifted_b)
+
+        def tap_xy(self, _x: int, _y: int) -> None:
+            return None
+
+    scr2 = _CreatorDriftScreen()
+    res2 = feed_enrich.enrich_feed_niche(
+        "instagram",
+        scr2,
+        trunc_els,
+        brand="vtubers",
+        creator="creator_a",
+        caption="funny…",
+        sleep=lambda _s: None,
+        allow_tap_expand=True,
+        allow_ocr=False,
+        image_classifier=stub,
+    )
+    assert res2.reason == "" and scr2.capture_calls == 0 and stub.calls == []
+
+    # Transient post-expand refresh error fails closed WITHOUT wiping caller app_els (M-C10-5)
+    class _TransientErrScreen(_LiveScreenStub):
+        def __init__(self) -> None:
+            super().__init__(_rich_image((1080, 2460)))
+            self._calls = 0
+
+        def elements(self, force_ocr: bool = False):
+            self._calls += 1
+            if self._calls == 1:
+                return expanded_a
+            raise RuntimeError("transient u2 dump glitch")
+
+        def tap_xy(self, _x: int, _y: int) -> None:
+            return None
+
+    scr3 = _TransientErrScreen()
+    res3 = feed_enrich.enrich_feed_niche(
+        "instagram",
+        scr3,
+        trunc_els,
+        brand="vtubers",
+        creator="creator_a",
+        caption="funny…",
+        sleep=lambda _s: None,
+        allow_tap_expand=True,
+        allow_ocr=False,
+        image_classifier=stub,
+    )
+    assert res3.reason == "" and scr3.capture_calls == 0 and len(res3.elements) > 0
+
+
+def test_h_c10_5_captcha_window_raises_stop_and_benign_video_captions_do_not() -> None:
+    """H-C10-5: CaptchaActivity raises NonRecoverableStop; benign active-player video captions do not abort."""
+    guard = fake_guard()
+
+    # 1. CaptchaActivity in focused_window -> NonRecoverableStop(kind="captcha"), NOT silent skip
+    p_cap = _GuardedPhoneStub(
+        guard=guard,
+        focus="mCurrentFocus=Window{9 u11 com.zhiliaoapp.musically/com.bytedance.bdturing.CaptchaActivity}",
+        fore=(TT_PKG, 11),
+    )
+    with pytest.raises(NonRecoverableStop) as exc_info:
+        capture_screen_frame_rgb(SimpleNamespace(phone=p_cap, guard=guard), platform="tiktok", expected_user=11)
+    assert exc_info.value.kind == "captcha" and p_cap.screencap_timeouts == []
+
+    # 2. Benign captions on active IG / TT / YT video players do NOT raise NonRecoverableStop
+    for platform, pkg, cap_els in (
+        ("instagram", IG_PKG, _ig_player_elements("mysteryclipper", "I'm not a robot lol my 2FA broke forgot password")),
+        ("tiktok", TT_PKG, _tt_player_elements("mysteryclipper", "logged out after my 2FA broke I'm not a robot")),
+        (
+            "youtube",
+            YT_PKG,
+            [
+                *_yt_shorts_elements("@mysteryclipper", ""),
+                Element(
+                    resource_id=f"{YT_PKG}:id/reel_main_title",
+                    text="forgot password and logged out stream",
+                    bounds=(48, 1860, 860, 1940),
+                ),
+            ],
+        ),
+    ):
+        p_ok = _GuardedPhoneStub(guard=guard, focus=f"mCurrentFocus=Window{{1 u11 {pkg}/.Main}}", fore=(pkg, 11))
+        img = capture_screen_frame_rgb(
+            SimpleNamespace(phone=p_ok, guard=guard),
+            platform=platform,
+            expected_user=11,
+            raw_elements=cap_els,
+        )
+        assert img is not None, f"benign caption aborted {platform}"
+
+    # 3. Real modal dialog (:id/alertTitle or non-player :id/title) STILL raises NonRecoverableStop
+    p_modal = _GuardedPhoneStub(guard=guard, fore=(IG_PKG, 11))
+    modal_over_player = [
+        *_ig_player_elements("mysteryclipper", "hello"),
+        Element(resource_id="android:id/alertTitle", text="Verify you are human", bounds=(100, 800, 980, 900)),
+    ]
+    with pytest.raises(NonRecoverableStop):
+        capture_screen_frame_rgb(
+            SimpleNamespace(phone=p_modal, guard=guard),
+            platform="instagram",
+            expected_user=11,
+            raw_elements=modal_over_player,
+        )
+
+
+def test_h_c10_6_ig_tt_skip_ads_live_own_before_enrich_and_fyp_gate_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """H-C10-6 + M-C10-5: ads/LIVE/own accounts never run enrich_feed_niche or pollute TikTok seen_fyp_texts."""
+    from robotapp.warmup.instagram import InstagramWarmup
+    from robotapp.warmup.tiktok import TikTokWarmup
+
+    enrich_calls: list[str] = []
+
+    def _spy_enrich(plat, _scr, elements, *, creator="", caption="", **_kw):
+        enrich_calls.append(f"{plat}:{creator}")
+        return feed_enrich.EnrichedFeedResult(
+            elements=elements,
+            creator=creator,
+            caption=caption,
+            signals=feed_enrich.extract_niche_signals(plat, elements, creator=creator, caption=caption),
+            reason="image:shirakami_fubuki:0.97" if creator == "holosolus" else "",
+            source="local_image" if creator == "holosolus" else "none",
+            image_used=creator == "holosolus",
+        )
+
+    import robotapp.warmup.instagram as ig_mod
+    import robotapp.warmup.tiktok as tt_mod
+
+    monkeypatch.setattr(ig_mod, "enrich_feed_niche", _spy_enrich)
+    monkeypatch.setattr(tt_mod, "enrich_feed_niche", _spy_enrich)
+
+    # TikTok: LIVE preview -> own account -> real image-matched clip -> whitespace clip
+    tt_spec = WarmupSpec(
+        job_id="job-tt-h106",
+        brand="vtubers",
+        brand_id=organic_feed.VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="",
+        profile_id="prof-vt",
+        platform="tiktok",
+        day_index=1,
+        targets={"watch_time_s": 5},
+        niche_keywords={"vtuber"},
+        own_handles={"vtubersclips70"},
+        test_mode=True,
+    )
+    tt_frames = iter(
+        [
+            _tt_player_elements("livehost", "join live"),
+            _tt_player_elements("vtubersclips70", "my own post"),
+            _tt_player_elements("holosolus", "   "),
+            _tt_player_elements("holosolus", "   "),
+        ]
+    )
+    tt_scr = SimpleNamespace(size=lambda: (1080, 2460), elements=lambda force_ocr=False: next(tt_frames, []), press_back=lambda: None)
+    tt_drv = WarmupSessionDriver(tt_spec, FakePhone(), tt_scr, emit=lambda _ev: None, sleep=lambda _s: None)
+    tt_drv.check_environment = lambda *_a, **_kw: None  # type: ignore[method-assign]
+    tt_drv.swipe_next_feed_item = lambda: None  # type: ignore[method-assign]
+    tt_drv.maybe_scroll_back = lambda: False  # type: ignore[method-assign]
+
+    def _tt_watch(s: float) -> float:
+        tt_drv.watch_s += max(float(s), 6.0)
+        return float(s)
+
+    tt_drv.watch_slice_loop = _tt_watch  # type: ignore[method-assign]
+    tt_w = object.__new__(TikTokWarmup)
+    tt_w.spec = tt_spec
+    tt_w.phone = FakePhone()
+    tt_w.screen = tt_scr
+    tt_w.driver = tt_drv
+    tt_w._seeded = False
+    tt_w._on_foryou = lambda _e: True
+    tt_w._extract_meta = lambda els: (
+        next((e.text for e in els if e.resource_id.endswith(":id/title")), ""),
+        next((e.text for e in els if e.resource_id.endswith(":id/desc")), ""),
+    )
+    tt_w._tiktok_live_kind = lambda els: "live_preview" if any("livehost" in e.text for e in els) else ""
+    tt_w._is_ad_or_live = lambda _e: False
+    tt_w._is_long_session = lambda: False
+    tt_w._maybe_engage = lambda *_a: None
+    tt_w._feed_loop()
+
+    assert enrich_calls == ["tiktok:holosolus"]
+    assert tt_drv.fyp_niche_ratio == 1.0
+
+    # Instagram: sponsored ad -> own account -> real clip
+    enrich_calls.clear()
+    ig_spec = WarmupSpec(
+        job_id="job-ig-h106",
+        brand="vtubers",
+        brand_id=organic_feed.VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="",
+        profile_id="prof-vt",
+        platform="instagram",
+        day_index=1,
+        targets={"watch_time_s": 5},
+        niche_keywords={"vtuber"},
+        own_handles={"horalixscripts8"},
+        test_mode=True,
+    )
+    ig_frames = iter(
+        [
+            [*_ig_player_elements("brandad", "buy now"), Element(text="Sponsored", bounds=(48, 1700, 240, 1740))],
+            _ig_player_elements("horalixscripts8", "own reel"),
+            _ig_player_elements("holosolus", "lock in"),
+            _ig_player_elements("holosolus", "lock in"),
+        ]
+    )
+    ig_scr = SimpleNamespace(size=lambda: (1080, 2460), elements=lambda force_ocr=False: next(ig_frames, []), press_back=lambda: None)
+    ig_drv = WarmupSessionDriver(ig_spec, FakePhone(), ig_scr, emit=lambda _ev: None, sleep=lambda _s: None)
+    ig_drv.check_environment = lambda *_a, **_kw: None  # type: ignore[method-assign]
+    ig_drv.swipe_next_feed_item = lambda: None  # type: ignore[method-assign]
+    ig_drv.maybe_scroll_back = lambda: False  # type: ignore[method-assign]
+
+    def _ig_watch(s: float) -> float:
+        if ig_drv.item and ig_drv.item.get("kind") != "ad":
+            ig_drv.watch_s += max(float(s), 6.0)
+        return float(s)
+
+    ig_drv.watch_slice_loop = _ig_watch  # type: ignore[method-assign]
+    ig_w = object.__new__(InstagramWarmup)
+    ig_w.spec = ig_spec
+    ig_w.phone = FakePhone()
+    ig_w.screen = ig_scr
+    ig_w.driver = ig_drv
+    ig_w._seeded = False
+    ig_w._action_blocked = lambda _e: False
+    ig_w._extract_meta = lambda els: (
+        next((e.text for e in els if e.resource_id.endswith(":id/clips_author_username")), ""),
+        next((e.text for e in els if e.resource_id.endswith(":id/clips_caption_text")), ""),
+    )
+    ig_w._non_niche_watch_left = lambda: 60.0
+    ig_w._is_nsf2_long_session = lambda: False
+    ig_w._maybe_engage = lambda *_a: None
+    ig_w._reels_loop()
+
+    assert enrich_calls == ["instagram:holosolus"]
+
+
+def test_h_n3_2_nsf2_evidence_audits_search_stream_image_hit_and_rejects_seed_image_only(tmp_path: Path) -> None:
+    """H-N3 #2: tools/nsf2_evidence.py accepts backed search_stream image hits and rejects image-only seed claims."""
+    import json
+    from collections import Counter
+    import tools.nsf2_evidence as nsf2_ev
+
+    canon = nsf2_ev._canon()
+    assert canon is not None
+    fp_crop = canon[1]
+
+    def _build_run(name: str, *, phase: str, image_reason: str | None) -> Path:
+        run_dir = tmp_path / name
+        crops = run_dir / "playback_crops"
+        crops.mkdir(parents=True)
+        frames = []
+        for idx, stage in enumerate(("start", "middle", "end")):
+            arr = np.zeros((160, 160, 3), dtype=np.uint8)
+            arr[:, :, idx] = np.linspace(10 + idx * 20, 240, 160, dtype=np.uint8)[None, :]
+            arr[:, :, (idx + 1) % 3] = np.linspace(20, 230, 160, dtype=np.uint8)[:, None]
+            im = Image.fromarray(arr, mode="RGB")
+            rel = f"playback_crops/watch-001-{stage}.png"
+            im.save(run_dir / rel)
+            fp = fp_crop(im, stage=stage, ts=float(idx * 5))
+            frames.append({"stage": stage, "crop_path": rel, "sha256": fp.sha256, "non_blank": True})
+        vid = "ig:holosolus:123456"
+        metric_events = [
+            {"kind": "search", "phase": phase},
+            {
+                "kind": "watch",
+                "phase": phase,
+                "video_id": vid,
+                "verified_playback": True,
+                "full_watch": True,
+                "eligible": True,
+                "is_niche": True,
+                "seconds": 15.0,
+            },
+        ]
+        metrics = nsf2_ev.score(metric_events)
+        proof_row = {
+            "t": "playback_proof",
+            "app": "instagram",
+            "video_id": vid,
+            "verified": True,
+            "reason": "verified_motion_and_identity",
+            "spent_s": 15.0,
+            "start_identity": ["holosolus", "we just gotta lock in"],
+            "middle_identity": ["holosolus", "we just gotta lock in"],
+            "end_identity": ["holosolus", "we just gotta lock in"],
+            "identity_stable": True,
+            "frames": frames,
+            "pairs": [{"passed": True}, {"passed": True}],
+            "niche_hit": True,
+        }
+        if image_reason is not None:
+            proof_row["image_reason"] = image_reason
+        (run_dir / "playback_evidence.json").write_text(
+            json.dumps(
+                {
+                    "app": "instagram",
+                    "nsf2_metrics": metrics,
+                    "metric_events": metric_events,
+                    "evidence": [
+                        {"t": "search_reserved", "app": "instagram", "ts": "2026-12-16T12:01:00+07:00", "query": "vtuber"},
+                        proof_row,
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (run_dir / "report.json").write_text(
+            json.dumps(
+                {
+                    "mode": "live",
+                    "vtubers_build_probe": True,
+                    "seed_ok": phase == "seed",
+                    "vpn_drops": 0,
+                    "nsf2_metrics": metrics,
+                    "cases": [{"app": "instagram", "kind": phase, "passed": True, "vpn_drops": 0}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (run_dir / "events.json").write_text(
+            json.dumps(
+                [{"t": "seed_profile", "app": "instagram", "ok": True, "expected": "holosolus", "actual": "holosolus"}]
+            ),
+            encoding="utf-8",
+        )
+        return run_dir
+
+    start = datetime(2026, 12, 16, 12, 0, 0, tzinfo=WIB)
+    key = ("instagram", "2026-12-16T12:01:00+07:00", "vtuber")
+
+    # 1. Valid search_stream image rescue -> ZERO unbacked_credit
+    d_stream = _build_run("20261216-120000-000001-instagram-img_stream", phase="search_stream", image_reason="image:shirakami_fubuki:0.97")
+    rec_stream, _ = nsf2_ev.audit_attempt(d_stream, "instagram", "img_stream", start, Counter({key: 1}), "ok", canon)
+    assert "unbacked_credit" not in rec_stream["problems"]
+    assert rec_stream["credited_niche_watches"] == 1
+
+    # 2. Malformed image_reason on search_stream -> rejected as unbacked_credit
+    d_bad = _build_run("20261216-120000-000002-instagram-img_bad", phase="search_stream", image_reason="bogus")
+    rec_bad, _ = nsf2_ev.audit_attempt(d_bad, "instagram", "img_bad", start, Counter({key: 1}), "ok", canon)
+    assert "unbacked_credit" in rec_bad["problems"]
+
+    # 3. Image-only claim on seed phase -> STILL rejected as unbacked_credit (seed remains strictly text-backed)
+    d_seed = _build_run("20261216-120000-000003-instagram-img_seed", phase="seed", image_reason="image:shirakami_fubuki:0.97")
+    rec_seed, _ = nsf2_ev.audit_attempt(d_seed, "instagram", "img_seed", start, Counter({key: 1}), "ok", canon)
+    assert "unbacked_credit" in rec_seed["problems"]
+
+
+def test_m_c10_3_u2_invalidation_and_yt_pre_ocr_cached_frame_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M-C10-3: U2Screen inputs invalidate cached OCR frame; fresh pre-OCR frame is reused without double screencap."""
+    monkeypatch.setenv(IMAGE_CHECK_ENV, "1")
+    guard = fake_guard()
+    phone = _GuardedPhoneStub(guard=guard, focus=f"mCurrentFocus=Window{{1 u11 {YT_PKG}/.Main}}", fore=(YT_PKG, 11))
+    bgr = np.asarray(_rich_image((160, 160)), dtype=np.uint8)[:, :, ::-1]
+
+    u2 = U2Screen.__new__(U2Screen)
+    u2.guard = guard
+    u2.phone = phone
+    u2.device = SimpleNamespace(press=lambda _k: None, window_size=lambda: (1080, 2460))
+    u2._attached = True
+    u2.serial = phone.serial
+    u2.input_driver = None
+    u2.last_xml = "<hierarchy id='yt1'/>"
+    u2.last_frame = bgr
+    u2._last_frame_ts = time.monotonic()
+    u2._last_frame_xml = "<hierarchy id='yt1'/>"
+    u2._cached_size = (1080, 2460)
+
+    # YouTube Shorts pre-OCR frame reused directly inside enrich_feed_niche Step 4 (0 extra screencaps)
+    stub = _StubClassifier(ImageCheckResult(matched=True, reason="image:virtual_youtuber:0.95", frames_checked=1))
+    res = feed_enrich.enrich_feed_niche(
+        "youtube",
+        u2,
+        _yt_shorts_elements("@mysteryclipper", "no way lol"),
+        brand="vtubers",
+        creator="@mysteryclipper",
+        caption="no way lol",
+        allow_tap_expand=False,
+        allow_ocr=False,
+        expected_user=11,
+        image_classifier=stub,
+    )
+    assert res.source == "local_image" and phone.screencap_timeouts == []
+
+    # Any mutating U2Screen action (e.g. press_back) invalidates last_frame immediately
+    u2.press_back()
+    assert u2.last_frame is None and u2._last_frame_ts == 0.0 and u2._last_frame_xml == ""
+
+
+def test_m_c10_4_captionless_image_items_distinct_ids_clean_text_and_score_feed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M-C10-4: two captionless image clips by same creator do not collide or leak 'image:' into text/caption."""
+    monkeypatch.setenv(IMAGE_CHECK_ENV, "1")
+    els1 = _ig_player_elements("holosolus", caption="")
+    els2 = [
+        *_ig_player_elements("holosolus", caption=""),
+        Element(resource_id=f"{IG_PKG}:id/like_count", text="999", bounds=(940, 1510, 1060, 1550)),
+    ]
+    hashes = iter(["0123456789abcdef", "fedcba9876543210"])
+
+    def _fake_enrich(_plat, _scr, elements, **_kw):
+        return feed_enrich.EnrichedFeedResult(
+            elements=elements,
+            creator="holosolus",
+            caption="",
+            signals=feed_enrich.extract_niche_signals("instagram", elements, creator="holosolus", caption=""),
+            reason="image:shirakami_fubuki:0.97",
+            source="local_image",
+            image_used=True,
+            image_dhash=next(hashes, "aaaaaaaaaaaaaaaa"),
+        )
+
+    monkeypatch.setattr(first_post, "enrich_feed_niche", _fake_enrich)
+    nav_els = [Element(desc="Reels", text="Reels", bounds=(420, 2250, 620, 2400), clickable=True)]
+    reads = iter([nav_els, els1, els2, []])
+    driver = SimpleNamespace(
+        check_environment=lambda *_a: None,
+        safe_tap=lambda _el: True,
+        pause=lambda _s: None,
+        sleep=lambda _s: None,
+        swipe_next_feed_item=lambda: None,
+        brand_ref=lambda: "vtubers",
+        wall_clock=lambda: datetime(2026, 12, 16, 12, 0, 0, tzinfo=WIB),
+        _learned_handles=set(),
+        app_package=IG_PKG,
+    )
+    worker = SimpleNamespace(
+        driver=driver,
+        screen=SimpleNamespace(size=lambda: (1080, 2460), elements=lambda: next(reads, [])),
+        phone=object.__new__(AdbPhone),
+        spec=SimpleNamespace(platform="instagram", user=11, test_mode=False, niche_keywords=set(), must_finish_by=None),
+        poster=SimpleNamespace(_back_to_feed=lambda: None),
+        _extract_meta=lambda e: ("holosolus", "") if e else ("", ""),
+    )
+    sampled = first_post.PhoneGateReader(worker).feed()
+    assert len(sampled) == 2
+    assert sampled[0]["id"] != sampled[1]["id"]
+    assert all("image:" not in item["text"] for item in sampled)
+
+    # OrganicFeedCollector also keeps both distinct captionless clips with clean caption=""
+    spec_org = WarmupSpec(
+        job_id="job-org-capless",
+        brand="vtubers",
+        brand_id=organic_feed.VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="",
+        profile_id="prof-vt",
+        platform="instagram",
+        day_index=1,
+        targets={"watch_time_s": 60},
+        niche_keywords={"vtuber"},
+        test_mode=False,
+    )
+    col = organic_feed.OrganicFeedCollector(spec_org, organic_feed.VTUBERS_BRAND_ID)
+    tab = Element(desc="Reels", text="Reels", bounds=(420, 2250, 620, 2400), selected=True)
+    assert col.observe([*els1, tab], creator="holosolus", caption="", image_reason="image:shirakami_fubuki:0.97", image_dhash="1111111111111111") is True
+    assert col.observe([*els2, tab], creator="holosolus", caption="", image_reason="image:shirakami_fubuki:0.97", image_dhash="2222222222222222") is True
+    assert col.total == 2 and col.hits == 2
+    assert all(item.caption == "" for item in col.items)
+
+    # nichebench.score_feed accepts captionless image_reason items even if raw_text fails real_feed_text
+    res = SimpleNamespace(feed_total=0, feed_hits=0)
+    nichebench.score_feed(
+        res,
+        [{"id": "in:reels:abc", "creator": "reels", "text": "reels", "image_reason": "image:virtual_youtuber:0.95"}],
+        limit=5,
+    )
+    assert res.feed_total == 1 and res.feed_hits == 1
+
+
+def test_m_c10_5_first_post_collect_and_low_notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """M-C10-5 + LOW notes: fatal stops propagate from first_post.collect(); henya_the_genius is a VTuber; close() race-safe."""
+    # 1. first_post.collect() re-raises OutsideWindow, LockHeld, AdbLinkLostError, NonRecoverableStop
+    for exc in (
+        OutsideWindow("closed"),
+        LockHeld("held"),
+        AdbLinkLostError("shell", 1, "offline"),
+        NonRecoverableStop("captcha", scope="brand", kind="captcha"),
+    ):
+        class _RaisingReader:
+            platform = "youtube"
+
+            def __init__(self, _w):
+                pass
+
+            def feed(self):
+                raise exc
+
+        monkeypatch.setattr(first_post, "PhoneGateReader", _RaisingReader)
+        worker = SimpleNamespace(
+            driver=SimpleNamespace(handle="horalixscripts8"),
+            spec=SimpleNamespace(account_handle="horalixscripts8", platform="youtube"),
+        )
+        with pytest.raises(type(exc)):
+            first_post.collect(worker, [])
+
+    # 2. LOW: henya_the_genius is a real VShojo VTuber (not in _VT_NON_CHARACTER_BASES)
+    assert is_vtuber_character_tag("henya_the_genius") is True
+
+    # 3. LOW: classify_frame() handles concurrent close() cleanly using snapshotted _Stage1State/_Stage2State
+    clf = LocalImageNicheClassifier()
+    idx = _synthetic_wd_index()
+    fake_vec = np.ones((1, 512), dtype=np.float32)
+    fake_probs = np.zeros((1, len(idx.names)), dtype=np.float32)
+    fake_probs[0, idx.vt_idx] = 0.96
+    fake_probs[0, idx.humanoid_indices[0]] = 0.90
+
+    class _ClosingSess:
+        def run(self, *_a):
+            clf.close()
+            return [fake_probs]
+
+    st1 = niche_image._Stage1State(
+        sess=SimpleNamespace(run=lambda *_a: [fake_vec]),
+        input_name="pixel_values",
+        pos_embeds=np.ones((1, 512), dtype=np.float32),
+        neg_embeds=np.zeros((1, 512), dtype=np.float32),
+    )
+    st2 = niche_image._Stage2State(sess=_ClosingSess(), input_name="input", size=448, index=idx)
+    clf._stage1 = st1
+    clf._stage2 = st2
+    res = clf.classify_frame(_rich_image((160, 160)), brand="vtubers")
+    assert res.matched is True and res.stage == "stage2_wd_hit" and len(res.frame_dhash) == 16
+
+    # 4. M-C10-5: cli.cmd_warmup explicit sample_feed_niche propagates OutsideWindow & routes NonRecoverableStop -> EXIT_NEEDS
+    import json
+    from robotapp import cli, warmup
+    from robotapp.config import Settings
+
+    tmp = tmp_path / "cli_c10"
+    tmp.mkdir()
+    spec_path = tmp / "spec.json"
+    spec_path.write_text(
+        json.dumps(
+            {
+                "proto": 1,
+                "job_id": "job-cli-c10",
+                "brand": "vtubers",
+                "brand_id": organic_feed.VTUBERS_BRAND_ID,
+                "user": 11,
+                "proxy_id": "",
+                "profile_id": "prof-vt",
+                "platform": "youtube",
+                "day_index": 1,
+                "targets": {"watch_time_s": 10},
+                "niche_keywords": ["vtuber"],
+                "account_handle": "vtubersclips90",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fake_adb_phone = object.__new__(AdbPhone)
+
+    class _DoneWorker:
+        package = YT_PKG
+
+        def __init__(self, drv, journal=None):
+            self.driver = drv
+            self.spec = drv.spec
+            self.phone = drv.phone
+            self.screen = drv.screen
+            self.poster = SimpleNamespace(_open=lambda: None, _back_to_feed=lambda: None)
+
+        def run(self):
+            return self.driver.build_result("done")
+
+    monkeypatch.setattr(warmup, "YouTubeWarmup", _DoneWorker)
+    monkeypatch.setattr(cli, "build", lambda *_a, **_kw: (fake_adb_phone, None))
+    monkeypatch.setattr(cli, "screen_for", lambda *_a: SimpleNamespace())
+    monkeypatch.setattr(cli, "ensure_vpn", lambda *_a, **_kw: True)
+    monkeypatch.setattr(cli, "build_mode", lambda: False)
+    monkeypatch.setattr(cli, "emit", lambda _ev: None)
+    for helper in ("_wake_screen", "enter_space", "restore_stock_ime", "_cleanup_space"):
+        monkeypatch.setattr(cli, helper, lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli.timezone, "to_us", lambda *_a: None)
+    import robotapp.vpn as vpn_mod
+
+    monkeypatch.setattr(vpn_mod, "ensure_standby_active", lambda *_a, **_kw: None)
+    monkeypatch.setattr(vpn_mod, "whitelist_doze", lambda *_a, **_kw: None)
+
+    monkeypatch.setattr(
+        first_post,
+        "PhoneGateReader",
+        lambda _w: SimpleNamespace(feed=lambda: (_ for _ in ()).throw(OutsideWindow("closed"))),
+    )
+    with pytest.raises(OutsideWindow):
+        cli.cmd_warmup(SimpleNamespace(file=str(spec_path), sample_feed_niche=True), Settings(data_dir=tmp))
+
+    monkeypatch.setattr(
+        first_post,
+        "PhoneGateReader",
+        lambda _w: SimpleNamespace(
+            feed=lambda: (_ for _ in ()).throw(NonRecoverableStop("captcha", scope="brand", kind="captcha"))
+        ),
+    )
+    rc = cli.cmd_warmup(SimpleNamespace(file=str(spec_path), sample_feed_niche=True), Settings(data_dir=tmp))
+    assert rc == cli.EXIT_NEEDS
+
+    # 5. LOW: search_stream._watch_item skips image check when either creator OR match_creator is own account
+    from robotapp.warmup import search_stream
+
+    monkeypatch.setenv(IMAGE_CHECK_ENV, "1")
+    called: list[bool] = []
+    monkeypatch.setattr(
+        niche_image,
+        "check_live_screen_niche",
+        lambda *_a, **_kw: called.append(True) or ImageCheckResult(matched=False),
+    )
+    ss_spec = WarmupSpec(
+        job_id="job-ss-own",
+        brand="vtubers",
+        brand_id=organic_feed.VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="",
+        profile_id="prof-vt",
+        platform="instagram",
+        day_index=1,
+        targets={"watch_time_s": 60},
+        niche_keywords={"vtuber"},
+        own_handles={"horalixscripts8"},
+        account_handle="horalixscripts8",
+        test_mode=False,
+    )
+    ss_drv = WarmupSessionDriver(
+        ss_spec,
+        object.__new__(AdbPhone),
+        _LiveScreenStub(_rich_image((1080, 2460))),
+        emit=lambda _ev: None,
+        sleep=lambda _s: None,
+    )
+    ss_drv.watch_slice_loop = lambda s: float(s)  # type: ignore[method-assign]
+    # Primary handle in elements is "othercreator", while caller creator is own account -> MUST skip!
+    search_stream._watch_item(
+        ss_drv,
+        _ig_player_elements("othercreator", "hello"),
+        "horalixscripts8",
+        "hello",
+        watch_left=30.0,
+        metadata=lambda _e: ("horalixscripts8", "hello"),
+        like_button=lambda _e: None,
+    )
+    assert called == []
+
+
+# ---------------------------------------------------------------------------
 # Optional real-ONNX integration check on saved frames (skipped if weights absent)
 # ---------------------------------------------------------------------------
 
