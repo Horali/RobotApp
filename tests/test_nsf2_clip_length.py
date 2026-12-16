@@ -192,3 +192,39 @@ def test_tiktok_vxb_resets_baseline_on_wrap_instead_of_inflating_length() -> Non
     assert src == "progress_bar"
     assert 20.0 <= est_s <= 27.0
 
+
+def test_tiktok_vxb_ignores_zero_buffer_and_low_restart_drop() -> None:
+    clock = SimClock(start=100.0)
+    phone = _FakeLengthPhone([])
+    init_els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/video_seek_bar", bounds=(0, 2148, 1080, 2232)),
+        Element(resource_id="com.zhiliaoapp.musically:id/vxb", text="0.0", bounds=(36, 2148, 1044, 2232)),
+    ]
+    seq_els = [
+        # M-C10-1: buffering at 0.0 -> 915.0 must NOT compute dv from 0.0
+        [
+            Element(resource_id="com.zhiliaoapp.musically:id/video_seek_bar", bounds=(0, 2148, 1080, 2232)),
+            Element(resource_id="com.zhiliaoapp.musically:id/vxb", text="915.0", bounds=(36, 2148, 1044, 2232)),
+        ],
+        # M-C10-2: player restart 915.0 -> 50.0 (< 4000) must NOT resolve as a 5s "loop"
+        [
+            Element(resource_id="com.zhiliaoapp.musically:id/video_seek_bar", bounds=(0, 2148, 1080, 2232)),
+            Element(resource_id="com.zhiliaoapp.musically:id/vxb", text="50.0", bounds=(36, 2148, 1044, 2232)),
+        ],
+        # Clean monotonic playback: 50.0 -> 2050.0 in 4.0s -> 20.0s clip
+        [
+            Element(resource_id="com.zhiliaoapp.musically:id/video_seek_bar", bounds=(0, 2148, 1080, 2232)),
+            Element(resource_id="com.zhiliaoapp.musically:id/vxb", text="2050.0", bounds=(36, 2148, 1044, 2232)),
+        ],
+    ]
+    screen = _FakeIgScreen(seq_els)
+    tracker = LiveClipLengthTracker(phone, screen, "tiktok", init_els, factor=1.0, clock=clock.now)
+    clock.sleep(3.0)
+    assert tracker.sample(3.0) is None
+    clock.sleep(3.0)
+    assert tracker.sample(6.0) is None
+    clock.sleep(4.0)
+    found = tracker.sample(10.0)
+    assert found == (20.0, "progress_bar")
+
+
