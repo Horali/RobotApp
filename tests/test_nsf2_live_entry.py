@@ -67,8 +67,17 @@ def _make_live_env(
             return SimpleNamespace(returncode=0, stdout=inventory, stderr="")
         assert cmd_list[1:3] == ["-s", PINNED_USB_SERIAL], f"contacted wrong device: {cmd_list}"
         shell_cmd = " ".join(cmd_list[4:]) if len(cmd_list) >= 5 and cmd_list[3] == "shell" else ""
+        def _ok(txt: str):
+            return SimpleNamespace(returncode=0, stdout=txt if _kw.get("text") else txt.encode(), stderr="" if _kw.get("text") else b"")
+        if shell_cmd == "getprop ro.serialno":
+            return _ok(f"{PINNED_USB_SERIAL}\n")
+        if shell_cmd == "getprop ro.product.model":
+            return _ok(f"{PINNED_MODEL}\n")
         if shell_cmd == "am get-current-user":
-            return SimpleNamespace(returncode=0, stdout=f"{active_user[0]}\n".encode(), stderr=b"")
+            return _ok(f"{active_user[0]}\n")
+        if shell_cmd == "cmd user list":
+            u11_run = "" if active_user[0] == 0 and ("stop", 11) in events else " running"
+            return _ok(f"Users:\n\tUserInfo{{0:Owner:4c13}} running\n\tUserInfo{{11:US 1:410}}{u11_run}\n")
         if shell_cmd.startswith("am switch-user "):
             u = int(shell_cmd.split()[-1])
             events.append(("switch", u))

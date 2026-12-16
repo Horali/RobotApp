@@ -370,6 +370,7 @@ class YouTubeWarmup:
                     if _is_youtube_fatal_stop(exc):
                         raise
         want = norm_handle_strict(getattr(self.spec, "account_handle", "") or "")
+        yt_handle_from_ocr = False
         if yt_handle is None and (channel is not None or view_channel is not None):
             if view_channel is not None and self.driver.safe_tap(view_channel):
                 self.driver.sleep(1.5)
@@ -377,19 +378,40 @@ class YouTubeWarmup:
                 if not any(e.says("View channel") for e in current):
                     try:
                         # Only trust the profile opened by the account's own View channel button.
-                        yt_handle, _, _ = self._with_optional_ocr(
-                            lambda els: extract_youtube_handle(els, height)
-                            if any(e.says("Edit channel") for e in current) else None,
+                        # Never overwrite a confirmed accessibility handle with You-tab OCR (C-N5 / C12).
+                        a11y_current = [e for e in current if e.resource_id != "vision:ocr"]
+                        a11y_handle = (
+                            extract_youtube_handle(a11y_current, height)
+                            if any(e.says("Edit channel") for e in a11y_current)
+                            else None
                         )
+                        if a11y_handle is not None:
+                            yt_handle = a11y_handle
+                            yt_handle_from_ocr = False
+                        else:
+                            yt_handle, _, _used_ocr = self._with_optional_ocr(
+                                lambda els: extract_youtube_handle(els, height)
+                                if any(e.says("Edit channel") for e in current) else None,
+                            )
+                            yt_handle_from_ocr = bool(yt_handle) and bool(_used_ocr)
                     finally:
                         self.screen.press_back()
                         self.driver.sleep(1.0)
                     elements = self.screen.elements()
-            if yt_handle is None:
+            ocr_near_miss = False
+            if yt_handle is not None and yt_handle_from_ocr and want:
+                got_norm = norm_handle_strict(yt_handle)
+                if got_norm and got_norm != want:
+                    from difflib import SequenceMatcher
+
+                    ocr_near_miss = SequenceMatcher(None, got_norm, want).ratio() >= 0.75
+            if yt_handle is None or ocr_near_miss:
                 you_handle, _, _ = self._with_optional_ocr(
                     lambda els: extract_youtube_handle([e for e in els if e.bounds[1] < header_bottom], height),
                 )
-                if you_handle is not None:
+                if you_handle is not None and (
+                    yt_handle is None or (want and norm_handle_strict(you_handle) == want)
+                ):
                     yt_handle = you_handle
         home_tabs = [
             e

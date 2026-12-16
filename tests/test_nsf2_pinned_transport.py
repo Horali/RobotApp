@@ -468,6 +468,10 @@ def _setup_mdns_live_env(
             return SimpleNamespace(returncode=0, stdout=f"{getprop_model}\n", stderr="")
         if shell_cmd == "am get-current-user":
             return SimpleNamespace(returncode=0, stdout=f"{active_user[0]}\n".encode(), stderr=b"")
+        if shell_cmd == "cmd user list":
+            u11_run = "" if ("stop", 11) in trace else " running"
+            txt = f"Users:\n\tUserInfo{{0:Owner:4c13}} running\n\tUserInfo{{11:US 1:410}}{u11_run}\n"
+            return SimpleNamespace(returncode=0, stdout=txt if _kw.get("text") else txt.encode(), stderr="" if _kw.get("text") else b"")
         if shell_cmd.startswith("am switch-user "):
             u = int(shell_cmd.split()[-1])
             trace.append(("switch", u))

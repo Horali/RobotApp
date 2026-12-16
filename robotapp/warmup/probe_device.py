@@ -1366,6 +1366,7 @@ def _read_youtube_identity_only(
                 if _is_fatal_guard_error(exc):
                     raise
 
+    yt_handle_from_ocr = False
     if yt_handle is None and (channel is not None or view_channel is not None):
         if view_channel is not None and driver is not None and driver.safe_tap(view_channel):
             driver.sleep(1.5)
@@ -1375,14 +1376,25 @@ def _read_youtube_identity_only(
             if not any(e.says("View channel") for e in current):
                 fatal_abort = False
                 try:
-                    if hasattr(worker, "_with_optional_ocr"):
-                        yt_handle, _, _ = worker._with_optional_ocr(
+                    a11y_current = [e for e in current if e.resource_id != "vision:ocr"]
+                    a11y_handle = (
+                        _extract_youtube_handle_robust(a11y_current, height, expected_handle="")
+                        if any(e.says("Edit channel") for e in a11y_current)
+                        else None
+                    )
+                    if a11y_handle is not None:
+                        yt_handle = a11y_handle
+                        yt_handle_from_ocr = False
+                    elif hasattr(worker, "_with_optional_ocr"):
+                        yt_handle, _, _used_ocr = worker._with_optional_ocr(
                             lambda els: _extract_youtube_handle_robust(els, height, expected_handle=want)
                             if (any(e.says("Edit channel") for e in els) or any(e.says("Edit channel") for e in current))
                             else None,
                         )
+                        yt_handle_from_ocr = bool(yt_handle) and bool(_used_ocr)
                     elif any(e.says("Edit channel") for e in current):
                         yt_handle = _extract_youtube_handle_robust(current, height, expected_handle=want)
+                        yt_handle_from_ocr = False
                 except BaseException as exc:
                     from ..ui import _is_fatal_guard_error
 
@@ -1399,7 +1411,14 @@ def _read_youtube_identity_only(
                     driver.sleep(0.8)
                     elements = screen.elements()
                 _check_worker_environment(worker, elements)
-        if yt_handle is None and hasattr(worker, "_with_optional_ocr"):
+        ocr_near_miss = False
+        if yt_handle is not None and yt_handle_from_ocr and want:
+            got_norm = norm_handle_strict(yt_handle)
+            if got_norm and got_norm != want:
+                from difflib import SequenceMatcher
+
+                ocr_near_miss = SequenceMatcher(None, got_norm, want).ratio() >= 0.75
+        if (yt_handle is None or ocr_near_miss) and hasattr(worker, "_with_optional_ocr"):
             you_handle, _, _ = worker._with_optional_ocr(
                 lambda els: _extract_youtube_handle_robust(
                     [e for e in els if e.bounds[1] < header_bottom],
@@ -1407,7 +1426,9 @@ def _read_youtube_identity_only(
                     expected_handle=want,
                 ),
             )
-            if you_handle is not None:
+            if you_handle is not None and (
+                yt_handle is None or (want and norm_handle_strict(you_handle) == want)
+            ):
                 yt_handle = you_handle
         if yt_handle is None and driver is not None and hasattr(driver, "safe_tap"):
             # Read-only last fallback: inspect ONLY the active channel handle in Accounts sheet, then close with Back.
