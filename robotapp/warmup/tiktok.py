@@ -1888,16 +1888,25 @@ class TikTokWarmup:
                 self.driver.saves,
             )
             if l_owed > 0 and not self.driver.has_engaged("like", tid):
-                if self.driver.rng.random() < niche_like_probability(self.driver, l_owed, est_left):
-                    like_btn = self._find_rail_button(cur, width, ("liked", "unlike", "remove like", "like video", "like"))
-                    if like_btn is not None:
-                        if is_already_liked(like_btn):
-                            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
-                            state["liked_here"] = True
-                        elif self.driver.can_write("like") and self.driver.safe_tap(like_btn):
-                            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
-                            state["liked_here"] = True
-                            state["did_action"] = True
+                like_btn = self._find_rail_button(cur, width, ("liked", "unlike", "remove like", "like video", "like"))
+                cur_item = getattr(self.driver, "item", None)
+                item_ok_for_backfill = cur_item is None or (
+                    isinstance(cur_item, dict)
+                    and cur_item.get("kind") == "niche"
+                    and cur_item.get("mode") != "quick_skip"
+                )
+                if like_btn is not None and is_already_liked(like_btn) and item_ok_for_backfill:
+                    self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
+                    state["liked_here"] = True
+                elif (
+                    like_btn is not None
+                    and self.driver.rng.random() < niche_like_probability(self.driver, l_owed, est_left)
+                    and self.driver.can_write("like")
+                    and self.driver.safe_tap(like_btn)
+                ):
+                    self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
+                    state["liked_here"] = True
+                    state["did_action"] = True
             s_owed = self.driver.remaining("saves")
             if state["liked_here"] and s_owed > 0 and not self.driver.has_engaged("save", tid):
                 if self.driver.rng.random() < save_probability(

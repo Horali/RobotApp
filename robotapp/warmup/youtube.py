@@ -2731,14 +2731,22 @@ class YouTubeWarmup:
         l_owed = self.driver.remaining("likes")
         if l_owed <= 0 or self.driver.has_engaged("like", tid):
             return
+        like_btn = self._find_video_like(els)
+        if like_btn is None:
+            return
+        cur_item = getattr(self.driver, "item", None)
+        item_ok_for_backfill = cur_item is None or (
+            isinstance(cur_item, dict)
+            and cur_item.get("kind") == "niche"
+            and cur_item.get("mode") != "quick_skip"
+        )
+        if is_already_liked(like_btn) and item_ok_for_backfill:
+            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
+            return
         if self.driver.rng.random() >= niche_like_probability(self.driver, l_owed, est_left):
             return
-        like_btn = self._find_video_like(els)
-        if like_btn is not None:
-            if is_already_liked(like_btn):
-                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), backfill=True)
-            elif self.driver.can_write("like") and self.driver.safe_tap(like_btn):
-                self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
+        if self.driver.can_write("like") and self.driver.safe_tap(like_btn):
+            self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=title[:80])
 
     @staticmethod
     def _find_video_like(els: list[Element]) -> Element | None:

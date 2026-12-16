@@ -991,6 +991,7 @@ class SessionSearchPlan:
         self.client = client
         self.wall_clock = wall_clock
         self._used_in_session: set[str] = set()
+        self._recorded_in_memory: set[str] = set()
         self._query_lookup: dict[str, PlanQuery] = {}
         for q in plan.queries:
             if q.norm not in self._query_lookup or q.is_core:
@@ -1147,6 +1148,14 @@ class SessionSearchPlan:
             return best
 
         c_count, s_count = self.memory.day_counts(bref, self.app, day)
+        for norm_q in self._used_in_session:
+            if norm_q in self._recorded_in_memory:
+                continue
+            pq_used = self._query_lookup.get(norm_q)
+            if pq_used is not None and pq_used.is_core:
+                c_count += 1
+            elif pq_used is not None:
+                s_count += 1
         out: list[PlanQuery] = []
         emitted_eligible_cores: set[str] = set()
         side_idx = 0
@@ -1295,6 +1304,7 @@ class SessionSearchPlan:
         now_wib = _as_wib(self.wall_clock())
         bref = self.brand_id or self.brand_name
         self.memory.record_used(bref, self.app, pq.text, kind=pq.kind, plan_id=pq.id, now=now_wib)
+        self._recorded_in_memory.add(pq.norm)
         if self.client is not None and self.brand_id and (pq.id or pq.text):
             self.client.post_used(
                 self.brand_id,
