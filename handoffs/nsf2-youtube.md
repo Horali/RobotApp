@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 19:28
+Updated: 2026-12-16 20:21
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -18,13 +18,13 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 6. `yt_fx_23`: `More options` landed in GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 low-RAM bloat (76 MB free; 42 junk User 0 pkgs removed by PM at 18:34) triggered `"Process system isn't responding"` during typing -> `FastInputIME` `send_keys` hung >30s (`b3dbe8d`: keep ANR dismiss + atomic `set_text` retry across apps + YT recent suggestion fallback).
 
 ## Live proof streak (target: 3/3 in a row, branch `5e4385d`)
-1. Prior clean passes on `5e4385d`: `yt_fx_31` **PASS** (`kosekibijou`, 3/7 verified, `98.2s`, `100%`, `0` ANR). `yt_fx_32` (`hololiveenglish`, 3/7 verified, `len_from_ui=7/7`, `feed_refreshed=true`, `0` VPN drops) and `yt_fx_33` (0s pre-seed) both stopped on `main_busy` because `ClipMaker-brandfiles` `pytest` (`test_phone_warmup.py` / `test_phone_warmup_light.py`) briefly wrote `warmup: running` to `RobotApp/data/status.json`.
-2. ANR note (for PM): `xos launcher isn't responding` popped once during `yt_fx_32` startup (`19:03:37–19:04:14` WIB; auto-dismissed); post-run top CPU: `system_server` `103%` (`103 MB` free), `providers.calendar` `38.7%`, `vending:background` `35.4%`, `gms` `29.0%`.
-3. Fresh consecutive 3/3 streak on `5e4385d`: queuing `yt_fx_34` (1/3), then `yt_fx_35` (2/3), `yt_fx_36` (3/3).
+1. Prior clean pass on `5e4385d`: `yt_fx_31` **PASS** (`kosekibijou`, 3/7 verified). `yt_fx_32` (`hololiveenglish`, 3/7 verified) and `yt_fx_33` hit external `main_busy` from `ClipMaker-brandfiles` `pytest` writing `RobotApp/data/status.json`.
+2. **Run 1/3 (`yt_fx_34`) — PASS** (`kosekibijou`, 3 distinct verified seed watches / 5 watched, `95.8s` verified / `183.5s` runner, `100%` verified share, `len_from_ui=5`, `avg_pct=0.754`, `feed_refreshed=true`, `1/1` stuck-swipe recovery, `0` VPN drops, `0` ANR, `0` cleanup errors).
+3. Next: run `yt_fx_35` (2/3) now, then `yt_fx_36` (3/3).
 
-## Current state (2026-12-16 19:28)
+## Current state (2026-12-16 20:21)
 - Branch `explore/nsf2-youtube` (`5e4385d`) is clean, 0 peer commits ahead, pushed to `Horali`.
-- `data/run_yt_probe.ps1` now also waits for active `ClipMaker` pytest processes and `RobotApp/data/status.json == idle`; queuing `yt_fx_34` (1/3) once clear and `< 38.5 C`.
+- `yt_fx_34` passed (1/3) cleanly with zero ANR; queuing `yt_fx_35` (2/3) via `data/run_yt_probe.ps1` (waits `< 39.2 C`, lock free, no `ClipMaker` pytest; Infinix sleeping at `39.9 C`, `64%` battery).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
