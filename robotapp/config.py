@@ -11,6 +11,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .health import HealthConfig
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ADB = Path(r"C:\Users\child\AppData\Local\Android\Sdk\platform-tools\adb.exe")
 DEFAULT_SERIAL = "192.168.1.8:5555"
@@ -69,6 +71,7 @@ class Settings:
     window_start: str = "06:00"
     window_end: str = "10:00"
     no_post_after: str = "09:55"
+    health: HealthConfig = field(default_factory=HealthConfig)
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
@@ -97,6 +100,7 @@ class Settings:
             youtube_chrome_link_fallback=_env_bool(get("ROBOTAPP_YOUTUBE_CHROME_LINK_FALLBACK"), False),
             batched_upload_probe=_env_bool(get("ROBOTAPP_BATCHED_UPLOAD_PROBE"), False),
             skip_screen_check_between_posts=_env_bool(get("ROBOTAPP_SKIP_SCREEN_CHECK_BETWEEN_POSTS"), False),
+            health=HealthConfig.from_env(get),
         )
 
     @property
@@ -131,4 +135,5 @@ class Settings:
             "batched_upload_probe": self.batched_upload_probe,
             "skip_screen_check_between_posts": self.skip_screen_check_between_posts,
             "window": f"{self.window_start}-{self.window_end} Asia/Jakarta",
+            "health": self.health.as_dict(),
         }
