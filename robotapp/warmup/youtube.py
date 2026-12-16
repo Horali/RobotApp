@@ -404,7 +404,7 @@ class YouTubeWarmup:
         for e in elements:
             if not (e.enabled and e.clickable and is_safe_warmup_target(e)):
                 continue
-            if not (height * 0.18 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
+            if not (height * 0.10 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
                 continue
             own_low = " ".join(f"{e.text} {e.desc}".strip().lower().split())
             if own_low.startswith(_VIDEO_CARD_ACTION_PREFIXES) or _VIDEO_CARD_AD_RE.search(own_low):
@@ -436,11 +436,11 @@ class YouTubeWarmup:
             if len(label) < 12 or dur is None or dur < 65.0:
                 continue
             has_embedded_go_to_channel = (
-                " - go to channel - " in low
-                and not own_low.startswith("go to channel")
+                not own_low.startswith("go to channel")
                 and (own_low.endswith("- play video") or low.endswith("- play video"))
+                and bool(re.search(r" - go to channel(?:\s+[^-]+)? - ", low))
             )
-            check_low = low.replace(" - go to channel - ", " - ") if has_embedded_go_to_channel else low
+            check_low = re.sub(r" - go to channel(?:\s+[^-]+)? - ", " - ", low) if has_embedded_go_to_channel else low
             if any(w in check_low for w in reject_words) or _VIDEO_CARD_AD_RE.search(check_low):
                 continue
             candidates.append(e)

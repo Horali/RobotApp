@@ -506,3 +506,12 @@ def test_off_niche_feed_clip_is_never_liked_while_niche_end_watch_can_like(tmp_p
     assert res.ok
     assert driver.likes == 0
     assert screen.liked_items == []
+
+
+def test_youtube_video_cards_accepts_live_top_card_with_inline_go_to_channel_name() -> None:
+    from robotapp.warmup.replay_screen import load_xml_elements
+
+    els = load_xml_elements(Path("tests/fixtures/warmup_search/yt_results_hololive_live.xml"))
+    worker = object.__new__(YouTubeWarmup)
+    cards = worker._video_cards(els, 1080, 2460)
+    assert any("Cecilia's Slip of the Tongue" in c.desc for c in cards)

@@ -107,3 +107,10 @@ def test_extract_card_creator_and_title_parses_youtube_and_ig_labels() -> None:
     ig_creator, ig_title = extract_card_creator_and_title("Reel by kobokanaeru. Singing stream highlight")
     assert ig_creator == "kobokanaeru"
     assert ig_title == "singing stream highlight"
+
+    live_creator, live_title = extract_card_creator_and_title(
+        "Cecilia's Slip of the Tongue Caught Everyone Off Guard - 2 minutes, 1 second - "
+        "Go to channel Takopon Clips - Takopon Clips - 103 thousand views - 12 hours ago - play video"
+    )
+    assert live_creator == "takopon clips"
+    assert live_title == "cecilia's slip of the tongue caught everyone off guard"

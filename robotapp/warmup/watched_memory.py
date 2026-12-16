@@ -134,6 +134,10 @@ def extract_card_creator_and_title(card_label: str) -> tuple[str, str]:
                 if not creator_hint:
                     creator_hint = norm_handle(segments[idx + 1])
                 continue
+            if low.startswith("go to channel "):
+                if not creator_hint:
+                    creator_hint = norm_handle(seg[len("go to channel ") :])
+                continue
             if idx > 0 and segments[idx - 1].casefold() == "go to channel":
                 continue
             if _YT_META_SEGMENT_RE.match(low):
