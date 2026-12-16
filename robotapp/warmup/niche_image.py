@@ -48,7 +48,7 @@ from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
 from ..recovery import CAPTCHA_WORDS, CODE_WORDS, LOGGED_OUT_WORDS, PASSWORD_WORDS, POSTING_WORDS, screen_words
 from ..window import WIB, LockHeld, OutsideWindow
-from . import creators
+from . import brand_files, creators
 from .base import SessionCutoff, filter_app_elements
 from .plan import OFF_LIMITS_BRANDS
 from .seed_steer import is_real_video_player
@@ -353,12 +353,15 @@ def resolve_model_dir(model_dir: Path | str | None = None) -> Path:
 
 
 def supports_brand(brand: str) -> bool:
-    """True only for the ``vtubers`` brand (never other brands or off-limits brands)."""
+    """True for brands with ``niche.image_check_enabled`` (currently ``vtubers``; never off-limits brands)."""
     raw = (brand or "").strip().lower()
     if not raw:
         return False
-    if any(off in raw for off in OFF_LIMITS_BRANDS):
+    if any(off in raw for off in OFF_LIMITS_BRANDS) or brand_files.is_off_limits_ref(raw):
         return False
+    doc = brand_files.find_brand(raw)
+    if doc is not None:
+        return bool((doc.get("niche") or {}).get("image_check_enabled"))
     if raw.startswith(_VTUBERS_BRAND_KEY) or raw in {"vtubers", "vtubers clips"}:
         return True
     entry = creators._brand_entry(brand)
@@ -389,7 +392,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _vtuber_exact_bases() -> frozenset[str]:
-    entry = creators.BRANDS.get(_VTUBERS_BRAND_KEY) or {}
+    entry = creators._brand_entry(_VTUBERS_BRAND_KEY) or {}
     from_creators = {
         kw.lower().replace(" ", "_")
         for kw in entry.get("keywords", ())

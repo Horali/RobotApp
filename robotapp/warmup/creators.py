@@ -22,6 +22,7 @@ import re
 import unicodedata
 from typing import Any
 
+from . import brand_files
 from .plan import (
     GAMING_WORDS,
     OFF_LIMITS_BRANDS,
@@ -32,8 +33,8 @@ from .plan import (
     split_camel_text,
 )
 
-# brand_key (first 8 hex of the brand id) -> creator list.
-BRANDS: dict[str, dict[str, Any]] = {
+# Legacy fallback kept for one release (presets/brands/<brand_id>.json is the primary source).
+_LEGACY_BRANDS: dict[str, dict[str, Any]] = {
     "a271b3cb": {
         "names": ("speed expedia clips", "ishowspeed", "speed"),
         "main": {"name": "IShowSpeed", "handle": "ishowspeed"},
@@ -406,6 +407,44 @@ _OCR_CONFUSABLE_ROOTS: tuple[str, ...] = (
 )
 _CAMEL_SPLIT_ALLOWED_SHORT: frozenset[str] = frozenset({"biboo", "raora", "baelz", "pekora", "kronii", "fuwawa", "mococo"})
 
+# Active merged brand map: presets/brands/*.json take precedence over _LEGACY_BRANDS.
+# Mutated in-place when files change so cached references like BRANDS.get("a3fbbea9") stay stable.
+BRANDS: dict[str, dict[str, Any]] = {}
+
+
+def _refresh_brands() -> dict[str, dict[str, Any]]:
+    """Sync ``BRANDS`` in place from ``presets/brands/*.json`` with ``_LEGACY_BRANDS`` fallback."""
+    file_entries = brand_files.load_creator_entries()
+    merged: dict[str, dict[str, Any]] = dict(_LEGACY_BRANDS)
+    merged.update(file_entries)
+    for stale in list(BRANDS.keys()):
+        if stale not in merged:
+            BRANDS.pop(stale, None)
+    for key, entry in merged.items():
+        if key not in BRANDS or BRANDS[key] != entry:
+            BRANDS[key] = entry
+    return BRANDS
+
+
+_refresh_brands()
+
+
+def brand_source(brand: str) -> str:
+    """Return ``'file'``, ``'legacy'``, or ``'none'`` indicating where ``brand`` resolves."""
+    raw = (brand or "").strip().lower()
+    if not raw or brand_files.is_off_limits_ref(raw):
+        return "none"
+    if brand_files.find_brand(raw) is not None:
+        return "file"
+    if raw in _LEGACY_BRANDS:
+        return "legacy"
+    if re.fullmatch(r"[0-9a-f]{32}", raw) and raw[:8] in _LEGACY_BRANDS:
+        return "legacy"
+    for entry in _LEGACY_BRANDS.values():
+        if raw in entry["names"]:
+            return "legacy"
+    return "none"
+
 
 def _auto_compound_roots(entry: dict[str, Any]) -> list[str]:
     """Combine explicit ``compound_roots`` with glued ASCII multi-word keywords (len >= 8) for opt-in brands."""
@@ -466,13 +505,17 @@ def _ocr_skeleton(token: str) -> str:
 
 
 def _ocr_fuzzy_hit(ocr_text: str, entry: dict[str, Any]) -> str:
-    """Match unambiguous VTuber roots inside OCR text tolerant of common OCR confusions and 1-char drops."""
+    """Match unambiguous niche roots inside OCR text tolerant of common OCR confusions and 1-char drops."""
     cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", ocr_text or ""))
     if not cleaned:
         return ""
-    roots = [r for r in _OCR_CONFUSABLE_ROOTS if len(r) >= _OCR_FUZZY_ROOT_MIN]
-    if entry.get("compound_roots") is None and "vtuber" not in (entry.get("keywords") or ()):
+    explicit_ocr = entry.get("ocr_confusable_roots")
+    if explicit_ocr:
+        roots = [str(r).lower() for r in explicit_ocr if len(str(r)) >= _OCR_FUZZY_ROOT_MIN]
+    elif entry.get("compound_roots") is None and "vtuber" not in (entry.get("keywords") or ()):
         roots = []
+    else:
+        roots = [r for r in _OCR_CONFUSABLE_ROOTS if len(r) >= _OCR_FUZZY_ROOT_MIN]
     auto_roots = [r for r in _auto_compound_roots(entry) if len(r) >= _OCR_AUTO_ROOT_MIN]
     check_roots = list(dict.fromkeys([*roots, *auto_roots]))
     if not check_roots:
@@ -531,11 +574,12 @@ def _brand_entry(brand: str) -> dict[str, Any] | None:
         return None
     if raw in OFF_LIMITS_BRANDS or any(raw == b[:8] for b in OFF_LIMITS_BRANDS):
         return None
-    if raw in BRANDS:
-        return BRANDS[raw]
-    if re.fullmatch(r"[0-9a-f]{32}", raw) and raw[:8] in BRANDS:
-        return BRANDS[raw[:8]]
-    for entry in BRANDS.values():
+    brands = _refresh_brands()
+    if raw in brands:
+        return brands[raw]
+    if re.fullmatch(r"[0-9a-f]{32}", raw) and raw[:8] in brands:
+        return brands[raw[:8]]
+    for entry in brands.values():
         if raw in entry["names"]:
             return entry
     return None
@@ -627,14 +671,19 @@ def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
     return ""
 
 
-def _camel_safe_terms(terms: set[str]) -> set[str]:
+def _camel_safe_terms(terms: set[str], entry: dict[str, Any] | None = None) -> set[str]:
     """Terms safe to match after splitting CamelCase (blocks short generic words like holo/speed/timmy)."""
+    allowed_short = (
+        entry["camel_split_allowed_short"]
+        if entry is not None and entry.get("camel_split_allowed_short") is not None
+        else _CAMEL_SPLIT_ALLOWED_SHORT
+    )
     out: set[str] = set()
     for t in terms:
         nt = normalize_niche_text(t)
         if not nt:
             continue
-        if " " in nt or len(nt) >= 6 or nt in _CAMEL_SPLIT_ALLOWED_SHORT or not nt.isascii():
+        if " " in nt or len(nt) >= 6 or nt in allowed_short or not nt.isascii():
             out.add(t)
     return out
 
@@ -659,7 +708,7 @@ def _match_text_static(
         if (kw := niche_match(search_text, terms)):
             return f"kw:{kw}"
         if has_camel:
-            safe_terms = _camel_safe_terms(terms)
+            safe_terms = _camel_safe_terms(terms, entry)
             if safe_terms and (kw := niche_match(camel_split, safe_terms)):
                 return f"kw:{kw}"
     if entry is not None:

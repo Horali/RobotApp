@@ -23,7 +23,7 @@ from ..recovery import detect_non_recoverable
 from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
 from ..window import LockHeld, OutsideWindow, WIB, build_mode, warmup_active_allowed, warmup_seconds_left
-from . import rules
+from . import brand_files, rules
 from .clip_length import LiveClipLengthTracker, find_seekbar_info
 from .creators import is_niche as brand_is_niche
 from .creators import known_brand, niche_reason, niche_terms
@@ -152,6 +152,7 @@ class WarmupSpec:
     light: bool = False
     recovery_flag_path: Path | None = None
     search_stream: bool = False
+    brand_file: Path | None = None
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -201,7 +202,20 @@ class WarmupSpec:
             # S2 (2026-12-13): Day-1 write clamps, TT Recipe:85-88 and YT Recipe:370 (TT-WRITE-1, YT-WRITE-1).
             for key, cap in (rules.rule("day1_max").get(platform) or {}).items():
                 targets[key] = min(targets.get(key, 0), int(cap))
+        brand_file_raw = str(body.get("brand_file") or "").strip()
+        brand_file = Path(brand_file_raw) if brand_file_raw else None
+        if brand_file is not None and brand_file.is_file():
+            try:
+                brand_files.register_brand_file(brand_file)
+            except brand_files.BrandFileError as exc:
+                raise RobotError(f"invalid brand_file {brand_file}: {exc}") from exc
+        brand_doc = brand_files.find_brand(brand_id) if brand_id else None
+        if brand_doc is None and not brand_id:
+            brand_doc = brand_files.find_brand(str(body.get("brand") or ""))
+
         queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
+        if not queries and brand_doc is not None:
+            queries = list(brand_doc["niche"].get("search_queries") or [])
         persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
         kw = niche_keywords(queries, persona_kw or None)
         brand_ref = brand_id if known_brand(brand_id) else str(body.get("brand") or "")
@@ -227,7 +241,11 @@ class WarmupSpec:
         stop_raw = str(body.get("stop_file") or "").strip()
         stop_file = Path(stop_raw) if stop_raw else None
         raw_tz = str(body.get("time_zone") or "").strip()
-        tz = raw_tz or ("Asia/Jakarta" if user == 0 else "America/New_York")
+        brand_tz = str((brand_doc or {}).get("locale", {}).get("timezone") or "").strip()
+        tz = raw_tz or brand_tz or ("Asia/Jakarta" if user == 0 else "America/New_York")
+        raw_tt_pkg = str(body.get("tiktok_package") or "").strip()
+        brand_tt_pkg = str((brand_doc or {}).get("platforms", {}).get("tiktok", {}).get("package") or "").strip()
+        tiktok_package = raw_tt_pkg or brand_tt_pkg
         stamped = bool(str(body.get("plan_version") or "").strip())
         light = bool(body.get("light"))
         niche_searches: int | None = None
@@ -246,7 +264,7 @@ class WarmupSpec:
             day_index=day_index,
             targets=targets,
             account_handle=str(body.get("account_handle") or "").strip(),
-            tiktok_package=str(body.get("tiktok_package") or "").strip(),
+            tiktok_package=tiktok_package,
             search_queries=queries,
             anchor_query=str(body.get("anchor_query") or "").strip(),
             off_niche_queries=[str(q).strip() for q in (body.get("off_niche_queries") or []) if str(q).strip()],
@@ -269,6 +287,7 @@ class WarmupSpec:
             light=light,
             recovery_flag_path=Path(str(body["recovery_flag_path"])) if body.get("recovery_flag_path") else None,
             search_stream=body.get("search_stream") is True,
+            brand_file=brand_file,
         )
 
 
@@ -491,10 +510,29 @@ class WarmupSessionDriver:
         """True only for verified vtubers User 11 build probes (no session write-cap clamp)."""
         if self.spec.brand_id != VTUBERS_BRAND_ID or self.spec.user != VTUBERS_USER:
             return False
+        if not brand_files.is_uncapped_test_brand(self.spec.brand_id):
+            # Fallback if brand file is absent: vtubers on User 11 stays recognized for one release.
+            if brand_files.find_brand(self.spec.brand_id) is not None:
+                return False
         from .seed_steer import _vtubers_build_probe_exempt
 
         exempt, _ = _vtubers_build_probe_exempt(self.phone, self.spec.platform)
         return bool(exempt)
+
+    def _is_uncapped_brand_session(self) -> bool:
+        """True when session write cap is lifted (verified vtubers probe or a non-vtubers uncapped test brand file)."""
+        if self.is_vtubers_test_brand():
+            return True
+        if not self.spec.brand_id or self.spec.brand_id == VTUBERS_BRAND_ID:
+            return False
+        doc = brand_files.find_brand(self.spec.brand_id)
+        if doc is None:
+            return False
+        caps = doc.get("caps") or {}
+        if not (caps.get("test_brand") and caps.get("uncapped")):
+            return False
+        dev_user = (doc.get("device") or {}).get("phone_space_user")
+        return dev_user is None or int(dev_user) == int(self.spec.user)
 
     def brand_ref(self) -> str:
         return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
@@ -724,11 +762,18 @@ class WarmupSessionDriver:
         if flag.writes_blocked(now_dt):
             return self._refuse(action, "recovery_blocked")
         factor = flag.factor(now_dt)
-        max_writes = scale_cap(int(rules.rule("max_writes_per_session")), factor)
-        if self.writes >= max_writes and not self.is_vtubers_test_brand():
+        bcaps = brand_files.brand_caps(self.spec.brand_id) if self.spec.brand_id else {}
+        base_writes = bcaps.get("max_writes_per_session") or int(rules.rule("max_writes_per_session"))
+        max_writes = scale_cap(int(base_writes), factor)
+        if self.writes >= max_writes and not self._is_uncapped_brand_session():
             return self._refuse(action, "session_cap")
-        max_comments = scale_cap(int(rules.rule("max_comments_per_session")), factor)
-        if action == "comment" and self.comments >= max_comments:
+        base_comments = (
+            bcaps["max_comments_per_session"]
+            if bcaps.get("max_comments_per_session") is not None
+            else int(rules.rule("max_comments_per_session"))
+        )
+        max_comments = scale_cap(int(base_comments), factor)
+        if action == "comment" and self.comments >= max_comments and not self._is_uncapped_brand_session():
             return self._refuse(action, "comment_cap")
         if action == "save" and self.saves + 1 > math.floor(self.likes * float(rules.rule("save_like_ratio"))):
             return self._refuse(action, "save_ratio")

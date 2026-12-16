@@ -167,3 +167,152 @@ def test_save_load_delete_and_mtime_reload_for_new_brand(tmp_path: Path) -> None
 
     assert bf.delete_brand_file("une_anime_clips", tmp_path) is True
     assert bf.find_brand("une_anime_clips", brands_dir=tmp_path) is None
+
+
+_PARITY_TEXTS = [
+    "@ishowspeed wild stream moment",
+    "ishowspeedclips speed goes crazy",
+    "@kaicenat and adinross stream",
+    "skiimasktimmy extraction shooter pistol only",
+    "@jynxzi clutch highlight",
+    "@theg2gchannel nba hot takes tonight",
+    "grind to glory boxing sports debate",
+    "fortnite ranked victory royale",
+    "hololive english mori calliope debut",
+    "KosekiBijou biboo funny clip",
+    "momenzuvt hololive clip",
+    "pekora and miko collab stream",
+    "random pasta cooking vlog",
+    "",
+]
+
+
+def test_step3_file_vs_legacy_parity_for_all_four_brands(monkeypatch, tmp_path: Path) -> None:
+    """File-driven creators and legacy-fallback creators give 100% identical niche/seed outputs."""
+    brands = [G2G, SPEED, TIMMY, VTUBERS, "f3a1aa5a", "a271b3cb", "42637bcb", "a3fbbea9",
+              "G2GChannel Clips", "Speed Expedia Clips", "Timmy Clips", "vtubers Clips", GTA6, "unknown_brand"]
+
+    # 1. Capture outputs served from presets/brands/*.json.
+    bf.clear_cache()
+    bf.clear_registered_brand_files()
+    for b in (G2G, SPEED, TIMMY, VTUBERS):
+        assert creators.brand_source(b) == "file", f"{b} must load from presets/brands/"
+
+    from_files: dict[str, dict] = {}
+    for b in brands:
+        from_files[b] = {
+            "known": creators.known_brand(b),
+            "terms": creators.niche_terms(b, ["fortnite", "custom_kw"]),
+            "seeds": creators.seed_creators(b),
+            "seeds_ig": creators.seed_creators(b, platform="instagram"),
+            "seeds_tt": creators.seed_creators(b, platform="tiktok"),
+            "seeds_yt": creators.seed_creators(b, platform="youtube"),
+            "allow_ig": creators.platform_seed_allowlist(b, "instagram"),
+            "allow_tt": creators.platform_seed_allowlist(b, "tiktok"),
+            "allow_yt": creators.platform_seed_allowlist(b, "youtube"),
+            "reasons": [creators.niche_reason(t, b, ["fortnite"]) for t in _PARITY_TEXTS],
+            "is_niche": [creators.is_niche(t, b, ["fortnite"]) for t in _PARITY_TEXTS],
+            "ocr": [creators.niche_reason("", b, ocr_text=t) for t in ("#holoive", "@lsakiRiona", "ishowspeed")],
+        }
+
+    # 2. Switch BRAND_FILES_DIR to an empty dir so legacy fallback handles every brand.
+    empty_dir = tmp_path / "empty_brands"
+    empty_dir.mkdir()
+    monkeypatch.setenv("BRAND_FILES_DIR", str(empty_dir))
+    bf.clear_cache()
+    for b in (G2G, SPEED, TIMMY, VTUBERS):
+        assert creators.brand_source(b) == "legacy", f"{b} should fall back to _LEGACY_BRANDS"
+
+    for b in brands:
+        assert creators.known_brand(b) == from_files[b]["known"], b
+        assert creators.niche_terms(b, ["fortnite", "custom_kw"]) == from_files[b]["terms"], b
+        assert creators.seed_creators(b) == from_files[b]["seeds"], b
+        assert creators.seed_creators(b, platform="instagram") == from_files[b]["seeds_ig"], b
+        assert creators.seed_creators(b, platform="tiktok") == from_files[b]["seeds_tt"], b
+        assert creators.seed_creators(b, platform="youtube") == from_files[b]["seeds_yt"], b
+        assert creators.platform_seed_allowlist(b, "instagram") == from_files[b]["allow_ig"], b
+        assert creators.platform_seed_allowlist(b, "tiktok") == from_files[b]["allow_tt"], b
+        assert creators.platform_seed_allowlist(b, "youtube") == from_files[b]["allow_yt"], b
+        assert [creators.niche_reason(t, b, ["fortnite"]) for t in _PARITY_TEXTS] == from_files[b]["reasons"], b
+        assert [creators.is_niche(t, b, ["fortnite"]) for t in _PARITY_TEXTS] == from_files[b]["is_niche"], b
+        assert [creators.niche_reason("", b, ocr_text=t) for t in ("#holoive", "@lsakiRiona", "ishowspeed")] == from_files[b]["ocr"], b
+
+
+def test_step3_fifth_brand_runs_end_to_end_via_brand_file_without_code_edit(tmp_path: Path) -> None:
+    """A 5th brand file registered via WarmupSpec.brand_file drives niche, seeds, timezone, and caps."""
+    from robotapp.fake import FakePhone, fake_warmup_guard
+    from robotapp.sitting import Sitting
+    from robotapp.warmup.base import WarmupSessionDriver, WarmupSpec
+    from robotapp.warmup.fake_screen import FakeWarmupScreen
+
+    bf.clear_cache()
+    bf.clear_registered_brand_files()
+    try:
+        doc = bf.build_brand_data(
+            brand_id="b5555555555555555555555555555555",
+            name="Chef Pasta Clips",
+            topic="Italian Cooking",
+            kind="niche",
+            owner="une",
+            gaming=False,
+            keywords=["pasta", "carbonara", "trattoria"],
+            search_queries=["homemade carbonara", "italian street food"],
+            main_creator={"name": "Chef Marco", "handle": "chefmarco"},
+            fan_pages=[{"name": "Pasta Daily", "handle": "pastadaily"}],
+            related_creators=[{"name": "Nonna Cooks", "handle": "nonnacooks"}],
+            platforms=["tiktok", "instagram", "youtube"],
+            email_types={"tiktok": "google_signin", "instagram": "devloop_alias", "youtube": "gmail"},
+            device_mode="phone",
+            phone_space_user=13,
+            phone_model="Infinix_X6815D",
+            proxy_id="proxy-test-5",
+            language="English",
+            region="US",
+            target_locale="en-US",
+            timezone="America/Chicago",
+            test_brand=True,
+            uncapped=True,
+        )
+        bpath = bf.save_brand_file(doc, tmp_path)
+
+        spec = WarmupSpec.from_json({
+            "proto": 1,
+            "job_id": "job-brand5",
+            "brand": "Chef Pasta Clips",
+            "brand_id": doc["brand_id"],
+            "brand_file": str(bpath),
+            "user": 13,
+            "profile_id": "prof-brand5",
+            "platform": "instagram",
+            "day_index": 3,
+            "targets": {"watch_time_s": 300, "likes": 25},
+        })
+        assert spec.time_zone == "America/Chicago"
+        assert spec.search_queries == ["homemade carbonara", "italian street food"]
+        assert "carbonara" in spec.niche_keywords
+        assert "chefmarco" in spec.niche_keywords
+        assert "fortnite" not in spec.niche_keywords  # gaming=False strips generic gaming words
+        assert creators.is_niche("@chefmarco making fresh carbonara", doc["brand_id"]) is True
+        assert creators.is_niche("fortnite solo clutch", doc["brand_id"], ["fortnite"]) is False
+        assert creators.seed_creators(doc["brand_id"])[0] == {"name": "Chef Marco", "handle": "chefmarco", "role": "main"}
+
+        # Uncapped test_brand file lifts session write cap on its configured space (13), not on another space (14).
+        drv = WarmupSessionDriver(spec, FakePhone(guard=fake_warmup_guard()), FakeWarmupScreen(spec), lambda _e: None)
+        drv.begin_item("niche", est_len_s=20.0, len_src="given")
+        drv.watch_slice_loop(18.0)
+        drv.writes = 20
+        assert drv.can_write("like") is True
+
+        # Sitting.from_json also accepts and registers brand_file cleanly.
+        sitting = Sitting.from_json({
+            "proto": 1,
+            "job_id": "sit-brand5",
+            "brand": "Chef Pasta Clips",
+            "brand_file": str(bpath),
+            "posts": [],
+        })
+        assert sitting.brand_file == str(bpath)
+    finally:
+        bf.clear_registered_brand_files()
+        bf.clear_cache()
+        creators._refresh_brands()
