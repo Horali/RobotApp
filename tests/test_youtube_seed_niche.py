@@ -879,3 +879,62 @@ def test_watch_seed_channel_skips_channel_header_subscribe_and_picks_portrait_sh
         "Prank clip #2 #hololive - play Short",
         "Live stage clip #3 #hololive - play Short",
     ]
+
+
+def test_seed_channel_opens_channel_filter_when_tall_sponsored_blocks_view_channel(monkeypatch) -> None:
+    """yt_fx_36 screen-0032: a tall Sponsored card above View Channel must trigger _open_channel_filter."""
+    clock = SimClock()
+    search_header = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+    ]
+    unfiltered_with_ad = [
+        *search_header,
+        Element(desc="Sponsored - Crunchyroll", bounds=(0, 276, 1080, 1645), clickable=True),
+        Element(desc="Subscribe to hololive English.", bounds=(36, 1957, 528, 2077), clickable=True),
+        Element(desc="View Channel", bounds=(552, 1957, 1044, 2077), clickable=True),
+    ]
+    filtered_channels = [
+        *search_header,
+        Element(desc="Subscribe to hololive English.", bounds=(36, 460, 528, 580), clickable=True),
+        Element(desc="View Channel", bounds=(552, 460, 1044, 580), clickable=True),
+        Element(text="@hololiveEnglish", resource_id="vision:ocr", bounds=(288, 360, 620, 410), clickable=True),
+    ]
+
+    class AdAboveViewChannelScreen(XmlReplayScreen):
+        def __init__(self) -> None:
+            super().__init__("youtube", clock=clock, start_screen="results_top")
+            self._size = (1080, 2460)
+            self.filtered = False
+            self.opened_channel = False
+
+        def elements(self, *, force_ocr: bool = False):
+            if self.opened_channel:
+                return [
+                    Element(desc="hololive English, Verified", bounds=(312, 541, 1032, 730)),
+                    Element(text="@hololiveEnglish", bounds=(313, 748, 963, 796)),
+                    Element(desc="Shorts", bounds=(100, 1157, 260, 1247), clickable=True),
+                ]
+            return list(filtered_channels if self.filtered else unfiltered_with_ad)
+
+        def tap(self, element):
+            if self.filtered and (element.says("View Channel") or element.says("@hololiveEnglish")):
+                self.opened_channel = True
+
+    screen = AdAboveViewChannelScreen()
+    yt = runner(clock, screen, watch_time=600)
+    filter_calls: list[int] = []
+    monkeypatch.setattr(yt, "_open_search_edit", lambda allow_existing_query=False: True)
+    monkeypatch.setattr(yt, "_search_results", lambda _q: list(unfiltered_with_ad))
+
+    def fake_open_filter(_els, _h):
+        filter_calls.append(1)
+        screen.filtered = True
+        return True
+
+    monkeypatch.setattr(yt, "_open_channel_filter", fake_open_filter)
+    monkeypatch.setattr(yt, "_watch_seed_channel", lambda *_a, **_k: 3)
+    target = SeedTarget(query="hololive", handle="hololiveenglish", verified_title="hololive English")
+    assert yt._seed_channel(target, seed_deadline_t=clock.now() + 180.0) is True
+    assert filter_calls == [1]
+    assert yt._seeded_handles == ["hololiveenglish"]

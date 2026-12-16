@@ -1313,17 +1313,36 @@ class YouTubeWarmup:
         }
         width, height = self.screen.size()
         # All results can have a real channel link nested inside a video result,
-        # or already display a filtered channel card with Subscribe + View Channel.
+        # or already display a featured channel card with Subscribe + View Channel.
         direct = self._channel_result_matches(results, identities, direct_only=True)
         view_channel_hits = (
             self._channel_result_matches(results, identities, filtered=True)
             if not direct
             else []
         )
-        filtered = bool(view_channel_hits) and all(el.says("View Channel") for _, el in view_channel_hits)
+        expanding_sponsored_tops = [
+            e.bounds[1]
+            for e in results
+            if e.area
+            and e.bounds[1] >= height * 0.10
+            and e.bounds[3] > height * 0.60
+            and any(strip_bidi(v).casefold().startswith("sponsored") for v in (e.text, e.desc) if v)
+        ]
+        unblocked_view_channel = [
+            (h, el)
+            for h, el in view_channel_hits
+            if el.says("View Channel")
+            and (
+                el.center[1] < height * 0.60
+                or not any(s_top < el.center[1] for s_top in expanding_sponsored_tops)
+            )
+        ]
+        filtered = bool(unblocked_view_channel)
+        filter_applied = False
         has_chip_bar = any(e.says("filters") or e.resource_id.endswith(":id/chip_bar_container") for e in results)
         if not filtered and (not direct or not has_chip_bar) and self._seed_watch_left(seed_deadline_t):
-            filtered = self._open_channel_filter(results, height)
+            filter_applied = self._open_channel_filter(results, height)
+            filtered = filter_applied
         long_target = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
         verified_state = Nsf2VerifiedLoopState(self.driver, target=long_target) if long_session else None
         seen_clips: set[str] = set()
@@ -1342,19 +1361,22 @@ class YouTubeWarmup:
             attempts += 1
             if not self._seed_watch_left(seed_deadline_t):
                 break
-            if attempts > 1 and not filtered and not retried_filter:
+            if attempts > 1 and not filter_applied and not retried_filter:
                 current = filter_app_elements(self.screen.elements())
                 if not self._channel_result_matches(current, identities, direct_only=True):
                     retried_filter = True
-                    filtered = self._open_channel_filter(current, height)
+                    filter_applied = self._open_channel_filter(current, height)
+                    if filter_applied:
+                        filtered = True
             matches = self._find_channel_results(identities, filtered, seed_deadline_t)
             if not matches:
-                if not filtered and not retried_filter and self._seed_watch_left(seed_deadline_t):
+                if not filter_applied and not retried_filter and self._seed_watch_left(seed_deadline_t):
                     current = filter_app_elements(self.screen.elements())
                     if self._is_seed_search_results(current, target.query, height):
                         retried_filter = True
-                        filtered = self._open_channel_filter(current, height)
-                        if filtered:
+                        filter_applied = self._open_channel_filter(current, height)
+                        if filter_applied:
+                            filtered = True
                             continue
                 if seeded_count == 0 and self._recover_blank_shorts_grid_and_watch(
                     target.query,
@@ -1396,10 +1418,11 @@ class YouTubeWarmup:
                     self.driver.sleep(2.2)
                     page = filter_app_elements(self.screen.elements())
                 if self._is_seed_search_results(page, target.query, height):
-                    if not filtered and not retried_filter and self._seed_watch_left(seed_deadline_t):
+                    if not filter_applied and not retried_filter and self._seed_watch_left(seed_deadline_t):
                         retried_filter = True
-                        filtered = self._open_channel_filter(page, height)
-                        if filtered:
+                        filter_applied = self._open_channel_filter(page, height)
+                        if filter_applied:
+                            filtered = True
                             continue
                     if scroll_retries < 1 and hasattr(self.screen, "swipe_curve") and self._seed_watch_left(seed_deadline_t):
                         scroll_retries += 1
@@ -2472,7 +2495,14 @@ class YouTubeWarmup:
         cur = els
         for idx, step_fn in enumerate(actions):
             if idx > 0:
-                cur = filter_app_elements(self.screen.elements())
+                if is_shorts:
+                    from .niche_writes import _author_matches, _extract_live_author, _read_live_write_elements
+
+                    cur, _ = _read_live_write_elements(self, els, "youtube")
+                    if not cur or not _author_matches(creator, _extract_live_author(self, cur, "youtube")):
+                        break
+                else:
+                    cur = filter_app_elements(self.screen.elements())
             step_fn(cur)
 
     def _maybe_engage_watch(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:
