@@ -364,6 +364,7 @@ def _run_custombrowser_branch_inner(spec: BranchSpec, timeout_s: int) -> BranchR
                 [
                     "node",
                     "--test",
+                    "--test-concurrency=1",
                     "--test-reporter=junit",
                     f"--test-reporter-destination={xml_path}",
                     *test_files,
