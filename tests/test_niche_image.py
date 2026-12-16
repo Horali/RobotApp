@@ -2479,6 +2479,52 @@ def test_cycle12_residuals_batched_focus_ocr_subtitles_seed_image_block_and_time
     assert any(e.get("t") == "needs" and e.get("reason_code") == "needs_human" for e in emitted)
 
 
+def test_live_systemui_chrome_allows_capture_while_systemui_overlays_still_block() -> None:
+    """Live img_ig_1 regression: permanent top status bar & bottom nav bar must NOT block Step 4 image capture."""
+    guard = fake_guard()
+    phone = _GuardedPhoneStub(guard=guard, focus=f"mCurrentFocus=Window{{1 u11 {IG_PKG}/.Main}}", fore=(IG_PKG, 11))
+
+    # Real Infinix Android 13 permanent status-bar & 3-button nav-bar SystemUI chrome alongside Instagram Reels
+    live_chrome_els = [
+        *_ig_player_elements("catt_vt", "She was a willing participant"),
+        Element(resource_id="com.android.systemui:id/status_bar_container", bounds=(0, 0, 1080, 108)),
+        Element(resource_id="com.android.systemui:id/clock", text="12:27 PM", desc="12:27 PM", bounds=(60, 0, 224, 108)),
+        Element(resource_id="com.android.systemui:id/battery", bounds=(952, 0, 1020, 108)),
+        Element(resource_id="com.android.systemui:id/navigation_bar_frame", bounds=(150, 2340, 930, 2460)),
+        Element(resource_id="com.android.systemui:id/back", desc="Back", bounds=(690, 2340, 930, 2460)),
+        Element(resource_id="com.android.systemui:id/home", desc="Home", bounds=(420, 2340, 660, 2460)),
+        Element(resource_id="com.android.systemui:id/recent_apps", desc="Overview", bounds=(150, 2340, 390, 2460)),
+    ]
+    assert niche_image._has_blocking_systemui_overlay(live_chrome_els) is False
+    img = capture_screen_frame_rgb(
+        SimpleNamespace(phone=phone, guard=guard),
+        platform="instagram",
+        expected_user=11,
+        raw_elements=live_chrome_els,
+    )
+    assert img is not None and len(phone.screencap_timeouts) == 1
+
+    # Real SystemUI overlays (notification shade, USB dialog, keyguard, mid-screen widget) MUST still block capture
+    for bad_el in (
+        Element(resource_id="com.android.systemui:id/notification_panel", bounds=(0, 0, 1080, 1900)),
+        Element(resource_id="com.android.systemui:id/dialog", text="USB debugging", bounds=(0, 0, 1080, 500)),
+        Element(resource_id="com.android.systemui:id/keyguard_indication_area", bounds=(0, 2200, 1080, 2400)),
+        Element(resource_id="com.android.systemui:id/custom_overlay", bounds=(100, 700, 980, 1100)),
+    ):
+        assert niche_image._has_blocking_systemui_overlay([*live_chrome_els, bad_el]) is True
+        p_blocked = _GuardedPhoneStub(guard=guard, focus=f"mCurrentFocus=Window{{1 u11 {IG_PKG}/.Main}}", fore=(IG_PKG, 11))
+        assert (
+            capture_screen_frame_rgb(
+                SimpleNamespace(phone=p_blocked, guard=guard),
+                platform="instagram",
+                expected_user=11,
+                raw_elements=[*live_chrome_els, bad_el],
+            )
+            is None
+        )
+        assert p_blocked.screencap_timeouts == []
+
+
 # ---------------------------------------------------------------------------
 # Optional real-ONNX integration check on saved frames (skipped if weights absent)
 # ---------------------------------------------------------------------------
