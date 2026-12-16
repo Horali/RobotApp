@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 17:37
+Updated: 2026-12-16 18:02
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -18,12 +18,13 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 6. `yt_fx_23` (`hololive`): tapping `More options` landed in Google `Help` (`com.google.android.gms:id/gh_help_*`), stalling `_open_channel_filter` (`84f3005`: self-heal `gms_help_overlay` across all platforms in `base.py` + retry `_open_channel_filter`).
 
 ## Live proof streak (target: 3/3 in a row, branch `d1b91d5`)
-1. **Run 1/3 PASS (`yt_fx_27`):** `seed_ok=true`, `passed=true`, **7/8** distinct verified seed watches on `hololiveenglish` (**8/8** stable OCR identity, `0` `identity_changed`, `195.9s` verified niche watch, `100%` share, `8/8` UI lengths, `feed_refreshed=true`, `4/4` stuck swipes recovered, `0` VPN drops, `0` ANR popups, `0` cleanup errors).
-2. Queuing `yt_fx_28` (2/3), then `yt_fx_29` (3/3) on `d1b91d5` (all Cycle 10 review items `C-C10-2`, `H-C10-8`, `H-C3-1`, `H-C3-4`, `M-C10-6(b)/(d)` and `_uses_guarded_screen` already closed).
+1. **Run 1/3 PASS (`yt_fx_27`):** `seed_ok=true`, `passed=true`, **7/8** distinct verified seed watches on `hololiveenglish` (`195.9s`, `100%` share, `8/8` UI lengths, `feed_refreshed=true`, `0` VPN drops, `0` ANR, `0` cleanup errors).
+2. **Run 2/3 PASS (`yt_fx_28`):** `seed_ok=true`, `passed=true`, **4/7** distinct verified seed watches on `hololiveenglish` (`136.1s`, `100%` share, `7/7` UI lengths, `feed_refreshed=true`, `5/5` stuck swipes recovered, `0` VPN drops, `0` ANR, `0` cleanup errors).
+3. Queuing final confirmation **Run 3/3 (`yt_fx_29`)** on `d1b91d5` (all Cycle 10 review items `C-C10-2`, `H-C10-8`, `H-C3-1`, `H-C3-4`, `M-C10-6(b)/(d)` and `_uses_guarded_screen` already closed).
 
-## Current state (2026-12-16 17:37)
+## Current state (2026-12-16 18:02)
 - Branch `explore/nsf2-youtube` (`d1b91d5`) is clean, review-fixed, and pushed to `Horali`.
-- Streak 1/3 complete (`yt_fx_27`); queuing `yt_fx_28` (2/3) via `data/run_yt_probe.ps1` (waiting for Infinix to cool below `38.5 C`, `95%` battery unplugged).
+- Streak **2/3** complete (`yt_fx_27`, `yt_fx_28`); queuing `yt_fx_29` (3/3) via `data/run_yt_probe.ps1` (waiting for Infinix to cool below `38.5 C`, `92%` battery unplugged).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
