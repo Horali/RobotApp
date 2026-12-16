@@ -68,7 +68,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Niche seed feed round 2 ([NSF2], branch `explore/niche-seed-feed-2`, worktree `RobotApp-nsf2`, Status: `active`; Astra orchestrator + Gemini workers, replaces the agent setup pilot): `docs/niche-seed-feed-2-goal-prompt.md`, task file `handoffs/niche-seed-feed-2.md` on the branch.
 - Niche detection (Status: `active`, Neon thread mcp:4b7d4ef3, code on the NSF2 branch): `handoffs/niche-text-match.md`.
 - NSF2 fixes (Status: `active`, ULTRA Neon, worktree `RobotApp-nsf2-fix`): `handoffs/nsf2-fixes.md`.
-- NSF2 YouTube (Status: `active`, ULTRA Neon, worktree `RobotApp-nsf2-yt`): `handoffs/nsf2-youtube.md`.
+- NSF2 YouTube (Status: `waiting` on PM merge, 3/3 live streak done on `404ee84`, ULTRA 2 Neon, worktree `RobotApp-nsf2-yt`): `handoffs/nsf2-youtube.md`.
 - Niche image check, Option 2 (Status: `active`, ULTRA Neon, worktree `RobotApp-imgcheck`): `handoffs/niche-image-check.md`.
 - NSF2 integration and review (Status: `active`, ULTRA Neon, worktree `RobotApp-integ`): `handoffs/nsf2-integration.md`.
 - NSF2 robustness (Status: `active`, ULTRA Neon, worktree `RobotApp-robust`): `handoffs/nsf2-robustness.md`.
