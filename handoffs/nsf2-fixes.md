@@ -1,8 +1,8 @@
 # NSF2 fixes: watch behavior and live passes
 
-Status: waiting
+Status: active
 Needs user: no
-Updated: 2026-12-16 15:04
+Updated: 2026-12-16 17:14
 Agent: T3 Code, Antigravity ULTRA 2 Gemini 4 Neon (no subagents; main only)
 Touches: none
 
@@ -50,7 +50,7 @@ Never press Post/Share/Upload/Download. Never type passwords or codes. Never sol
 - Fix 5 (`8baabc1`, `9e9ce75`): TikTok `:id/vxb` seekbar length, wall-clock loop, `"Ad"` filter, human player swipe, long-session `stable_watch_id` dedup, feed `window_cutoff` guard. Live TT `fx_b5_tt_10_7` (`allow-writes`): **PASS 10/10** (`seed_ok=True`, `10.0` verified watches/search on `@fbkfoxhololive`, `0` unverified/dups, `feed_refreshed=True`, `2/6` organic VTuber feed hits watched, 4/4 off skipped, 3 likes, 1 follow, `98.6%` niche share). **Batch B complete.**
 - Batch C (`746c217`..`4d19ce4`): TT account guard, `u2` rebind, IG lookalike fallback + comments-sheet back-out, `refresh_feed_tab` back-out, PiP dismissal, clip-length wrap reset + 85s cap, VPN resume/startup retry, merged `niche-seed-feed-2`.
 - Cycle 10 review fixes (`781fe0d`, `0edc2d8`, `db8b175`, `cdc1dd5`): closed `C-C10-1`, `H-C10-1`, `H-C10-2`, `H-C10-7`, `C-C3-1`, `C-C3-2` (User 0 + upload-notif guard), `H-C3-2`, `H-N2`, `H-N11`, `C1` `tap_xy` no-retry, `M-C10-1`, `M-C10-2`, and all 13 `nsf2-fixes` test failures. Full pytest on `cdc1dd5`: `2,069 passed, 3 failed` (only the 3 upstream `niche-seed-feed-2` `reload(nichebench)` tests in `test_nsf2_route_integration.py`, which pass `5/5` standalone; `0` `nsf2-fixes` failures).
-- **ALL DONE-WHEN LIVE PASSES COMPLETE** (`explore/nsf2-fixes` at `cdc1dd5`, clean & pushed; waiting for `NSF2 YouTube` to finish its `yt_fx_24..26` streak before running 1 TT + 1 IG live smoke check):
+- **ALL DONE-WHEN LIVE PASSES COMPLETE** (`explore/nsf2-fixes` at `cdc1dd5`, clean & pushed; background waiter `data/run_c10_probes.ps1` queued behind `NSF2 YouTube` streak to run 1 TT `fx_c10_tt_1` + 1 IG `fx_c10_ig_1` with `--allow-writes` on `cdc1dd5`):
   - **Instagram seed 3/3 PASS**: `fx_done_ig_1` (8 verified), `fx_done_ig_2b` (6 verified, organic `@miyuki.yoruna`), `fx_done_ig_3b` (3 verified, `2/3` organic, `@nemifuu`).
   - **TikTok seed 3/3 PASS** (plus `fx_b5_tt_10_7` 10/10): `fx_done_tt_1` (8/8, organic `#ceciliaimmergreen`), `fx_done_tt_2` (4/4), `fx_done_tt_3d` (6 verified, 4 `progress_bar`).
 
