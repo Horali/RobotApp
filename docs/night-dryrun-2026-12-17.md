@@ -10,7 +10,7 @@
 | Day | TikTok (`tiktok_lean_5day`, `@vtubersclips70`) | Instagram (`instagram_mvp_6day`, `@horalixscripts8`) | YouTube (`youtube_aged_5day`, `@vtubersclips90`) |
 | --- | --- | --- | --- |
 | Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
-| Day 1 | PENDING | PENDING | PENDING |
+| Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | RUNNING |
 | Day 2 | PENDING | PENDING | PENDING |
 | Day 3 | PENDING | PENDING | PENDING |
 | Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
@@ -59,3 +59,17 @@
 ### Negative Account-Guard Test — TikTok (`2026-12-17 03:04–03:10 WIB`)
 - **Attempt 1 (`neg-guard-tiktok-2`):** **FAIL** — Notification shade covered TikTok during `_open()` for 90 s (Bug #1). Evidence: `data/night-dryrun-2026-12-17/neg-guard-tiktok-2.jsonl`.
 - **Attempt 2 (`neg-guard-tiktok-3`, post-`7d9ad07`):** **PASS** — `PRE 39.5 C (85%) -> POST 39.7 C (85%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`, `exit=2`. Steps: `["open app", "check handle"]`. Detected `@vtubersclips70` vs expected `@wrong_guard_test_999`, emitted `reason_code="logged_out"`, **0 actions / 0 watches / 0 engagements**. Evidence: `data/night-dryrun-2026-12-17/neg-guard-tiktok-3.jsonl`.
+
+### Day 1 — TikTok (`d1-tiktok`, `2026-12-17 03:11–03:28 WIB`) — **PASS**
+- **Expected (`tiktok_lean_5day` D1):** `watch_time_s=480` (nominal 12-18m), L<=3, F<=1 (0 on non-probe D1), S<=1, C=0, search<=1, off_niche=2, no profile setup, `@vtubersclips70`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips70`, `watch_s=482/480`, `videos_seen=38`, `likes=3`, `saves=1`, `follows=0`, `comments=0`, `comments_read=1`, `writes=4` (`writes_refused={"gap_like": 2}`), `off_niche=16` (`owed=2`, `off_quick_skips=14/14`), `niche_watch_share=67.0%`, `feed_niche=5/20 (25.0%)`.
+- **Checks:** Step order exact (`open app -> check handle -> search -> feed_refresh -> watching`), all 3 likes + 1 save on real VTuber clips (`poofypossum`, `hololive clips`, `holobits`), `watch_factor` 0.831–1.200 (within 0.70–1.30; live `progress_bar` 28.3s & 139.0s, `loop` 19.3s). Note: initial `seed_search_attempt` (`hololive` -> `suisei_hosimati_hololive`) returned `ok=false` in 38.5s (investigating before Day 2).
+- **Phone:** `PRE 41.5 C (84%) -> POST 38.9 C (81%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d1-tiktok.jsonl`.
+
+### Day 1 — Instagram (`d1-instagram`, `2026-12-17 03:30–03:41 WIB`) — **PASS**
+- **Expected (`instagram_mvp_6day` D1):** `watch_time_s=420` (nominal 20-24m), pure passive 0L/0S/0F/0C, 0 searches, no profile setup, `@horalixscripts8`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=horalixscripts8`, `watch_s=420/420`, `videos_seen=16`, `writes=0` (`likes=0`, `saves=0`, `follows=0`, `comments=0`, `comments_read=1`, `searches=0`), `writes_refused={"zero_write_day": 1}`, `niche_watch_share=99.25%` (`niche=14`, `off_quick_skips=2/2`), `feed_niche=4/13 (30.8%)`.
+- **Checks:** Step order exact (`open app -> check handle -> watching`), `niche_searches=0` honored (`niche search skipped, the day plan allows 0`), `zero_write_day` blocked comment-heart write, all 14 niche reels watched 70–130%. Waited 61 s politely for `nichebench-live` PhoneLock.
+- **Phone:** `PRE 41.9 C (80%) -> POST 40.8 C (79%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d1-instagram.jsonl`.
