@@ -233,11 +233,12 @@ class LiveClipLengthTracker:
         self.last_scrubber: tuple[float, float] | None = (
             (start_t, init_ms) if (platform == "instagram" and init_ms is not None) else None
         )
+        self._has_tt_seekbar: bool = platform == "tiktok" and init_ms is not None
         self.first_tt_progress: tuple[float, float] | None = (
             (start_t, init_ms) if (platform == "tiktok" and init_ms is not None and init_ms > 0.0) else None
         )
         self.last_tt_progress: tuple[float, float] | None = (
-            (start_t, init_ms) if (platform == "tiktok" and init_ms is not None) else None
+            (start_t, init_ms) if (platform == "tiktok" and init_ms is not None and init_ms > 0.0) else None
         )
         self.ref_crop: tuple[float, Image.Image] | None = None
         self._crop_history: list[list[Any]] = []
@@ -269,7 +270,7 @@ class LiveClipLengthTracker:
                 and self.first_bar is None
                 and self._bar_misses >= 2
             )
-            or (self.platform == "tiktok" and self.last_tt_progress is not None)
+            or (self.platform == "tiktok" and (self._has_tt_seekbar or self.last_tt_progress is not None))
         )
         screencap_bytes = getattr(self.phone, "screencap_bytes", None)
         if callable(screencap_bytes) and not skip_screencap:
@@ -357,7 +358,7 @@ class LiveClipLengthTracker:
                         dt_prev = t_el - prev_t
                         if cur_val < prev_val:
                             dropped = True
-                            if cur_val + 800.0 < prev_val and 0.5 <= dt_prev <= 15.0:
+                            if prev_val >= 4000.0 and cur_val + 800.0 < prev_val and 0.5 <= dt_prev <= 15.0:
                                 wrapped_dv = (10000.0 - prev_val) + cur_val
                                 if 200.0 <= wrapped_dv <= 9500.0:
                                     est = dt_prev / (wrapped_dv / 10000.0)
@@ -366,7 +367,7 @@ class LiveClipLengthTracker:
                                         return self._resolve(est, "loop")
                             # Video looped or restarted: never subtract pre-loop baseline from post-loop progress.
                             self.first_tt_progress = (t_el, cur_val) if cur_val > 0.0 else None
-                        else:
+                        elif prev_val > 0.0:
                             dv_prev = cur_val - prev_val
                             if 2.0 <= dt_prev <= 12.0 and 200.0 <= dv_prev <= 8500.0:
                                 est = dt_prev / (dv_prev / 10000.0)
@@ -386,7 +387,8 @@ class LiveClipLengthTracker:
                             self.first_tt_progress = (t_el, cur_val)
                     elif not dropped and cur_val > 0.0:
                         self.first_tt_progress = (t_el, cur_val)
-                    self.last_tt_progress = (t_el, cur_val)
+                    if cur_val > 0.0:
+                        self.last_tt_progress = (t_el, cur_val)
             except Exception as exc:  # noqa: BLE001
                 if _is_control_stop(exc):
                     raise

@@ -20,7 +20,7 @@ from statistics import mean
 from xml.etree import ElementTree
 
 from .. import timezone
-from ..adb import AdbPhone
+from ..adb import AdbLinkLostError, AdbPhone
 from ..cli import ensure_vpn
 from ..errors import NeedsHuman, NonRecoverableStop
 from ..play_sheet import dismiss_control, says_play_sheet
@@ -29,7 +29,7 @@ from ..recovery import detect_non_recoverable
 from ..spaces import restore_screen_timeout, wake_screen_stealth
 from ..ui import Element, U2Screen
 from ..vpn import ensure_standby_active, vpn_ready, vpn_state
-from ..window import BUILD_MODE_ENV, OutsideWindow, PhoneLock, WIB, WindowGuard
+from ..window import BUILD_MODE_ENV, LockHeld, OutsideWindow, PhoneLock, WIB, WindowGuard
 from . import creators
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements
 from .feed_enrich import enrich_feed_niche
@@ -2085,8 +2085,9 @@ def sample_probe_feed(
                         live_after = filter_app_elements(gate.screen.elements())
                         if live_after:
                             elements = live_after
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, (SessionCutoff, NonRecoverableStop, NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError)):
+                        raise
             creator = enriched.creator or creator
             caption = enriched.caption or caption
             sig = enriched.signals
@@ -2552,9 +2553,12 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         try:
             if phone is not None and worker is not None and switched and hasattr(phone, "force_stop"):
                 try:
+                    check_probe_window(now())
                     with guard.cleanup():
                         if current_user(phone) == USER:
                             phone.force_stop(worker.package, user=USER)
+                except OutsideWindow:
+                    pass
                 except Exception:  # noqa: BLE001 - best effort to prevent PiP leak across runs
                     pass
             if phone is not None and (switched or zone_changed or screen is not None):
