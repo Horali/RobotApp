@@ -2405,6 +2405,12 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         startup_ok = ensure_vpn(phone, None, None, None, USER, "", events.append,
                                 wait_s=25.0, sleep=guarded_sleep, require_lockdown=True)
         status = vpn_state(phone, USER)
+        if startup_ok and (not status.get("up") or status.get("sfa_alive") is False or not vpn_ready(status)):
+            for _ in range(2):
+                guarded_sleep(1.5)
+                status = vpn_state(phone, USER)
+                if status.get("up") and status.get("sfa_alive") is not False and vpn_ready(status):
+                    break
         if not startup_ok or not status.get("up") or status.get("sfa_alive") is False:
             result.vpn_drops += 1
             events.append({"t": "vpn_dropped", "user": USER})
