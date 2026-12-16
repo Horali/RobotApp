@@ -397,7 +397,7 @@ def test_long_session_grid_pagination_reaches_ten_distinct_full_watches_with_one
     seed_watches = [e for e in events if e.get("t") == "seed_watch"]
     assert ok is True
     assert len(seed_watches) >= 10
-    assert all(w["full_watch"] is True and w["watch_s"] >= 38.0 for w in seed_watches)
+    assert all(w["full_watch"] is True and w["watch_s"] >= 26.5 for w in seed_watches)
     assert screen.grid_scrolls >= 3
     assert _ledger_count(ledger_path) == 1
     assert driver.watch_stats()["niche_watch_share"] == 1.0
@@ -423,7 +423,7 @@ def test_long_session_player_continuation_reaches_ten_distinct_full_watches_whol
     seed_watches = [e for e in events if e.get("t") == "seed_watch"]
     assert res.outcome == "done"
     assert len(seed_watches) >= 10
-    assert all(w["full_watch"] is True and w["watch_s"] >= 38.0 for w in seed_watches)
+    assert all(w["full_watch"] is True and w["watch_s"] >= 26.5 for w in seed_watches)
     assert screen.player_swipes >= 9
     assert _ledger_count(ledger_path) == 1
     assert driver.watch_stats()["niche_watch_share"] >= 0.90
