@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 18:02
+Updated: 2026-12-16 18:22
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -15,16 +15,15 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 3. `yt_fx_15` / `16`: mid-watch `U2Screen.detach()` stalled `PlaybackProofObserver` 30–45s/clip (`efec4c6`); hot start (>40 C) throttled dumps & opened Recents before OCR (`07a7fbc` + cool <38.5 C).
 4. `yt_fx_19` (seed verified **7/9**): organic caption `"mr puzzles..."` false-triggered `CAPTCHA_WORDS` (`7b3147e`).
 5. `yt_fx_22` (`kosekibijou`): `scale=0.65` blurred OCR text/spaces and punctuation jittered (`1a239ed`: `scale=1.0` + `_canonicalize_ocr_shorts_caption`).
-6. `yt_fx_23` (`hololive`): tapping `More options` landed in Google `Help` (`com.google.android.gms:id/gh_help_*`), stalling `_open_channel_filter` (`84f3005`: self-heal `gms_help_overlay` across all platforms in `base.py` + retry `_open_channel_filter`).
+6. `yt_fx_23`: `More options` landed in GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 GMS sync burst caused `"Process system isn't responding"` during typing -> `FastInputIME` `send_keys` hung >30s (`b3dbe8d`: dismiss ANR + retry atomic `set_text` on `send_keys` `TimeoutError` across all apps + tap exact YT recent suggestion fallback).
 
-## Live proof streak (target: 3/3 in a row, branch `d1b91d5`)
-1. **Run 1/3 PASS (`yt_fx_27`):** `seed_ok=true`, `passed=true`, **7/8** distinct verified seed watches on `hololiveenglish` (`195.9s`, `100%` share, `8/8` UI lengths, `feed_refreshed=true`, `0` VPN drops, `0` ANR, `0` cleanup errors).
-2. **Run 2/3 PASS (`yt_fx_28`):** `seed_ok=true`, `passed=true`, **4/7** distinct verified seed watches on `hololiveenglish` (`136.1s`, `100%` share, `7/7` UI lengths, `feed_refreshed=true`, `5/5` stuck swipes recovered, `0` VPN drops, `0` ANR, `0` cleanup errors).
-3. Queuing final confirmation **Run 3/3 (`yt_fx_29`)** on `d1b91d5` (all Cycle 10 review items `C-C10-2`, `H-C10-8`, `H-C3-1`, `H-C3-4`, `M-C10-6(b)/(d)` and `_uses_guarded_screen` already closed).
+## Live proof streak (target: 3/3 in a row, branch `b3dbe8d`)
+1. Prior clean passes on `d1b91d5`: `yt_fx_27` **PASS** (7/8 verified, `195.9s`, `100%` share, `8/8` UI lengths), `yt_fx_28` **PASS** (4/7 verified, `136.1s`, `100%` share, `7/7` UI lengths). `yt_fx_29` hit `send_keys` ANR timeout (fixed in `b3dbe8d`).
+2. Fresh 3/3 streak on `b3dbe8d`: queuing `yt_fx_30` (1/3), then `yt_fx_31` (2/3), `yt_fx_32` (3/3).
 
-## Current state (2026-12-16 18:02)
-- Branch `explore/nsf2-youtube` (`d1b91d5`) is clean, review-fixed, and pushed to `Horali`.
-- Streak **2/3** complete (`yt_fx_27`, `yt_fx_28`); queuing `yt_fx_29` (3/3) via `data/run_yt_probe.ps1` (waiting for Infinix to cool below `38.5 C`, `92%` battery unplugged).
+## Current state (2026-12-16 18:22)
+- Branch `explore/nsf2-youtube` (`b3dbe8d`) has all YouTube, Cycle 10 review, and ANR `send_keys` self-heal fixes pushed to `Horali` (`83/83` targeted tests pass).
+- Queuing `yt_fx_30` (1/3) via `data/run_yt_probe.ps1` (waiting for Infinix to cool below `38.5 C`).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
