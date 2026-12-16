@@ -57,14 +57,17 @@ class _StubWorker:
         return any(e.says("For You") for e in els)
 
 
-def _tt_frame(creator: str, caption: str) -> list[Element]:
-    return [
+def _tt_frame(creator: str, caption: str, *, seek_text: str = "") -> list[Element]:
+    els = [
         Element(text="For You", bounds=(500, 120, 680, 190), clickable=True, selected=True),
         Element(text="Home", resource_id="com.zhiliaoapp.musically:id/nav_home", bounds=(0, 2190, 216, 2330), clickable=True),
         Element(text="1,200", bounds=(920, 1200, 1060, 1300)),
         Element(text=creator, resource_id="com.zhiliaoapp.musically:id/title", bounds=(40, 1700, 400, 1760)),
         Element(text=caption, resource_id="com.zhiliaoapp.musically:id/desc", bounds=(40, 1780, 700, 1850)),
     ]
+    if seek_text:
+        els.append(Element(text=seek_text, resource_id="com.zhiliaoapp.musically:id/seekbar", bounds=(40, 2120, 1040, 2160)))
+    return els
 
 
 def test_sample_probe_feed_watches_niche_and_skips_off_niche() -> None:
@@ -77,7 +80,7 @@ def test_sample_probe_feed_watches_niche_and_skips_off_niche() -> None:
         now_t[0] += timedelta(seconds=seconds)
 
     frames = [
-        _tt_frame("@hololive_official", "hololive production #vtuber live singing stream! 0:02 / 0:15"),
+        _tt_frame("@hololive_official", "hololive production #vtuber live singing stream!", seek_text="0:02 / 0:15"),
         _tt_frame("@random_chef", "easy butter pasta recipe for weeknight dinner"),
     ]
     screen = _FeedWatchScreen(frames)
@@ -118,7 +121,7 @@ def test_sample_probe_feed_fast_sampling_when_watch_niche_false() -> None:
     events: list[dict] = []
     clock = SimClock(start=100.0)
     frames = [
-        _tt_frame("@hololive_official", "hololive production #vtuber live singing stream! 0:02 / 0:15"),
+        _tt_frame("@hololive_official", "hololive production #vtuber live singing stream!", seek_text="0:02 / 0:15"),
         _tt_frame("@random_chef", "easy butter pasta recipe for weeknight dinner"),
     ]
     screen = _FeedWatchScreen(frames)

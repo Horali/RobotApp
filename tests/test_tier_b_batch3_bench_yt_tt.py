@@ -59,18 +59,20 @@ def test_h9_sample_probe_feed_catches_window_cutoff_before_loop(monkeypatch) -> 
 
 
 # ---------------------------------------------------------------------------
-# H13: run_live must NOT create orphan empty run directories on LockHeld / OutsideWindow
+# H13: run_live must NOT create run directories before PhoneLock / WindowGuard
 # ---------------------------------------------------------------------------
 def test_h13_run_live_does_not_create_orphan_dir_on_lock_held_or_outside_window(tmp_path: Path, monkeypatch) -> None:
     out_root = tmp_path / "runs"
     out_root.mkdir()
     ok_time = datetime(2026, 12, 17, 1, 30, 0, tzinfo=WIB)
+    dirs_seen_during_acquire: list[list[Path]] = []
 
     class _LockedPhoneLock:
         def __init__(self, *a, **kw):
             pass
 
         def acquire(self, *a, **kw):
+            dirs_seen_during_acquire.append(list(out_root.iterdir()))
             raise LockHeld("held by night-dryrun")
 
         def release(self):
@@ -79,20 +81,24 @@ def test_h13_run_live_does_not_create_orphan_dir_on_lock_held_or_outside_window(
     monkeypatch.setattr(nichebench, "PhoneLock", _LockedPhoneLock)
     monkeypatch.setattr(nichebench, "check_probe_window", lambda _t: None)
 
-    with pytest.raises(LockHeld):
-        nichebench.run_live(
-            "tiktok",
-            minutes=3.0,
-            sample_feed=5,
-            label="h13lock",
-            out_dir=out_root,
-            allow_writes=False,
-            now=lambda: ok_time,
-            sleep=lambda _s: None,
-        )
-    assert list(out_root.iterdir()) == [], f"orphan dir created on LockHeld: {list(out_root.iterdir())}"
+    rep = nichebench.run_live(
+        "tiktok",
+        minutes=3.0,
+        sample_feed=5,
+        label="h13lock",
+        out_dir=out_root,
+        allow_writes=False,
+        now=lambda: ok_time,
+        sleep=lambda _s: None,
+    )
+    # Run dir must NOT be created before PhoneLock.acquire() runs; LockHeld writes a populated report.json.
+    assert dirs_seen_during_acquire == [[]]
+    assert rep["cases"][0]["reason"] == "LockHeld"
+    assert (Path(rep["output_dir"]) / "report.json").is_file()
 
-    # OutsideWindow after lock acquisition must ALSO leave zero orphan dirs!
+    # OutsideWindow after lock acquisition must leave ZERO directories in out_root!
+    out_root_win = tmp_path / "runs_win"
+    out_root_win.mkdir()
     calls = [0]
 
     def _window_second_call(_t):
@@ -119,12 +125,12 @@ def test_h13_run_live_does_not_create_orphan_dir_on_lock_held_or_outside_window(
             minutes=3.0,
             sample_feed=5,
             label="h13win",
-            out_dir=out_root,
+            out_dir=out_root_win,
             allow_writes=False,
             now=lambda: ok_time,
             sleep=lambda _s: None,
         )
-    assert list(out_root.iterdir()) == [], f"orphan dir created on OutsideWindow: {list(out_root.iterdir())}"
+    assert list(out_root_win.iterdir()) == [], f"orphan dir created on OutsideWindow: {list(out_root_win.iterdir())}"
 
 
 # ---------------------------------------------------------------------------

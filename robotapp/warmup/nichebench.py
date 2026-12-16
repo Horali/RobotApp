@@ -2765,7 +2765,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
                     watch_niche=True,
                 )
     except Exception as exc:  # noqa: BLE001 - also catch u2/adbutils/http exceptions so reports still write
-        if isinstance(exc, (OutsideWindow, LockHeld)) and not switched:
+        if isinstance(exc, OutsideWindow) and not switched:
             raise
         if not _is_recoverable_infra_exc(exc):
             raise
