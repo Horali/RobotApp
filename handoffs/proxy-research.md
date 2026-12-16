@@ -1,29 +1,37 @@
 # Proxy research for 6 new brands (no buying)
 
-Status: active
-Needs user: no
-Updated: 2026-12-16 18:56
+Status: waiting
+Needs user: pick a proxy option
+Updated: 2026-12-16 19:12
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 
 ## Goal and why
-Queen Hora plans 6 brands: phone = 3 US accounts (1 hers, 2 for her friend Une) + 1 Indonesian; laptop (Chameleon/Camoufox) = 2 US. Today only ONE US proxy works: us-ps-2-newyork (id dbe4201d, exit 65.195.107.138) and it is shared by Speed, Timmy and vtubers (one IP for 3 brands). The old Virginia proxy is NOT renewed (dead). Each brand needs its own clean IP; Une's must not share with hers. Find the best options. RESEARCH ONLY: never buy, never sign up, never enter payment details.
+Queen Hora plans 6 new brands: phone (Infinix) = 3 US (1 hers, 2 for friend Une) + 1 Indonesian; laptop (Chameleon/Camoufox) = 2 US. Today only `us-ps-2-newyork` (`id dbe4201d`, exit `65.195.107.138`, **Proxy-Seller** Dedicated US ISP) works, and Speed, Timmy, and vtubers share it. Virginia (`208.214.162.185`) expired. Each new brand needs its own clean static IP, and Une's 2 brands must not share IPs with Queen Hora's. Research only: never buy, sign up, enter payment details, or print credentials.
 
-## Where to work
-RobotApp main checkout, write only `docs/proxy-research-2026-12.md` and this file. Read first: `docs/proxy-vendor-ticket-2026-11-22.md`, how the phone VPN works (sing-box/SFA per Android user, robotapp/vpn.py) and how Chameleon profiles use proxies (ClipMaker daemon_client.py, CustomBrowser ProxiesView). Find which vendor the current NY proxy comes from (docs/handoffs; never print credentials).
+## Current state
+- Research complete and pushed in `docs/proxy-research-2026-12.md` (123 lines, `<= 200` limit).
+- Compared 10 Static ISP vendors + 4 Dedicated US 4G/5G Mobile benchmarks with verified `2026-12-16` official prices/terms (`Fact`) separated from `2025-2026` Reddit/BHW/Trustpilot/NodeSeek/V2EX reports (`Opinion`).
+- Flagged major 2026 disqualifications: **NetNut** (FBI/Google seized `2026-07-02`), **10 IPIDEA botnet brands** (seized `2026-01-28`), **Decodo Dedicated ISP** (blocks Gmail/YouTube/Google Play with no KYC unblock), **Bright Data** (corporate KYC + SOCKS5 raw-IP block), **SOAX** (Static ISP discontinued), **DataImpulse** (no Static ISP).
+- **Safest recommended option recorded (Queen Hora away):** Best Value split-vendor setup = **3 US IPs on ProxyEmpire** (`$10.50/mo`, Queen Hora's 1 phone + 2 laptop) + **2 US IPs on Proxy-Seller** (`$6.00/mo`, Une's 2 phone brands) + **Home Wi-Fi (`$0`)** for the 1 Indonesian brand (`$16.50/mo` total; or `+$3/mo` = `$19.50/mo` with 1 Proxy-Seller ID ISP if full isolation from G2G is wanted). Start with a 1-IP test order first.
 
-## Steps
-1. Requirements: protocol the phone (sing-box) and Chameleon need (SOCKS5/HTTP, UDP?), sticky session length, IP type (static residential/ISP vs mobile 4G/5G), US + Indonesia locations, TikTok/Instagram/YouTube reputation, payment methods usable from Indonesia (card, PayPal, crypto), budget per month.
-2. Compare at least 8 vendors with real 2026 prices and terms (official pages + real user reports: Reddit, BlackHatWorld, forums). Mark facts with sources apart from opinions.
-3. Recommend: best value setup for 5 US + 1 ID (or home Wi-Fi for the ID brand: list pros/cons, the owner's G2G uses home Wi-Fi), with monthly total cost, plus a cheaper and a premium option.
-4. Note risks: shared/blacklisted IP ranges, ASN checks, IP-to-timezone/locale mismatch, how to test an IP before use (the leak check the phone uses).
+## Next steps
+1. Queen Hora reviews `docs/proxy-research-2026-12.md` and picks a tier: **Best Value (`$16.50-$19.50/mo`)**, **Best Value Alt Oxylabs (`~$16.50-$20/mo`, needs solo KYC)**, **Cheaper (`$14.50-$15/mo`)**, or **Premium Hybrid (`~$146-$198/mo`)**.
+2. Pay from the real Indonesian IP (never a US VPN) via Jago/Jenius/BRImo Visa, USD-billed PayPal, or self-custody USDC (CoinGate dropped USDT Mar 2025) / USDT (Cryptomus).
+3. Buy 1 test IP first, turn auto-replace OFF and auto-renew ON, and run the Section 5 ASN/Spur/ProxyCheck/`robot leak`/upload-speed audit within the vendor's 24h swap window before scaling to all 5 US IPs.
 
-## Done when
-`docs/proxy-research-2026-12.md` (<= 200 lines) with a comparison table, sources, and a clear recommendation is pushed to RobotApp main (docs only commit), this file updated with Status waiting and "Needs user: pick a proxy option".
+## Open problems
+- Live Indonesia Static ISP stock and cart prices on Proxy-Seller, IPRoyal, and MarsProxies are dashboard-gated.
+- Oxylabs solo KYC pass rate from Indonesia (~25% rejection overall) and Gmail/YouTube target status on Dedicated ISP need a pre-purchase support check.
+- Real `sing-box` `UDP ASSOCIATE` behavior on Oxylabs, IPRoyal, and MarsProxies US ISP ports needs a 1-IP live test (Proxy-Seller docs claim UDP, but our `2026-11-22` test measured `0x07` refused).
+- Hardware separation caveat: even on separate IPs, Une's 2 US brands on the same Infinix still share TEE Widevine L1 (`docs/debate/08-test-T2.md`).
 
-## Hard rules (owner, always)
-- Queen Hora is away: never ask questions; decide with the safest recommended option and write the choice in this file.
-- Never read or print secrets, .env values, tokens or passwords; never write them in files. Never type passwords or codes on a device; never solve a CAPTCHA (stop and log it). Never press Post/Share/Upload.
-- Phone: Infinix only (wireless serial adb-0953925324001286-5g4Eab._adb-tls-connect._tcp). Never touch User 0, the Samsung (SM_*, 192.168.1.67:*) or GTA 6 Clips. Live phone tests only in User 11 (vtubers test brand, brand a3fbbea9b9fb493bb1473577aa94ad95). Take the shared PhoneLock (robotapp/window.py, data/phone.lock in the RobotApp main checkout); wait for it, never break it. Your phone priority is LOWEST, after NSF2 YouTube, NSF2 fixes and niche image check. Start under 43 C, stop at 45 C. No phone use 05:30-10:00 WIB. Never uninstall apps or clear app data.
-- Laptop live tests: only vtubers Chameleon profiles; check the brand id before each launch; one laptop run at a time.
-- Git: work only in your worktree and branch. Stage files by name, `git commit -- <paths>`, Conventional Commits, no AI attribution lines, push often. Never merge to main (the PM lands work). Write this task file in the MAIN checkout of its repo and push it after each step.
-- Do not edit files owned by other live tasks (handoffs/nsf2-*.md, niche-*.md, laptop-warmup-parity.md).
+## Decisions and lessons
+- Current NY vendor confirmed from `ClipMaker/docs/decisions.md` (`2026-11-10`): **Proxy-Seller** Dedicated US ISP (`$3/IP/mo`, BRImo Visa, Verizon Business `AS701`, port `53` blocked, UDP `0x07`).
+- Never insert an Indonesian SIM into the Infinix (`robotapp/leakcheck.py` requires `gsm.sim.state=ABSENT` for the 3 US Spaces). For mobile-grade ID isolation, use an external 4G MiFi hotspot or a separate ID ISP proxy.
+- Split Queen Hora's 3 US brands and Une's 2 US brands across two vendors so they cannot land in the same `/24` subnet.
+- Keep `verify_static_ip_lock()` intact: daily warmup burns `~10-20 GB/mo` per brand, so Static Residential (ISP) with `>=100 GB/IP` or unlimited FUP beats pay-per-GB rotating residential (`$150-$800/mo`).
+
+## Where to look
+- Full report: `docs/proxy-research-2026-12.md`
+- Phone VPN & leak checks: `robotapp/vpn.py`, `robotapp/leakcheck.py`, `docs/proxy-udp-handoff-prompt.md`, `docs/proxy-vendor-ticket-2026-11-22.md`
+- Laptop proxy code: `../CustomBrowser/app/src/daemon/{proxies,gost-relay,proxy-mux,fast-camoufox}.ts`, `../CustomBrowser/app/ui/src/ProxiesView.tsx`, `../ClipMaker/daemon_client.py`
