@@ -189,3 +189,110 @@ def test_youtube_shorts_loop_skips_redundant_ocr_on_quick_skip_and_records_organ
     assert screen.ocr_calls <= driver.videos_seen
     feed_items = [e for e in events if e.get("t") == "feed_item"]
     assert len(feed_items) >= 1
+
+
+def test_youtube_longform_skips_ad_reveals_video_player_desc_and_retries_second_card() -> None:
+    events: list[dict] = []
+    spec = WarmupSpec(
+        job_id="yt-bug2b-preroll-fallback",
+        brand="vtubers",
+        brand_id=VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="p1",
+        profile_id="prof-yt",
+        platform="youtube",
+        day_index=1,
+        targets={"watch_time_s": 300, "likes": 0, "subscribes": 0, "comments": 0, "saves": 0, "off_niche": 0},
+        account_handle="vtubersclips90",
+        seed_and_steer=True,
+        test_mode=False,
+    )
+    phone = FakePhone(guard=fake_warmup_guard())
+    phone.serial = "test-live-serial"
+
+    class _AdAndSecondCardScreen:
+        def __init__(self) -> None:
+            self.state = "channel_home"
+            self.ad_polls = 0
+            self.hud_revealed = False
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def tap(self, el: Element) -> None:
+            if el.says("Videos"):
+                self.state = "channel_videos"
+            elif "upcoming premiere" in f"{el.text} {el.desc}".lower():
+                self.state = "dead_card"
+            elif "karaoke highlight" in f"{el.text} {el.desc}".lower():
+                self.state = "preroll_ad"
+                self.ad_polls = 0
+                self.hud_revealed = False
+            elif el.says("Skip"):
+                self.state = "long_playing"
+
+        def tap_xy(self, _x: int, _y: int) -> None:
+            if self.state == "long_playing":
+                self.hud_revealed = True
+
+        def press_back(self) -> None:
+            if self.state in {"dead_card", "preroll_ad", "long_playing"}:
+                self.state = "channel_videos"
+
+        def swipe_curve(self, _plan) -> None:
+            return None
+
+        def elements(self, force_ocr: bool = False) -> list[Element]:
+            del force_ocr
+            if self.state == "channel_home":
+                return [
+                    Element(text="Home", bounds=(40, 620, 220, 700), clickable=True),
+                    Element(text="Videos", bounds=(240, 620, 440, 700), clickable=True),
+                ]
+            if self.state == "channel_videos":
+                return [
+                    Element(text="Videos", bounds=(240, 620, 440, 700), clickable=True, selected=True),
+                    Element(
+                        desc="hololive Upcoming Premiere 5 minutes, 0 seconds - play video",
+                        bounds=(20, 820, 1060, 1060),
+                        clickable=True,
+                    ),
+                    Element(
+                        desc="hololive Karaoke Highlight 9 minutes, 10 seconds - play video",
+                        bounds=(20, 1120, 1060, 1360),
+                        clickable=True,
+                    ),
+                ]
+            if self.state == "dead_card":
+                return [Element(text="Premiering soon", bounds=(40, 740, 800, 820))]
+            if self.state == "preroll_ad":
+                self.ad_polls += 1
+                if self.ad_polls < 2:
+                    return [Element(text="Ad · 0:05", bounds=(40, 580, 300, 640))]
+                return [Element(text="Skip", bounds=(820, 560, 1040, 650), clickable=True)]
+            # long_playing uses desc="Video player" (Infinix Android 13 surface) with hidden HUD until tapped
+            els = [
+                Element(desc="Video player", bounds=(0, 80, 1080, 690)),
+                Element(text="hololive Karaoke Highlight", bounds=(40, 740, 960, 820)),
+            ]
+            if self.hud_revealed:
+                els.append(
+                    Element(
+                        desc="Pause video",
+                        resource_id="com.google.android.youtube:id/play_pause_button",
+                        bounds=(480, 320, 600, 440),
+                        clickable=True,
+                    )
+                )
+            return els
+
+    screen = _AdAndSecondCardScreen()
+    now_t = [100.0]
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, clock=lambda: now_t[0], sleep=lambda s: now_t.__setitem__(0, now_t[0] + s))
+    yt = YouTubeWarmup(driver)
+    watched = yt._watch_seed_channel("kosekibijou", "Koseki Bijou Ch. hololive-EN", deadline=now_t[0] + 600.0, max_long=1)
+
+    assert watched >= 1
+    long_events = [e for e in events if e.get("t") == "seed_watch" and e.get("kind") == "long"]
+    assert len(long_events) == 1
+    assert float(long_events[0]["watch_s"]) >= 180.0

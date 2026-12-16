@@ -1570,7 +1570,8 @@ class YouTubeWarmup:
             if (
                 (verified_state is not None and verified_state.exhausted())
                 or seeded_count >= max_seeded
-                or (not long_session and watched < 3)
+                or (not long_session and watched < 2)
+                or (not long_session and self._seed_watch_left(seed_deadline_t) < 60.0)
                 or not self._seed_watch_left(seed_deadline_t)
             ):
                 break
@@ -2166,6 +2167,7 @@ class YouTubeWarmup:
                 self.driver.sleep(1.5)
             seen = set()
             shorts_watched = 0
+            scrolled_shorts = False
             max_shorts = 1 if self.spec.test_mode else 3
             for index in range(1 if self.spec.test_mode else 6):
                 if shorts_watched >= max_shorts or not self._seed_watch_left(deadline):
@@ -2183,7 +2185,15 @@ class YouTubeWarmup:
                 )
                 min_tile_top = max(height * 0.16, tab_bottom)
                 tiles = self._channel_shorts_tiles(els, width, height, min_tile_top)
-                if index >= len(tiles) or not self.driver.safe_tap(tiles[index]):
+                if index >= len(tiles) and not scrolled_shorts and not self.spec.test_mode and hasattr(self.screen, "swipe_curve"):
+                    scrolled_shorts = True
+                    self._scroll_channel_results(width, height)
+                    els = filter_app_elements(self.screen.elements())
+                    tiles = self._channel_shorts_tiles(els, width, height, min_tile_top)
+                    tile_idx = 0
+                else:
+                    tile_idx = index - len(tiles) if scrolled_shorts and index >= len(tiles) else index
+                if tile_idx < 0 or tile_idx >= len(tiles) or not self.driver.safe_tap(tiles[tile_idx]):
                     break
                 self.driver.sleep(1.8)
                 self._skip_preroll_if_present()
@@ -2271,19 +2281,52 @@ class YouTubeWarmup:
                 return cur_els
             if any(e.resource_id.endswith((":id/search_query", ":id/search_edit_text")) for e in cur_els):
                 return cur_els
-            player_box = next(
+            # If the long-form player opened paused, tap Play once to start playback.
+            play_btn = next(
                 (
                     e for e in cur_els
-                    if e.resource_id.endswith((":id/watch_player", ":id/player_view", ":id/player_fragment_container"))
-                    and e.area > 0
+                    if e.enabled and e.resource_id.endswith(":id/play_pause_button") and e.says("Play video")
                 ),
                 None,
             )
-            has_watch_surface = player_box is not None or any(
-                e.resource_id.endswith((":id/next_gen_watch_layout", ":id/watch_while_time_bar_view"))
-                or e.says("Minimize")
-                or e.says("Collapse")
+            if play_btn is not None and self.driver.safe_tap(play_btn):
+                self.driver.sleep(0.6)
+                cur_els = self._read_checked_elements()
+                if self._seed_playing(cur_els, shorts=False):
+                    return cur_els
+            player_box = next(
+                (
+                    e for e in cur_els
+                    if e.area > 0
+                    and (
+                        e.says("Video player")
+                        or e.resource_id.endswith((
+                            ":id/watch_player",
+                            ":id/player_view",
+                            ":id/player_fragment_container",
+                            ":id/youtube_controls_overlay",
+                        ))
+                    )
+                ),
+                None,
+            )
+            has_channel_tabs = any(
+                height * 0.08 <= e.bounds[1] <= height * 0.72 and e.says("Videos")
                 for e in cur_els
+            )
+            has_watch_surface = player_box is not None or (
+                not has_channel_tabs
+                and any(
+                    e.resource_id.endswith((
+                        ":id/next_gen_watch_layout",
+                        ":id/next_gen_watch_container",
+                        ":id/watch_while_time_bar_view",
+                    ))
+                    or e.says("Minimize")
+                    or e.says("Collapse")
+                    or e.says("Enter fullscreen")
+                    for e in cur_els
+                )
             )
             if not has_watch_surface:
                 return cur_els
@@ -2300,7 +2343,18 @@ class YouTubeWarmup:
             else:
                 return cur_els
             self.driver.sleep(0.6)
-            return self._read_checked_elements()
+            after = self._read_checked_elements()
+            play_after = next(
+                (
+                    e for e in after
+                    if e.enabled and e.resource_id.endswith(":id/play_pause_button") and e.says("Play video")
+                ),
+                None,
+            )
+            if play_after is not None and self.driver.safe_tap(play_after):
+                self.driver.sleep(0.6)
+                after = self._read_checked_elements()
+            return after
 
         def _watch_videos_section() -> None:
             nonlocal watched
@@ -2311,9 +2365,14 @@ class YouTubeWarmup:
                 return
             if not videos.selected:
                 self.driver.sleep(1.5)
-            for index in range(1 if self.spec.test_mode else max_long):
+            long_target = 1 if self.spec.test_mode else max_long
+            long_watched = 0
+            max_tries = 1 if self.spec.test_mode else min(5, long_target + 2)
+            for index in range(max_tries):
+                if long_watched >= long_target:
+                    break
                 remaining = self._seed_watch_left(deadline)
-                if remaining <= (45.0 if index else 0.0):
+                if remaining <= (45.0 if long_watched else 0.0):
                     break
                 els = filter_app_elements(self.screen.elements())
                 cards = self._video_cards(els, width, height)
@@ -2331,7 +2390,12 @@ class YouTubeWarmup:
                 cur = self._read_checked_elements()
                 cur = _reveal_long_controls(cur)
                 if not self._seed_playing(cur, shorts=False):
-                    log.info("youtube seed Videos tab (%s): long-form player not confirmed playing", handle)
+                    sample = [
+                        (e.resource_id.rsplit("/", 1)[-1], (e.desc or "")[:40], (e.text or "")[:40], e.bounds)
+                        for e in cur
+                        if e.resource_id or e.desc or e.text
+                    ][:12]
+                    log.info("youtube seed Videos tab (%s): long-form player not confirmed playing; sample=%s", handle, sample)
                     self._back_to_channel(handle)
                     continue
                 parsed = parse_duration_s(f"{cards[index].text} {cards[index].desc}")
@@ -2342,6 +2406,7 @@ class YouTubeWarmup:
                     self.driver.begin_item("niche", est_len_s=parsed, len_src="ui" if parsed else "", long_form=True)
                     self._watch_seed_item(handle, dwell, short=False)
                     watched += 1
+                    long_watched += 1
                 self._back_to_channel(handle)
 
         if self.spec.day_index <= 1 and max_long > 0:
@@ -2389,15 +2454,36 @@ class YouTubeWarmup:
             self.driver.emit_engagement("subscribe", key, target_kind="channel", author_handle=handle)
 
     def _skip_preroll_if_present(self) -> None:
-        for _ in range(3):
+        max_loops = 3 if self.spec.test_mode else 8
+        for _ in range(max_loops):
             els = filter_app_elements(self.screen.elements())
-            skip = find_exact(els, "Skip") or find(els, "Skip ad") or find(els, "Skip Ads")
-            if skip is not None:
-                self.driver.sleep(1.2)
+            skip = (
+                next(
+                    (
+                        e for e in els
+                        if e.enabled and e.clickable
+                        and e.resource_id.endswith((":id/skip_ad_button", ":id/skip_ad_button_text"))
+                    ),
+                    None,
+                )
+                or find_exact(els, "Skip")
+                or find(els, "Skip ad")
+                or find(els, "Skip Ads")
+            )
+            if skip is not None and skip.enabled:
+                self.driver.sleep(1.0)
                 self.driver.safe_tap(skip)
                 self.driver.sleep(1.0)
                 return
-            if any("sponsored" in f"{e.text} {e.desc}".lower() for e in els):
+            has_ad = any(
+                e.resource_id.endswith((":id/ad_progress_text", ":id/ad_countdown", ":id/ad_badge", ":id/skip_ad_button"))
+                or any(
+                    tok in f"{e.text} {e.desc}".lower()
+                    for tok in ("sponsored", "visit advertiser", "skip in ", "ad ·", "ad •", "skip ad")
+                )
+                for e in els
+            )
+            if has_ad:
                 self.driver.sleep(2.0)
             else:
                 return
@@ -2473,7 +2559,7 @@ class YouTubeWarmup:
         re_q_idx = 1 if len(queries) > 1 else 0
         seen_shorts_keys: set[str] = set()
 
-        for _ in range(60):
+        for _ in range(120):
             if self.driver.watch_s >= total_target_s:
                 break
             raw_els = self.screen.elements()
