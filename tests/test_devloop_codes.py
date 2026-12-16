@@ -406,7 +406,7 @@ def test_devloop_snapshot_existing_no_shell_and_timestamp() -> None:
     assert result == set()
     assert phone.shell_calls == []
     assert DevloopCodeReader._SNAPSHOT_SINCE[(alias, "tiktok")] == 1700000123
-    assert DevloopCodeReader._SNAPSHOT_SINCE[("", "tiktok")] == 1700000123
+    assert ("", "tiktok") not in DevloopCodeReader._SNAPSHOT_SINCE
     with LocalServer(lambda req: (200, {"code": "408126"})) as server:
         code = DevloopCodeReader.poll_fresh_code(
             phone,
@@ -1116,10 +1116,11 @@ def test_instagram_signup_dry_run_devloop_stops_before_terms(monkeypatch) -> Non
         ig = InstagramLogin(phone, screen, None, user=11)
         res = ig.signup_account(alias, Secret("TestPass!123"), INSTAGRAM_PKG, dry_run=True)
         assert res.ok is True and res.dry_run is True and res.logged_in is False
-        assert res.stopped_on == "instagram_signup_terms:I agree"
+        assert res.stopped_on == "instagram_signup_code_form"
         assert "I agree" not in screen.taps
-        assert code in screen.typed
-        assert screen.state == "su_terms"
+        assert code not in screen.typed
+        assert screen.secrets_typed == []
+        assert screen.state == "su_code"
         assert_devloop_flow_clean(phone, server, alias, "instagram")
     assert calls == {"google_add": 0, "sync_gmail": 0}
 
@@ -1350,10 +1351,11 @@ def test_cli_fake_account_instagram_signup_devloop_live_and_dry_run(monkeypatch,
             acct_dry = [e for e in events if e.get("t") == "account"]
             assert acct_dry and acct_dry[-1]["ok"] is True and acct_dry[-1]["dry_run"] is True
             assert acct_dry[-1]["logged_in"] is False
-            assert acct_dry[-1]["stopped_on"] == "instagram_signup_terms:I agree"
+            assert acct_dry[-1]["stopped_on"] == "instagram_signup_code_form"
             assert "I agree" not in screen_dry.taps
-            assert code in screen_dry.typed
-            assert screen_dry.state == "su_terms"
+            assert code not in screen_dry.typed
+            assert screen_dry.secrets_typed == []
+            assert screen_dry.state == "su_code"
             assert calls == {"google_add": 0, "sync_gmail": 0}
             assert_no_dumpsys_notification_or_account(phone_dry)
             dry_requests = [

@@ -55,7 +55,7 @@ BLOCKED_EMAILS = frozenset({
 def check_account_allowed(*, profile_id: str = "", email: str = "") -> None:
     """Reject protected GTA 6 Clips profile IDs and email addresses."""
     pid = profile_id.strip()
-    if pid and pid in BLOCKED_PROFILE_IDS:
+    if pid and pid.lower() in BLOCKED_PROFILE_IDS:
         raise RobotError(f"refusing protected GTA 6 Clips profile {pid}")
     addr = email.strip().lower()
     if addr and addr in BLOCKED_EMAILS:
@@ -674,10 +674,11 @@ class GmailCodeReader:
         return set(cls.extract_all_gmail_codes(dump, app=app))
 
     @classmethod
-    def _first_fresh(cls, candidates: Iterable[str], existing: set[str]) -> str:
+    def _first_fresh(cls, candidates: Iterable[str], existing: set[str], *, consume: bool = True) -> str:
         for code in candidates:
             if code and code not in existing and code not in cls._CONSUMED_CODES:
-                cls._CONSUMED_CODES.add(code)
+                if consume:
+                    cls._CONSUMED_CODES.add(code)
                 return code
         return ""
 
@@ -783,9 +784,10 @@ class GmailCodeReader:
         sleep_fn = time.sleep if sleep is None else sleep
         if code_provider is not None:
             raw = (code_provider() or "").strip()
-            digits = re.sub(r"\D", "", raw)
+            digits = raw if re.fullmatch(r"\d{6}", raw) else ""
             if len(digits) == 6:
-                cls._CONSUMED_CODES.add(digits)
+                if not dry_run:
+                    cls._CONSUMED_CODES.add(digits)
                 return digits
             if dry_run:
                 return ""
@@ -804,7 +806,7 @@ class GmailCodeReader:
         while time.monotonic() < notif_deadline:
             try:
                 dump = phone.shell("dumpsys notification --noredact", timeout=20)
-                code = cls._first_fresh(cls.extract_all_gmail_codes(dump, app=app), existing)
+                code = cls._first_fresh(cls.extract_all_gmail_codes(dump, app=app), existing, consume=not dry_run)
                 if code:
                     if emit:
                         emit({"t": "info", "name": "code", "source": "gmail_notification"})

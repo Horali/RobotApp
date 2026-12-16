@@ -665,11 +665,12 @@ def test_instagram_logout_login_signup_from_fixtures(monkeypatch, tmp_path) -> N
     su_dry_code = ig.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), INSTAGRAM_PKG, dry_run=True)
     assert su_dry_code.ok is True and su_dry_code.stopped_on == "instagram_signup_code_form"
 
-    # Signup dry-run stops BEFORE final 'I agree' when code provided
+    # Signup dry-run still stops at code screen even when code is provided (never mutates signup)
     screen.state = "logged_out"
     inbox_code["val"] = "552211"
-    su_dry_terms = ig.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), INSTAGRAM_PKG, dry_run=True)
-    assert su_dry_terms.ok is True and su_dry_terms.stopped_on == "instagram_signup_terms:I agree"
+    su_dry_with_code = ig.signup_account("horalixscripts9@gmail.com", Secret("testpw123"), INSTAGRAM_PKG, dry_run=True)
+    assert su_dry_with_code.ok is True and su_dry_with_code.stopped_on == "instagram_signup_code_form"
+    assert "552211" not in screen.typed
     assert "I agree" not in screen.taps
 
 
