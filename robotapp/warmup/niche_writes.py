@@ -6,6 +6,7 @@ import logging
 from difflib import SequenceMatcher
 
 from ..ui import Element, find_exact
+from . import rules
 from .base import SessionCutoff, filter_app_elements, is_already_liked
 from .plan import is_own_account, norm_handle
 
@@ -200,15 +201,20 @@ def maybe_like_current_niche_item(
     target_id: str,
     author_handle: str,
     caption: str = "",
-    prob: float = 0.65,
+    prob: float | None = None,
 ) -> bool:
     """Like the active watched niche item when target, watch-% gate, and gap rules pass."""
     driver = worker.driver
+    if not getattr(driver, "allow_writes", True):
+        return False
+    if driver.item is not None and driver.item.get("kind") != "niche":
+        return False
     if not target_id or driver.remaining("likes") <= 0 or driver.has_engaged("like", target_id):
         return False
     if not driver.can_write("like"):
         return False
-    if not worker.spec.test_mode and driver.likes > 0 and driver.rng.random() >= prob:
+    eff_prob = float(rules.rule("niche_inline_like_prob")) if prob is None else float(prob)
+    if not worker.spec.test_mode and driver.likes > 0 and driver.rng.random() >= eff_prob:
         return False
 
     width, _ = worker.screen.size()

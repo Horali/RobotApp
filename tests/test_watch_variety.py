@@ -10,11 +10,13 @@ from robotapp.fake import FakePhone, fake_warmup_guard
 from robotapp.ui import Element
 from robotapp.warmup.base import WarmupSessionDriver, WarmupSpec
 from robotapp.warmup.watch_variety import (
+    niche_like_probability,
     open_youtube_channel_older_upload,
     parse_age_days,
     plan_deep_scrolls,
     select_diverse_candidates,
     should_visit_niche_profile,
+    watched_to_end,
 )
 from robotapp.warmup.watched_memory import WatchedVideoMemory
 from robotapp.warmup.youtube import YouTubeWarmup
@@ -193,3 +195,44 @@ def test_open_youtube_channel_older_upload_opens_videos_tab_and_picks_older_card
     assert any(ev.get("t") == "variety_visit" and ev.get("kind") == "channel_videos" for ev in events)
     assert mem.has_watched(VTUBERS, "youtube", creator="@KosekiBijou", title="Classic Biboo Debut Stream", now=T0)
     assert screen.state == "shorts"
+
+
+def test_niche_like_probability_lifts_end_watched_niche_only_and_blocks_off_niche() -> None:
+    for platform, expected_floor in (("instagram", 0.25), ("tiktok", 0.14), ("youtube", 0.12)):
+        spec = WarmupSpec.from_json(
+            {
+                "proto": 1,
+                "job_id": f"like-{platform}",
+                "brand": "vtubers Clips",
+                "brand_id": VTUBERS,
+                "user": 11,
+                "profile_id": f"p-{platform}",
+                "platform": platform,
+                "day_index": 3,
+                "targets": {"watch_time_s": 1800, "likes": 4},
+                "test_mode": False,
+            }
+        )
+        driver = WarmupSessionDriver(
+            spec, FakePhone(guard=fake_warmup_guard()), _DummyChannelScreen(), lambda _e: None, sleep=lambda _s: None,
+        )
+        # Off-niche clip: strictly 0.0 even if watched fully.
+        driver.begin_item("off", est_len_s=30.0, len_src="given", mode="watch")
+        driver.watch_slice_loop(30.0)
+        assert not watched_to_end(driver)
+        assert niche_like_probability(driver, 4, 50.0) == 0.0
+
+        # Partial niche clip (80% watched, mode="partial"): no end-watch lift, plain action_probability (4/50=0.08).
+        driver.begin_item("niche", est_len_s=30.0, len_src="given", mode="partial")
+        driver.watch_slice_loop(24.0)
+        assert not watched_to_end(driver)
+        assert abs(niche_like_probability(driver, 4, 50.0) - 0.08) < 1e-6
+
+        # Niche clip watched to the end (100%, mode="full"): lifted to platform floor inside research band.
+        driver.begin_item("niche", est_len_s=30.0, len_src="given", mode="full")
+        driver.watch_slice_loop(30.0)
+        assert watched_to_end(driver)
+        assert niche_like_probability(driver, 4, 50.0) == expected_floor
+        # Still 0.0 when remaining likes target is 0 (respects day1_max & daily target).
+        assert niche_like_probability(driver, 0, 50.0) == 0.0
+

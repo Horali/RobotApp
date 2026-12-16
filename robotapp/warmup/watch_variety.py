@@ -16,8 +16,9 @@ from datetime import datetime
 from typing import Any, Callable, TypeVar
 
 from ..ui import Element
+from . import rules
 from .base import filter_app_elements, is_safe_warmup_target
-from .plan import is_own_account, norm_handle, parse_duration_s, plan_long_watch_s
+from .plan import action_probability, is_own_account, norm_handle, parse_duration_s, plan_long_watch_s
 from .watched_memory import WatchedVideoMemory
 
 log = logging.getLogger("robotapp")
@@ -203,6 +204,42 @@ def should_visit_niche_profile(
     if not force and watch_left_s < 45.0:
         return False
     return force or driver.rng.random() < prob
+
+
+def watched_to_end(driver: Any) -> bool:
+    """True only when the current open item is a niche clip watched to completion (never off-niche)."""
+    item = getattr(driver, "item", None)
+    if not isinstance(item, dict):
+        return False
+    if item.get("kind") != "niche" or item.get("mode") == "quick_skip":
+        return False
+    pct = float(driver.effective_item_pct())
+    if item.get("long_form"):
+        floor_s = float(rules.rule("long_form_min_watch_s_before_write"))
+        return pct >= 0.90 or (not driver.spec.test_mode and float(item.get("watched_s") or 0.0) >= floor_s)
+    if pct >= 0.95:
+        return True
+    need = float(rules.per_platform("min_watch_pct_before_write", driver.spec.platform))
+    return item.get("mode") in ("full", "rewatch") and pct >= need
+
+
+def niche_like_probability(driver: Any, remaining_likes: int, est_items_left: float) -> float:
+    """Like chance inside research caps: slightly higher on niche videos watched to the end, zero off-niche."""
+    if remaining_likes <= 0:
+        return 0.0
+    item = getattr(driver, "item", None)
+    if isinstance(item, dict):
+        kind = str(item.get("kind") or "")
+        if kind in ("off", "owed", "ad") or item.get("mode") == "quick_skip":
+            return 0.0
+    base = action_probability(remaining_likes, est_items_left, driver.spec.test_mode)
+    if driver.spec.test_mode:
+        return base
+    if not watched_to_end(driver):
+        return base
+    boost = float(rules.rule("niche_end_like_boost"))
+    floor = float(rules.per_platform("niche_end_like_rate", driver.spec.platform))
+    return min(1.0, max(base * boost, floor))
 
 
 def open_youtube_channel_older_upload(
