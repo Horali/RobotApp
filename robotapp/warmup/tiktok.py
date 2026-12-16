@@ -1267,7 +1267,31 @@ class TikTokWarmup:
                 els = self.screen.elements()
 
             app_els = filter_app_elements(els)
+            live_kind = self._tiktok_live_kind(app_els)
+            if live_kind == "live_room":
+                log.info("tiktok warmup: exiting LIVE room")
+                self.screen.press_back()
+                self.driver.sleep(1.0)
+                continue
+            if live_kind == "live_preview":
+                log.info("tiktok warmup: skipping LIVE preview")
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                continue
+
+            if self._is_ad_or_live(app_els):
+                self.driver.begin_item("ad", mode="ad")
+                self.driver.watch_slice_loop(1.5 if self.spec.test_mode else self.driver.rng.uniform(3.5, 6.5))
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                continue
+
             creator, caption = self._extract_meta(app_els)
+            if is_own_account(creator, self.spec.own_handles):
+                log.info("tiktok warmup: skipping own account @%s", norm_handle(creator))
+                self.driver.swipe_next_feed_item()
+                continue
+
             combined = f"{creator} {caption}".strip()
             live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
             enriched = enrich_feed_niche(
@@ -1296,10 +1320,7 @@ class TikTokWarmup:
             niche_text = sig.text or combined
             niche_creator = sig.primary_handle or creator
             img_reason = enriched.reason if enriched.source == "local_image" else ""
-            fyp_entry = niche_text or img_reason
-            if fyp_entry:
-                seen_fyp_texts.append(fyp_entry)
-                seen_fyp_img_hits.append(bool(img_reason))
+            img_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
 
             live_kind = self._tiktok_live_kind(app_els)
             if live_kind == "live_room":
@@ -1320,10 +1341,17 @@ class TikTokWarmup:
                 self.driver.swipe_next_feed_item()
                 continue
 
-            if is_own_account(creator, self.spec.own_handles):
-                log.info("tiktok warmup: skipping own account @%s", norm_handle(creator))
+            if is_own_account(niche_creator or creator, self.spec.own_handles) or is_own_account(
+                creator, self.spec.own_handles
+            ):
+                log.info("tiktok warmup: skipping own account @%s", norm_handle(niche_creator or creator))
                 self.driver.swipe_next_feed_item()
                 continue
+
+            fyp_entry = (niche_text or img_reason).strip()
+            if fyp_entry:
+                seen_fyp_texts.append(fyp_entry)
+                seen_fyp_img_hits.append(bool(img_reason))
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
             kind = self.driver.clip_kind(
@@ -1389,6 +1417,7 @@ class TikTokWarmup:
             from .organic_feed import observe_organic_feed_item
 
             post_img_reason = img_reason if same_creator else ""
+            post_img_dhash = img_dhash if same_creator else ""
             observe_organic_feed_item(
                 self.driver,
                 platform="tiktok",
@@ -1397,6 +1426,7 @@ class TikTokWarmup:
                 caption=f_caption,
                 screen_size=self.screen.size(),
                 image_reason=post_img_reason,
+                image_dhash=post_img_dhash,
             )
             matched = bool(post_img_reason) or self.driver.is_niche_text(
                 f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text,
