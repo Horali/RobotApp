@@ -722,3 +722,25 @@ def test_rt033_google_login_blocks_accidental_signup_on_birthday_and_nickname_wa
             TikTokLogin(phone, scr, None, user=11, incidents_dir=tmp_path / wall_name).login_account(
                 "une.clips@gmail.com", None, method="google"
             )
+
+
+@pytest.mark.parametrize(
+    "wall_text",
+    [
+        "Verification code",
+        "Security code",
+        "Enter the code",
+        "Two-step verification",
+        "Two-factor",
+        "2FA",
+        "Authenticator",
+        "We suspended your account",
+        "Account suspended",
+        "Confirm you're human",
+        "Confirm your info",
+    ],
+)
+def test_rt089_google_stop_blocks_verification_code_and_suspended_account(wall_text: str) -> None:
+    tt = TikTokLogin(_Phone(), _Screen("s", {"s": []}, _Phone()), None, user=11)
+    with pytest.raises(NeedsHuman):
+        tt._stop_if_google_blocked([_el(wall_text)], step="rt089", job_id="j-rt089")
