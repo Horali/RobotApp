@@ -520,3 +520,38 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 ### 5. Review highlights (details in `docs/nsf2-review.md`)
 - `explore/nsf2-youtube` (`b3dbe8d`, `5e4385d`) introduced **`0` new CRITICAL or HIGH issues**.
 - Logged minor MEDIUM **`M-C15-1`**: `ui.py:1063` checks an explicit 5-tuple instead of `_is_fatal_guard_error(exc)` (omitting `SessionCutoff`), and `ui.py:928, 935` (`_tap_u2_field`, called by `_recover_text_focus`) catches bare `Exception: pass` around `self.tap_xy(...)`. `M-C12-3` remains open on OCR-only caption normalization (`5e4385d`).
+
+---
+
+## Cycle 16 — 2026-12-16 21:07–21:30 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 16 Tip SHA | Status in Cycle 16 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `c4ef781` | `458724c` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `cdc1dd5` | `cdc1dd5` | Already up to date |
+| `origin/explore/nsf2-youtube` | `5e4385d` | `5db1c13` | Merged cleanly -> `769490a` (0 conflicts; 2 new commits: `07396cd`, `5db1c13`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `6ebc4f6` | `6ebc4f6` | Already up to date (`0` CRITICAL/HIGH) |
+
+### 2. Conflicts and resolutions
+- **0 conflicts** (`769490a`). All 5 branches are ancestors of `769490a`.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`0a21945` / `458724c` vs `769490a`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result: **`2176 passed, 0 failed, 0 skipped, 0 errors`** (`2176` total, duration `20m 19s`, `EXIT_CODE=0`) — **4th consecutive 100% GREEN full-suite run!**
+- **Delta since Cycle 15 (`2172 passed, 0 failed`):** `+4` new tests (`+2` `tests/test_nsf2_allow_writes.py`, `+1` `tests/test_nsf2_feed_refresh.py`, `+1` `tests/test_youtube_seed_niche.py`); `0` regressions.
+
+### 5. Review highlights (details in `docs/nsf2-review.md`)
+- `explore/nsf2-youtube` (`07396cd`, `5db1c13`) **CLOSED Cycle 1 `H5`** (`niche_writes.py:112-275` now refreshes live elements with YouTube Litho OCR when needed and verifies `_author_matches()` before tapping Like or Follow/Subscribe across all 3 platforms, plus `youtube.py:2452-2459`), waited for pull-to-refresh spinners in `first_post.py:483-507, 601-606`, and tracked `filter_applied` separately from `filtered` when a tall Sponsored ad sits above `View Channel` (`youtube.py:1316-1425`).
+- **`0` new CRITICAL or HIGH issues.** Logged minor MEDIUM **`M-C16-1`** (`niche_writes.py:165-175` `_author_matches` returns `True` when `live` handle is empty, e.g. on an ad overlay lacking `@handle`).
