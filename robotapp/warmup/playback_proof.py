@@ -1133,11 +1133,14 @@ class PlaybackProofObserver:
                 if start_ok and not middle_attempted and eff_s > 0 and elapsed_after >= eff_s * 0.4:
                     capture_middle()
 
+            prev_proof_active = getattr(driver, "_playback_proof_active", False)
+            driver._playback_proof_active = True
             driver.sleep = observed_sleep
             try:
                 spent = watch_fn(seconds)
             finally:
                 driver.sleep = base_sleep
+                driver._playback_proof_active = prev_proof_active
 
             if start_ok and seconds > 0 and not middle_attempted:
                 capture_middle()

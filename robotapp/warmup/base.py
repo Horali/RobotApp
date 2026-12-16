@@ -1076,7 +1076,11 @@ class WarmupSessionDriver:
             self._active_len_tracker = None
             return 0.0
         tracker = self._active_len_tracker
-        if total_s >= 4.0 and (tracker is None or not tracker.is_active()):
+        if (
+            total_s >= 4.0
+            and (tracker is None or not tracker.is_active())
+            and not getattr(self, "_playback_proof_active", False)
+        ):
             detach = getattr(self.screen, "detach", None)
             if callable(detach):
                 try:
