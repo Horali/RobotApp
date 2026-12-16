@@ -1617,6 +1617,21 @@ class YouTubeWarmup:
             if not self._seed_watch_left(deadline):
                 break
             els = filter_app_elements(self.screen.elements())
+            if (
+                any(e.says("Video player") for e in els)
+                and not any(e.resource_id.endswith(":id/search_query") for e in els)
+                and hasattr(self.screen, "press_back")
+            ):
+                self.screen.press_back()
+                self.driver.sleep(1.2)
+                els = filter_app_elements(self.screen.elements())
+                close_mini = next(
+                    (e for e in els if e.enabled and e.says("Close minimized player")),
+                    None,
+                )
+                if close_mini is not None and self.driver.safe_tap(close_mini):
+                    self.driver.sleep(0.8)
+                    els = filter_app_elements(self.screen.elements())
             can_scroll = attempt < max_attempts - 1 and hasattr(self.screen, "swipe_curve")
             expanding_sponsored_tops = [
                 e.bounds[1]
@@ -2771,7 +2786,7 @@ class YouTubeWarmup:
             menu_els: list[Element] = []
             menu_opened = False
             cur_res = res_els
-            for _more_try in range(2):
+            for _more_try in range(3):
                 if not self.driver.safe_tap(self._clickable_enclosing(cur_res, more_btn)):
                     break
                 self.driver.sleep(1.0)
@@ -2785,6 +2800,18 @@ class YouTubeWarmup:
                         cur_res = filter_app_elements(self.screen.elements())
                         if not any((e.resource_id or "").startswith("com.google.android.gms:") for e in cur_res):
                             break
+                    more_btn = next(
+                        (e for e in cur_res if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")),
+                        None,
+                    )
+                    if more_btn is None:
+                        break
+                    continue
+                if any(e.enabled and (e.says("Search filters") or e.says("Filters")) for e in menu_els):
+                    menu_opened = True
+                    break
+                if any(e.resource_id.endswith(":id/search_query") for e in menu_els):
+                    cur_res = menu_els
                     more_btn = next(
                         (e for e in cur_res if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")),
                         None,
