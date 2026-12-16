@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 18:43
+Updated: 2026-12-16 20:08
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 Touches: none
 
@@ -12,13 +12,13 @@ Five threads change the warmup robot across 5 branches: `explore/niche-seed-feed
 ## Where to work
 Worktree `C:\Users\child\PROJECTS\RobotApp-integ`, branch `explore/nsf2-integration`. Never push to the other branches; never edit the other worktrees. Task file in the main checkout `C:\Users\child\PROJECTS\RobotApp`. No phone use at all.
 
-## Current state (Cycle 14 complete at 2026-12-16 18:43 WIB)
-- **Merged & pushed:** `explore/nsf2-integration` at `85fb7f4` (tested merge `3df7934`), combining `niche-seed-feed-2` (`fddd6a7`), `nsf2-fixes` (`cdc1dd5`), `nsf2-youtube` (`d1b91d5`; newer `b3dbe8d`/`5e4385d` queued for Cycle 15), `nsf2-robustness` (`5d0cde9`), and `niche-image-check` (`6ebc4f6`).
-- **Conflicts:** Resolved `2` small conflicts cleanly in `3df7934` (`first_post.py` imports, `nichebench.py` `sample_probe_feed` TikTok LIVE + `own_handles` filter). `compileall` passed. Dry-run `git merge-tree origin/main HEAD` (`f71d25b` vs `3df7934`): `0` code conflicts (`1` doc conflict in `HANDOFF.md`).
-- **Full pytest suite (base Python 3.12, `21m 31s`):** **`2171 passed, 0 failed, 0 skipped`** (`EXIT_CODE=0` — **2nd consecutive 100% GREEN run!**).
+## Current state (Cycle 15 complete at 2026-12-16 20:08 WIB)
+- **Merged & pushed:** `explore/nsf2-integration` at `ce3a658` (tested merge `f30438c`), combining `niche-seed-feed-2` (`fddd6a7`), `nsf2-fixes` (`cdc1dd5`), `nsf2-youtube` (`5e4385d`, live `yt_fx_31` PASS, `yt_fx_34..36` queued), `nsf2-robustness` (`5d0cde9`), and `niche-image-check` (`6ebc4f6`).
+- **Conflicts:** `0` conflicts on `f30438c`. `compileall` passed. Dry-run `git merge-tree origin/main HEAD` (`c4ef781` vs `f30438c`): `0` code conflicts (`1` doc conflict in `HANDOFF.md`).
+- **Full pytest suite (base Python 3.12, `20m 28s`):** **`2172 passed, 0 failed, 0 skipped`** (`EXIT_CODE=0` — **3rd consecutive 100% GREEN run!**).
 - **Per-Branch PM Action Matrix updated in `docs/nsf2-review.md`:**
-  - `explore/niche-image-check`: **`0` open CRITICAL and `0` open HIGH findings!** Closed `H-N3 #2`, `H-C10-3`, `H-C10-4`, `H-C10-5`, `H-C10-6` parity, `M-C12-5`, `cli.py:2534,2575`, and `nichebench.py:209` (only minor MEDIUM `cli.py:2524` plain `NeedsHuman` & LOW `cli.py:3024` `LockHeld` exit code remain).
-  - `explore/nsf2-youtube`: Open CRITICALs `C11`, `C12`; top HIGHs `H-C12-3` (`_open_channel_filter`), `H-C11-1`; new MEDIUM `M-C13-1` (`has_os_dialog_id` + `gms_help_overlay` return).
+  - `explore/niche-image-check`: **`0` open CRITICAL and `0` open HIGH findings!** (Only minor MEDIUM `cli.py:2524` plain `NeedsHuman` & LOW `cli.py:3024` `LockHeld` exit code remain.)
+  - `explore/nsf2-youtube`: `0` new CRITICAL/HIGHs from `b3dbe8d`/`5e4385d` (minor MEDIUM `M-C15-1` on `ui.py:1063,928`); open CRITICALs `C11`, `C12`; top HIGHs `H-C12-3` (`_open_channel_filter`), `H-C11-1`.
   - `explore/nsf2-fixes`: Open CRITICALs `C2`, `C4`, `C6`, `C10`; top HIGHs `H-C12-1`, `H-C12-2`, `C-C3-2` residual, `H-N2` residual.
   - `explore/nsf2-robustness` & `explore/niche-seed-feed-2`: Open CRITICALs `C-N2`, `C-N3`, `C-N5`, `C10` (incl. `probe_device.py:1021,1027`); `C-N1`, `C3`, `C5`, `C7`, `C8`, `C9`, `C11`; shared `H-C11-1`.
 
