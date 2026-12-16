@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 14:43
+Updated: 2026-12-16 14:57
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -14,15 +14,16 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 2. `yt_fx_11` / `12` / `13`: `-EN`-dropped `Ch. hololive` titles + OCR `GuardedScreen` re-check (`59254f1`), USB/PiP/SFA/Launcher self-healing (`5dcfadf`), 40–94% Shorts OCR crop + 4 ONNX threads + 5–15s tail (`1d909c8`/`a86ec4a`).
 3. `yt_fx_15` / `16`: mid-watch `U2Screen.detach()` stalled `PlaybackProofObserver` 30–45s/clip (`efec4c6`); hot start (>40 C) throttled dumps & opened Recents before OCR (`07a7fbc` + cool <38.5 C).
 4. `yt_fx_19` (seed verified **7/9**): organic caption `"mr puzzles..."` false-triggered `CAPTCHA_WORDS` (`7b3147e`).
-5. `yt_fx_22` (`kosekibijou`, 6/6 seed Shorts watched + `@OuroKronii` organic hit + 1 subscribe, `0` VPN drops): 5/6 seed watches failed `identity_changed` because `scale=0.65` blurred white-on-video OCR text/spaces and raw OCR punctuation (`]】`, `~#`, `?!`/`?!?`, trailing `@`) jittered. Fixed in `1a239ed` (`scale=1.0` on cropped Shorts band + `_canonicalize_ocr_shorts_caption`, keeping strict `start==middle==end` proof intact).
+5. `yt_fx_22` (`kosekibijou`): `scale=0.65` blurred OCR text/spaces and punctuation jittered (`1a239ed`: `scale=1.0` + `_canonicalize_ocr_shorts_caption`).
+6. `yt_fx_23` (`hololive`): tapping `More options` landed in Google `Help` (`com.google.android.gms:id/gh_help_*`), stalling `_open_channel_filter` (`84f3005`: self-heal `gms_help_overlay` across all platforms in `base.py` + retry `_open_channel_filter`).
 
-## Live proof streak (target: 3/3 in a row, branch `dda29e9`)
+## Live proof streak (target: 3/3 in a row, branch `84f3005`)
 1. Prior passes: `yt_fx_18` (4 verified), `yt_fx_20` (4 verified); `yt_fx_21` verified 3/3 before external `AutoWirelessADB` `netsh` timeout dropped mDNS.
-2. Fresh 3/3 streak on `dda29e9`: queuing `yt_fx_23` (1/3), then `yt_fx_24` (2/3), `yt_fx_25` (3/3), then Cycle 10 review fixes (`C-C10-2`, `H-C10-8`) + 1 final live check.
+2. Fresh 3/3 streak on `84f3005`: queuing `yt_fx_24` (1/3), then `yt_fx_25` (2/3), `yt_fx_26` (3/3), then Cycle 10 review fixes (`C-C10-2`, `H-C10-8`) + 1 final live check.
 
-## Current state (2026-12-16 14:43)
-- Branch `explore/nsf2-youtube` (`dda29e9`) has `1a239ed` + merged `origin/explore/nsf2-fixes` (`cdc1dd5`), `75/75` targeted tests pass, pushed to `Horali`.
-- Phone on User 0, `Asia/Jakarta`, verified mDNS online; queuing `yt_fx_23` (1/3) via `data/run_yt_probe.ps1`.
+## Current state (2026-12-16 14:57)
+- Branch `explore/nsf2-youtube` (`84f3005`) is synced with peer branches, `68/68` targeted tests pass, pushed to `Horali`.
+- Phone on User 0, `Asia/Jakarta`, verified mDNS online; queuing `yt_fx_24` (1/3) via `data/run_yt_probe.ps1`.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
