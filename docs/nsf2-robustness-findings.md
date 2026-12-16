@@ -195,3 +195,15 @@ Branch `explore/nsf2-robustness` (strictly infrastructure/doc/test scope — zer
 - `C1`, `C10`, `H3` (`444fdee`), `H4`, `H12`, `H14`, `H26` (`483c4d6`), `M19` (`probe_device.py` fail-closed `am get-current-user` on `AdbPhone`, `nichebench.py` cleanup exception report-preservation), and pre-existing Section 5 `#2`, `#3`, `#5` (`_tap_start_if_present`), `#7` (`_cleanup_space`).
 - `yt_fx_12` USB-plug-in-during-`verified_mdns` cleanup failure (`709c4c0`): `select_pinned_transport_serial()` now supports `prefer_transport` when re-verifying an already-pinned `verified_mdns` transport in `_PinnedTransportAdbPhone._relink` and `probe_recovery._verify_exact_transport_and_hardware`, so plugging in the same Infinix phone's USB cable mid-run no longer triggers false `transport_unavailable` cleanup errors (still fail-closed on foreign/wrong-model/conflicting USB rows).
 - Full-suite verification (`709c4c0`): scoped `_AdbCommandDispatchedError` to mutating shell commands (keeping zero-spawn persistent socket self-healing on idle EOF), preserved `FakePhone` no-VPN behavior in `_ensure_vpn_up`, kept mid-run `OutsideWindow` report-writing while propagating pre-switch `OutsideWindow`, and added missing `fake_guard()` in `test_step_runner_perf.py` and `test_youtube_you_tab.py`.
+
+---
+
+## Live Verification Evidence (Infinix X6815D, User 11 `vtubers`)
+
+- **Run:** `20261216-100432-694879-tiktok-robust_tt_3` (`tools/nichebench.py --live tt --vtubers-build-probe --verified-mdns --feed-only --sample-feed 5 --minutes 4 --label robust_tt_3`, `1m 47s`, exit `0`, commit `3ee2cec`).
+- **Transport:** `verified_mdns` (`adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`, Samsung untouched).
+- **VPN recovery (live proof):** Startup detected dead SFA (`sfa dead, restarting` on User 11), restarted SFA, and confirmed `vpn ok` with `vpn_drops: 0` across the entire run.
+- **`account_guard` (live proof):** Verified `@vtubersclips70` cleanly (`gate_guard_pass: 1/1`) and returned to TikTok's organic For You feed (no `@2131829834` or `"Following"` false match, unlike `pm_tt_stream_1753`, `fx_a2_tt_2`, and `nd2_tt_2`).
+- **`u2` / popup / swipe resilience:** Auto-closed TikTok Play sheet (`play sheet closed: 1`), sampled `5` feed positions (`3` unique clips, `1/3` VTuber hit `houshou marine【hololive】`), recovered `1/1` stuck swipe (`swipes_retry_recovered: 1`), `0` `RemoteDisconnected` errors.
+- **Cleanup & post-run hardware verification:** `0` `cleanup_error`s; independent read-only post-run check confirmed `PhoneLock` released (all 3 paths absent), `am get-current-user == 0` (`Owner` running, User 11 stopped), `persist.sys.timezone == Asia/Jakarta`, battery `78%`, temperature `41.4 C`.
+- **Startup thermal guard proof:** Earlier pre-blackout attempts `robust_tt_1` (`05:02`, `43.8 C`) and `robust_tt_2` (`05:22`, `44.5 C`) stopped cleanly at `startup_limits` (`< 43 C`) with `0` cleanup errors and released `PhoneLock`.
