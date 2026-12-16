@@ -1149,7 +1149,7 @@ class SessionSearchPlan:
 
         c_count, s_count = self.memory.day_counts(bref, self.app, day)
         for norm_q in self._used_in_session:
-            if norm_q in self._recorded_in_memory:
+            if norm_q in self._recorded_in_memory or norm_q in core_usage or norm_q in used_side_texts:
                 continue
             pq_used = self._query_lookup.get(norm_q)
             if pq_used is not None and pq_used.is_core:
