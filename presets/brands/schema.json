@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robotapp.local/schemas/brand-file.v1.json",
+  "title": "Brand File v1",
+  "description": "Single-file declarative definition for a brand shared by RobotApp (phone) and ClipMaker (laptop/bridge).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "brand_id",
+    "brand_key",
+    "name",
+    "aliases",
+    "kind",
+    "owner",
+    "notes",
+    "niche",
+    "platforms",
+    "device",
+    "proxy_id",
+    "locale",
+    "caps"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "brand_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+    },
+    "brand_key": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 64
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "aliases": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "kind": { "enum": ["clipping", "niche"] },
+    "owner": { "type": "string" },
+    "notes": { "type": "string" },
+    "niche": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "topic",
+        "gaming",
+        "keywords",
+        "search_queries",
+        "anchor_queries",
+        "instagram_start_urls",
+        "main_creator",
+        "fan_pages",
+        "related_creators",
+        "compound_roots",
+        "fan_handle_patterns",
+        "cooccur_groups",
+        "ocr_confusable_roots",
+        "camel_split_allowed_short",
+        "platform_seeds",
+        "image_check_enabled"
+      ],
+      "properties": {
+        "topic": { "type": "string" },
+        "gaming": { "type": "boolean" },
+        "keywords": { "type": "array", "items": { "type": "string" } },
+        "search_queries": { "type": "array", "items": { "type": "string" } },
+        "anchor_queries": { "type": "array", "items": { "type": "string" } },
+        "instagram_start_urls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["handle", "url"],
+            "properties": {
+              "handle": { "type": "string" },
+              "url": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "main_creator": { "$ref": "#/$defs/creator" },
+        "fan_pages": { "type": "array", "items": { "$ref": "#/$defs/creator" } },
+        "related_creators": { "type": "array", "items": { "$ref": "#/$defs/creator" } },
+        "compound_roots": { "type": "array", "items": { "type": "string" } },
+        "fan_handle_patterns": { "type": "array", "items": { "type": "string" } },
+        "cooccur_groups": {
+          "type": "array",
+          "items": { "type": "array", "items": { "type": "string" } }
+        },
+        "ocr_confusable_roots": { "type": "array", "items": { "type": "string" } },
+        "camel_split_allowed_short": { "type": "array", "items": { "type": "string" } },
+        "platform_seeds": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tiktok": { "type": "array", "items": { "$ref": "#/$defs/platform_seed" } },
+            "instagram": { "type": "array", "items": { "$ref": "#/$defs/platform_seed" } },
+            "youtube": { "type": "array", "items": { "$ref": "#/$defs/platform_seed" } }
+          }
+        },
+        "image_check_enabled": { "type": "boolean" }
+      }
+    },
+    "platforms": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "tiktok": { "$ref": "#/$defs/platform_config" },
+        "instagram": { "$ref": "#/$defs/platform_config" },
+        "youtube": { "$ref": "#/$defs/platform_config" }
+      }
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "phone_space_user",
+        "phone_model",
+        "chameleon_folder_id",
+        "chameleon_profile_ids"
+      ],
+      "properties": {
+        "mode": { "enum": ["phone", "laptop", "both"] },
+        "phone_space_user": { "type": ["integer", "null"], "minimum": 0 },
+        "phone_model": { "type": "string" },
+        "chameleon_folder_id": { "type": "string" },
+        "chameleon_profile_ids": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tiktok": { "type": "string" },
+            "instagram": { "type": "string" },
+            "youtube": { "type": "string" }
+          }
+        }
+      }
+    },
+    "proxy_id": { "type": "string" },
+    "locale": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "region", "target_locale", "timezone"],
+      "properties": {
+        "language": { "type": "string", "minLength": 1 },
+        "region": { "type": "string", "pattern": "^[A-Z]{2}$" },
+        "target_locale": { "type": "string", "pattern": "^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$" },
+        "timezone": { "type": "string", "minLength": 1 }
+      }
+    },
+    "caps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "test_brand",
+        "uncapped",
+        "warmup_speed",
+        "max_writes_per_session",
+        "max_comments_per_session",
+        "max_searches_per_day",
+        "posting_per_day"
+      ],
+      "properties": {
+        "test_brand": { "type": "boolean" },
+        "uncapped": { "type": "boolean" },
+        "warmup_speed": { "enum": ["fast", "standard"] },
+        "max_writes_per_session": { "type": ["integer", "null"], "minimum": 1 },
+        "max_comments_per_session": { "type": ["integer", "null"], "minimum": 0 },
+        "max_searches_per_day": { "type": ["integer", "null"], "minimum": 0 },
+        "posting_per_day": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    }
+  },
+  "$defs": {
+    "creator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "handle"],
+      "properties": {
+        "name": { "type": "string" },
+        "handle": { "type": "string" }
+      }
+    },
+    "platform_seed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "handle"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "handle": { "type": "string", "minLength": 1 },
+        "role": { "enum": ["main", "fan_page", "related"] },
+        "verified_title": { "type": "string" },
+        "alternate_handles": { "type": "array", "items": { "type": "string" } },
+        "legacy_alternate_handles": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "platform_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "handle", "email_type"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "handle": { "type": "string" },
+        "email_type": { "enum": ["devloop_alias", "gmail", "google_signin"] },
+        "package": { "type": "string" }
+      }
+    }
+  }
+}
