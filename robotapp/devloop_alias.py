@@ -9,9 +9,11 @@ import uuid
 from typing import Iterable, Sequence
 
 from .errors import RobotError
+from .login.common import check_account_allowed
 from .login.devloop import DEVLOOP_DOMAIN
 from .registry import Registry
 from .secrets import Chameleon
+from .warmup.plan import OFF_LIMITS_BRANDS
 
 ALLOWED_ALIAS_PLATFORMS = frozenset({"tiktok", "instagram"})
 
@@ -127,16 +129,32 @@ def create_and_link_alias(
     if bad:
         raise RobotError(f"@devloop.store aliases only support tiktok/instagram, not {', '.join(bad)}")
 
+    bid = brand_id.strip()
+    if bid:
+        bid_low = bid.lower()
+        if bid_low in OFF_LIMITS_BRANDS or any(bid_low == b[:8] for b in OFF_LIMITS_BRANDS):
+            raise RobotError(f"refusing protected GTA 6 Clips brand {bid}")
+        check_account_allowed(profile_id=bid)
+
+    pid_map = {str(k).strip().lower(): str(v).strip() for k, v in (profile_ids or {}).items() if str(v).strip()}
+    for pid in pid_map.values():
+        check_account_allowed(profile_id=pid)
+
     resolved_brand_name = brand_name.strip()
-    if not resolved_brand_name and registry is not None and brand_id:
-        brand = registry.brand(brand_id)
+    if registry is not None and bid:
+        brand = registry.brand(bid)
         if brand is not None:
-            resolved_brand_name = brand.name
+            for acct in brand.accounts:
+                check_account_allowed(
+                    profile_id=str(acct.get("profile_id") or ""),
+                    email=str(acct.get("email") or ""),
+                )
+            if not resolved_brand_name:
+                resolved_brand_name = brand.name
 
     used = _collect_existing_addresses(chameleon=chameleon, registry=registry, extra_existing=existing)
     address = generate_devloop_alias(brand_name=resolved_brand_name, existing=used, rng=rng)
 
-    pid_map = {str(k).strip().lower(): str(v).strip() for k, v in (profile_ids or {}).items() if str(v).strip()}
     if chameleon is not None:
         created = chameleon.create_email_account(address, provider="devloop", health="ok", notes=notes or "devloop alias")
         email_account_id = str(created.get("id") or "")
