@@ -88,9 +88,10 @@ def test_four_brands_convert_1_to_1_with_creators_module() -> None:
         ({"brand_id": GTA6, "brand_key": "a71775cd"}, "off-limits"),
         ({"name": "GTA 6 Clips"}, "off-limits"),
         ({"aliases": ["my brand", "gta6 clips"]}, "off-limits"),
-        ({"device": {"mode": "phone", "phone_space_user": 0, "phone_model": "Infinix_X6815D", "chameleon_folder_id": "", "chameleon_profile_ids": {}}}, "User 0"),
+        ({"device": {"mode": "phone", "phone_space_user": 0, "phone_model": "Infinix_X6815D", "chameleon_folder_id": "", "chameleon_profile_ids": {}}, "proxy_id": "proxy-ny-1"}, "User 0"),
+        ({"device": {"mode": "phone", "phone_space_user": 13, "phone_model": "Infinix_X6815D", "chameleon_folder_id": "", "chameleon_profile_ids": {}}}, "expected one of"),
         ({"device": {"mode": "laptop", "phone_space_user": 10, "phone_model": "", "chameleon_folder_id": "", "chameleon_profile_ids": {}}}, "must be null"),
-        ({"device": {"mode": "phone", "phone_space_user": 13, "phone_model": "SM_S936B", "chameleon_folder_id": "", "chameleon_profile_ids": {}}}, "forbidden device"),
+        ({"device": {"mode": "phone", "phone_space_user": 10, "phone_model": "SM_S936B", "chameleon_folder_id": "", "chameleon_profile_ids": {}}}, "forbidden device"),
         ({"caps": {"test_brand": False, "uncapped": True, "warmup_speed": "fast", "max_writes_per_session": None, "max_comments_per_session": None, "max_searches_per_day": None, "posting_per_day": None}}, "test_brand=true"),
         ({"proxy_password": "nope"}, "forbidden secret-like key"),
         ({"extra_unknown_field": 123}, "unexpected keys"),
@@ -139,7 +140,7 @@ def test_save_load_delete_and_mtime_reload_for_new_brand(tmp_path: Path) -> None
         platforms=["tiktok", "instagram", "youtube"],
         email_types={"tiktok": "google-signin", "instagram": "devloop alias", "youtube": "gmail"},
         device_mode="phone",
-        phone_space_user=14,
+        phone_space_user=12,
         phone_model="Infinix_X6815D",
         proxy_id="proxy-une-1",
         language="Indonesian",
@@ -159,7 +160,8 @@ def test_save_load_delete_and_mtime_reload_for_new_brand(tmp_path: Path) -> None
     assert found["platforms"]["instagram"]["email_type"] == "devloop_alias"
     assert found["platforms"]["youtube"]["email_type"] == "gmail"
     assert found["locale"]["region"] == "ID"
-    assert found["device"]["phone_space_user"] == 14
+    assert found["device"]["phone_space_user"] == 12
+    assert bf.find_brand_by_space(12, brands_dir=tmp_path)["brand_id"] == "une_anime_clips"
 
     # Niche matching math on the brand file's keywords/queries.
     kw = plan.niche_keywords(found["niche"]["search_queries"], found["niche"]["keywords"])
@@ -263,7 +265,7 @@ def test_step3_fifth_brand_runs_end_to_end_via_brand_file_without_code_edit(tmp_
             platforms=["tiktok", "instagram", "youtube"],
             email_types={"tiktok": "google_signin", "instagram": "devloop_alias", "youtube": "gmail"},
             device_mode="phone",
-            phone_space_user=13,
+            phone_space_user=12,
             phone_model="Infinix_X6815D",
             proxy_id="proxy-test-5",
             language="English",
@@ -281,7 +283,7 @@ def test_step3_fifth_brand_runs_end_to_end_via_brand_file_without_code_edit(tmp_
             "brand": "Chef Pasta Clips",
             "brand_id": doc["brand_id"],
             "brand_file": str(bpath),
-            "user": 13,
+            "user": 12,
             "profile_id": "prof-brand5",
             "platform": "instagram",
             "day_index": 3,
@@ -296,7 +298,7 @@ def test_step3_fifth_brand_runs_end_to_end_via_brand_file_without_code_edit(tmp_
         assert creators.is_niche("fortnite solo clutch", doc["brand_id"], ["fortnite"]) is False
         assert creators.seed_creators(doc["brand_id"])[0] == {"name": "Chef Marco", "handle": "chefmarco", "role": "main"}
 
-        # Uncapped test_brand file lifts session write cap on its configured space (13), not on another space (14).
+        # Uncapped test_brand file lifts session write cap on its configured space (12), not on another space (10).
         drv = WarmupSessionDriver(spec, FakePhone(guard=fake_warmup_guard()), FakeWarmupScreen(spec), lambda _e: None)
         drv.begin_item("niche", est_len_s=20.0, len_src="given")
         drv.watch_slice_loop(18.0)
@@ -316,3 +318,52 @@ def test_step3_fifth_brand_runs_end_to_end_via_brand_file_without_code_edit(tmp_
         bf.clear_registered_brand_files()
         bf.clear_cache()
         creators._refresh_brands()
+
+
+def test_signin_routes_and_user0_no_proxy_rule(tmp_path: Path) -> None:
+    indo = bf.build_brand_data(
+        brand_id="indo_home_clips",
+        name="Indo Home Clips",
+        platforms=["tiktok", "instagram", "youtube"],
+        handles={"tiktok": "@indott", "instagram": "indoig", "youtube": "indoyt"},
+        signin={"route": "gmail", "gmail": "indo.brand@gmail.com"},
+        device_mode="phone",
+        phone_space_user=0,
+        proxy_id="",
+        language="Indonesian",
+        region="ID",
+        target_locale="id-ID",
+        timezone="Asia/Jakarta",
+    )
+    assert indo["device"]["phone_space_user"] == 0
+    assert indo["platforms"]["tiktok"]["email_type"] == "google_signin"
+    assert indo["platforms"]["instagram"]["email_type"] == "gmail"
+    assert indo["platforms"]["youtube"]["email_type"] == "gmail"
+    assert bf.signin_email_for(indo, "tiktok") == "indo.brand@gmail.com"
+    assert bf.signin_email_for(indo, "instagram") == "indo.brand@gmail.com"
+    assert bf.signin_email_for(indo, "youtube") == "indo.brand@gmail.com"
+
+    bf.save_brand_file(indo, tmp_path)
+    assert bf.brand_expected_handle("indo_home_clips", "tiktok", brands_dir=tmp_path) == "indott"
+    assert bf.brand_signin_email("indo_home_clips", "youtube", brands_dir=tmp_path) == "indo.brand@gmail.com"
+
+    dev = bf.build_brand_data(
+        brand_id="us_devloop_clips",
+        name="US Devloop Clips",
+        platforms=["tiktok", "instagram", "youtube"],
+        signin={
+            "route": "devloop",
+            "gmail": "us.yt@gmail.com",
+            "tiktok_email": "tt123@devloop.store",
+            "instagram_email": "ig456@devloop.store",
+        },
+        device_mode="phone",
+        phone_space_user=10,
+        proxy_id="dbe4201d-8721-48e2-8488-e1c09ab59f3a",
+    )
+    assert dev["platforms"]["tiktok"]["email_type"] == "devloop_alias"
+    assert dev["platforms"]["instagram"]["email_type"] == "devloop_alias"
+    assert dev["platforms"]["youtube"]["email_type"] == "gmail"
+    assert bf.signin_email_for(dev, "tiktok") == "tt123@devloop.store"
+    assert bf.signin_email_for(dev, "instagram") == "ig456@devloop.store"
+    assert bf.signin_email_for(dev, "youtube") == "us.yt@gmail.com"

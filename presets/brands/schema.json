@@ -113,6 +113,12 @@
         "youtube": { "$ref": "#/$defs/platform_config" }
       }
     },
+    "signin": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/signin" }
+      ]
+    },
     "device": {
       "type": "object",
       "additionalProperties": false,
@@ -125,7 +131,7 @@
       ],
       "properties": {
         "mode": { "enum": ["phone", "laptop", "both"] },
-        "phone_space_user": { "type": ["integer", "null"], "minimum": 0 },
+        "phone_space_user": { "enum": [0, 10, 11, 12, null] },
         "phone_model": { "type": "string" },
         "chameleon_folder_id": { "type": "string" },
         "chameleon_profile_ids": {
@@ -207,6 +213,44 @@
         "email_type": { "enum": ["devloop_alias", "gmail", "google_signin"] },
         "package": { "type": "string" }
       }
+    },
+    "signin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "gmail", "tiktok_email", "instagram_email"],
+      "properties": {
+        "route": { "enum": ["gmail", "devloop"] },
+        "gmail": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^[^@\\s]+@gmail\\.com$" }
+          ]
+        },
+        "tiktok_email": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^[^@\\s]+@devloop\\.store$" }
+          ]
+        },
+        "instagram_email": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^[^@\\s]+@devloop\\.store$" }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "route": { "const": "gmail" } } },
+          "then": {
+            "properties": {
+              "gmail": { "type": "string", "pattern": "^[^@\\s]+@gmail\\.com$" },
+              "tiktok_email": { "type": "null" },
+              "instagram_email": { "type": "null" }
+            }
+          }
+        }
+      ]
     }
   }
 }
