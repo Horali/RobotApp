@@ -1,8 +1,8 @@
 # Niche detection: free local image check (Option 2)
 
 Status: active
-Needs user: no (All Cycle 2/8, Cycle 10, and Cycle 12 review findings resolved on explore/niche-image-check; 209/209 targeted tests pass; waiting strictly 3rd behind NSF2 YouTube and NSF2 fixes for live img_ig_1 + img_tt_1)
-Updated: 2026-12-16 17:16
+Needs user: plug in Infinix phone (31% unplugged; NSF2 YouTube yt_fx_42 waits for >= 34% first, then NSF2 fixes runs 1 TT + 1 IG, then our waiter auto-runs img_ig_1 + img_tt_1)
+Updated: 2026-12-16 22:20
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 Touches: none
 
@@ -18,7 +18,7 @@ Measure how many real VTuber clips Option 1 text/OCR still misses, test a free l
     - `H-C10-5`: `"captcha"` in `_CHALLENGE_WINDOW_TOKENS` (`NonRecoverableStop`); active-player video-caption/subtitle nodes (`:id/clips_caption_text*`, `:id/caption_text_view`, `:id/reel_main_title`, in-canvas `vision:ocr`, lower-band YT Litho `rid=""`, TT `:id/ptm`/`:id/psc`/`:id/vp6`, bottom TT `:id/desc` without modal) excluded while modal `:id/title`/`android:id/alertTitle` stay protected.
     - `H-N3` #1–#4 / `M-C10-3`..`M-C10-5` / `H-C12-2`: `tools/nsf2_evidence.py` gates `image_reason` strictly on `phase == "search_stream" and kind != "seed"`, score `>= 0.50`, and `niche_image` allowlisted VTuber tag; `U2Screen` invalidates `last_frame` on every UI input for clean YT pre-OCR reuse; captionless image items use `frame_dhash`/element digests cleanly; `cli.py` uses `getattr(stop, "kind", "needs_human")` and stripped `image_reason`; `first_post.collect()` propagates fatal stops; full `2,751`-tag WD-v3 audit (`155` humanoid VTubers incl. `henya_the_genius`, `11` neutral mascots, `photorealistic` veto); pinned HF commits + SHA-256 verification.
   - **Verification:** `tests/test_niche_image.py` (`34/34`), 5-file Cycle 12 sweep (`209/209` pass, 0 failures), `compileall` clean, offline ONNX benchmark **`0/46` full-res FP** & **`0/44` 160px FP**.
-- **Live phone check wait (`17:16 WIB`, post-reboot order):** Phone rebooted clean (`99%`, `41.6 C`, lock free). Guarded waiter `data/run_imgcheck_live.py` waits strictly **3rd** behind `1) NSF2 YouTube` (3/3 streak, updated `>= 17:11`) and `2) NSF2 fixes` (1 TT + 1 IG live probe, updated `>= 17:11`), checking both handoffs + `PhoneLock` + temp `< 43 C`.
+- **Live phone check wait (`22:20 WIB`):** Cycle 16 integration review (`fce9bee`, `2176/2176` green) confirmed **`0` open CRITICAL and `0` open HIGH** findings on `explore/niche-image-check` (`6ebc4f6`). Phone is currently at `31%` unplugged (`NSF2 YouTube` `yt_fx_42` waits for `>= 34%`, followed by `NSF2 fixes` `fx_c10_tt_1` + `fx_c10_ig_1`). Guarded waiter `data/run_imgcheck_live.py` is running cleanly in the background (until `05:20 WIB`, auto-aborting at `05:30` blackout) and will run `img_ig_1` + `img_tt_1` strictly 3rd once both finish, `PhoneLock` is free, battery `>= 30%`, and temp `< 43 C`.
 
 ## Next steps
 1. Wait until BOTH `NSF2 YouTube` (`handoffs/nsf2-youtube.md`) and `NSF2 fixes` (`handoffs/nsf2-fixes.md`) finish their post-17:11 live passes AND `PhoneLock` is free AND Infinix battery `>= 26%` & temp `< 43 C`.
