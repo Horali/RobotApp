@@ -208,3 +208,144 @@ def test_tiktok_like_never_picks_share_with_same_ggb_id(monkeypatch) -> None:
     assert raw.tapped[0].bounds == like_el.bounds
     assert maybe_follow_inline_niche_creator(worker, [], author_handle="hololive_official") is True
     assert raw.tapped[1].bounds == follow_el.bounds
+
+
+class _YtLithoScreen:
+    def __init__(self, plain: list[Element], ocr: list[Element]) -> None:
+        self.plain = list(plain)
+        self.ocr = list(ocr)
+        self.tapped_xy: list[tuple[int, int]] = []
+        self.human = Humanizer()
+
+    def size(self) -> tuple[int, int]:
+        return (1080, 2460)
+
+    def elements(self, *, force_ocr: bool = False) -> list[Element]:
+        return list(self.plain) + (list(self.ocr) if force_ocr else [])
+
+    def tap_xy(self, x: int, y: int, **_kw) -> None:
+        self.tapped_xy.append((x, y))
+
+    def press_back(self) -> None:
+        pass
+
+
+def test_youtube_post_watch_writes_skip_when_live_creator_drifted(monkeypatch) -> None:
+    monkeypatch.setenv(BUILD_MODE_ENV, "1")
+    events: list[dict] = []
+    clock = SimClock(start=300.0)
+    phone = FakePhone(guard=fake_warmup_guard())
+    plain = [
+        Element(resource_id="com.google.android.youtube:id/reel_watch_fragment_root", bounds=(0, 108, 1080, 2196)),
+    ]
+    stale_suisei = plain + [
+        Element(text="Like", desc="Like", resource_id="vision:ocr", bounds=(947, 1218, 1023, 1258), clickable=True),
+        Element(text="@HoshimachiSuisei", desc="@HoshimachiSuisei", resource_id="vision:ocr", bounds=(171, 1892, 550, 1940), clickable=True),
+        Element(text="Subscribe", desc="Subscribe", resource_id="vision:ocr", bounds=(653, 1895, 819, 1932), clickable=True),
+    ]
+    live_bunny_ocr = [
+        Element(text="6.1K", desc="6.1K", resource_id="vision:ocr", bounds=(944, 1218, 1027, 1258), clickable=True),
+        Element(text="@moca_bunny", desc="@moca_bunny", resource_id="vision:ocr", bounds=(171, 1896, 447, 1941), clickable=True),
+        Element(text="Subscribe", desc="Subscribe", resource_id="vision:ocr", bounds=(503, 1895, 670, 1932), clickable=True),
+    ]
+    raw = _YtLithoScreen(plain, live_bunny_ocr)
+    guarded = bench.GuardedScreen(raw, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    spec = build_vtubers_spec("youtube", watch_time_s=600)
+    spec.targets["likes"] = 10
+    spec.targets["subscribes"] = 3
+    driver = bench.ProbeDriver(
+        spec,
+        phone,
+        guarded,
+        events.append,
+        verify=lambda: None,
+        allow_writes=True,
+        clock=clock.now,
+        sleep=clock.sleep,
+    )
+    guarded.permit_write = driver.can_write
+
+    class _YtStubWorker:
+        def __init__(self) -> None:
+            self.driver = driver
+            self.screen = guarded
+            self.spec = spec
+
+        def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
+            creator = next((e.text for e in els if (e.text or "").startswith("@")), "")
+            return creator, "caption"
+
+    worker = _YtStubWorker()
+    driver.begin_item("niche", est_len_s=37.0, len_src="ui")
+    driver.item["watched_s"] = 35.0
+    driver.watch_s = 35.0
+    assert maybe_like_current_niche_item(
+        worker, stale_suisei, target_id="yo:hoshimachisuisei:1", author_handle="@HoshimachiSuisei", caption="Ever"
+    ) is False
+    assert maybe_follow_inline_niche_creator(
+        worker, stale_suisei, author_handle="@HoshimachiSuisei"
+    ) is False
+    assert raw.tapped_xy == []
+    assert driver.likes == 0
+    assert driver.subscribes == 0
+
+
+def test_youtube_post_watch_writes_use_fresh_ocr_when_same_creator_visible(monkeypatch) -> None:
+    monkeypatch.setenv(BUILD_MODE_ENV, "1")
+    events: list[dict] = []
+    clock = SimClock(start=400.0)
+    phone = FakePhone(guard=fake_warmup_guard())
+    plain = [
+        Element(resource_id="com.google.android.youtube:id/reel_watch_fragment_root", bounds=(0, 108, 1080, 2196)),
+    ]
+    stale_suisei = plain + [
+        Element(text="Like", desc="Like", resource_id="vision:ocr", bounds=(947, 1218, 1023, 1258), clickable=True),
+        Element(text="@HoshimachiSuisei", desc="@HoshimachiSuisei", resource_id="vision:ocr", bounds=(171, 1892, 550, 1940), clickable=True),
+        Element(text="Subscribe", desc="Subscribe", resource_id="vision:ocr", bounds=(653, 1895, 819, 1932), clickable=True),
+    ]
+    live_suisei_ocr = [
+        Element(text="Like", desc="Like", resource_id="vision:ocr", bounds=(947, 1218, 1023, 1258), clickable=True),
+        Element(text="@HoshimachiSuisei", desc="@HoshimachiSuisei", resource_id="vision:ocr", bounds=(171, 1892, 550, 1940), clickable=True),
+        Element(text="Subscribe", desc="Subscribe", resource_id="vision:ocr", bounds=(580, 1895, 740, 1932), clickable=True),
+    ]
+    raw = _YtLithoScreen(plain, live_suisei_ocr)
+    guarded = bench.GuardedScreen(raw, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    spec = build_vtubers_spec("youtube", watch_time_s=600)
+    spec.targets["likes"] = 10
+    spec.targets["subscribes"] = 3
+    driver = bench.ProbeDriver(
+        spec,
+        phone,
+        guarded,
+        events.append,
+        verify=lambda: None,
+        allow_writes=True,
+        clock=clock.now,
+        sleep=clock.sleep,
+    )
+    guarded.permit_write = driver.can_write
+
+    class _YtStubWorker:
+        def __init__(self) -> None:
+            self.driver = driver
+            self.screen = guarded
+            self.spec = spec
+
+        def _extract_shorts_meta(self, els: list[Element]) -> tuple[str, str]:
+            creator = next((e.text for e in els if (e.text or "").startswith("@")), "")
+            return creator, "caption"
+
+    worker = _YtStubWorker()
+    driver.begin_item("niche", est_len_s=37.0, len_src="ui")
+    driver.item["watched_s"] = 35.0
+    driver.watch_s = 35.0
+    assert maybe_like_current_niche_item(
+        worker, stale_suisei, target_id="yo:hoshimachisuisei:2", author_handle="@HoshimachiSuisei", caption="Ever"
+    ) is True
+    assert maybe_follow_inline_niche_creator(
+        worker, stale_suisei, author_handle="@HoshimachiSuisei"
+    ) is True
+    assert driver.likes == 1
+    assert driver.subscribes == 1
+    assert len(raw.tapped_xy) == 2
+    assert 580 <= raw.tapped_xy[1][0] < 740

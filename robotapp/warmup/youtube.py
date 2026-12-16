@@ -2449,7 +2449,14 @@ class YouTubeWarmup:
         cur = els
         for idx, step_fn in enumerate(actions):
             if idx > 0:
-                cur = filter_app_elements(self.screen.elements())
+                if is_shorts:
+                    from .niche_writes import _author_matches, _extract_live_author, _read_live_write_elements
+
+                    cur, _ = _read_live_write_elements(self, els, "youtube")
+                    if not cur or not _author_matches(creator, _extract_live_author(self, cur, "youtube")):
+                        break
+                else:
+                    cur = filter_app_elements(self.screen.elements())
             step_fn(cur)
 
     def _maybe_engage_watch(self, els: list[Element], tid: str, creator: str, title: str, est_left: float) -> None:

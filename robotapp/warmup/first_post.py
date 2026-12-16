@@ -480,6 +480,33 @@ def _feed_surface_fp(worker, platform: str, app_elements, height: int) -> tuple[
     )
 
 
+def _has_refresh_spinner(elements: list[Element], width: int, height: int) -> bool:
+    """Return True when a top-center pull-to-refresh spinner is still loading a refreshed feed."""
+    for e in elements:
+        if not e.enabled:
+            continue
+        x1, y1, x2, y2 = e.bounds
+        w, h = x2 - x1, y2 - y1
+        if w <= 0 or h <= 0 or y1 < 0 or y2 > height * 0.35:
+            continue
+        rid = (e.resource_id or "").lower()
+        if any(tok in rid for tok in ("progress", "spinner", "loading")) and w <= width * 0.35 and h <= height * 0.12:
+            return True
+        if (
+            not e.clickable
+            and not e.text
+            and not e.desc
+            and not rid
+            and width * 0.06 <= w <= width * 0.18
+            and abs(w - h) <= 14
+            and abs(((x1 + x2) / 2.0) - (width / 2.0)) <= width * 0.08
+            and height * 0.04 <= y1
+            and y2 <= height * 0.28
+        ):
+            return True
+    return False
+
+
 def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
     """Return to feed after searches and tap/re-tap the bottom feed tab to refresh recommendations."""
     driver = worker.driver
@@ -489,7 +516,7 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
     if cfg is None:
         return False
     labels, id_suffixes = cfg
-    _, height = screen.size()
+    width, height = screen.size()
 
     app_pkg = str(getattr(worker, "package", "") or getattr(driver, "app_package", "") or "")
 
@@ -571,6 +598,12 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
     driver.sleep(wait_s)
     after_app = filter_app_elements(screen.elements())
     driver.check_environment(after_app)
+    for _ in range(3):
+        if not _has_refresh_spinner(after_app, width, height):
+            break
+        driver.sleep(1.0)
+        after_app = filter_app_elements(screen.elements())
+        driver.check_environment(after_app)
 
     if platform == "tiktok":
         for_you = next(

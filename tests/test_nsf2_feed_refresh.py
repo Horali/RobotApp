@@ -333,3 +333,55 @@ def test_tiktok_profile_tap_retries_without_back_and_ignores_dvc_autocaption() -
     assert creator == "Suisei"
     assert "na na na" not in caption
     assert "#hololive song clip" in caption
+
+
+def test_refresh_feed_tab_waits_for_youtube_pull_refresh_spinner() -> None:
+    events: list[dict] = []
+    clock = SimClock(start=500.0)
+    shorts_tab = Element(desc="Shorts", bounds=(270, 2196, 540, 2340), clickable=True, selected=True)
+    spinner = Element(bounds=(480, 180, 600, 300), enabled=True, clickable=False)
+    old_short = [
+        Element(text="@HoshimachiSuisei", resource_id="com.google.android.youtube:id/title", bounds=(40, 1700, 400, 1750)),
+        Element(text="old short", resource_id="com.google.android.youtube:id/desc", bounds=(40, 1780, 400, 1840)),
+        shorts_tab,
+    ]
+    loading_short = old_short + [spinner]
+    new_short = [
+        Element(text="@hololive", resource_id="com.google.android.youtube:id/title", bounds=(40, 1700, 400, 1750)),
+        Element(text="refreshed short", resource_id="com.google.android.youtube:id/desc", bounds=(40, 1780, 400, 1840)),
+        shorts_tab,
+    ]
+
+    class _SpinnerScreen:
+        def __init__(self) -> None:
+            self.taps = 0
+            self.after_reads = 0
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def elements(self) -> list[Element]:
+            if self.taps == 0:
+                return list(old_short)
+            self.after_reads += 1
+            return list(loading_short) if self.after_reads == 1 else list(new_short)
+
+        def tap(self, _el: Element) -> None:
+            self.taps += 1
+
+        def press_back(self) -> None:
+            pass
+
+    screen = _SpinnerScreen()
+    driver = WarmupSessionDriver(
+        build_vtubers_spec("youtube", watch_time_s=300),
+        FakePhone(guard=fake_warmup_guard()),
+        screen,
+        events.append,
+        clock=clock.now,
+        sleep=clock.sleep,
+    )
+    worker = _StubWorker(driver, "youtube")
+    assert refresh_feed_tab(worker, wait_s=1.0) is True
+    assert screen.after_reads >= 2
+    assert events[-1] == {"t": "feed_refresh", "app": "youtube", "ok": True, "changed": True}
