@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 14:16
+Updated: 2026-12-16 14:43
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -13,15 +13,16 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 1. `pm_yt_seed_1840` / `1803` & `yt_fx_4..6`: old niche check (`33a39d3`), skipped OCR (`d11536f`), watermark/row-swap & Spinner (`c2c311f`), Home video/ad/feed deadline (`591acc2`), `#SPONSORED`/seekbar fingerprint (`d57542e`).
 2. `yt_fx_11` / `12` / `13`: `-EN`-dropped `Ch. hololive` titles + OCR `GuardedScreen` re-check (`59254f1`), USB/PiP/SFA/Launcher self-healing (`5dcfadf`), 40–94% Shorts OCR crop + 4 ONNX threads + 5–15s tail (`1d909c8`/`a86ec4a`).
 3. `yt_fx_15` / `16`: mid-watch `U2Screen.detach()` stalled `PlaybackProofObserver` 30–45s/clip (`efec4c6`); hot start (>40 C) throttled dumps & opened Recents before OCR (`07a7fbc` + cool <38.5 C).
-4. `yt_fx_19` (seed verified **7/9** Shorts on `hololiveenglish`, `168.6s`, `len_from_ui=9/9`, `feed_refreshed=true`): organic feed Short caption `"mr puzzles got the moves lol"` in `vision:ocr` false-triggered `CAPTCHA_WORDS` (`"puzzle"`). Fixed across all 3 platforms in `7b3147e` while keeping all real CAPTCHA checks active.
+4. `yt_fx_19` (seed verified **7/9**): organic caption `"mr puzzles..."` false-triggered `CAPTCHA_WORDS` (`7b3147e`).
+5. `yt_fx_22` (`kosekibijou`, 6/6 seed Shorts watched + `@OuroKronii` organic hit + 1 subscribe, `0` VPN drops): 5/6 seed watches failed `identity_changed` because `scale=0.65` blurred white-on-video OCR text/spaces and raw OCR punctuation (`]】`, `~#`, `?!`/`?!?`, trailing `@`) jittered. Fixed in `1a239ed` (`scale=1.0` on cropped Shorts band + `_canonicalize_ocr_shorts_caption`, keeping strict `start==middle==end` proof intact).
 
-## Live proof streak (target: 3/3 in a row, branch `8ec4d22`)
-1. Prior verified runs: `yt_fx_20` **PASS** (4 verified, `115.5s`, `7/7` UI lengths, `feed_refreshed=true`). `yt_fx_21` verified **3/3** seed watches (`6/6` UI lengths, `100%` share, `0` VPN drops) before host `AutoWirelessADB` `netsh` timeout disconnected mDNS at `14:11:13`; User 0 + `Asia/Jakarta` + verified mDNS restored.
-2. Fresh 3/3 streak on `8ec4d22`: queuing `yt_fx_22` (1/3), then `yt_fx_23` (2/3), `yt_fx_24` (3/3), then Cycle 10 review fixes (`C-C10-2`, `H-C10-8`) + 1 final live check.
+## Live proof streak (target: 3/3 in a row, branch `dda29e9`)
+1. Prior passes: `yt_fx_18` (4 verified), `yt_fx_20` (4 verified); `yt_fx_21` verified 3/3 before external `AutoWirelessADB` `netsh` timeout dropped mDNS.
+2. Fresh 3/3 streak on `dda29e9`: queuing `yt_fx_23` (1/3), then `yt_fx_24` (2/3), `yt_fx_25` (3/3), then Cycle 10 review fixes (`C-C10-2`, `H-C10-8`) + 1 final live check.
 
-## Current state (2026-12-16 14:16)
-- Branch `explore/nsf2-youtube` (`8ec4d22`) is clean and synced with `origin/explore/nsf2-fixes` (`0edc2d8`) and `origin/explore/niche-seed-feed-2`.
-- Phone on User 0, `Asia/Jakarta`, verified mDNS online, `69%` battery; queuing `yt_fx_22` (1/3) via `data/run_yt_probe.ps1`.
+## Current state (2026-12-16 14:43)
+- Branch `explore/nsf2-youtube` (`dda29e9`) has `1a239ed` + merged `origin/explore/nsf2-fixes` (`cdc1dd5`), `75/75` targeted tests pass, pushed to `Horali`.
+- Phone on User 0, `Asia/Jakarta`, verified mDNS online; queuing `yt_fx_23` (1/3) via `data/run_yt_probe.ps1`.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
