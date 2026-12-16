@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 19:16
+Updated: 2026-12-16 19:22
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 
 ## Goal and why
@@ -11,18 +11,14 @@ Une's accounts use his Gmail on TikTok, Instagram and YouTube. Add a Google sign
 ## Current state
 - Worktree `C:\Users\child\PROJECTS\RobotApp-ttgoogle`, branch `feat/tiktok-google-signin` (pushed to origin).
 - Merged `origin/explore/nsf2-integration` (`85fb7f4`) -> `5cdf3e5`.
-- Implementation landed (`9d8fbd2`):
-  - `common.py`: `google_accounts_in_space`, `require_google_account_in_space`, `normalize_auth_method`, `resolve_tiktok_auth_method`.
-  - `registry.py`: optional `email_type` on `link_account_email` + `find_account_record`.
-  - `tiktok.py`: `_google_auth_account` for signup/login/switch/legacy login (exact-email chooser match, wrong-account guard, intro/consent handling, birthday/nickname, existing-account login detection, CAPTCHA/SMS/verify-it's-you/unknown stops, safe `--dry-run`).
-  - `cli.py`: `--method auto|email|google|google-signin` on `account login|signup|switch` and `login`, passwordless skip, no `ensure_gmail` auto-add, IG and `@devloop.store` guards, read-only pre-check before entering space.
-- Starting Step 4: saved UI XML fixtures and comprehensive offline tests.
+- Implementation (`9d8fbd2`) + offline XML fixtures & tests (`e9e6076`) landed and pushed:
+  - `tests/test_tiktok_google_signin.py`: **17/17 passed** (0.69s) covering 1- and 2-account choosers, wrong-account guards (chooser + consent + ambiguous card), GMS intro & consent sheets, existing-account login detection during signup, accidental-signup guard during login, CAPTCHA/SMS/verify-it's-you/unknown stops with sanitized dumps, read-only `dumpsys account` pre-check, Registry `email_type="google-signin"` auto-detection, passwordless CLI, IG & `@devloop.store` rejection.
+- Full pytest suite running; checking User 11 Google accounts and PhoneLock via cheap worker.
 
 ## Next steps
-1. Add realistic GMS chooser (1 & 2 accounts) and consent XML fixtures under `tests/fixtures/accounts/` and write `tests/test_tiktok_google_signin.py`.
-2. Run new tests + existing login/account/devloop tests + full pytest suite.
-3. Check User 11 Google accounts via cheap worker; run User 11 live `--dry-run` (with PhoneLock, `<43 C`) if present, else skip with clear reason.
-4. Update docs (`docs/android-account-ui.md` + space prep guide), push branch, update this file.
+1. Verify full pytest suite is 100% green (fix any regression if found).
+2. Run safe User 11 live `--dry-run` (with PhoneLock, `<43 C`, never creating an account) if a Google account exists in User 11 and PhoneLock is free; else skip with clear reason.
+3. Update docs (`docs/android-account-ui.md` + space prep guide for Google sign-in), push branch, update this file.
 
 ## Open problems
 - None.
@@ -35,5 +31,5 @@ Une's accounts use his Gmail on TikTok, Instagram and YouTube. Add a Google sign
 
 ## Where to look
 - Worktree: `C:\Users\child\PROJECTS\RobotApp-ttgoogle` (`feat/tiktok-google-signin`)
-- Core files: `robotapp/login/tiktok.py`, `robotapp/login/common.py`, `robotapp/cli.py`, `robotapp/registry.py`, `docs/android-account-ui.md`
+- Core files: `robotapp/login/tiktok.py`, `robotapp/login/common.py`, `robotapp/cli.py`, `robotapp/registry.py`, `tests/test_tiktok_google_signin.py`, `docs/android-account-ui.md`
 - Hard rules: Infinix wireless serial `adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`, User 11 only (`vtubers`), PhoneLock lowest priority, `<43 C` start / `45 C` stop, no phone use `05:30-10:00 WIB`, never create real accounts, never merge to `main`.
