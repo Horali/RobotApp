@@ -1,8 +1,8 @@
 # NSF2 YouTube: seed passes live
 
 Status: active
-Needs user: plug in Infinix phone (battery 31% unplugged; yt_fx_42 auto-starts at >= 34% and < 39.5 C)
-Updated: 2026-12-16 22:11
+Needs user: no
+Updated: 2026-12-16 23:08
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -18,12 +18,13 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 6. `yt_fx_23`: GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 bloat ANR (`b3dbe8d`, PM cleaned User 0). `yt_fx_35`: Shorts refresh spinner swapped feed 2s after read + stale pre-watch `Subscribe` -> `write_guard` (`07396cd`: wait for spinner + refresh live screen/OCR & verify creator before writes across all 3 platforms). `yt_fx_36`: tall `Sponsored` card above featured `View Channel` on All-results falsely set `filtered=True`, skipped `_open_channel_filter`, and scrolled into Shorts-less clipper `ahoyvtuber` (`5db1c13`: track `filter_applied` separately & require unblocked `View Channel`).
 
 ## Live proof streak (target: 3/3 in a row, branch `404ee84`)
-1. **Run 1/3 (`yt_fx_41`) — PASS** (`hololiveenglish`, **6** distinct verified seed watches / 7 watched, `166.8s` verified / `180.9s` runner, `100%` verified share, `len_from_ui=7/7`, `feed_refreshed=true`, `7/7` off-niche quick skips, `2/2` stuck-swipe recovery, `0` VPN drops, `0` ANR, `0` cleanup errors).
-2. Next: run `yt_fx_42` (2/3) as soon as Infinix charges to `>= 34%` and cools `< 39.5 C`, then `yt_fx_43` (3/3).
+1. **Run 1/3 (`yt_fx_41`) — PASS** (`hololiveenglish`, **6** distinct verified seed watches / 7 watched, `166.8s` verified, `100%` share, `len_from_ui=7/7`, `feed_refreshed=true`, `0` VPN drops, `0` ANR, `0` cleanup errors).
+2. **Run 2/3 (`yt_fx_42`) — PASS** (`hololiveenglish`, **3** distinct verified seed watches / 5 watched, `71.0s` verified / `161.2s` runner, `100%` share, `len_from_ui=6/6`, `avg_pct=1.257`, `feed_refreshed=true`, `2/2` stuck-swipe recovery, `0` VPN drops, `0` ANR, `0` cleanup errors).
+3. Next: run `yt_fx_43` (3/3) now to complete the 3/3 live streak.
 
-## Current state (2026-12-16 22:11)
+## Current state (2026-12-16 23:08)
 - Branch `explore/nsf2-youtube` (`404ee84`) is clean, 0 peer commits ahead, pushed to `Horali`.
-- `yt_fx_41` passed (1/3); `yt_fx_42` (2/3) is queued in `data/run_yt_probe.ps1` waiting for Infinix (`31%` unplugged, `41.4 C`, sleeping) to charge to `>= 34%` and `< 39.5 C`.
+- **2/3 LIVE PASSES IN A ROW DONE** (`yt_fx_41`, `yt_fx_42`); queuing `yt_fx_43` (3/3) via `data/run_yt_probe.ps1` (Infinix AC charging at `83%`, `42.3 C`, waiting `< 39.5 C`, lock free).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
