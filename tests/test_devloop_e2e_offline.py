@@ -40,19 +40,30 @@ PROJECTS = REPO_ROOT.parent
 _WORKTREE_SUFFIX = "-devloop-codes" if REPO_ROOT.name.endswith("-devloop-codes") else ""
 
 
-def _resolve_sibling(repo_name: str, rel: str) -> Path:
+def _resolve_sibling(repo_name: str, rel: str, *, required_marker: str = "") -> Path:
     candidates: list[Path] = []
     if _WORKTREE_SUFFIX:
         candidates.append(PROJECTS / f"{repo_name}{_WORKTREE_SUFFIX}" / rel)
     candidates.append(PROJECTS / repo_name / rel)
+    devloop_wt = PROJECTS / f"{repo_name}-devloop-codes" / rel
+    if devloop_wt not in candidates:
+        candidates.append(devloop_wt)
+    if required_marker:
+        for path in candidates:
+            if path.is_file():
+                try:
+                    if required_marker in path.read_text(encoding="utf-8", errors="ignore"):
+                        return path
+                except OSError:
+                    pass
     for path in candidates:
         if path.is_file():
             return path
     return candidates[0]
 
 
-WORKER_JS = _resolve_sibling("Devloop", "src/worker.js")
-MAIL_READER_PY = _resolve_sibling("ClipMaker", "email_flow/mail_reader.py")
+WORKER_JS = _resolve_sibling("Devloop", "src/worker.js", required_marker="CODES_KV")
+MAIL_READER_PY = _resolve_sibling("ClipMaker", "email_flow/mail_reader.py", required_marker="DevloopCodeReader")
 
 TOKEN = "e2e-devloop-token"
 FORWARD_TO = "copy@gmail.test"

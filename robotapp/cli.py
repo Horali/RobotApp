@@ -1388,8 +1388,8 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
                 _ensure_vpn_up(phone, screen, args.user, emit)
             if args.platform == "youtube":
                 result = login.login(args.email, account_id, args.user)
-            elif args.platform == "tiktok":
-                result = login.login(args.profile_id, args.email, args.package, method=tiktok_method)
+            elif args.platform == "tiktok" and tiktok_method == "google":
+                result = login.login(args.profile_id, args.email, args.package, method="google")
             else:
                 result = login.login(args.profile_id, args.email, args.package)
         except NeedsHuman as exc:
@@ -1780,35 +1780,33 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                 if action == "logout":
                     res = tt.logout_account(pkg, email=t_email, dry_run=dry_run, job_id=current_job_id)
                 elif action in ("login", "switch"):
-                    res = tt.login_account(
-                        t_email,
-                        t_secret,
-                        pkg,
-                        profile_id=t_pid,
-                        dry_run=dry_run,
-                        switch=use_switch,
-                        expected_handle=expected_handle,
-                        method=t_method,
-                        job_id=current_job_id,
-                    )
+                    login_kwargs: dict[str, object] = {
+                        "profile_id": t_pid,
+                        "dry_run": dry_run,
+                        "switch": use_switch,
+                        "expected_handle": expected_handle,
+                        "job_id": current_job_id,
+                    }
+                    if t_method == "google":
+                        login_kwargs["method"] = "google"
+                    res = tt.login_account(t_email, t_secret, pkg, **login_kwargs)
                 else:
                     by, bm, bd = _resolve_signup_dob(args)
-                    res = tt.signup_account(
-                        t_email,
-                        t_secret,
-                        pkg,
-                        profile_id=t_pid,
-                        dry_run=dry_run,
-                        username=getattr(args, "username", ""),
-                        display_name=getattr(args, "display_name", ""),
-                        birth_year=by,
-                        birth_month=bm,
-                        birth_day=bd,
-                        use_fallback_phone=use_fallback_phone,
-                        method=t_method,
-                        capture_dir=capture_dir,
-                        job_id=current_job_id,
-                    )
+                    signup_kwargs: dict[str, object] = {
+                        "profile_id": t_pid,
+                        "dry_run": dry_run,
+                        "username": getattr(args, "username", ""),
+                        "display_name": getattr(args, "display_name", ""),
+                        "birth_year": by,
+                        "birth_month": bm,
+                        "birth_day": bd,
+                        "use_fallback_phone": use_fallback_phone,
+                        "capture_dir": capture_dir,
+                        "job_id": current_job_id,
+                    }
+                    if t_method == "google":
+                        signup_kwargs["method"] = "google"
+                    res = tt.signup_account(t_email, t_secret, pkg, **signup_kwargs)
             else:
                 from .login.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramLogin
 
