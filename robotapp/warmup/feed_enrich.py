@@ -426,11 +426,13 @@ def _has_time_budget(deadline: datetime | None, now: Callable[[], datetime] | No
     return (deadline - now()).total_seconds() >= min_s
 
 
-def _same_creator(a: str, b: str) -> bool:
+def _same_creator(a: str, b: str, *, allow_empty_after: bool = True) -> bool:
     na = norm_handle(a)
     nb = norm_handle(b)
-    if not na or not nb:
+    if not na:
         return True
+    if not nb:
+        return allow_empty_after
     return na == nb
 
 
@@ -752,12 +754,12 @@ def enrich_feed_niche(
                         )
                 else:
                     screen_drifted = True
-            elif settle_raw:
+            else:
                 screen_drifted = True
         except _FATAL_STOP:
             raise
-        except Exception:  # noqa: BLE001 - best-effort settle
-            pass
+        except Exception:  # noqa: BLE001 - best-effort settle; block Step 4 from trusting stale state
+            screen_drifted = True
 
     # Step 2: Safe 1-tap caption expand ("…more" on TT, "…" / "See more" on IG).
     extra_items = max(0, int(remaining_items) - 1)
@@ -832,10 +834,22 @@ def enrich_feed_niche(
                                 and is_real_video_player(plat, rec_els, long_form=False)
                             ):
                                 r_creator, _ = _extract_platform_meta(plat, rec_els, screen_size)
-                                if _same_creator(cur_creator, r_creator):
-                                    app_els = rec_els
-                                    raw_els = list(getattr(screen, "current", None) or rec_els)
-                                    ui_mutated = False
+                                if _same_creator(cur_creator, r_creator, allow_empty_after=False):
+                                    # Re-read unfiltered raw elements if screen lacks `.current` so SystemUI nodes stay visible.
+                                    rec_raw = getattr(screen, "current", None)
+                                    if rec_raw is None and screen is not None and hasattr(screen, "elements"):
+                                        try:
+                                            rec_raw = list(screen.elements())
+                                        except _FATAL_STOP:
+                                            raise
+                                        except Exception:  # noqa: BLE001
+                                            rec_raw = None
+                                    if rec_raw is not None:
+                                        app_els = rec_els
+                                        raw_els = list(rec_raw)
+                                        ui_mutated = False
+                                    else:
+                                        screen_drifted = True
                                 else:
                                     screen_drifted = True
                             else:
@@ -901,14 +915,14 @@ def enrich_feed_niche(
                         )
                 else:
                     screen_drifted = True
-            elif ocr_raw:
+            else:
                 screen_drifted = True
         except _FATAL_STOP:
             raise
         except TypeError:
             pass
-        except Exception:  # noqa: BLE001 - OCR fallback must stay non-fatal
-            pass
+        except Exception:  # noqa: BLE001 - OCR fallback must stay non-fatal; do not trust stale state in Step 4
+            screen_drifted = True
 
     # Step 4: Opt-in free local CPU image check (default OFF behind ROBOTAPP_NICHE_IMAGE_CHECK=1).
     image_enabled = niche_image.is_image_check_enabled() if allow_image_check is None else bool(allow_image_check)
@@ -936,7 +950,7 @@ def enrich_feed_niche(
                         and is_real_video_player(plat, post_app, long_form=False)
                     ):
                         p_creator, _ = _extract_platform_meta(plat, post_app, screen_size)
-                        if _same_creator(cur_creator, p_creator):
+                        if _same_creator(cur_creator, p_creator, allow_empty_after=False):
                             step4_raw_els = post_raw
                             step4_app_els = post_app
                             raw_els = post_raw

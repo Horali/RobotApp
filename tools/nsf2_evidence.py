@@ -74,12 +74,21 @@ def _canon() -> tuple | None:
     try:
         from PIL import Image
         from robotapp.warmup.creators import is_niche
+        from robotapp.warmup.niche_image import is_vtuber_character_tag
         from robotapp.warmup.nichebench import _allowed_seed_handles
         from robotapp.warmup.playback_proof import analyze_crop_image
         from robotapp.warmup.seed_steer import norm_handle_strict, strip_bidi
     except Exception:  # noqa: BLE001 - fail closed: nothing can be backed without the canon
         return None
-    return Image, analyze_crop_image, is_niche, norm_handle_strict, _allowed_seed_handles, strip_bidi
+    return (
+        Image,
+        analyze_crop_image,
+        is_niche,
+        norm_handle_strict,
+        _allowed_seed_handles,
+        strip_bidi,
+        is_vtuber_character_tag,
+    )
 
 
 def _instant(ts: Any) -> datetime | None:
@@ -127,9 +136,23 @@ def _crop_hash(run_dir: Path, frame: Any, canon: tuple) -> str | None:
         return None
 
 
+def _valid_image_reason(raw: Any, is_vtuber_tag: Any) -> bool:
+    """True only for threshold-passing (>=0.50) allowlisted VTuber image_reason strings."""
+    if not isinstance(raw, str):
+        return False
+    m = re.fullmatch(r"image:([a-z0-9_.'!()+/-]+):(0\.[5-9]\d|1\.00)", raw.strip())
+    if not m:
+        return False
+    tag = m.group(1)
+    if tag in {"virtual_youtuber", "hololive_idol_uniform"}:
+        return True
+    return callable(is_vtuber_tag) and bool(is_vtuber_tag(tag))
+
+
 def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | None:
     """Return {creator, hashes, spent} when one playback_proof row is fully backed, else None."""
-    _, _, is_niche, norm_handle, _, strip_bidi = canon
+    _, _, is_niche, norm_handle, _, strip_bidi = canon[:6]
+    is_vtuber_tag = canon[6] if len(canon) > 6 else None
     spent = row.get("spent_s")
     ident, frames, pairs = row.get("start_identity"), row.get("frames"), row.get("pairs")
     vid = row.get("video_id")
@@ -148,10 +171,7 @@ def _backed_proof(row: dict, run_dir: Path, canon: tuple, app: str) -> dict | No
     if not isinstance(frames, list) or len(frames) != 3 or {f.get("stage") for f in frames if isinstance(f, dict)} != STAGES:
         return None
     text_backed = bool(is_niche(" ".join(ident), "vtubers"))
-    raw_img_reason = row.get("image_reason")
-    image_backed = isinstance(raw_img_reason, str) and bool(
-        re.fullmatch(r"image:[a-z0-9_.'!()+/-]+:(?:0\.\d{2}|1\.00)", raw_img_reason.strip())
-    )
+    image_backed = _valid_image_reason(row.get("image_reason"), is_vtuber_tag)
     if row.get("niche_hit") is not True or not (text_backed or image_backed):
         return None
     hashes = [_crop_hash(run_dir, f, canon) for f in frames]
@@ -329,7 +349,7 @@ def audit_attempt(run_dir: Path, app: str, label: str, start: datetime, ledger: 
                 phase = e.get("phase")
                 if phase == "seed":
                     return bool(p.get("text_backed")) and creator_handle(p) is not None
-                if phase == "search_stream":
+                if phase == "search_stream" and kind != "seed":
                     return bool(p.get("text_backed") or p.get("image_backed"))
                 return bool(p.get("text_backed"))
 

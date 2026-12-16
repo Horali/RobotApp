@@ -30,8 +30,10 @@ import importlib.util
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +42,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 from PIL import Image, ImageStat, UnidentifiedImageError
 
-from ..adb import AdbError, AdbLinkLostError, AdbPhone
+from ..adb import SYSTEM_POPUP, AdbError, AdbLinkLostError, AdbPhone
 from ..config import REPO_ROOT
 from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
@@ -124,6 +126,11 @@ _BLOCKED_WINDOW_TOKENS: tuple[str, ...] = (
     "usbdebugging",
     "com.android.systemui",
     "com.android.vending",
+    "permissioncontroller",
+    "packageinstaller",
+    "application not responding",
+    "not responding",
+    "xoslauncher",
 )
 _STRONG_CAPTCHA_PHRASES: tuple[str, ...] = tuple(w for w in CAPTCHA_WORDS if w != "puzzle")
 _VIDEO_CAPTION_ONLY_IDS: tuple[str, ...] = (
@@ -133,6 +140,9 @@ _VIDEO_CAPTION_ONLY_IDS: tuple[str, ...] = (
     ":id/clips_caption_component",
     ":id/reel_main_title",
     ":id/reel_player_title",
+    ":id/ptm",
+    ":id/psc",
+    ":id/vp6",
 )
 _TT_VIDEO_DESC_IDS: frozenset[str] = frozenset(
     {
@@ -148,7 +158,7 @@ _MODAL_GUARD_IDS: tuple[str, ...] = (
 _GUARD_BATCH_CMD: str = (
     "echo '===USR==='; am get-current-user; "
     "echo '===FOC==='; dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'; "
-    "echo '===ACT==='; dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity'; "
+    "echo '===ACT==='; dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'; "
     "true"
 )
 _ACT_USER_PKG_RE = re.compile(r"u(\d+)\s+([\w.]+)/")
@@ -1083,31 +1093,44 @@ def _is_video_caption_only_element(
     screen_w: int,
     has_modal: bool,
 ) -> bool:
-    """True only for unambiguous video-caption nodes on an active player (never modals or dialog titles)."""
+    """True only for unambiguous video-caption/subtitle nodes on an active player (never modals or dialog titles)."""
     if has_modal:
         return False
     rid = str(getattr(el, "resource_id", "") or "")
     if any(rid.endswith(suf) for suf in _VIDEO_CAPTION_ONLY_IDS):
         return True
     bounds = getattr(el, "bounds", None)
-    if platform == "instagram" and caption_boxes and isinstance(bounds, (tuple, list)) and len(bounds) == 4:
-        if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
-            for box in caption_boxes:
-                if (
-                    bounds[0] >= box[0] - 4
-                    and bounds[2] <= box[2] + 4
-                    and bounds[1] >= box[1] - 4
-                    and bounds[3] <= box[3] + 4
-                ):
-                    return True
+    has_bounds = isinstance(bounds, (tuple, list)) and len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]
+    if rid == "vision:ocr":
+        if not has_bounds or screen_h <= 0:
+            return True
+        return screen_h * 0.08 <= bounds[1] <= screen_h * 0.92
+    if platform == "instagram" and caption_boxes and has_bounds:
+        for box in caption_boxes:
+            if (
+                bounds[0] >= box[0] - 4
+                and bounds[2] <= box[2] + 4
+                and bounds[1] >= box[1] - 4
+                and bounds[3] <= box[3] + 4
+            ):
+                return True
     if (
         platform == "tiktok"
         and rid in _TT_VIDEO_DESC_IDS
-        and isinstance(bounds, (tuple, list))
-        and len(bounds) == 4
+        and has_bounds
         and screen_h > 0
         and bounds[1] >= screen_h * 0.55
         and (screen_w <= 0 or bounds[2] <= screen_w * 0.90)
+    ):
+        return True
+    # Real Infinix YouTube Shorts Litho titles/captions use resource_id="" in the lower-left player band.
+    if (
+        platform == "youtube"
+        and not rid
+        and has_bounds
+        and screen_h > 0
+        and bounds[1] >= screen_h * 0.58
+        and (screen_w <= 0 or bounds[2] <= screen_w * 0.88)
     ):
         return True
     return False
@@ -1171,6 +1194,24 @@ def _has_non_recoverable_elements(
     return None
 
 
+@contextmanager
+def _no_relink_rounds(phone: Any):
+    """Prevent optional niche_image ADB calls from burning ~27s inside AdbPhone._relink_rounds()."""
+    if not isinstance(phone, AdbPhone):
+        yield
+        return
+    had_attr = "RELINK_ROUNDS" in phone.__dict__
+    prev = phone.__dict__.get("RELINK_ROUNDS")
+    phone.RELINK_ROUNDS = 0
+    try:
+        yield
+    finally:
+        if had_attr:
+            phone.RELINK_ROUNDS = prev
+        else:
+            phone.__dict__.pop("RELINK_ROUNDS", None)
+
+
 def _should_use_batched_guard(phone: Any) -> bool:
     """True on real AdbPhone instances whose guard readers are not individually stubbed."""
     if not isinstance(phone, AdbPhone):
@@ -1184,7 +1225,7 @@ def _should_use_batched_guard(phone: Any) -> bool:
     return callable(getattr(phone, "shell", None))
 
 
-def _parse_batched_guard_output(out: str) -> tuple[str, int | None, tuple[str, int] | None]:
+def _parse_batched_guard_output(out: str) -> tuple[tuple[str, ...], int | None, tuple[str, int] | None]:
     """Parse batched `am get-current-user` + `dumpsys window` + `dumpsys activity` output."""
     sections: dict[str, list[str]] = {"USR": [], "FOC": [], "ACT": []}
     current: str | None = None
@@ -1208,18 +1249,15 @@ def _parse_batched_guard_output(out: str) -> tuple[str, int | None, tuple[str, i
             cur_user = int(line)
             break
 
-    focus = ""
-    for line in sections["FOC"]:
-        if not line.lower().endswith("=null"):
-            focus = line
-            break
-    if not focus and sections["FOC"]:
-        focus = sections["FOC"][0]
+    focus_lines = tuple(line for line in sections["FOC"] if not line.lower().endswith("=null"))
 
     fore: tuple[str, int] | None = None
     for preferred in (True, False):
         for line in sections["ACT"]:
-            if preferred and "topresumedactivity" not in line.lower():
+            low = line.lower()
+            if "lastresumedactivity" in low:
+                continue
+            if preferred and "topresumedactivity" not in low:
                 continue
             m = _ACT_USER_PKG_RE.search(line)
             if m:
@@ -1227,13 +1265,50 @@ def _parse_batched_guard_output(out: str) -> tuple[str, int | None, tuple[str, i
                 break
         if fore is not None:
             break
-    if fore is None and focus:
-        m = _ACT_USER_PKG_RE.search(focus)
-        if m:
-            fore = (m.group(2), int(m.group(1)))
+    if fore is None:
+        for line in focus_lines:
+            m = _ACT_USER_PKG_RE.search(line)
+            if m:
+                fore = (m.group(2), int(m.group(1)))
+                break
     if fore is None and cur_user is not None:
         fore = ("", cur_user)
-    return focus, cur_user, fore
+    return focus_lines, cur_user, fore
+
+
+def _validate_focus_lines(
+    focus_lines: Sequence[str],
+    *,
+    allowed_pkgs: tuple[str, ...],
+    expected_user: int | None,
+    is_adb_phone: bool,
+    require_non_empty: bool = False,
+) -> bool:
+    """Validate every non-null focus line for challenge, ANR/system overlays, user, and expected package."""
+    non_empty = [line.strip() for line in focus_lines if (line or "").strip() and not line.strip().lower().endswith("=null")]
+    if require_non_empty and allowed_pkgs and not non_empty:
+        return False
+    for line in non_empty:
+        low = line.lower()
+        if any(tok in low for tok in _CHALLENGE_WINDOW_TOKENS):
+            raise NonRecoverableStop(
+                "app challenge/checkpoint screen is in front",
+                scope="brand",
+                kind="captcha",
+            )
+        if SYSTEM_POPUP.search(line) or any(tok in low for tok in _BLOCKED_WINDOW_TOKENS):
+            return False
+        m = _ACT_USER_PKG_RE.search(line)
+        if m:
+            foc_user = int(m.group(1))
+            foc_pkg = m.group(2).strip()
+            if expected_user is not None and foc_user != int(expected_user):
+                raise SessionCutoff("user_guard", f"focused window user is {foc_user}, expected {expected_user}")
+            if expected_user is None and is_adb_phone and foc_user == 0:
+                return False
+            if allowed_pkgs and foc_pkg not in allowed_pkgs:
+                return False
+    return True
 
 
 def _resolve_capture_timeout(
@@ -1307,20 +1382,20 @@ def _check_live_capture_guards(
         if _should_use_batched_guard(phone):
             guard_timeout = max(1, min(int(timeout_s), 5))
             try:
-                batched_out = phone.shell(_GUARD_BATCH_CMD, timeout=guard_timeout)
+                with _no_relink_rounds(phone):
+                    batched_out = phone.shell(_GUARD_BATCH_CMD, timeout=guard_timeout)
             except _FATAL_CAPTURE_STOP:
                 raise
-            except AdbError:
+            except (AdbError, subprocess.TimeoutExpired):
                 return False
-            focus_raw, cur_user, fore = _parse_batched_guard_output(batched_out)
-            focus_low = focus_raw.lower()
-            if any(tok in focus_low for tok in _CHALLENGE_WINDOW_TOKENS):
-                raise NonRecoverableStop(
-                    "app challenge/checkpoint screen is in front",
-                    scope="brand",
-                    kind="captcha",
-                )
-            if any(tok in focus_low for tok in _BLOCKED_WINDOW_TOKENS):
+            focus_lines, cur_user, fore = _parse_batched_guard_output(batched_out)
+            if not _validate_focus_lines(
+                focus_lines,
+                allowed_pkgs=allowed_pkgs,
+                expected_user=expected_user,
+                is_adb_phone=True,
+                require_non_empty=True,
+            ):
                 return False
             if cur_user is None:
                 return False
@@ -1343,18 +1418,18 @@ def _check_live_capture_guards(
         focus_fn = getattr(phone, "focused_window", None)
         if callable(focus_fn):
             try:
-                focus_low = str(focus_fn() or "").lower()
+                focus_out = str(focus_fn() or "")
             except _FATAL_CAPTURE_STOP:
                 raise
-            except AdbError:
+            except (AdbError, subprocess.TimeoutExpired):
                 return False
-            if any(tok in focus_low for tok in _CHALLENGE_WINDOW_TOKENS):
-                raise NonRecoverableStop(
-                    "app challenge/checkpoint screen is in front",
-                    scope="brand",
-                    kind="captcha",
-                )
-            if any(tok in focus_low for tok in _BLOCKED_WINDOW_TOKENS):
+            if not _validate_focus_lines(
+                focus_out.splitlines(),
+                allowed_pkgs=allowed_pkgs,
+                expected_user=expected_user,
+                is_adb_phone=isinstance(phone, AdbPhone),
+                require_non_empty=False,
+            ):
                 return False
 
         cur_user_fn = getattr(phone, "current_user", None)
@@ -1363,7 +1438,7 @@ def _check_live_capture_guards(
                 cur_user = int(cur_user_fn())
             except _FATAL_CAPTURE_STOP:
                 raise
-            except (AdbError, TypeError, ValueError):
+            except (AdbError, subprocess.TimeoutExpired, TypeError, ValueError):
                 return False
             if expected_user is not None and cur_user != int(expected_user):
                 raise SessionCutoff("user_guard", f"Android user is {cur_user}, expected {expected_user}")
@@ -1376,7 +1451,7 @@ def _check_live_capture_guards(
                 fore_pkg, fore_user = fore_fn()
             except _FATAL_CAPTURE_STOP:
                 raise
-            except (AdbError, TypeError, ValueError):
+            except (AdbError, subprocess.TimeoutExpired, TypeError, ValueError):
                 return False
             if expected_user is not None and int(fore_user) != int(expected_user):
                 raise SessionCutoff("user_guard", f"foreground user is {fore_user}, expected {expected_user}")
@@ -1459,7 +1534,13 @@ def capture_screen_frame_rgb(
     raw_is_vision = type(raw).__name__ == "VisionScreen"
     if raw_is_vision and getattr(raw, "_capture_fn", None) is None:
         if phone is not None and callable(getattr(phone, "screencap_bytes", None)):
-            blob = phone.screencap_bytes(timeout=cap_timeout)
+            try:
+                with _no_relink_rounds(phone):
+                    blob = phone.screencap_bytes(timeout=cap_timeout)
+            except _FATAL_CAPTURE_STOP:
+                raise
+            except (AdbError, subprocess.TimeoutExpired):
+                return None
             if blob:
                 from ..vision_screen import decode_screencap_bytes
 
@@ -1467,7 +1548,12 @@ def capture_screen_frame_rgb(
             return None
         cap = getattr(screen, "capture_frame", None)
         if callable(cap):
-            result = cap(timeout=cap_timeout)
+            try:
+                result = cap(timeout=cap_timeout)
+            except _FATAL_CAPTURE_STOP:
+                raise
+            except (AdbError, subprocess.TimeoutExpired):
+                return None
             frame = result[0] if isinstance(result, tuple) else result
             return to_pil_rgb(frame)
         return None
@@ -1476,9 +1562,14 @@ def capture_screen_frame_rgb(
     cap = getattr(screen, "capture_frame", None)
     if callable(cap):
         try:
-            result = cap(timeout=cap_timeout)
-        except TypeError:
-            result = cap()
+            try:
+                result = cap(timeout=cap_timeout)
+            except TypeError:
+                result = cap()
+        except _FATAL_CAPTURE_STOP:
+            raise
+        except (AdbError, subprocess.TimeoutExpired):
+            return None
         frame = result[0] if isinstance(result, tuple) else result
         return to_pil_rgb(frame)
 
@@ -1487,11 +1578,17 @@ def capture_screen_frame_rgb(
         screencap_bytes = getattr(phone, "screencap_bytes", None)
         if callable(screencap_bytes):
             try:
-                blob = screencap_bytes(timeout=cap_timeout)
-            except TypeError:
-                if isinstance(phone, AdbPhone):
-                    raise
-                blob = screencap_bytes()
+                with _no_relink_rounds(phone):
+                    try:
+                        blob = screencap_bytes(timeout=cap_timeout)
+                    except TypeError:
+                        if isinstance(phone, AdbPhone):
+                            raise
+                        blob = screencap_bytes()
+            except _FATAL_CAPTURE_STOP:
+                raise
+            except (AdbError, subprocess.TimeoutExpired):
+                return None
             if blob:
                 from ..vision_screen import decode_screencap_bytes
 
