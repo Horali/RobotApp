@@ -1223,6 +1223,90 @@ def test_detect_focus_hijack_ignores_video_captions_and_ocr_and_resume_failure_r
     assert not any(ev.get("name") == "focus recovered" for ev in events)
 
 
+def test_submit_results_query_and_u2_write_recover_from_send_keys_timeout(tmp_path):
+    from robotapp.fake import fake_warmup_guard
+    from robotapp.ui import U2Screen
+
+    # 1) U2Screen._write_with_self_heal dismisses ANR via _recover_text_focus and succeeds after send_keys TimeoutError.
+    written: list[str] = []
+
+    class _AfterField:
+        def set_text(self, val: str) -> None:
+            written.append(val)
+
+    class _TimeoutDev:
+        def send_keys(self, _txt: str) -> None:
+            raise TimeoutError("send text keys took more than 30 s")
+
+        def __call__(self, **_kw):
+            return _AfterField()
+
+    scr = object.__new__(U2Screen)
+    scr.guard = fake_warmup_guard()
+    scr.device = _TimeoutDev()
+    scr._editable = lambda _idx=0: object()
+    scr._stream_keystrokes = lambda _f, _s: (_ for _ in ()).throw(RuntimeError("blocked"))
+    scr._find_editable_without_fallback = lambda _idx=0: None
+    scr._has_focused_node = lambda: False
+    recover_calls = {"n": 0}
+
+    def _recover(_idx=0):
+        recover_calls["n"] += 1
+        return None if recover_calls["n"] == 1 else _AfterField()
+
+    scr._recover_text_focus = _recover
+    scr._restore_ime_after_send_keys = lambda: None
+    scr._write_with_self_heal("hololive", [], index=0, label="text", clear_before_send_keys=False)
+    assert written == ["hololive"]
+    assert recover_calls["n"] == 2
+
+    # 2) YouTubeWarmup._submit_results_query falls back to tapping exact recent suggestion when type_text times out.
+    home_els = [
+        Element(desc="Search", resource_id="com.google.android.youtube:id/menu_item_view", bounds=(936, 108, 1080, 252), clickable=True),
+    ]
+    search_open = [
+        Element(text="Search or ask YouTube", resource_id="com.google.android.youtube:id/search_edit_text", bounds=(168, 132, 666, 204), clickable=True),
+        Element(text="hololive", resource_id="com.google.android.youtube:id/text", bounds=(156, 292, 744, 357), clickable=True),
+    ]
+    results_els = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+    ]
+
+    class _SuggestionFallbackScreen:
+        def __init__(self):
+            self.stage = "home"
+            self.taps: list[str] = []
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            if self.stage == "home":
+                return list(home_els)
+            if self.stage == "search":
+                return list(search_open)
+            return list(results_els)
+
+        def tap(self, el):
+            self.taps.append(el.text or el.desc)
+            if el.desc == "Search":
+                self.stage = "search"
+            elif el.text == "hololive":
+                self.stage = "results"
+
+        def type_text(self, _text: str, **_kw):
+            raise TimeoutError("send text keys took more than 30 s")
+
+    s_scr = _SuggestionFallbackScreen()
+    driver, _ = _make_yt_driver(s_scr, SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=120)
+    worker = YouTubeWarmup(driver)
+    out = worker._submit_results_query("hololive", emit_step=True)
+    assert any(e.resource_id.endswith(":id/search_query") and e.text == "hololive" for e in out)
+    assert "hololive" in s_scr.taps
+
+
+
 
 
 
