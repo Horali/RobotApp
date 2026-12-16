@@ -155,6 +155,29 @@ _MODAL_GUARD_IDS: tuple[str, ...] = (
     "android:id/message",
     ":id/alertTitle",
 )
+_SYSTEMUI_OVERLAY_TOKENS: tuple[str, ...] = (
+    "dialog",
+    "usb",
+    "keyguard",
+    "bouncer",
+    "lockscreen",
+    "notification_panel",
+    "notification_stack",
+    "qs_",
+    "quick_settings",
+    "shade",
+    "scrim",
+    "recents",
+    "task_view",
+    "alert",
+    "permission",
+    "volume",
+    "power",
+    "shutdown",
+    "reboot",
+    "fingerprint",
+    "biometric",
+)
 _GUARD_BATCH_CMD: str = (
     "echo '===USR==='; am get-current-user; "
     "echo '===FOC==='; dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'; "
@@ -1136,6 +1159,44 @@ def _is_video_caption_only_element(
     return False
 
 
+def _has_blocking_systemui_overlay(raw_elements: Sequence[Any]) -> bool:
+    """True when a real SystemUI dialog/shade/lockscreen/recents overlay is present (ignores permanent status & nav bars)."""
+    if not raw_elements:
+        return False
+    screen_h = max(
+        (
+            int(e.bounds[3])
+            for e in raw_elements
+            if isinstance(getattr(e, "bounds", None), (tuple, list)) and len(e.bounds) == 4
+        ),
+        default=0,
+    )
+    if screen_h <= 0:
+        screen_h = 2460
+    top_bar_max_y = max(140, int(screen_h * 0.08))
+    nav_bar_min_y = int(screen_h * 0.90)
+
+    for el in raw_elements:
+        rid = str(getattr(el, "resource_id", "") or "")
+        if not rid.startswith("com.android.systemui:"):
+            continue
+        rid_low = rid.lower()
+        txt_low = f"{getattr(el, 'text', '') or ''} {getattr(el, 'desc', '') or ''}".lower()
+        if any(tok in rid_low or tok in txt_low for tok in _SYSTEMUI_OVERLAY_TOKENS):
+            return True
+        bounds = getattr(el, "bounds", None)
+        if not isinstance(bounds, (tuple, list)) or len(bounds) != 4:
+            return True
+        y1, y2 = int(bounds[1]), int(bounds[3])
+        if y2 <= y1:
+            return True
+        in_status_bar = y2 <= top_bar_max_y
+        in_nav_bar = y1 >= nav_bar_min_y
+        if not (in_status_bar or in_nav_bar):
+            return True
+    return False
+
+
 def _has_non_recoverable_elements(
     raw_elements: Sequence[Any],
     *,
@@ -1366,7 +1427,7 @@ def _check_live_capture_guards(
 
     plat = (platform or "").strip().lower()
     if raw_elements:
-        if any(getattr(e, "resource_id", "").startswith("com.android.systemui:") for e in raw_elements):
+        if _has_blocking_systemui_overlay(raw_elements):
             return False
         hit = _has_non_recoverable_elements(raw_elements, platform=plat)
         if hit is not None:
