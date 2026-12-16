@@ -41,29 +41,32 @@ def _read_live_write_elements(worker, fallback_elements: list[Element], platform
     driver = worker.driver
     screen = getattr(worker, "screen", None)
     if screen is not None and callable(getattr(screen, "elements", None)):
-        raw = filter_app_elements(screen.elements())
-        driver.check_environment(raw)
+        raw_unfiltered = screen.elements()
+        driver.check_environment(raw_unfiltered)
         if getattr(driver, "recovered_focus", False):
-            raw = filter_app_elements(screen.elements())
+            raw_unfiltered = screen.elements()
+        raw = filter_app_elements(raw_unfiltered)
         if platform == "youtube" and _needs_youtube_shorts_ocr(raw):
             try:
-                ocr_raw = screen.elements(force_ocr=True)
+                ocr_unfiltered = screen.elements(force_ocr=True)
             except TypeError:
-                ocr_raw = None
-            if ocr_raw:
-                raw = filter_app_elements(ocr_raw)
-                driver.check_environment(raw)
+                ocr_unfiltered = None
+            if ocr_unfiltered:
+                driver.check_environment(ocr_unfiltered)
                 if getattr(driver, "recovered_focus", False):
                     try:
                         retry_ocr = screen.elements(force_ocr=True)
                     except TypeError:
                         retry_ocr = None
-                    if retry_ocr:
-                        raw = filter_app_elements(retry_ocr)
+                    if retry_ocr is not None:
+                        ocr_unfiltered = retry_ocr
+                raw = filter_app_elements(ocr_unfiltered)
         if raw:
             return raw, True
-    cur = filter_app_elements(fallback_elements) if fallback_elements else []
-    driver.check_environment(cur if cur else None)
+        return [], False
+    raw_fallback = list(fallback_elements) if fallback_elements else []
+    driver.check_environment(raw_fallback if raw_fallback else None)
+    cur = filter_app_elements(raw_fallback) if raw_fallback else []
     return cur, False
 
 
@@ -130,6 +133,8 @@ def _find_like_control(worker, elements: list[Element], platform: str, width: in
             (
                 e for e in elements
                 if e.enabled
+                and e.clickable
+                and not (e.resource_id or "").endswith((":id/title", ":id/video_title", ":id/description", ":id/caption"))
                 and "dislike" not in f"{e.desc} {e.text}".lower()
                 and "share" not in f"{e.desc} {e.text}".lower()
                 and (
@@ -204,11 +209,19 @@ def maybe_like_current_niche_item(
 ) -> bool:
     """Like the active watched niche item when target, watch-% gate, and gap rules pass."""
     driver = worker.driver
+    own = set(worker.spec.own_handles or ())
+    if worker.spec.account_handle:
+        own.add(worker.spec.account_handle)
+    if author_handle and is_own_account(author_handle, own):
+        return False
     if not target_id or driver.remaining("likes") <= 0 or driver.has_engaged("like", target_id):
+        return False
+    vtubers_probe = bool(driver.is_vtubers_test_brand())
+    if not vtubers_probe and driver.watch_s < worker.spec.engage_after_s:
         return False
     if not driver.can_write("like"):
         return False
-    if not worker.spec.test_mode and driver.likes > 0 and driver.rng.random() >= prob:
+    if not worker.spec.test_mode and (not vtubers_probe or driver.likes > 0) and driver.rng.random() >= prob:
         return False
 
     width, _ = worker.screen.size()
@@ -217,6 +230,8 @@ def maybe_like_current_niche_item(
     if not cur:
         return False
     live_author = _extract_live_author(worker, cur, platform)
+    if live_author and is_own_account(live_author, own):
+        return False
     if not _author_matches(author_handle, live_author):
         log.warning(
             "niche_writes: skipping like on %s because active creator %r != expected %r",
@@ -265,10 +280,16 @@ def maybe_follow_inline_niche_creator(
     target_id = f"handle:@{handle_key}"
     if driver.remaining(target_key) <= 0 or driver.has_engaged(action, target_id):
         return False
+    vtubers_probe = bool(driver.is_vtubers_test_brand())
+    if not vtubers_probe:
+        if worker.spec.day_index <= 1:
+            return False
+        if driver.watch_s < worker.spec.engage_after_s:
+            return False
     if not driver.can_write(action):
         return False
     count_done = driver.subscribes if action == "subscribe" else driver.follows
-    if not worker.spec.test_mode and count_done > 0 and driver.rng.random() >= prob:
+    if not worker.spec.test_mode and (not vtubers_probe or count_done > 0) and driver.rng.random() >= prob:
         return False
 
     width, height = worker.screen.size()
@@ -276,6 +297,8 @@ def maybe_follow_inline_niche_creator(
     if not cur:
         return False
     live_author = _extract_live_author(worker, cur, platform)
+    if live_author and is_own_account(live_author, own):
+        return False
     if not _author_matches(author_handle, live_author):
         log.warning(
             "niche_writes: skipping %s on %s because active creator %r != expected %r",

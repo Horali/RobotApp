@@ -46,6 +46,11 @@ _DONE_PHRASES = (
 _ACTIVE_PHRASES = (
     "uploading",
     "posting",
+    "posting to reels",
+    "sharing to reels",
+    "sharing your reel",
+    "sharing reel",
+    "sharing video",
     "processing",
     "preparing",
     "finishing up",

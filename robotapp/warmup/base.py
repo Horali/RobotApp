@@ -938,23 +938,38 @@ class WarmupSessionDriver:
             for e in elements
         ):
             return "gms_help_overlay"
-        if not has_own_app_id and (
-            any(
-                (e.resource_id or "").startswith(
+        if not has_own_app_id:
+            all_rids = [(e.resource_id or "").lower() for e in elements if e.resource_id]
+            if any(
+                marker in rid
+                for rid in all_rids
+                for marker in (
+                    "keyguard_pin",
+                    "keyguard_password",
+                    "keyguard_pattern",
+                    "bouncer",
+                    "passwordentry",
+                    "pinentry",
+                )
+            ):
+                return "screen_locked_secure"
+            sysui_rids = [rid for rid in all_rids if rid.startswith("com.android.systemui:")]
+            if any(
+                rid.startswith(
                     (
                         "com.android.systemui:id/faceunlock_view",
                         "com.android.systemui:id/keyguard_",
                         "com.android.systemui:id/lock_icon",
                     )
                 )
-                for e in elements
-            )
-            or (
-                any((e.resource_id or "") == "com.android.systemui:id/scrim_behind" for e in elements)
-                and any((e.resource_id or "") == "com.android.systemui:id/notification_panel" for e in elements)
-            )
-        ):
-            return "screen_locked"
+                for rid in sysui_rids
+            ):
+                return "screen_locked"
+            if (
+                "com.android.systemui:id/scrim_behind" in sysui_rids
+                and "com.android.systemui:id/notification_panel" in sysui_rids
+            ):
+                return "notification_shade"
         return None
 
     def _recover_focus_and_os_overlays(self, elements: list[Element] | None) -> bool:
@@ -963,9 +978,11 @@ class WarmupSessionDriver:
             return False
         now = self.clock()
         trigger: str | None = None
-        if elements is not None:
+        if elements:
             trigger = self._detect_focus_hijack(self.spec.platform, elements)
-        elif isinstance(self.phone, AdbPhone) and now - self._last_focus_check >= 8.0:
+        elif isinstance(self.phone, AdbPhone) and (
+            elements is not None or now - self._last_focus_check >= 8.0
+        ):
             self._last_focus_check = now
             try:
                 if hasattr(self.phone, "focused_window"):
@@ -976,20 +993,60 @@ class WarmupSessionDriver:
                 if _is_fatal_stop(exc):
                     raise
                 focus = ""
-            m = re.search(r"\bu(\d+)\s+([\w.]+)/([\w.$]+)", focus or "")
-            if m and int(m[1]) == self.spec.user and m[2] != self.app_package:
-                pkg_low = m[2].lower()
-                act_low = m[3].lower()
-                if pkg_low == "com.android.settings" and "usb" in act_low:
-                    trigger = "usb_chooser"
-                elif pkg_low == "io.nekohasekai.sfa":
-                    trigger = "sfa_foreground"
-                elif pkg_low == "com.google.android.gms" and "help" in act_low:
-                    trigger = "gms_help_overlay"
-                elif "launcher" in pkg_low:
-                    trigger = "launcher_foreground"
+            focus_low = (focus or "").lower()
+            if any(tok in focus_low for tok in ("bouncer", "keyguardpin", "keyguardpassword", "keyguardpattern")):
+                trigger = "screen_locked_secure"
+            elif any(tok in focus_low for tok in ("keyguard", "lockscreen")):
+                trigger = "screen_locked"
+            elif "notificationshade" in focus_low:
+                policy_low = ""
+                if hasattr(self.phone, "shell"):
+                    try:
+                        policy_low = (self.phone.shell("dumpsys window policy", timeout=3.0) or "").lower()
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_fatal_stop(exc):
+                            raise
+                        policy_low = ""
+                keyguard_up = any(
+                    tok in policy_low
+                    for tok in (
+                        "isstatusbarkeyguard=true",
+                        "iskeyguardshowing=true",
+                        "mshowinglockscreen=true",
+                        "mdreaminglockscreen=true",
+                    )
+                )
+                if "isstatusbarkeyguard=false" in policy_low and not keyguard_up:
+                    trigger = "notification_shade"
+                else:
+                    trigger = "screen_locked"
+            else:
+                m = re.search(r"\bu(\d+)\s+([\w.]+)/([\w.$]+)", focus or "")
+                if m and int(m[1]) == self.spec.user and m[2] != self.app_package:
+                    pkg_low = m[2].lower()
+                    act_low = m[3].lower()
+                    if pkg_low == "com.android.settings" and "usb" in act_low:
+                        trigger = "usb_chooser"
+                    elif pkg_low == "io.nekohasekai.sfa":
+                        trigger = "sfa_foreground"
+                    elif pkg_low == "com.google.android.gms" and "help" in act_low:
+                        trigger = "gms_help_overlay"
+                    elif "launcher" in pkg_low:
+                        trigger = "launcher_foreground"
         if not trigger:
             return False
+        if trigger == "screen_locked_secure":
+            raise NonRecoverableStop(
+                "screen locked with PIN/pattern/bouncer",
+                scope="phone",
+                kind="needs_human",
+            )
+        if trigger == "screen_locked" and self.spec.user == 0:
+            raise NonRecoverableStop(
+                "refusing automatic lockscreen unlock on User 0",
+                scope="phone",
+                kind="needs_human",
+            )
         self._focus_recovered = [t for t in self._focus_recovered if now - t < self._FOCUS_RECOVERY_WINDOW_S]
         if len(self._focus_recovered) >= self._FOCUS_RECOVERY_MAX:
             return False
@@ -1013,7 +1070,7 @@ class WarmupSessionDriver:
                     if _is_fatal_stop(exc):
                         raise
                     after_els = []
-                if any((e.resource_id or "").startswith("com.google.android.gms:") for e in after_els):
+                if any((e.resource_id or "").startswith("com.google.android.gms:id/gh_") for e in after_els):
                     if hasattr(self.screen, "press_back"):
                         try:
                             self.screen.press_back()
@@ -1021,16 +1078,70 @@ class WarmupSessionDriver:
                         except Exception as exc:  # noqa: BLE001
                             if _is_fatal_stop(exc):
                                 raise
+        elif trigger == "notification_shade":
+            win_rem = self._remaining_window_s()
+            if win_rem is not None and win_rem <= 0.0:
+                raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached during shade collapse")
+            base_cap = 2.0 if isinstance(self.phone, AdbPhone) else 0.6
+            collapse_timeout = min(base_cap, win_rem) if win_rem is not None else base_cap
+            if hasattr(self.phone, "shell"):
+                try:
+                    self.phone.shell("cmd statusbar collapse", timeout=collapse_timeout)
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
+            win_rem_after = self._remaining_window_s()
+            if win_rem_after is not None and win_rem_after <= 0.0:
+                raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached after shade collapse")
+            resume_budget = min(6.0, win_rem_after) if win_rem_after is not None else 6.0
+            if not self._resume_app_after_vpn(self.clock() + resume_budget):
+                return False
         elif trigger == "screen_locked":
-            try:
-                from ..spaces import wake_screen_stealth
+            win_rem = self._remaining_window_s()
+            if win_rem is not None and win_rem <= 0.0:
+                raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached while screen locked")
+            wake_budget = min(15.0, win_rem) if win_rem is not None else 15.0
+            wake_deadline = self.clock() + wake_budget
+            from ..spaces import _keyguard_showing, wake_screen_stealth
 
-                wake_screen_stealth(self.phone, user_id=self.spec.user, sleep=self.sleep)
-                self.sleep(1.0)
+            try:
+                try:
+                    wake_screen_stealth(
+                        self.phone,
+                        user_id=self.spec.user,
+                        sleep=self.sleep,
+                        deadline=wake_deadline,
+                        clock=self.clock,
+                    )
+                except TypeError:
+                    wake_screen_stealth(self.phone, user_id=self.spec.user, sleep=self.sleep)
             except Exception as exc:  # noqa: BLE001
                 if _is_fatal_stop(exc):
                     raise
-            if not self._resume_app_after_vpn(self.clock() + 6.0):
+            if isinstance(self.phone, AdbPhone):
+                try:
+                    still_locked = _keyguard_showing(self.phone)
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
+                    still_locked = True
+                if still_locked:
+                    raise NonRecoverableStop(
+                        "screen stayed locked after wake",
+                        scope="phone",
+                        kind="needs_human",
+                    )
+            win_rem_after = self._remaining_window_s()
+            if win_rem_after is not None and win_rem_after <= 0.0:
+                raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached after wake")
+            sleep_s = min(1.0, win_rem_after) if win_rem_after is not None else 1.0
+            if sleep_s > 0.0:
+                self.sleep(sleep_s)
+            win_rem_resume = self._remaining_window_s()
+            if win_rem_resume is not None and win_rem_resume <= 0.0:
+                raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached before app resume")
+            resume_budget = min(6.0, win_rem_resume) if win_rem_resume is not None else 6.0
+            if not self._resume_app_after_vpn(self.clock() + resume_budget):
                 return False
         elif trigger in ("youtube_pip", "usb_chooser"):
             try:
@@ -1044,6 +1155,72 @@ class WarmupSessionDriver:
                 return False
         self.emit({"t": "info", "name": "focus recovered", "app": self.spec.platform, "trigger": trigger})
         return True
+
+    def _has_unsure_post_for_pkg(self, pkg: str) -> bool:
+        """True when the local posting journal shows an unresolved unsure_after_post for ``pkg``."""
+        foreign_plat = next(
+            (plat for plat, pkgs in _SOCIAL_APP_PACKAGES.items() if pkg in pkgs),
+            "",
+        )
+        if not foreign_plat:
+            return False
+        explicit_path = getattr(self, "journal_path", None)
+        journal_obj = getattr(self, "journal", None)
+        if explicit_path is None and journal_obj is not None:
+            explicit_path = getattr(journal_obj, "path", None)
+        db_path: Path | None = Path(explicit_path) if explicit_path is not None else None
+        is_explicit = db_path is not None
+        if db_path is None and isinstance(self.phone, AdbPhone):
+            from ..config import Settings
+
+            candidate = Settings.load().db_path
+            if candidate.is_file():
+                db_path = candidate
+        if db_path is None or not db_path.is_file():
+            return False
+        import sqlite3
+
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT j.job_id, j.upload_id, j.at
+                    FROM journal j
+                    WHERE j.platform = ?
+                      AND j.event = 'unsure_after_post'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM journal p
+                          WHERE p.event = 'posted'
+                            AND (
+                                (j.upload_id IS NOT NULL AND p.upload_id = j.upload_id)
+                                OR (j.upload_id IS NULL AND p.job_id = j.job_id)
+                            )
+                      )
+                    ORDER BY j.id DESC
+                    LIMIT 20
+                    """,
+                    (foreign_plat,),
+                ).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return isinstance(self.phone, AdbPhone) or is_explicit
+        if not rows:
+            return False
+        if is_explicit:
+            return True
+        refs = [self.wall_clock(), datetime.now(WIB)]
+        for _job_id, _upload_id, at_raw in rows:
+            try:
+                row_dt = datetime.fromisoformat(str(at_raw))
+                if row_dt.tzinfo is None:
+                    row_dt = row_dt.replace(tzinfo=WIB)
+            except ValueError:
+                return True
+            if any(abs((ref - row_dt).total_seconds()) <= 6 * 3600 for ref in refs):
+                return True
+        return False
 
     def _dismiss_foreign_pip(self, elements: list[Element] | None) -> bool:
         """Force-stop any other social app's floating PiP overlay in the same secondary user space."""
@@ -1079,6 +1256,8 @@ class WarmupSessionDriver:
             if now - self._last_pip_dismiss.get(pkg, -1e9) < 3.0:
                 continue
             self._last_pip_dismiss[pkg] = now
+            if self._has_unsure_post_for_pkg(pkg):
+                continue
             if hasattr(self.phone, "shell"):
                 from ..upload_watch import parse_upload_notifications
 
@@ -1090,6 +1269,12 @@ class WarmupSessionDriver:
                     if isinstance(self.phone, AdbPhone):
                         continue
                     notif_dump = ""
+                if isinstance(self.phone, AdbPhone):
+                    if not notif_dump or (
+                        "Notification Manager" not in notif_dump
+                        and "NotificationRecord(" not in notif_dump
+                    ):
+                        continue
                 if notif_dump and parse_upload_notifications(notif_dump, pkg, user=self.spec.user).active:
                     continue
             try:
@@ -1308,17 +1493,30 @@ class WarmupSessionDriver:
                 self.begin_item("unknown")
             self.item["watched_s"] += delta
 
+        def _run_env_check() -> None:
+            nonlocal loop_t0
+            env_t0 = self.clock()
+            try:
+                self.check_environment()
+            finally:
+                env_dt = max(0.0, self.clock() - env_t0)
+                loop_t0 += env_dt
+
         try:
+            checked_entry = False
             if tracker is not None and tracker.is_active():
+                _run_env_check()
+                checked_entry = True
                 tracker.sample(0.0, allow_screen_read=False)
                 if is_adb:
                     _credit(max(0.0, (self.clock() - loop_t0) - spent))
             while spent < target_s:
-                self.check_environment()
-                if is_adb:
-                    _credit(max(0.0, (self.clock() - loop_t0) - spent))
-                    if spent >= target_s:
-                        break
+                if checked_entry:
+                    checked_entry = False
+                else:
+                    _run_env_check()
+                if spent >= target_s:
+                    break
                 tracker_active = tracker is not None and tracker.is_active()
                 lo_s, hi_s = (2.2, 3.0) if tracker_active else (4.2, slice_hi)
                 chunk = min(self.rng.uniform(lo_s, hi_s), target_s - spent)

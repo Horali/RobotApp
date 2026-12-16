@@ -92,7 +92,7 @@ def test_tiktok_handle_from_tree_ignores_foryou_following_and_caption_at(monkeyp
 
 
 def test_u2screen_rebinds_and_retries_on_remote_disconnected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Transient RemoteDisconnected on same serial rebinds u2 and retries read, tap, back, and swipe once."""
+    """Transient RemoteDisconnected rebinds u2: retries read once, never retries tap/back/swipe after dispatch."""
     monkeypatch.setattr("robotapp.ui.time.sleep", lambda s: None)
     monkeypatch.setattr("robotapp.ui.jitter", lambda lo, hi: None)
 
@@ -132,11 +132,13 @@ def test_u2screen_rebinds_and_retries_on_remote_disconnected(monkeypatch: pytest
     assert len(els) == 1 and els[0].text == "OK"
     with pytest.raises(http.client.RemoteDisconnected):
         screen.tap_xy(50, 50)
-    screen.press_back()
-    screen.swipe_curve(SwipePlan(points=[(500, 1800), (500, 500)], duration_s=0.3, segment_steps=10))
+    with pytest.raises(http.client.RemoteDisconnected):
+        screen.press_back()
+    with pytest.raises(http.client.RemoteDisconnected):
+        screen.swipe_curve(SwipePlan(points=[(500, 1800), (500, 500)], duration_s=0.3, segment_steps=10))
 
     assert dev.restarts == 4
-    assert dev.calls == {"dump": 2, "click": 1, "press": 2, "swipe": 2}
+    assert dev.calls == {"dump": 2, "click": 1, "press": 1, "swipe": 1}
 
 
 def test_u2screen_never_swallows_session_cutoff(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -672,6 +674,8 @@ def test_c_c10_1_vpn_and_pip_recovery_re_raises_fatal_stops(monkeypatch: pytest.
         def shell(self, cmd: str, timeout: int = 60) -> str:
             if self._fail_shell:
                 raise OutsideWindow("blackout during statusbar collapse")
+            if "dumpsys notification" in cmd:
+                return "Notification Manager\n"
             return ""
 
         def force_stop(self, package: str, user: int = 0) -> str:

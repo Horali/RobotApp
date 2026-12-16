@@ -574,12 +574,23 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
         if not app_pkg or isinstance(driver.phone, FakePhone) or not hasattr(driver.phone, "fore_app"):
             return True
         try:
-            pkg = driver.phone.fore_app()[0]
+            fore = driver.phone.fore_app()
+            pkg = fore[0] if isinstance(fore, (tuple, list)) and len(fore) >= 1 else ""
+            usr = fore[1] if isinstance(fore, (tuple, list)) and len(fore) >= 2 else None
         except Exception as exc:  # noqa: BLE001
             if _is_fatal_stop(exc):
                 raise
             return False
-        return not pkg or pkg == app_pkg
+        if isinstance(driver.phone, AdbPhone):
+            return bool(pkg) and pkg == app_pkg and usr == worker.spec.user
+        return bool(pkg) and pkg == app_pkg and (usr is None or usr == worker.spec.user)
+
+    def _read_checked() -> list[Element]:
+        raw = screen.elements()
+        driver.check_environment(raw)
+        if getattr(driver, "recovered_focus", False):
+            raw = screen.elements()
+        return filter_app_elements(raw)
 
     def _already_on_home_feed(els: list[Element]) -> bool:
         return bool(
@@ -591,25 +602,28 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
     driver.check_environment()
     if platform == "tiktok" and callable(getattr(worker, "_return_to_foryou", None)):
         worker._return_to_foryou()
-        app = filter_app_elements(screen.elements())
-        driver.check_environment(app)
-        if getattr(driver, "recovered_focus", False):
-            app = filter_app_elements(screen.elements())
-        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
-        if tab is None and not _already_on_home_feed(app):
-            worker.poster._back_to_feed()
-            app = filter_app_elements(screen.elements())
-            driver.check_environment(app)
+        app = _read_checked()
+        if not _in_target_app():
+            driver.check_environment(screen.elements())
             if getattr(driver, "recovered_focus", False):
                 app = filter_app_elements(screen.elements())
-            tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
+        if tab is None and not _already_on_home_feed(app) and _in_target_app():
+            worker.poster._back_to_feed()
+            app = _read_checked()
+            if not _in_target_app():
+                driver.check_environment(screen.elements())
+                if getattr(driver, "recovered_focus", False):
+                    app = filter_app_elements(screen.elements())
+            tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
     else:
         worker.poster._back_to_feed()
-        app = filter_app_elements(screen.elements())
-        driver.check_environment(app)
-        if getattr(driver, "recovered_focus", False):
-            app = filter_app_elements(screen.elements())
-        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+        app = _read_checked()
+        if not _in_target_app():
+            driver.check_environment(screen.elements())
+            if getattr(driver, "recovered_focus", False):
+                app = filter_app_elements(screen.elements())
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
 
     for _ in range(3):
         if tab is not None or not app or _already_on_home_feed(app) or not _in_target_app():
@@ -617,12 +631,17 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
         screen.press_back()
         driver.sleep(1.0)
         if not _in_target_app():
+            driver.check_environment(screen.elements())
+            if getattr(driver, "recovered_focus", False) and _in_target_app():
+                app = filter_app_elements(screen.elements())
+                tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+                if tab is not None:
+                    break
             tab = None
             break
-        app = filter_app_elements(screen.elements())
-        driver.check_environment(app)
+        app = _read_checked()
         tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
-    if tab is None:
+    if tab is None or not _in_target_app():
         driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
         return False
 
@@ -634,9 +653,8 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
             driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
             return False
         driver.sleep(1.5)
-        app = filter_app_elements(screen.elements())
-        driver.check_environment(app)
-        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height)
+        app = _read_checked()
+        tab = _find_bottom_refresh_tab(app, labels, id_suffixes, height) if _in_target_app() else None
         if tab is None:
             driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
             return False
@@ -646,14 +664,12 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
         driver.emit({"t": "feed_refresh", "app": platform, "ok": False, "changed": False})
         return False
     driver.sleep(wait_s)
-    after_app = filter_app_elements(screen.elements())
-    driver.check_environment(after_app)
+    after_app = _read_checked()
     for _ in range(3):
         if not _has_refresh_spinner(after_app, width, height):
             break
         driver.sleep(1.0)
-        after_app = filter_app_elements(screen.elements())
-        driver.check_environment(after_app)
+        after_app = _read_checked()
 
     if platform == "tiktok":
         for_you = next(
@@ -663,8 +679,7 @@ def refresh_feed_tab(worker, *, wait_s: float = 2.0) -> bool:
         if for_you is not None and not for_you.selected:
             if driver.safe_tap(for_you):
                 driver.sleep(1.5)
-                after_app = filter_app_elements(screen.elements())
-                driver.check_environment(after_app)
+                after_app = _read_checked()
 
     after_fp = _feed_surface_fp(worker, platform, after_app, height)
     changed = bool(before_fp and after_fp and before_fp != after_fp)

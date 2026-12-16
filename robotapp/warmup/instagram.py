@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
@@ -9,13 +10,15 @@ from dataclasses import replace
 from datetime import datetime
 import time
 from pathlib import Path
+from typing import Any
 
-from ..adb import AdbPhone
+from ..adb import AdbLinkLostError, AdbPhone
 from ..config import Settings
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.instagram import HOME, INSTAGRAM, PROFILE, InstagramPoster
 from ..ui import Element, find, find_exact
+from ..window import LockHeld, OutsideWindow
 from .base import (
     SessionCutoff,
     WarmupResult,
@@ -266,12 +269,54 @@ class InstagramWarmup:
         except SessionCutoff as stop:
             log.info("instagram warmup ended early (%s): %s", stop.reason_code, stop)
             return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
-        except NeedsHuman:
+        except (NeedsHuman, NonRecoverableStop, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("instagram warmup failed: %s", exc)
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
+
+    def _read_checked_elements(self) -> list[Element]:
+        raw = self.screen.elements()
+        self.driver.check_environment(raw)
+        if getattr(self.driver, "recovered_focus", False):
+            raw = self.screen.elements()
+        return filter_app_elements(raw)
+
+    _IG_AD_LABEL_RE = re.compile(
+        r"\b(?:sponsored|paid\s+partnership|advertisement|promoted)\b",
+        re.IGNORECASE,
+    )
+    _IG_LIVE_BADGE_LABELS = frozenset({"live", "live now", "tap to watch live", "watch live", "live video"})
+    _IG_CAPTION_IDS = (":id/clips_caption_text", ":id/clips_caption_text_view", ":id/caption_text_view")
+
+    @classmethod
+    def _is_ad_or_live(cls, app_els: list[Element], combined: str = "") -> bool:
+        from ..engage import is_live_overlay_text
+
+        if combined and cls._IG_AD_LABEL_RE.search(combined):
+            return True
+        non_caption_parts: list[str] = []
+        for e in app_els:
+            rid = (e.resource_id or "").lower()
+            if any(tok in rid for tok in (":id/iglive_", ":id/live_badge", ":id/reel_live_badge", ":id/live_video_")):
+                return True
+            is_caption = rid.endswith(cls._IG_CAPTION_IDS)
+            is_author = rid.endswith(":id/clips_author_username")
+            for raw in (e.text, e.desc):
+                txt = (raw or "").strip()
+                if not txt:
+                    continue
+                low = " ".join(txt.lower().split())
+                if low in {"ad", "sponsored", "paid partnership", "advertisement", "promoted"}:
+                    return True
+                if not is_caption and cls._IG_AD_LABEL_RE.search(low):
+                    return True
+                if not is_caption and not is_author:
+                    if low in cls._IG_LIVE_BADGE_LABELS:
+                        return True
+                    non_caption_parts.append(txt)
+        return bool(is_live_overlay_text(" ".join(non_caption_parts)))
 
     def _refresh_feed_after_search(self) -> bool:
         from .first_post import refresh_feed_tab
@@ -313,12 +358,18 @@ class InstagramWarmup:
         box: Element | None = None
         for attempt in range(2):
             if not self.poster._tap_nav("Search and explore"):
+                raw_seen: list[list[Element]] = []
+
+                def _cap_nav(r: list[Element]) -> list[Element]:
+                    raw_seen.append(list(r))
+                    return filter_app_elements(r)
+
                 btn, elements, _ = find_with_ocr_fallback(
                     self.screen,
                     lambda f_els: find(f_els, "Search and explore") or find(f_els, "Search"),
-                    filter_fn=filter_app_elements,
+                    filter_fn=_cap_nav,
                 )
-                self.driver.check_environment(elements)
+                self.driver.check_environment(raw_seen[-1] if raw_seen else elements)
                 if btn is None or not self.driver.safe_tap(btn):
                     if attempt == 0:
                         self.screen.press_back()
@@ -326,12 +377,18 @@ class InstagramWarmup:
                         continue
                     return None
             self.driver.pause(1.5)
+            raw_box_seen: list[list[Element]] = []
+
+            def _cap_box(r: list[Element]) -> list[Element]:
+                raw_box_seen.append(list(r))
+                return filter_app_elements(r)
+
             box, els, _ = find_with_ocr_fallback(
                 self.screen,
                 _find_search_box,
-                filter_fn=filter_app_elements,
+                filter_fn=_cap_box,
             )
-            self.driver.check_environment(els)
+            self.driver.check_environment(raw_box_seen[-1] if raw_box_seen else els)
             if box is not None:
                 break
             if attempt == 0:
@@ -342,6 +399,8 @@ class InstagramWarmup:
         self.driver.pause(0.8)
         raw = self.screen.elements()
         self.driver.check_environment(raw)
+        if getattr(self.driver, "recovered_focus", False):
+            raw = self.screen.elements()
         clr = next(
             (
                 e for e in filter_app_elements(raw)
@@ -356,9 +415,7 @@ class InstagramWarmup:
         self.driver.pause(0.55)
         self.driver.submit_search()
         self.driver.pause(2.4)
-        res_els = filter_app_elements(self.screen.elements())
-        self.driver.check_environment(res_els)
-        return res_els
+        return self._read_checked_elements()
 
     def _run_search_stream(self, *, deadline: datetime | None = None) -> bool:
         width, height = self.screen.size()
@@ -429,8 +486,7 @@ class InstagramWarmup:
             if fy_tab is not None:
                 if not fy_tab.selected and self.driver.safe_tap(fy_tab):
                     self.driver.sleep(1.5)
-                    results = filter_app_elements(self.screen.elements())
-                    self.driver.check_environment(results)
+                    results = self._read_checked_elements()
                 has_user_rows = any(
                     e.resource_id.endswith((":id/row_search_user_container", ":id/row_search_user_follow_button"))
                     for e in results
@@ -447,8 +503,7 @@ class InstagramWarmup:
                 )
                 self.driver._do_swipe_plan(plan)
                 self.driver.sleep(0.8)
-                after_scroll = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(after_scroll)
+                after_scroll = self._read_checked_elements()
                 if read_tiles(after_scroll):
                     results = after_scroll
                     return True
@@ -457,8 +512,7 @@ class InstagramWarmup:
             feat_tab = find_results_tab(results, "Features", height)
             if feat_tab is not None and self.driver.safe_tap(feat_tab):
                 self.driver.sleep(2.0)
-                results = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(results)
+                results = self._read_checked_elements()
                 if read_tiles(results):
                     return True
             return False
@@ -764,8 +818,7 @@ class InstagramWarmup:
                 )
                 if tiles and self.driver.safe_tap(tiles[0]):
                     self.driver.sleep(2.0)
-                    cur = filter_app_elements(self.screen.elements())
-                    self.driver.check_environment(cur)
+                    cur = self._read_checked_elements()
                     if not is_real_video_player("instagram", cur) and self._profile_title(cur) is not None:
                         retry_tile = tiles[1] if len(tiles) > 1 else tiles[0]
                         if self.driver.safe_tap(retry_tile):
@@ -872,12 +925,18 @@ class InstagramWarmup:
         for attempt in range(2):
             label = self._tab_label(current, "Accounts", height)
             if label is None and attempt == 0:
+                raw_acc: list[list[Element]] = []
+
+                def _cap_acc(r: list[Element]) -> list[Element]:
+                    raw_acc.append(list(r))
+                    return filter_app_elements(r)
+
                 label, raw, used_ocr = find_with_ocr_fallback(
                     self.screen,
                     lambda f_els: self._tab_label(f_els, "Accounts", height),
-                    filter_fn=filter_app_elements,
+                    filter_fn=_cap_acc,
                 )
-                self.driver.check_environment(raw)
+                self.driver.check_environment(raw_acc[-1] if raw_acc else raw)
                 current = filter_app_elements(raw)
             if label is None:
                 return False
@@ -979,8 +1038,7 @@ class InstagramWarmup:
         for _ in range(3):
             self.screen.press_back()
             self.driver.sleep(1.2)
-            elements = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(elements)
+            elements = self._read_checked_elements()
             if self._accounts_tab_selected(elements, width, height):
                 return True
             if self._tab_label(elements, "Accounts", height) is not None and self._open_seed_accounts(elements):
@@ -991,15 +1049,20 @@ class InstagramWarmup:
         for _ in range(2):
             if self.driver.clock() >= deadline:
                 return None, []
-            elements = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(elements)
+            elements = self._read_checked_elements()
             if title := self._profile_title(elements):
                 return title, elements
             self.driver.sleep(max(0.0, min(1.0, deadline - self.driver.clock())))
         if self.driver.clock() >= deadline:
             return None, []
-        title, elements, _ = find_with_ocr_fallback(self.screen, self._profile_title, filter_fn=filter_app_elements)
-        self.driver.check_environment(elements)
+        raw_prof: list[list[Element]] = []
+
+        def _cap_prof(r: list[Element]) -> list[Element]:
+            raw_prof.append(list(r))
+            return filter_app_elements(r)
+
+        title, elements, _ = find_with_ocr_fallback(self.screen, self._profile_title, filter_fn=_cap_prof)
+        self.driver.check_environment(raw_prof[-1] if raw_prof else elements)
         return title, elements
 
     def _still_on_seed_accounts(self, elements: list[Element]) -> bool:
@@ -1085,14 +1148,12 @@ class InstagramWarmup:
             self.driver.sleep(2.0)
         scrolled = False
         for poll in range(4):
-            elements = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(elements)
+            elements = self._read_checked_elements()
             tab = self._profile_tab(elements, "Reels")
             if tab and not tab.selected and poll == 1:
                 if self.driver.safe_tap(tab):
                     self.driver.sleep(2.0)
-                    elements = filter_app_elements(self.screen.elements())
-                    self.driver.check_environment(elements)
+                    elements = self._read_checked_elements()
                     tab = self._profile_tab(elements, "Reels")
             if tab and tab.selected:
                 tiles = self._profile_reel_tiles(elements, on_reels_tab=True, expected_handle=expected_handle)
@@ -1105,8 +1166,7 @@ class InstagramWarmup:
                         width=width, height=height, duration_s=0.45,
                     ))
                     self.driver.sleep(1.5)
-                    elements = filter_app_elements(self.screen.elements())
-                    self.driver.check_environment(elements)
+                    elements = self._read_checked_elements()
                     tiles = self._profile_reel_tiles(elements, on_reels_tab=True, expected_handle=expected_handle)
                     if tiles:
                         return tiles
@@ -1119,8 +1179,7 @@ class InstagramWarmup:
             if not self.driver.safe_tap(grid):
                 return []
             self.driver.sleep(1.5)
-            elements = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(elements)
+            elements = self._read_checked_elements()
         return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
 
     def _watch_creator_reels(
@@ -1149,8 +1208,7 @@ class InstagramWarmup:
             for poll in range(3):
                 if self.driver.clock() >= deadline:
                     return full_watches
-                elements = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(elements)
+                elements = self._read_checked_elements()
                 if self._action_blocked(elements):
                     raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
                 authors = reel_authors(elements)
@@ -1319,8 +1377,7 @@ class InstagramWarmup:
         for _ in range(2):
             self.screen.press_back()
             self.driver.sleep(1.0)
-            elements = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(elements)
+            elements = self._read_checked_elements()
             if not handles_equal(self._profile_title(elements) or "", handle):
                 continue
             button, already = find_profile_follow_button(elements, platform="instagram")
@@ -1410,8 +1467,7 @@ class InstagramWarmup:
         count = max_reels if max_reels is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
         watched = False
         for idx in range(count):
-            cur = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(cur)
+            cur = self._read_checked_elements()
             if self.spec.seed_and_steer and not is_real_video_player("instagram", cur):
                 break
             dur, _ = plan_short_watch_s(
@@ -1475,8 +1531,7 @@ class InstagramWarmup:
         self.driver.end_item()
         self._chained_creators.add(handle)
         self.driver.sleep(1.5)
-        profile = filter_app_elements(self.screen.elements())
-        self.driver.check_environment(profile)
+        profile = self._read_checked_elements()
         if handles_equal(self._profile_title(profile) or "", handle):
             tiles = self._select_profile_reel_tiles(profile, expected_handle=handle)
             if tiles and self.driver.safe_tap(tiles[0]):
@@ -1503,6 +1558,8 @@ class InstagramWarmup:
                 break
             els = self.screen.elements()
             self.driver.check_environment(els)
+            if getattr(self.driver, "recovered_focus", False):
+                els = self.screen.elements()
             app_els = filter_app_elements(els)
             if self._action_blocked(app_els):
                 log.warning("instagram warmup: action blocked notice seen; stopping cleanly")
@@ -1510,10 +1567,7 @@ class InstagramWarmup:
 
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
-            if "sponsored" in combined.lower() or any(
-                (e.text or "").strip().lower() == "sponsored" or (e.desc or "").strip().lower() == "sponsored"
-                for e in app_els
-            ):
+            if self._is_ad_or_live(app_els, combined):
                 self.driver.begin_item("ad", mode="ad")
                 ad_s = 1.2 if self.spec.test_mode else self.driver.rng.uniform(2.5, 4.5)
                 self.driver.watch_slice_loop(min(ad_s, self._non_niche_watch_left()))
@@ -1528,24 +1582,27 @@ class InstagramWarmup:
                 continue
 
             live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
-            enriched = enrich_feed_niche(
-                "instagram",
-                self.screen,
-                app_els,
-                brand=self.driver.brand_ref(),
-                creator=creator,
-                caption=caption,
-                extra_keywords=self.spec.niche_keywords,
-                learned_handles=self.driver._learned_handles,
-                sleep=self.driver.sleep,
-                allow_tap_expand=live_enrich,
-                allow_ocr=live_enrich,
-                allow_image_check=None if live_enrich else False,
-                deadline=self.spec.must_finish_by,
-                now=self.driver.wall_clock,
-                expected_user=self.spec.user,
-                expected_package=self.driver.app_package or None,
-            )
+            enrich_kw: dict[str, Any] = {
+                "brand": self.driver.brand_ref(),
+                "creator": creator,
+                "caption": caption,
+                "extra_keywords": self.spec.niche_keywords,
+                "learned_handles": self.driver._learned_handles,
+                "sleep": self.driver.sleep,
+                "allow_tap_expand": live_enrich,
+                "allow_ocr": live_enrich,
+                "allow_image_check": None if live_enrich else False,
+                "deadline": self.spec.must_finish_by,
+                "now": self.driver.wall_clock,
+                "expected_user": self.spec.user,
+                "expected_package": self.driver.app_package or None,
+            }
+            _enrich_params = inspect.signature(enrich_feed_niche).parameters
+            if "raw_elements" in _enrich_params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in _enrich_params.values()
+            ):
+                enrich_kw["raw_elements"] = els
+            enriched = enrich_feed_niche("instagram", self.screen, app_els, **enrich_kw)
             app_els = enriched.elements
             creator = enriched.creator or creator
             caption = enriched.caption or caption

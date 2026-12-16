@@ -48,15 +48,15 @@ class _WriteScreen:
         pass
 
 
-def _make_vtubers_phone() -> FakePhone:
+def _make_vtubers_phone(app: str = "instagram", handle: str = "horalixscripts8") -> FakePhone:
     phone = FakePhone(guard=fake_warmup_guard())
     phone.expected_model = "Infinix_X6815D"
     phone._vtubers_build_probe = {
         "build_probe": True,
         "brand_id": "a3fbbea9b9fb493bb1473577aa94ad95",
         "user": 11,
-        "app": "instagram",
-        "handle": "horalixscripts8",
+        "app": app,
+        "handle": handle,
     }
     return phone
 
@@ -173,7 +173,7 @@ def test_tiktok_like_never_picks_share_with_same_ggb_id(monkeypatch) -> None:
     monkeypatch.setenv(BUILD_MODE_ENV, "1")
     events: list[dict] = []
     clock = SimClock(start=200.0)
-    phone = FakePhone(guard=fake_warmup_guard())
+    phone = _make_vtubers_phone("tiktok", "vtubersclips70")
     share_el = Element(desc="Share video. 1,195 shares", resource_id="com.zhiliaoapp.musically:id/ggb", bounds=(888, 1719, 1080, 1899), clickable=True)
     like_el = Element(desc="Like video. 4,845 likes", resource_id="com.zhiliaoapp.musically:id/ggb", bounds=(888, 1179, 1080, 1359), clickable=True)
     follow_el = Element(desc="Follow hololive", resource_id="com.zhiliaoapp.musically:id/j40", bounds=(899, 1076, 1080, 1179), clickable=True)
@@ -294,7 +294,7 @@ def test_youtube_post_watch_writes_use_fresh_ocr_when_same_creator_visible(monke
     monkeypatch.setenv(BUILD_MODE_ENV, "1")
     events: list[dict] = []
     clock = SimClock(start=400.0)
-    phone = FakePhone(guard=fake_warmup_guard())
+    phone = _make_vtubers_phone("youtube", "vtubersclips90")
     plain = [
         Element(resource_id="com.google.android.youtube:id/reel_watch_fragment_root", bounds=(0, 108, 1080, 2196)),
     ]
@@ -351,11 +351,12 @@ def test_youtube_post_watch_writes_use_fresh_ocr_when_same_creator_visible(monke
     assert 580 <= raw.tapped_xy[1][0] < 740
 
 
-def test_tiktok_post_watch_rail_shift_refreshes_live_bounds_before_follow() -> None:
+def test_tiktok_post_watch_rail_shift_refreshes_live_bounds_before_follow(monkeypatch) -> None:
     """Reproduce fx_c10_tt_2: Search bar shifts right rail up 108px so stale Follow bounds land inside Like."""
+    monkeypatch.setenv(BUILD_MODE_ENV, "1")
     events: list[dict] = []
     clock = SimClock(start=200.0)
-    phone = FakePhone(guard=fake_warmup_guard())
+    phone = _make_vtubers_phone("tiktok", "vtubersclips70")
     # Pre-watch screen (before TikTok hydrated bottom search bar): Follow at y=1184..1287, Like at y=1287..1467
     stale_elements = [
         Element(text="elBilly007", resource_id="com.zhiliaoapp.musically:id/title", bounds=(36, 1895, 281, 1961)),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
@@ -9,6 +10,7 @@ import sys
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from ..adb import AdbLinkLostError, AdbPhone
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop, RobotError
@@ -255,6 +257,21 @@ class YouTubeWarmup:
 
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "check channel", "platform": "youtube"})
             channel, yt_handle = self._read_you_channel_and_handle()
+            if spec.account_handle:
+                want_h = norm_handle(spec.account_handle)
+                got_h = norm_handle(yt_handle or "")
+                got_ch = norm_handle(channel or "")
+                if got_h:
+                    if got_h != want_h:
+                        raise SessionCutoff(
+                            "wrong_account",
+                            f"YouTube signed in as @{got_h}, expected @{want_h}",
+                        )
+                elif isinstance(self.phone, AdbPhone) and got_ch != want_h:
+                    raise SessionCutoff(
+                        "wrong_account",
+                        f"YouTube handle unreadable for expected @{want_h} (channel={channel!r})",
+                    )
             self.driver.channel_name = channel
             self.driver.handle = yt_handle
 
@@ -292,12 +309,36 @@ class YouTubeWarmup:
         except SessionCutoff as stop:
             log.info("youtube warmup ended early (%s): %s", stop.reason_code, stop)
             return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
-        except (NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError):
+        except (NeedsHuman, NonRecoverableStop, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("youtube warmup failed: %s", exc)
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
+
+    def _read_checked_elements(self) -> list[Element]:
+        raw = self.screen.elements()
+        self.driver.check_environment(raw)
+        if getattr(self.driver, "recovered_focus", False):
+            raw = self.screen.elements()
+        return filter_app_elements(raw)
+
+    def _call_open_channel_filter(
+        self,
+        res_els: list[Element],
+        height: int,
+        *,
+        label: str | None = None,
+        deadline: float | None = None,
+    ) -> bool:
+        kwargs: dict[str, Any] = {}
+        if label is not None:
+            kwargs["label"] = label
+        if deadline is not None:
+            params = inspect.signature(self._open_channel_filter).parameters
+            if "deadline" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                kwargs["deadline"] = deadline
+        return self._open_channel_filter(res_els, height, **kwargs)
 
     def _read_you_channel_and_handle(self, *, _restart_once: bool = True) -> tuple[str | None, str | None]:
         """Open You tab to read both display channel_name and @handle without leaving SystemUI active."""
@@ -449,9 +490,9 @@ class YouTubeWarmup:
 
     def _with_optional_ocr(self, finder):
         def safe_filter(raw: list[Element] | None, *, force_ocr: bool = False) -> list[Element]:
-            filtered = filter_app_elements(raw or [])
-            if self.driver._detect_focus_hijack("youtube", filtered):
-                self.driver.check_environment(filtered)
+            unfiltered = list(raw or [])
+            if self.driver._detect_focus_hijack("youtube", unfiltered) or not unfiltered:
+                self.driver.check_environment(unfiltered)
                 if getattr(self.driver, "recovered_focus", False):
                     if force_ocr:
                         try:
@@ -460,8 +501,8 @@ class YouTubeWarmup:
                             recovered_raw = self.screen.elements()
                     else:
                         recovered_raw = self.screen.elements()
-                    filtered = filter_app_elements(recovered_raw or [])
-            return filtered
+                    unfiltered = list(recovered_raw or [])
+            return filter_app_elements(unfiltered)
 
         try:
             return find_with_ocr_fallback(
@@ -532,7 +573,8 @@ class YouTubeWarmup:
     def _open_search_edit(self, *, allow_existing_query: bool = False) -> bool:
         _, height = self.screen.size()
         for attempt in range(3):
-            cur = filter_app_elements(self.screen.elements())
+            raw = self.screen.elements()
+            cur = filter_app_elements(raw)
             if self._has_search_input(cur):
                 return True
             current_query = (
@@ -546,10 +588,10 @@ class YouTubeWarmup:
                 or self._find_search_button_with_ocr()
             )
             if btn is None:
+                self.driver.check_environment(raw)
+                if getattr(self.driver, "recovered_focus", False):
+                    continue
                 if attempt < 2:
-                    self.driver.check_environment(cur)
-                    if getattr(self.driver, "recovered_focus", False):
-                        continue
                     home_tab = next(
                         (e for e in cur if e.enabled and e.bounds[1] > height * 0.85 and e.says("Home")),
                         None,
@@ -560,7 +602,7 @@ class YouTubeWarmup:
                     if hasattr(self.screen, "press_back"):
                         self.screen.press_back()
                         self.driver.pause(1.2)
-                        self.driver.check_environment()
+                        self.driver.check_environment(self.screen.elements())
                         continue
                 return False
             if not self.driver.safe_tap(btn):
@@ -603,8 +645,7 @@ class YouTubeWarmup:
             # Self-heal ANR/IME timeout during typing: dismiss popups via elements(), tap exact recent suggestion if visible, else retry once.
             _, height = self.screen.size()
             want_q = " ".join(strip_bidi(query).casefold().split())
-            cur_els = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(cur_els)
+            cur_els = self._read_checked_elements()
             suggestion = next(
                 (
                     e
@@ -799,8 +840,7 @@ class YouTubeWarmup:
         from .youtube_route import is_blank_litho_shorts_grid, recover_from_blank_shorts_grid
 
         width, height = self.screen.size()
-        cur = filter_app_elements(self.screen.elements())
-        self.driver.check_environment(cur)
+        cur = self._read_checked_elements()
         if not is_blank_litho_shorts_grid(cur, (width, height), expected_query=query):
             return False
 
@@ -816,6 +856,17 @@ class YouTubeWarmup:
         handle = res.verified_handle
         allowlist = platform_seed_allowlist(self.driver.brand_ref(), "youtube")
         title = str(allowlist.get(handle, {}).get("verified_title") or "")
+        profile_event: dict[str, Any] = {
+            "t": "seed_profile",
+            "app": "youtube",
+            "expected": handle,
+            "actual": handle,
+            "ok": True,
+            "wrong_profile": False,
+        }
+        if title:
+            profile_event["display_name"] = title
+        self.driver.emit(profile_event)
         long_session = self._is_nsf2_long_session()
         eff_seed_deadline = (
             seed_deadline_t
@@ -857,8 +908,7 @@ class YouTubeWarmup:
         for _ in range(max_chain):
             if (verified_state is not None and verified_state.exhausted()) or watch_left() < 1.5:
                 break
-            cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
-            self.driver.check_environment(cur)
+            cur = self._wait_shorts_ready(self._read_checked_elements())
             cur, is_ad_frame = self._resolve_shorts_frame(cur)
             if cur is None:
                 if is_ad_frame and consec_ads < 3 and watch_left() >= 1.5:
@@ -959,14 +1009,16 @@ class YouTubeWarmup:
                         "est_len_s": item["est_len_s"],
                         "watch_s": round(spent, 2),
                     })
-                    self.driver.emit({
-                        "t": "search_stream_item",
-                        "app": "youtube",
-                        "kind": "niche",
-                        "query": query,
-                        "grid_tile": f"{res.route_kind}:{handle}",
-                        "full_watch": True,
-                    })
+                    if (not self._is_nsf2_long_session()) or bool(getattr(self.driver, "allow_writes", False)):
+                        from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+
+                        write_author = creator_ref or handle
+                        maybe_like_current_niche_item(
+                            self, cur, target_id=clip_id, author_handle=write_author, caption=caption,
+                        )
+                        maybe_follow_inline_niche_creator(
+                            self, cur, author_handle=write_author,
+                        )
             finally:
                 self.driver.end_item()
             if full and verified_state is not None:
@@ -1037,7 +1089,12 @@ class YouTubeWarmup:
             if self._is_nsf2_long_session():
                 self._nsf2_search_used = True
             results = self._submit_results_query(query)
-            ok = bool(results) and self._open_channel_filter(results, height, label="Shorts")
+            dl_mono = (
+                self.driver.clock() + max(0.0, (deadline - self.driver.wall_clock()).total_seconds())
+                if deadline is not None
+                else None
+            )
+            ok = bool(results) and self._call_open_channel_filter(results, height, label="Shorts", deadline=dl_mono)
             if ok:
                 applied_shorts_query["q"] = query
             return ok
@@ -1110,8 +1167,7 @@ class YouTubeWarmup:
             self.driver.watch_slice_loop(max(0.0, want_s - half))
             self.driver.videos_seen += 1
 
-            watch_els = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(watch_els)
+            watch_els = self._read_checked_elements()
             title, creator = self._extract_watch_meta(watch_els)
             title = title or card_label
             if not is_own_account(creator, self.spec.own_handles):
@@ -1360,7 +1416,7 @@ class YouTubeWarmup:
         filter_applied = False
         has_chip_bar = any(e.says("filters") or e.resource_id.endswith(":id/chip_bar_container") for e in results)
         if not filtered and (not direct or not has_chip_bar) and self._seed_watch_left(seed_deadline_t):
-            filter_applied = self._open_channel_filter(results, height)
+            filter_applied = self._call_open_channel_filter(results, height, deadline=seed_deadline_t)
             filtered = filter_applied
         long_target = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_SHORTS
         verified_state = Nsf2VerifiedLoopState(self.driver, target=long_target) if long_session else None
@@ -1384,7 +1440,7 @@ class YouTubeWarmup:
                 current = filter_app_elements(self.screen.elements())
                 if not self._channel_result_matches(current, identities, direct_only=True):
                     retried_filter = True
-                    filter_applied = self._open_channel_filter(current, height)
+                    filter_applied = self._call_open_channel_filter(current, height, deadline=seed_deadline_t)
                     if filter_applied:
                         filtered = True
             matches = self._find_channel_results(identities, filtered, seed_deadline_t)
@@ -1393,7 +1449,7 @@ class YouTubeWarmup:
                     current = filter_app_elements(self.screen.elements())
                     if self._is_seed_search_results(current, target.query, height):
                         retried_filter = True
-                        filter_applied = self._open_channel_filter(current, height)
+                        filter_applied = self._call_open_channel_filter(current, height, deadline=seed_deadline_t)
                         if filter_applied:
                             filtered = True
                             continue
@@ -1439,7 +1495,7 @@ class YouTubeWarmup:
                 if self._is_seed_search_results(page, target.query, height):
                     if not filter_applied and not retried_filter and self._seed_watch_left(seed_deadline_t):
                         retried_filter = True
-                        filter_applied = self._open_channel_filter(page, height)
+                        filter_applied = self._call_open_channel_filter(page, height, deadline=seed_deadline_t)
                         if filter_applied:
                             filtered = True
                             continue
@@ -1832,8 +1888,7 @@ class YouTubeWarmup:
                 if not self.driver.safe_tap(tab):
                     return None
                 self.driver.sleep(1.5)
-                fresh = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(fresh)
+                fresh = self._read_checked_elements()
                 tab = channel_tab("Shorts", fresh)
             return tab if (tab is not None and tab.selected) else None
 
@@ -1852,18 +1907,15 @@ class YouTubeWarmup:
         for _ in range(40):
             if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
                 break
-            els = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(els)
+            els = self._read_checked_elements()
             if self._close_miniplayer(els):
-                els = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(els)
+                els = self._read_checked_elements()
             cur_shorts_tab = channel_tab("Shorts", els)
             if cur_shorts_tab is not None and not cur_shorts_tab.selected:
                 cur_shorts_tab = ensure_shorts_tab(els)
                 if cur_shorts_tab is None:
                     break
-                els = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(els)
+                els = self._read_checked_elements()
             elif cur_shorts_tab is None and not any(
                 height * 0.08 <= e.bounds[1] <= height * 0.72 and any(e.says(tab) for tab in ("Videos", "Home", "Live"))
                 for e in els
@@ -1898,8 +1950,7 @@ class YouTubeWarmup:
                 if not hasattr(self.screen, "swipe_curve") or self._seed_watch_left(deadline) <= 0:
                     break
                 self._scroll_channel_results(width, height)
-                new_els = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(new_els)
+                new_els = self._read_checked_elements()
                 new_tiles = self._channel_shorts_tiles(new_els, width, height, min_tile_top)
                 new_fp = tuple(((t.desc or t.text).strip().casefold(), t.bounds) for t in new_tiles)
                 if new_fp and new_fp != last_page_fp:
@@ -1930,10 +1981,7 @@ class YouTubeWarmup:
             for _ in range(max(25, verified_state.max_raw_attempts + 6)):
                 if verified_state.exhausted() or self._seed_watch_left(deadline) <= 0:
                     break
-                cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
-                self.driver.check_environment(cur)
-                if getattr(self.driver, "recovered_focus", False):
-                    cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
+                cur = self._wait_shorts_ready(self._read_checked_elements())
                 cur, is_ad_frame = self._resolve_shorts_frame(cur)
                 if cur is None:
                     if is_ad_frame and consec_ads < 3 and self._seed_watch_left(deadline) > 0:
@@ -2038,6 +2086,16 @@ class YouTubeWarmup:
                             "est_len_s": item["est_len_s"],
                             "watch_s": round(spent, 2),
                         })
+                        if (not self._is_nsf2_long_session()) or bool(getattr(self.driver, "allow_writes", False)):
+                            from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+
+                            write_author = creator_ref or handle
+                            maybe_like_current_niche_item(
+                                self, cur, target_id=clip_id, author_handle=write_author, caption=caption,
+                            )
+                            maybe_follow_inline_niche_creator(
+                                self, cur, author_handle=write_author,
+                            )
                 finally:
                     self.driver.end_item()
                 if full:
@@ -2104,8 +2162,7 @@ class YouTubeWarmup:
                     break
                 self.driver.sleep(1.8)
                 self._skip_preroll_if_present()
-                cur = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
-                self.driver.check_environment(cur)
+                cur = self._wait_shorts_ready(self._read_checked_elements())
                 cur = self._ensure_shorts_playing(cur) or cur
                 creator, caption = (
                     self._extract_shorts_meta_with_ocr(cur)
@@ -2149,15 +2206,35 @@ class YouTubeWarmup:
                                     "est_len_s": item["est_len_s"],
                                     "watch_s": round(spent, 2),
                                 })
-                                can_subscribe |= (
-                                    not can_subscribe and full and self.spec.day_index > 1
-                                    and self.driver.remaining("subscribes") > 0 and self.driver.can_write("subscribe")
-                                )
+                                yt_clip_id = stable_target_id("youtube", creator, caption)
                                 self.driver.observe_niche_clip(
                                     creator=creator_ref,
                                     caption=caption,
                                     niche_text=niche_text,
-                                    clip_id=stable_target_id("youtube", creator, caption),
+                                    clip_id=yt_clip_id,
+                                )
+                                if full:
+                                    from .niche_writes import (
+                                        maybe_follow_inline_niche_creator,
+                                        maybe_like_current_niche_item,
+                                    )
+
+                                    write_author = creator_ref or handle
+                                    maybe_like_current_niche_item(
+                                        self,
+                                        cur,
+                                        target_id=yt_clip_id,
+                                        author_handle=write_author,
+                                        caption=caption,
+                                    )
+                                    maybe_follow_inline_niche_creator(
+                                        self,
+                                        cur,
+                                        author_handle=write_author,
+                                    )
+                                can_subscribe |= (
+                                    not can_subscribe and full and self.spec.day_index > 1
+                                    and self.driver.remaining("subscribes") > 0 and self.driver.can_write("subscribe")
                                 )
                         finally:
                             self.driver.end_item()
@@ -2316,8 +2393,11 @@ class YouTubeWarmup:
         for _ in range(60):
             if self.driver.watch_s >= total_target_s:
                 break
-            app_els = self._wait_shorts_ready(filter_app_elements(self.screen.elements()))
-            self.driver.check_environment(app_els)
+            raw_els = self.screen.elements()
+            self.driver.check_environment(raw_els)
+            if getattr(self.driver, "recovered_focus", False):
+                raw_els = self.screen.elements()
+            app_els = self._wait_shorts_ready(filter_app_elements(raw_els))
             creator, title = self._extract_shorts_meta_with_ocr(app_els)
             ocr_cached = getattr(self, "_last_shorts_ocr_els", None)
             if ocr_cached:
@@ -2335,24 +2415,27 @@ class YouTubeWarmup:
 
             combined = f"{creator} {title}".strip()
             live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
-            enriched = enrich_feed_niche(
-                "youtube",
-                self.screen,
-                app_els,
-                brand=self.driver.brand_ref(),
-                creator=creator,
-                caption=title,
-                extra_keywords=self.spec.niche_keywords,
-                learned_handles=self.driver._learned_handles,
-                sleep=self.driver.sleep,
-                allow_tap_expand=False,
-                allow_ocr=live_enrich,
-                allow_image_check=None if live_enrich else False,
-                deadline=self.spec.must_finish_by,
-                now=self.driver.wall_clock,
-                expected_user=self.spec.user,
-                expected_package=self.driver.app_package or None,
-            )
+            enrich_kw: dict[str, Any] = {
+                "brand": self.driver.brand_ref(),
+                "creator": creator,
+                "caption": title,
+                "extra_keywords": self.spec.niche_keywords,
+                "learned_handles": self.driver._learned_handles,
+                "sleep": self.driver.sleep,
+                "allow_tap_expand": False,
+                "allow_ocr": live_enrich,
+                "allow_image_check": None if live_enrich else False,
+                "deadline": self.spec.must_finish_by,
+                "now": self.driver.wall_clock,
+                "expected_user": self.spec.user,
+                "expected_package": self.driver.app_package or None,
+            }
+            _enrich_params = inspect.signature(enrich_feed_niche).parameters
+            if "raw_elements" in _enrich_params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in _enrich_params.values()
+            ):
+                enrich_kw["raw_elements"] = raw_els
+            enriched = enrich_feed_niche("youtube", self.screen, app_els, **enrich_kw)
             app_els = enriched.elements
             creator = enriched.creator or creator
             title = enriched.caption or title
@@ -2725,8 +2808,10 @@ class YouTubeWarmup:
         expected = strip_bidi(query).casefold()
         for attempt in range(4):
             raw = self.screen.elements()
+            self.driver.check_environment(raw)
+            if getattr(self.driver, "recovered_focus", False):
+                raw = self.screen.elements()
             elements = filter_app_elements(raw)
-            self.driver.check_environment(elements)
             editing = any(e.resource_id.endswith(":id/search_edit_text") for e in elements)
             if not editing:
                 if any(e.resource_id.endswith((":id/search_query", ":id/chip_bar_container"))
@@ -2766,8 +2851,44 @@ class YouTubeWarmup:
         ]
         return min(candidates, key=lambda e: e.area) if candidates else target
 
-    def _open_channel_filter(self, res_els: list[Element], height: int, *, label: str = "Channels") -> bool:
+    def _open_channel_filter(
+        self,
+        res_els: list[Element],
+        height: int,
+        *,
+        label: str = "Channels",
+        deadline: float | None = None,
+    ) -> bool:
         """Apply a YouTube result filter via a chip, the filter sheet, or OCR."""
+
+        def _deadline_hit() -> bool:
+            return deadline is not None and self._seed_watch_left(deadline) <= 0.0
+
+        def _is_gms_help(els: list[Element]) -> bool:
+            return any((e.resource_id or "").startswith("com.google.android.gms:id/gh_") for e in els)
+
+        def _read_filter_els() -> list[Element]:
+            return self._read_checked_elements()
+
+        def _back_out_gms_help() -> list[Element]:
+            # Accidental tap into Help & feedback: wait for Help transition to settle, press Back, re-check.
+            if _deadline_hit():
+                return []
+            self.driver.sleep(1.2)
+            out: list[Element] = []
+            for _ in range(2):
+                if _deadline_hit():
+                    return []
+                self.screen.press_back()
+                self.driver.sleep(1.0)
+                out = _read_filter_els()
+                if not _is_gms_help(out):
+                    break
+            return out
+
+        if _deadline_hit():
+            return False
+
         ch_chip = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.35 and e.says(label)), None)
         if ch_chip is not None and self.driver.safe_tap(ch_chip):
             self.driver.sleep(2.0)
@@ -2788,6 +2909,8 @@ class YouTubeWarmup:
             width = self.screen.size()[0]
             y = bar.center[1]
             for _ in range(4):
+                if _deadline_hit():
+                    return False
                 plan = self.driver.human.curve_swipe(
                     (width * 0.85, y), (width * 0.15, y), width=width, height=height, duration_s=0.4,
                 )
@@ -2796,33 +2919,35 @@ class YouTubeWarmup:
                 else:
                     self.phone.swipe(int(width * 0.85), y, int(width * 0.15), y, 400)
                 self.driver.sleep(0.8)
-                res_els = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(res_els)
+                res_els = _read_filter_els()
+                if _deadline_hit():
+                    return False
                 ch_chip = next((e for e in res_els if e.enabled and e.area > 0
                                 and e.bounds[1] < height * 0.35 and e.says(label)), None)
                 if ch_chip is not None and self.driver.safe_tap(ch_chip):
                     self.driver.sleep(2.0)
                     return True
 
+        if _deadline_hit():
+            return False
         more_btn = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")), None)
         if more_btn is not None:
             menu_els: list[Element] = []
             menu_opened = False
             cur_res = res_els
             for _more_try in range(3):
+                if _deadline_hit():
+                    return False
                 if not self.driver.safe_tap(self._clickable_enclosing(cur_res, more_btn)):
                     break
                 self.driver.sleep(1.0)
-                menu_els = filter_app_elements(self.screen.elements())
-                if any((e.resource_id or "").startswith("com.google.android.gms:") for e in menu_els):
-                    # Accidental tap into Help & feedback: wait for Help transition to settle, press Back, retry.
-                    self.driver.sleep(1.2)
-                    for _ in range(2):
-                        self.screen.press_back()
-                        self.driver.sleep(1.0)
-                        cur_res = filter_app_elements(self.screen.elements())
-                        if not any((e.resource_id or "").startswith("com.google.android.gms:") for e in cur_res):
-                            break
+                menu_els = _read_filter_els()
+                if _deadline_hit():
+                    return False
+                if _is_gms_help(menu_els):
+                    cur_res = _back_out_gms_help()
+                    if _deadline_hit():
+                        return False
                     more_btn = next(
                         (e for e in cur_res if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")),
                         None,
@@ -2844,7 +2969,7 @@ class YouTubeWarmup:
                     continue
                 menu_opened = True
                 break
-            if not menu_opened:
+            if not menu_opened or _deadline_hit():
                 return False
 
             def _in_filter_dialog(cur: list[Element]) -> bool:
@@ -2860,6 +2985,8 @@ class YouTubeWarmup:
 
             sheet_els: list[Element] = []
             for attempt in range(2):
+                if _deadline_hit():
+                    return False
                 filters_btn = next(
                     (e for e in menu_els if e.enabled and (e.says("Search filters") or e.says("Filters"))),
                     None,
@@ -2870,15 +2997,24 @@ class YouTubeWarmup:
                         self.driver.sleep(0.8)
                     return False
                 self.driver.sleep(1.0)
-                sheet_els = filter_app_elements(self.screen.elements())
+                sheet_els = _read_filter_els()
+                if _deadline_hit():
+                    return False
+                if _is_gms_help(sheet_els):
+                    _back_out_gms_help()
+                    return False
                 if _in_filter_dialog(sheet_els):
                     break
                 if any(e.enabled and (e.says("Search filters") or e.says("Filters")) for e in sheet_els):
                     menu_els = sheet_els
                     continue
                 break
+            if _deadline_hit():
+                return False
             channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
             for _open_try in range(2):
+                if _deadline_hit():
+                    return False
                 if channel_opt is None:
                     type_btn = (
                         next((e for e in sheet_els if e.enabled and e.clickable and e.says("All")), None)
@@ -2888,16 +3024,22 @@ class YouTubeWarmup:
                     )
                     if type_btn is not None and self.driver.safe_tap(type_btn):
                         self.driver.sleep(0.8)
-                        sheet_els = filter_app_elements(self.screen.elements())
+                        sheet_els = _read_filter_els()
+                        if _deadline_hit():
+                            return False
                         channel_opt = next((e for e in sheet_els if e.enabled and (e.says(label.removesuffix("s")) or e.says(label))), None)
                 apply_els: list[Element] = []
                 apply_btn: Element | None = None
                 if channel_opt is not None:
                     for _pick_try in range(3):
+                        if _deadline_hit():
+                            return False
                         if not self.driver.safe_tap(channel_opt):
                             break
                         self.driver.sleep(0.8)
-                        apply_els = filter_app_elements(self.screen.elements())
+                        apply_els = _read_filter_els()
+                        if _deadline_hit():
+                            return False
                         apply_btn = next((e for e in apply_els if e.enabled and e.says("Apply")), None)
                         if apply_btn is not None:
                             break
@@ -2910,6 +3052,8 @@ class YouTubeWarmup:
                             break
                         channel_opt = still_opt
                 if apply_btn is not None:
+                    if _deadline_hit():
+                        return False
                     type_selected = any(
                         e.enabled and (e.says(label.removesuffix("s")) or e.says(label))
                         for e in apply_els
@@ -2920,15 +3064,22 @@ class YouTubeWarmup:
                         continue
                     if self.driver.safe_tap(apply_btn):
                         self.driver.sleep(2.0)
-                        after_apply = filter_app_elements(self.screen.elements())
+                        after_apply = _read_filter_els()
+                        if _deadline_hit():
+                            return True
                         if any(e.resource_id.endswith(":id/filter_dialog_content") or e.says("Apply") for e in after_apply):
                             apply_retry = next((e for e in after_apply if e.enabled and e.says("Apply")), None)
                             if apply_retry is not None and self.driver.safe_tap(apply_retry):
                                 self.driver.sleep(2.0)
+                                _read_filter_els()
                         return True
                 break
             for _ in range(2):
-                cur = filter_app_elements(self.screen.elements())
+                if _deadline_hit():
+                    return False
+                cur = _read_filter_els()
+                if _deadline_hit():
+                    return False
                 if any(
                     e.resource_id.endswith(":id/search_query")
                     or (e.bounds[1] < height * 0.25 and e.says("More options"))
@@ -2939,6 +3090,8 @@ class YouTubeWarmup:
                 self.driver.sleep(0.8)
             return False
 
+        if _deadline_hit():
+            return False
         ch_chip, _, _ = self._with_optional_ocr(
             lambda f_els: next((e for e in f_els if e.enabled and e.bounds[1] < height * 0.35 and e.says(label)), None),
         )
@@ -3007,7 +3160,7 @@ class YouTubeWarmup:
             ):
                 break
             self.driver.sleep(1.5)
-            els = filter_app_elements(self.screen.elements())
+            els = self._read_checked_elements()
         return els
 
     @staticmethod

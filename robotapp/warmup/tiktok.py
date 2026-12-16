@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import time
@@ -9,15 +10,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..adb import AdbPhone
+from ..adb import AdbLinkLostError, AdbPhone
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.tiktok import HOME, PLAY_PACKAGE, PROFILE, TikTokPoster, _dismiss_control, _says_play_sheet, check_handle, tiktok_package
 from ..ui import Element, ScreenTimeout, find, find_exact
+from ..window import LockHeld, OutsideWindow
 from .base import (
     SessionCutoff,
     WarmupResult,
     WarmupSessionDriver,
+    _is_fatal_stop,
     comment_appears_in_sheet,
     filter_app_elements,
     is_already_liked,
@@ -153,12 +156,19 @@ class TikTokWarmup:
         except SessionCutoff as stop:
             log.info("tiktok warmup ended early (%s): %s", stop.reason_code, stop)
             return self.driver.build_result("partial", reason=str(stop), reason_code=stop.reason_code)
-        except NeedsHuman:
+        except (NeedsHuman, NonRecoverableStop, OutsideWindow, LockHeld, AdbLinkLostError):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("tiktok warmup failed: %s", exc)
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
+
+    def _read_checked_elements(self) -> list[Element]:
+        raw = self.screen.elements()
+        self.driver.check_environment(raw)
+        if getattr(self.driver, "recovered_focus", False):
+            raw = self.screen.elements()
+        return filter_app_elements(raw)
 
     def _check_like_stick(self) -> bool:
         """Run TikTok Like-Stick Check (Phase 2.2): verify previous session's likes stuck in Liked tab.
@@ -348,6 +358,8 @@ class TikTokWarmup:
         try:
             self.screen.type_text(query, index=0)
         except (TimeoutError, ScreenTimeout, RuntimeError) as exc:
+            if _is_fatal_stop(exc):
+                raise
             if (
                 not hasattr(self.screen, "state")
                 and callable(getattr(self.phone, "shell", None))
@@ -418,7 +430,9 @@ class TikTokWarmup:
     def _in_tiktok_app(self) -> bool:
         try:
             fore_pkg, _ = self.phone.fore_app()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_stop(exc):
+                raise
             return False
         if not fore_pkg:
             return getattr(self.phone, "serial", "") == "fake:5555"
@@ -771,15 +785,13 @@ class TikTokWarmup:
                     continue
                 self._tap_user_row(row, width)
                 self.driver.sleep(2.2)
-                cur = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(cur)
+                cur = self._read_checked_elements()
                 if _still_on_users_results(cur):
                     retry_row = _username_rows(cur).get(handle)
                     if retry_row is not None:
                         self._tap_user_row(retry_row, width)
                         self.driver.sleep(2.2)
-                        cur = filter_app_elements(self.screen.elements())
-                        self.driver.check_environment(cur)
+                        cur = self._read_checked_elements()
                 if _still_on_users_results(cur):
                     failed_handles.add(handle)
                     log.warning("tiktok seed: tap stayed on Users results for %r; skipping", handle)
@@ -921,8 +933,7 @@ class TikTokWarmup:
                 break
             if not self._in_tiktok_app():
                 break
-            cp_els = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(cp_els)
+            cp_els = self._read_checked_elements()
             if page_idx == 0:
                 vtab = next((e for e in cp_els if e.enabled and e.says("Videos") and height * 0.35 <= e.bounds[1] <= height * 0.65), None)
                 if vtab is not None and not vtab.selected:
@@ -938,8 +949,7 @@ class TikTokWarmup:
                     if tiles:
                         break
                     self.driver.sleep(1.5)
-                    cp_els = filter_app_elements(self.screen.elements())
-                    self.driver.check_environment(cp_els)
+                    cp_els = self._read_checked_elements()
                     tiles = self._profile_tiles(cp_els, width, height, scrolled=scrolled)
             if not tiles:
                 break
@@ -960,8 +970,7 @@ class TikTokWarmup:
                 if not self.driver.safe_tap(tile):
                     continue
                 self.driver.sleep(2.0)
-                cur = filter_app_elements(self.screen.elements())
-                self.driver.check_environment(cur)
+                cur = self._read_checked_elements()
                 if any(
                     e.resource_id.endswith(":id/tf5")
                     or (e.bounds == tile.bounds and e.resource_id == tile.resource_id)
@@ -993,8 +1002,7 @@ class TikTokWarmup:
                     if step_idx > 0:
                         self.driver._do_swipe_plan(self.driver.human.feed_swipe(width, height))
                         self.driver.sleep(0.6)
-                        cur = filter_app_elements(self.screen.elements())
-                        self.driver.check_environment(cur)
+                        cur = self._read_checked_elements()
                         if seed and long_session and self._is_ad_or_live(cur) and ad_skips < 2:
                             ad_skips += 1
                             if step_idx + 1 < max_player_steps:
@@ -1014,8 +1022,7 @@ class TikTokWarmup:
                         )
                         self.driver._do_swipe_plan(retry_plan)
                         self.driver.sleep(0.6)
-                        cur = filter_app_elements(self.screen.elements())
-                        self.driver.check_environment(cur)
+                        cur = self._read_checked_elements()
                         valid, video_key = self._video_identity(cur, handle, display_name_key)
                     if (
                         step_idx > 0
@@ -1247,8 +1254,7 @@ class TikTokWarmup:
         count = max_videos if max_videos is not None else (1 if self.spec.test_mode else self.driver.rng.randint(2, 3))
         watched = False
         for idx in range(count):
-            cur = filter_app_elements(self.screen.elements())
-            self.driver.check_environment(cur)
+            cur = self._read_checked_elements()
             if self.spec.seed_and_steer and not is_real_video_player("tiktok", cur):
                 break
             dur, _ = plan_short_watch_s(
@@ -1402,6 +1408,8 @@ class TikTokWarmup:
             previous_watch_s = self.driver.watch_s
             els = self.screen.elements()
             self.driver.check_environment(els)
+            if getattr(self.driver, "recovered_focus", False):
+                els = self.screen.elements()
             if not self._on_foryou(els):
                 self._return_to_foryou()
                 els = self.screen.elements()
@@ -1435,24 +1443,27 @@ class TikTokWarmup:
 
             combined = f"{creator} {caption}".strip()
             live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
-            enriched = enrich_feed_niche(
-                "tiktok",
-                self.screen,
-                app_els,
-                brand=self.driver.brand_ref(),
-                creator=creator,
-                caption=caption,
-                extra_keywords=self.spec.niche_keywords,
-                learned_handles=self.driver._learned_handles,
-                sleep=self.driver.sleep,
-                allow_tap_expand=live_enrich,
-                allow_ocr=live_enrich,
-                allow_image_check=None if live_enrich else False,
-                deadline=self.spec.must_finish_by,
-                now=self.driver.wall_clock,
-                expected_user=self.spec.user,
-                expected_package=self.driver.app_package or None,
-            )
+            enrich_kw: dict[str, Any] = {
+                "brand": self.driver.brand_ref(),
+                "creator": creator,
+                "caption": caption,
+                "extra_keywords": self.spec.niche_keywords,
+                "learned_handles": self.driver._learned_handles,
+                "sleep": self.driver.sleep,
+                "allow_tap_expand": live_enrich,
+                "allow_ocr": live_enrich,
+                "allow_image_check": None if live_enrich else False,
+                "deadline": self.spec.must_finish_by,
+                "now": self.driver.wall_clock,
+                "expected_user": self.spec.user,
+                "expected_package": self.driver.app_package or None,
+            }
+            _enrich_params = inspect.signature(enrich_feed_niche).parameters
+            if "raw_elements" in _enrich_params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in _enrich_params.values()
+            ):
+                enrich_kw["raw_elements"] = els
+            enriched = enrich_feed_niche("tiktok", self.screen, app_els, **enrich_kw)
             app_els = enriched.elements
             creator = enriched.creator or creator
             caption = enriched.caption or caption

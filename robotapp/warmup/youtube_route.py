@@ -515,8 +515,10 @@ def recover_from_blank_shorts_grid(
 
     width, height = worker.screen.size()
     raw = worker.screen.elements()
+    worker.driver.check_environment(raw)
+    if getattr(worker.driver, "recovered_focus", False):
+        raw = worker.screen.elements()
     app_els = filter_app_elements(raw)
-    worker.driver.check_environment(app_els)
 
     want_q = _norm(expected_query)
     if not want_q or _read_search_query(app_els) != want_q:
@@ -537,8 +539,11 @@ def recover_from_blank_shorts_grid(
         worker.driver.sleep(1.0)
         if worker.phone.fore_app()[0] != YOUTUBE:
             return GuardedRecoveryResult(ok=False, reason="unrelated_app", backed_out=False, provenance=provenance)
-        retained_els = filter_app_elements(worker.screen.elements())
-        worker.driver.check_environment(retained_els)
+        raw_retained = worker.screen.elements()
+        worker.driver.check_environment(raw_retained)
+        if getattr(worker.driver, "recovered_focus", False):
+            raw_retained = worker.screen.elements()
+        retained_els = filter_app_elements(raw_retained)
         if not is_blank_litho_shorts_grid(retained_els, (width, height), expected_query=want_q):
             backed_out = True
             break
@@ -573,8 +578,11 @@ def recover_from_blank_shorts_grid(
         if worker._open_channel_filter(retained_els, height, label="Channels"):
             if worker.phone.fore_app()[0] != YOUTUBE:
                 return GuardedRecoveryResult(ok=False, reason="unrelated_app", backed_out=True, provenance=provenance)
-            retained_els = filter_app_elements(worker.screen.elements())
-            worker.driver.check_environment(retained_els)
+            raw_retained = worker.screen.elements()
+            worker.driver.check_environment(raw_retained)
+            if getattr(worker.driver, "recovered_focus", False):
+                raw_retained = worker.screen.elements()
+            retained_els = filter_app_elements(raw_retained)
             target, reason = _find_retained_target_with_reason(
                 worker,
                 retained_els,
@@ -624,8 +632,11 @@ def recover_from_blank_shorts_grid(
             provenance=provenance,
         )
 
-    post_page = filter_app_elements(worker.screen.elements())
-    worker.driver.check_environment(post_page)
+    raw_post = worker.screen.elements()
+    worker.driver.check_environment(raw_post)
+    if getattr(worker.driver, "recovered_focus", False):
+        raw_post = worker.screen.elements()
+    post_page = filter_app_elements(raw_post)
     if _has_blocking_overlay(post_page, height) or worker._is_server_error_screen(post_page):
         return GuardedRecoveryResult(
             ok=False,
@@ -694,8 +705,11 @@ def recover_from_blank_shorts_grid(
                 target_tapped=True,
                 provenance=provenance,
             )
-        post_page = filter_app_elements(worker.screen.elements())
-        worker.driver.check_environment(post_page)
+        raw_post = worker.screen.elements()
+        worker.driver.check_environment(raw_post)
+        if getattr(worker.driver, "recovered_focus", False):
+            raw_post = worker.screen.elements()
+        post_page = filter_app_elements(raw_post)
         selected_shorts = any(
             e.enabled
             and e.selected
