@@ -160,3 +160,35 @@ def test_watch_niche_item_random_70_to_130_percent() -> None:
         assert driver.items_log[-1]["est_len_s"] == 20.0
         watched_durations.append(round(spent, 2))
     assert len(set(watched_durations)) >= 6
+
+
+def test_tiktok_vxb_resets_baseline_on_wrap_instead_of_inflating_length() -> None:
+    clock = SimClock(start=100.0)
+    phone = _FakeLengthPhone([])
+    init_els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/video_seek_bar", bounds=(0, 2148, 1080, 2232)),
+        Element(resource_id="com.zhiliaoapp.musically:id/vxb", text="915.0", bounds=(36, 2148, 1044, 2232)),
+    ]
+    seq_els = [
+        # Long gap (>15s) where the clip looped around and landed at 384.0 (< 915.0)
+        [
+            Element(resource_id="com.zhiliaoapp.musically:id/video_seek_bar", bounds=(0, 2148, 1080, 2232)),
+            Element(resource_id="com.zhiliaoapp.musically:id/vxb", text="384.0", bounds=(36, 2148, 1044, 2232)),
+        ],
+        # 5.0 s later, seekbar advanced by +2135 (21.35% of clip -> ~23.4 s clip, NOT 161.6 s!)
+        [
+            Element(resource_id="com.zhiliaoapp.musically:id/video_seek_bar", bounds=(0, 2148, 1080, 2232)),
+            Element(resource_id="com.zhiliaoapp.musically:id/vxb", text="2519.0", bounds=(36, 2148, 1044, 2232)),
+        ],
+    ]
+    screen = _FakeIgScreen(seq_els)
+    tracker = LiveClipLengthTracker(phone, screen, "tiktok", init_els, factor=1.0, clock=clock.now)
+    clock.sleep(21.0)
+    assert tracker.sample(21.0) is None
+    clock.sleep(5.0)
+    found = tracker.sample(26.0)
+    assert found is not None
+    est_s, src = found
+    assert src == "progress_bar"
+    assert 20.0 <= est_s <= 27.0
+

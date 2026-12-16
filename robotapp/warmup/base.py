@@ -1146,7 +1146,7 @@ class WarmupSessionDriver:
         *,
         limit_s: float | None = None,
         min_watch_s: float = 3.0,
-        max_watch_s: float = 180.0,
+        max_watch_s: float = 85.0,
         keep_open: bool = False,
     ) -> tuple[float, bool]:
         """Watch one niche short clip for 70-130% of its UI or live-measured length."""

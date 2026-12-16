@@ -228,6 +228,7 @@ class LiveClipLengthTracker:
         init_ms, init_bounds = find_seekbar_info(elements, platform, screen_h)
         self.bar_bounds: tuple[int, int, int, int] | None = init_bounds
         self.first_bar: tuple[float, int, float] | None = None
+        self.last_bar: tuple[float, int, float] | None = None
         start_t = float(clock()) if clock is not None else 0.0
         self.last_scrubber: tuple[float, float] | None = (
             (start_t, init_ms) if (platform == "instagram" and init_ms is not None) else None
@@ -280,16 +281,25 @@ class LiveClipLengthTracker:
                             bar = measure_bar_fraction(full_img, self.bar_bounds)
                             if bar is not None:
                                 row_y, frac = bar
-                                if self.first_bar is None:
-                                    self.first_bar = (now_t, row_y, frac)
+                                bar_t = float(self.clock()) if self.clock is not None else now_t
+                                dropped = self.last_bar is not None and (frac + 0.02) < self.last_bar[2]
+                                if dropped or self.first_bar is None:
+                                    self.first_bar = (bar_t, row_y, frac)
                                 else:
-                                    t1, row_y1, frac1 = self.first_bar
-                                    dt = now_t - t1
-                                    df = frac - frac1
-                                    if dt >= 2.0 and abs(row_y - row_y1) <= 2 and 0.02 <= df <= 0.85:
-                                        est = dt / df
-                                        if 3.5 <= est <= 240.0:
-                                            return self._resolve(est, "progress_bar")
+                                    for ref in (self.last_bar, self.first_bar):
+                                        if ref is None:
+                                            continue
+                                        ref_t, ref_y, ref_frac = ref
+                                        dt = bar_t - ref_t
+                                        df = frac - ref_frac
+                                        if 2.0 <= dt <= 12.0 and abs(row_y - ref_y) <= 2 and 0.02 <= df <= 0.85:
+                                            est = dt / df
+                                            if 3.5 <= est <= 240.0:
+                                                self.last_bar = (bar_t, row_y, frac)
+                                                return self._resolve(est, "progress_bar")
+                                    if (bar_t - self.first_bar[0]) > 12.0:
+                                        self.first_bar = (bar_t, row_y, frac)
+                                self.last_bar = (bar_t, row_y, frac)
                             else:
                                 self._bar_misses += 1
                         else:
@@ -336,30 +346,47 @@ class LiveClipLengthTracker:
         if self.platform == "tiktok" and allow_screen_read and elapsed_s > 0 and self.resolved_len_s is None:
             try:
                 els = self.screen.elements()
+                t_el = float(self.clock()) if self.clock is not None else now_t
                 cur_val, cur_bounds = find_seekbar_info(els, "tiktok", self._screen_h)
                 if self.bar_bounds is None and cur_bounds is not None:
                     self.bar_bounds = cur_bounds
                 if cur_val is not None:
+                    dropped = False
                     if self.last_tt_progress is not None:
                         prev_t, prev_val = self.last_tt_progress
-                        dt_prev = now_t - prev_t
-                        if cur_val + 800.0 < prev_val and 0.5 <= dt_prev <= 15.0:
-                            wrapped_dv = (10000.0 - prev_val) + cur_val
-                            if 200.0 <= wrapped_dv <= 9500.0:
-                                est = dt_prev / (wrapped_dv / 10000.0)
+                        dt_prev = t_el - prev_t
+                        if cur_val < prev_val:
+                            dropped = True
+                            if cur_val + 800.0 < prev_val and 0.5 <= dt_prev <= 15.0:
+                                wrapped_dv = (10000.0 - prev_val) + cur_val
+                                if 200.0 <= wrapped_dv <= 9500.0:
+                                    est = dt_prev / (wrapped_dv / 10000.0)
+                                    if 3.5 <= est <= 240.0:
+                                        self.last_tt_progress = (t_el, cur_val)
+                                        return self._resolve(est, "loop")
+                            # Video looped or restarted: never subtract pre-loop baseline from post-loop progress.
+                            self.first_tt_progress = (t_el, cur_val) if cur_val > 0.0 else None
+                        else:
+                            dv_prev = cur_val - prev_val
+                            if 2.0 <= dt_prev <= 12.0 and 200.0 <= dv_prev <= 8500.0:
+                                est = dt_prev / (dv_prev / 10000.0)
                                 if 3.5 <= est <= 240.0:
-                                    return self._resolve(est, "loop")
-                    if self.first_tt_progress is not None:
+                                    self.last_tt_progress = (t_el, cur_val)
+                                    return self._resolve(est, "progress_bar")
+                    if not dropped and self.first_tt_progress is not None:
                         first_t, first_val = self.first_tt_progress
-                        dt_first = now_t - first_t
+                        dt_first = t_el - first_t
                         dv_first = cur_val - first_val
-                        if dt_first >= 2.0 and 200.0 <= dv_first <= 8500.0:
+                        if 2.0 <= dt_first <= 12.0 and 200.0 <= dv_first <= 8500.0:
                             est = dt_first / (dv_first / 10000.0)
                             if 3.5 <= est <= 240.0:
+                                self.last_tt_progress = (t_el, cur_val)
                                 return self._resolve(est, "progress_bar")
-                    elif cur_val > 0.0:
-                        self.first_tt_progress = (now_t, cur_val)
-                    self.last_tt_progress = (now_t, cur_val)
+                        elif dt_first > 12.0 and cur_val > 0.0:
+                            self.first_tt_progress = (t_el, cur_val)
+                    elif not dropped and cur_val > 0.0:
+                        self.first_tt_progress = (t_el, cur_val)
+                    self.last_tt_progress = (t_el, cur_val)
             except Exception as exc:  # noqa: BLE001
                 if _is_control_stop(exc):
                     raise
