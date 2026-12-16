@@ -2,25 +2,26 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 13:22
+Updated: 2026-12-16 13:40
 Agent: T3 Code, Antigravity ULTRA gemini-4-neon xhigh (subagents allowed; phone single-user)
 Touches: none
 
 ## Goal and why
 The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed failed 0/3 twice live on 2026-12-15: the robot found the right channels (hakosbaelz, hololive, hololiveenglish, kosekibijou) but verified 0 watches and watched 0 s ("fewer than three distinct verified seed watches"). Fix it and prove it LIVE: YouTube seed 3/3 (3 distinct verified niche watches per run, 3 runs in a row).
 
-## Cause found (2026-12-15 21:55 + 2026-12-16 12:36, from saved screens, events and playback_evidence)
+## Cause found (2026-12-15 21:55 + 2026-12-16 13:40, from saved screens, events and playback_evidence)
 1. `pm_yt_seed_1840` / `1803` & `yt_fx_4..6`: old niche check (`33a39d3`), skipped OCR (`d11536f`), watermark/row-swap & Spinner (`c2c311f`), Home video/ad/feed deadline (`591acc2`), `#SPONSORED`/seekbar fingerprint (`d57542e`).
 2. `yt_fx_11` / `12` / `13`: `-EN`-dropped `Ch. hololive` titles + OCR `GuardedScreen` re-check (`59254f1`), USB/PiP/SFA/Launcher self-healing (`5dcfadf`), 40–94% Shorts OCR crop + 4 ONNX threads + 5–15s tail (`1d909c8`/`a86ec4a`).
 3. `yt_fx_15` / `16`: mid-watch `U2Screen.detach()` stalled `PlaybackProofObserver` 30–45s/clip (`efec4c6`); hot start (>40 C) throttled dumps & opened Recents before OCR (`07a7fbc` + cool <38.5 C).
+4. `yt_fx_19` (seed verified **7/9** Shorts on `hololiveenglish`, `168.6s`, `len_from_ui=9/9`, `feed_refreshed=true`): organic feed Short caption `"mr puzzles got the moves lol"` in `vision:ocr` false-triggered `CAPTCHA_WORDS` (`"puzzle"`). Fixed across all 3 platforms in `7b3147e` while keeping all real CAPTCHA checks active.
 
-## Live proof streak (target: 3/3 in a row, branch `f13c574`)
-1. **PASS 1/3 — `yt_fx_18`** (`20261216-130959-403688-youtube-yt_fx_18`, `f13c574`): `seed_ok=true`, `passed=true`, **4 distinct verified seed watches** (7 Shorts watched, `len_from_ui=7/7`, `avg_pct=0.959`) on `hololiveenglish`, `140.6s` verified niche watch (`100%` share), `feed_refreshed=true`, `4` organic feed items, `2/2` swipes recovered, `0` VPN drops, `0` cleanup errors.
-2. **Run 2/3 (`yt_fx_19`)**: queued now; then `yt_fx_20` for 3/3 in a row.
+## Live proof streak (target: 3/3 in a row, branch `7b3147e`)
+1. Prior verified runs: `yt_fx_18` (**4 verified**, `passed=true`), `yt_fx_19` (**7 verified**, only hit caption `"puzzle"` false-CAPTCHA in feed).
+2. Fresh 3/3 streak on `7b3147e`: launching `yt_fx_20` (1/3), then `yt_fx_21` (2/3), `yt_fx_22` (3/3).
 
-## Current state (2026-12-16 13:22)
-- Branch `explore/nsf2-youtube` (`f13c574`) is clean, up to date with `niche-seed-feed-2` and `nsf2-fixes`, pushed to `Horali`.
-- `yt_fx_18` passed 1/3 with 7/7 UI lengths and `avg_pct=0.959`; queuing `yt_fx_19` (2/3) now.
+## Current state (2026-12-16 13:40)
+- Branch `explore/nsf2-youtube` (`7b3147e`) is clean, up to date with `niche-seed-feed-2` and `nsf2-fixes`, pushed to `Horali` (147/147 tests pass).
+- Queuing `yt_fx_20` (1/3) now.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
