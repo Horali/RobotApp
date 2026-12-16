@@ -28,6 +28,12 @@ from .clip_length import LiveClipLengthTracker, find_seekbar_info
 from .creators import is_niche as brand_is_niche
 from .creators import known_brand, niche_reason, niche_terms
 from .learned_creators import DEFAULT_LEARNED_CREATORS_PATH, load_learned_handles, observe_matched_clip
+from .niche_core import (
+    GAMING_WORDS,
+    brand_entry,
+    is_off_limits_brand,
+    own_keywords,
+)
 from .plan import (
     G2G_BRAND_ID,
     OFF_LIMITS_BRANDS,
@@ -162,8 +168,9 @@ class WarmupSpec:
             raise RobotError("warmup spec missing user (Android space id): refusing to guess")
         user = int(body["user"])
         brand_id = str(body.get("brand_id") or "").strip()
-        if brand_id in OFF_LIMITS_BRANDS:
-            raise RobotError(f"refusing warmup for off-limits brand {brand_id}")
+        brand_name = str(body.get("brand") or "").strip()
+        if is_off_limits_brand(brand_id) or is_off_limits_brand(brand_name):
+            raise RobotError(f"refusing warmup for off-limits brand {brand_id or brand_name}")
         if user == 0 and brand_id != G2G_BRAND_ID:
             raise RobotError(f"refusing User 0 warmup for non-G2G brand {brand_id!r}")
 
@@ -195,10 +202,13 @@ class WarmupSpec:
                 targets[key] = min(targets.get(key, 0), int(cap))
         queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
         persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
-        kw = niche_keywords(queries, persona_kw or None)
-        brand_ref = brand_id if known_brand(brand_id) else str(body.get("brand") or "")
-        if known_brand(brand_ref):
+        kw = set(own_keywords(persona_kw, queries))
+        brand_ref = brand_id if known_brand(brand_id) else brand_name
+        entry = brand_entry(brand_ref)
+        if entry is not None:
             # S2: the brand's creator list joins the persona words; generic gaming words only for gaming brands.
+            if entry.get("gaming"):
+                kw |= set(GAMING_WORDS)
             kw = niche_terms(brand_ref, kw)
         own = {norm_handle(str(h)) for h in (body.get("own_handles") or []) if norm_handle(str(h))}
         engaged: dict[str, set[str]] = {}

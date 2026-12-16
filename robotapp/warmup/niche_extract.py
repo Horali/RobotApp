@@ -10,6 +10,7 @@ from .niche_core import (
     NicheSignals,
     clean_signal_text as _clean,
     dedupe_signal_texts as _dedupe,
+    is_audio_owned_by_creator,
     merge_niche_signals,
 )
 
@@ -119,7 +120,8 @@ def _tt_sound_owned_by_creator(sound_owner: str, title_display: str, sound_handl
     """True when a TikTok ``original sound - <handle> by <owner>`` belongs to the video's creator."""
     raw_title = (title_display or "").strip()
     if not raw_title:
-        return True
+        # Fail closed when creator identity is empty so stranger sounds never hijack handles.
+        return False
     title_key = _loose_name_key(raw_title)
     if not title_key:
         # Fail closed for symbol/emoji-only display names (e.g. ".." or "....") so stranger sounds never hijack handles.
@@ -131,7 +133,7 @@ def _tt_sound_owned_by_creator(sound_owner: str, title_display: str, sound_handl
             continue
         if cand == title_key:
             return True
-        if len(cand) >= 3 and len(title_key) >= 3 and (
+        if min(len(cand), len(title_key)) >= 8 and (
             title_key.startswith(cand) or cand.startswith(title_key)
         ):
             return True
@@ -300,6 +302,9 @@ def _extract_instagram_signals(
         )
     )
     ocr_text = _extract_ocr_canvas_text(app_els, width=width, height=height)
+    audio_owned = is_audio_owned_by_creator(audio, handles, display_name) if audio else False
+    if audio and not audio_owned:
+        hints.append(f"audio:{audio}")
 
     return NicheSignals(
         handles=handles,
@@ -311,6 +316,7 @@ def _extract_instagram_signals(
         hints=_dedupe(hints),
         landscape=landscape,
         truncated=truncated,
+        audio_owned=audio_owned,
     )
 
 
@@ -389,10 +395,18 @@ def _extract_tiktok_signals(
         handle_candidates.append(clean_creator)
 
     audio_parts: list[str] = []
-    if psc_raw and (not psc_is_original or psc_owned):
-        cleaned_psc = _TT_SOUND_PREFIX_RE.sub("", psc_raw).strip()
-        if cleaned_psc and cleaned_psc.casefold() not in _TT_NOISE_AUDIO:
-            audio_parts.append(cleaned_psc)
+    audio_hints: list[str] = []
+    all_audio_owned = True
+    if psc_raw:
+        if not psc_is_original or psc_owned:
+            cleaned_psc = _TT_SOUND_PREFIX_RE.sub("", psc_raw).strip()
+            if cleaned_psc and cleaned_psc.casefold() not in _TT_NOISE_AUDIO:
+                audio_parts.append(cleaned_psc)
+                if not psc_is_original and not is_audio_owned_by_creator(cleaned_psc, handle_candidates, display_name):
+                    all_audio_owned = False
+                    audio_hints.append(f"audio:{cleaned_psc}")
+        else:
+            audio_hints.append(f"audio:{psc_raw}")
     if ptm_raw:
         ptm_is_original = ptm_raw.casefold().startswith("original sound")
         ptm_allowed = True
@@ -409,6 +423,11 @@ def _extract_tiktok_signals(
             cleaned_ptm = _TT_PTM_PREFIX_RE.sub("", ptm_raw).strip()
             if cleaned_ptm and cleaned_ptm.casefold() not in _TT_NOISE_AUDIO:
                 audio_parts.append(cleaned_ptm)
+                if not ptm_is_original and not is_audio_owned_by_creator(cleaned_ptm, handle_candidates, display_name):
+                    all_audio_owned = False
+                    audio_hints.append(f"audio:{cleaned_ptm}")
+        else:
+            audio_hints.append(f"audio:{ptm_raw}")
 
     search_topic = _TT_SEARCH_PREFIX_RE.sub("", vp6_raw).strip() if vp6_raw else ""
 
@@ -423,17 +442,20 @@ def _extract_tiktok_signals(
         or any(bool(_TT_TRUNCATED_RE.search(raw)) for raw in raw_desc_parts)
     )
     ocr_text = _extract_ocr_canvas_text(app_els, width=width, height=height)
+    audio_str = " ".join(_dedupe(audio_parts))
 
     return NicheSignals(
         handles=_dedupe(handle_candidates),
         display_name=display_name,
-        audio=" ".join(_dedupe(audio_parts)),
+        audio=audio_str,
         search_topic=search_topic,
         caption=resolved_caption,
         extra=_dedupe([*be2_items, *elt_items, *dvc_items]),
         ocr_text=ocr_text,
+        hints=_dedupe(audio_hints),
         landscape=landscape,
         truncated=truncated,
+        audio_owned=bool(audio_str) and all_audio_owned,
     )
 
 

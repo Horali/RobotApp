@@ -8,23 +8,38 @@ Chameleon browser workers).  Keep this module 100% standalone (Python standard l
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import threading
+import time
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 WIB = timezone(timedelta(hours=7))
 
 G2G_BRAND_ID = "f3a1aa5ae667442fb1f2b799ccad30c7"
 VTUBERS_BRAND_ID = "a3fbbea9b9fb493bb1473577aa94ad95"
 OFF_LIMITS_BRANDS: frozenset[str] = frozenset({"a71775cde9e44208b00c71b2be00fdce"})
-_OFF_LIMITS_NAMES: tuple[str, ...] = ("gta6", "gta 6", "gta_6", "gta-6", "grand theft auto")
+_OFF_LIMITS_NAMES: tuple[str, ...] = (
+    "gta6",
+    "gta 6",
+    "gtavi",
+    "gta vi",
+    "grand theft auto",
+    "grandtheftauto",
+)
 
 KIND_NICHE = "niche"
 KIND_OFF = "off"
@@ -103,8 +118,13 @@ COMMON_WORDS: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 _INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
 _CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-# U+FFFC is an inline image in the text (TikTok's verified badge after a handle).
-_NOT_HANDLE_CHARS = frozenset("\ufffc")
+# U+FFFC / U+FFF4 are inline markers in text (TikTok's verified badge after a handle).
+_NOT_HANDLE_CHARS = frozenset("\ufffc\ufff4")
+_HANDLE_URL_AT_RE = re.compile(r"/@([^/?#]+)")
+_HANDLE_PATH_SUFFIX_RE = re.compile(
+    r"/(?:reels?|videos?|shorts|featured|streams|playlists|community|about|posts|tagged)(?:/.*)?$",
+    re.I,
+)
 
 
 def strip_bidi(text: str) -> str:
@@ -115,13 +135,25 @@ def strip_bidi(text: str) -> str:
 
 
 def norm_handle(value: str) -> str:
-    """Normalize ``@User``, ``/@User?x=1``, or ``handle:@user`` to lowercase ``user``."""
-    v = strip_bidi(value or "").split("?")[0].split("#")[0].rstrip("/")
+    """Normalize ``@User``, ``/@User?x=1``, profile URLs, or ``handle:@user`` to lowercase ``user``."""
+    v = strip_bidi(unicodedata.normalize("NFKC", value or "")).split("?")[0].split("#")[0].strip().rstrip("/")
+    if not v:
+        return ""
     if v.lower().startswith("handle:"):
-        v = v[len("handle:") :]
-    if "/" in v:
-        v = v.rsplit("/", 1)[-1]
-    return v.lstrip("@").strip().lower()
+        v = v[len("handle:") :].strip()
+    if "://" in v:
+        rest = v.split("://", 1)[1]
+        v = "/" + rest.split("/", 1)[1] if "/" in rest else ""
+    if not v:
+        return ""
+    m_at = _HANDLE_URL_AT_RE.search(v)
+    if m_at:
+        v = m_at.group(1)
+    else:
+        v = _HANDLE_PATH_SUFFIX_RE.sub("", v).rstrip("/")
+        if "/" in v:
+            v = v.rsplit("/", 1)[-1]
+    return v.strip().lstrip("@").strip().lower()
 
 
 def is_own_account(creator: str, own_handles: set[str] | frozenset[str]) -> bool:
@@ -146,7 +178,12 @@ def _clean_words(items: Any) -> list[str]:
 
 
 def _usable_word(w: str, min_len: int = 4) -> bool:
-    return len(w) >= min_len and w not in GENERIC_QUERY_WORDS and w not in COMMON_WORDS
+    return (
+        len(w) >= min_len
+        and not w.isdigit()
+        and w not in GENERIC_QUERY_WORDS
+        and w not in COMMON_WORDS
+    )
 
 
 def niche_keywords(queries: list[str], persona_keywords: list[str] | None = None) -> set[str]:
@@ -154,22 +191,29 @@ def niche_keywords(queries: list[str], persona_keywords: list[str] | None = None
     kw = set(GAMING_WORDS)
     own = _clean_words(persona_keywords)
     for k in own:
-        if " " in k or _usable_word(k, 3) or (len(k) >= 2 and any(c.isdigit() for c in k)):
+        if k.isdigit():
+            continue
+        if (
+            " " in k
+            or _usable_word(k, 3)
+            or (len(k) >= 2 and any(c.isdigit() for c in k) and any(c.isalpha() for c in k))
+        ):
             kw.add(k)
     for q in _clean_words(queries):
         words = q.split()
-        if len(words) <= 3:
+        if len(words) <= 3 and not q.isdigit():
             kw.add(q)
         if not own:
             kw.update(w for w in words if _usable_word(w))
-    return {k for k in kw if k not in COMMON_WORDS}
+    return {k for k in kw if k not in COMMON_WORDS and not k.isdigit()}
 
 
 def own_keywords(persona_keywords: Any, queries: Any) -> list[str]:
     """Niche words for a brand not in ``BRANDS`` (never adds generic gaming words)."""
     kw = niche_keywords(list(queries or []), list(persona_keywords or []))
-    gaming = set(GAMING_WORDS) - {str(k).lower() for k in (persona_keywords or [])}
-    return sorted(k for k in kw if k not in gaming)
+    explicit = set(_clean_words(persona_keywords))
+    gaming = set(GAMING_WORDS) - explicit
+    return sorted(k for k in kw if k not in gaming and not k.isdigit())
 
 
 def split_camel_text(text: str) -> str:
@@ -238,6 +282,58 @@ def dedupe_signal_texts(items: list[str] | tuple[str, ...]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _loose_audio_key(value: str) -> str:
+    cleaned = clean_signal_text(unicodedata.normalize("NFKC", value or "")).rstrip(".…").strip().casefold()
+    return re.sub(r"[^a-z0-9\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+", "", cleaned)
+
+
+def is_audio_owned_by_creator(
+    audio: str,
+    handles: list[str] | tuple[str, ...] = (),
+    display_name: str = "",
+) -> bool:
+    """True only when ``audio`` clearly matches this video's creator (fail-closed on empty creator or short prefix)."""
+    raw_audio = clean_signal_text(audio)
+    if not raw_audio:
+        return False
+    creator_keys: list[str] = []
+    for raw in (*handles, display_name):
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        k = _loose_audio_key(norm_handle(s) if s.startswith(("@", "/")) else s)
+        if k and k not in creator_keys:
+            creator_keys.append(k)
+    if not creator_keys:
+        return False
+    stripped = re.sub(
+        r"^(?:sound:\s*)?(?:original\s+(?:sound|audio)|suara\s+asli|audio\s+asli)\s*(?:-|by)?\s*",
+        "",
+        raw_audio,
+        flags=re.I,
+    ).strip()
+    segs = [stripped] + [p.strip() for p in re.split(r"\s+(?:-|·|•|\||by)\s+", stripped, flags=re.I) if p.strip()]
+    for seg in segs:
+        seg_key = _loose_audio_key(seg)
+        if not seg_key:
+            continue
+        for ckey in creator_keys:
+            if seg_key == ckey:
+                return True
+            if min(len(seg_key), len(ckey)) >= 8 and (
+                ckey.startswith(seg_key) or seg_key.startswith(ckey)
+            ):
+                return True
+    return False
+
+
+def is_ad_signal(signals: "NicheSignals | None") -> bool:
+    """True when ``signals`` was marked as an ad/sponsored/promoted item."""
+    if signals is None:
+        return False
+    return any(str(h).casefold().startswith("ad:") for h in signals.hints)
+
+
 @dataclass(frozen=True)
 class NicheSignals:
     """All readable creator, audio, search-pill, caption, and optional OCR signals from one item."""
@@ -252,6 +348,7 @@ class NicheSignals:
     hints: tuple[str, ...] = ()
     landscape: bool = False
     truncated: bool = False
+    audio_owned: bool = False
 
     @property
     def primary_handle(self) -> str:
@@ -263,7 +360,7 @@ class NicheSignals:
             [
                 *self.handles,
                 self.display_name,
-                self.audio,
+                self.audio if self.audio_owned else "",
                 self.search_topic,
                 self.caption,
                 *self.extra,
@@ -284,19 +381,32 @@ def build_niche_signals(
     hints: list[str] | tuple[str, ...] = (),
     landscape: bool = False,
     truncated: bool = False,
+    audio_owned: bool | None = None,
 ) -> NicheSignals:
     """Construct a cleaned, deduplicated :class:`NicheSignals` from browser DOM or phone metadata."""
+    clean_handles = dedupe_signal_texts(list(handles))
+    clean_display = clean_signal_text(display_name)
+    clean_audio = clean_signal_text(audio)
+    owned = (
+        bool(audio_owned)
+        if audio_owned is not None
+        else (is_audio_owned_by_creator(clean_audio, clean_handles, clean_display) if clean_audio else False)
+    )
+    hint_list = list(hints)
+    if clean_audio and not owned:
+        hint_list.append(f"audio:{clean_audio}")
     return NicheSignals(
-        handles=dedupe_signal_texts(list(handles)),
-        display_name=clean_signal_text(display_name),
-        audio=clean_signal_text(audio),
+        handles=clean_handles,
+        display_name=clean_display,
+        audio=clean_audio,
         search_topic=clean_signal_text(search_topic),
         caption=clean_signal_text(caption),
         extra=dedupe_signal_texts(list(extra)),
         ocr_text=clean_signal_text(ocr_text),
-        hints=dedupe_signal_texts(list(hints)),
+        hints=dedupe_signal_texts(hint_list),
         landscape=bool(landscape),
         truncated=bool(truncated),
+        audio_owned=owned,
     )
 
 
@@ -320,6 +430,7 @@ def merge_niche_signals(base: NicheSignals, newer: NicheSignals) -> NicheSignals
         else (base.display_name or newer.display_name)
     )
     audio = " ".join(dedupe_signal_texts([base.audio, newer.audio]))
+    audio_owned = bool(audio) and (not base.audio or base.audio_owned) and (not newer.audio or newer.audio_owned)
     search_topic = " ".join(dedupe_signal_texts([base.search_topic, newer.search_topic]))
     ocr_text = " ".join(dedupe_signal_texts([base.ocr_text, newer.ocr_text]))
     return NicheSignals(
@@ -333,6 +444,7 @@ def merge_niche_signals(base: NicheSignals, newer: NicheSignals) -> NicheSignals
         hints=dedupe_signal_texts([*base.hints, *newer.hints]),
         landscape=base.landscape or newer.landscape,
         truncated=truncated,
+        audio_owned=audio_owned,
     )
 
 
@@ -390,8 +502,8 @@ BRANDS: dict[str, dict[str, Any]] = {
             {"name": "NIJISANJI", "handle": ""},
         ],
         "keywords": (
-            # Original baseline terms
-            "vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips",
+            # Original baseline terms (never bare 'holo': collides with holo nails/foil/chrome)
+            "vtuber", "vtubers", "hololive", "nijisanji", "vtuber debut", "vtuber clips",
             # EN/ID/JP unambiguous VTuber terms (never bare '切り抜き')
             "vtubing", "envtuber", "jpvtuber", "idvtuber",
             "holostars", "holomem", "holomems", "holomyth", "holoadvent", "holojustice",
@@ -492,9 +604,25 @@ BRANDS: dict[str, dict[str, Any]] = {
             r"niji(?:en|jp|id|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
         ),
         "cooccur_groups": (
-            ("ina", "kiara", "calli", "calliope", "gura", "irys", "kronii", "baelz", "mumei", "fauna", "shiori", "biboo", "bijou", "nerissa", "fuwawa", "mococo", "raora", "gigi", "murin", "cecilia", "bloodflame"),
-            ("risu", "moona", "iofi", "ollie", "zeta", "kaela", "kobo"),
-            ("pekora", "miko", "suisei", "fubuki", "mio", "okayu", "korone", "watame", "towa", "lamy", "botan", "polka", "laplus", "koyori", "iroha", "ayame", "haachama", "raden", "chihaya", "tsuzuri", "roboco", "shion", "kanata", "nene", "kanade", "ririka", "hajime", "riona"),
+            {
+                "anchors": (
+                    "gura", "irys", "kronii", "baelz", "mumei", "shiori", "biboo",
+                    "nerissa", "fuwawa", "mococo", "raora", "bloodflame", "calliope", "murin",
+                ),
+                "members": ("ina", "kiara", "calli", "fauna", "bijou", "gigi", "cecilia"),
+            },
+            {
+                "anchors": ("kobo", "kaela", "iofi", "moona"),
+                "members": ("risu", "ollie", "zeta"),
+            },
+            {
+                "anchors": (
+                    "pekora", "suisei", "okayu", "korone", "watame", "towa", "lamy",
+                    "laplus", "koyori", "iroha", "haachama", "raden", "chihaya",
+                    "tsuzuri", "roboco", "kanata", "ririka",
+                ),
+                "members": ("miko", "fubuki", "mio", "botan", "polka", "ayame", "shion", "nene", "kanade", "hajime", "riona"),
+            },
         ),
         "gaming": False,
         "platform_seeds": {
@@ -726,12 +854,20 @@ _PLATFORM_ALIASES: dict[str, str] = {
 
 def is_off_limits_brand(brand: str) -> bool:
     """True when ``brand`` refers to an off-limits brand (e.g. GTA 6 Clips)."""
-    raw = (brand or "").strip().lower()
-    if not raw:
+    norm = normalize_niche_text(strip_bidi(brand or ""))
+    if not norm:
         return False
-    if raw in OFF_LIMITS_BRANDS or any(raw == b[:8] or raw.startswith(b[:8]) for b in OFF_LIMITS_BRANDS):
+    spaced = re.sub(r"[^a-z0-9]+", " ", norm).strip()
+    compact = spaced.replace(" ", "")
+    if not compact:
+        return False
+    if compact in OFF_LIMITS_BRANDS:
         return True
-    return any(tok in raw for tok in _OFF_LIMITS_NAMES)
+    if len(compact) >= 8 and any(
+        b.startswith(compact) or compact.startswith(b[:8]) for b in OFF_LIMITS_BRANDS
+    ):
+        return True
+    return any(tok in spaced or tok in compact for tok in _OFF_LIMITS_NAMES)
 
 
 def is_vtubers_brand(brand: str) -> bool:
@@ -951,9 +1087,18 @@ def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
     if not words:
         return ""
     for group in groups:
-        hits = sorted(words & set(group))
-        if len(hits) >= 2:
-            return f"cooccur:{'+'.join(hits[:3])}"
+        if isinstance(group, dict):
+            anchors = set(group.get("anchors") or ())
+            members = anchors | set(group.get("members") or ())
+            if not (words & anchors):
+                continue
+            hits = sorted(words & members)
+            if len(hits) >= 2:
+                return f"cooccur:{'+'.join(hits[:3])}"
+        else:
+            hits = sorted(words & set(group))
+            if len(hits) >= 2:
+                return f"cooccur:{'+'.join(hits[:3])}"
     return ""
 
 
@@ -1176,6 +1321,68 @@ def _empty_learned_store() -> dict[str, Any]:
     return {"version": 1, "brands": {}}
 
 
+_LEARNED_LOCKS_GUARD = threading.Lock()
+_LEARNED_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _thread_lock_for(path: Path) -> threading.Lock:
+    key = str(path.resolve())
+    with _LEARNED_LOCKS_GUARD:
+        lock = _LEARNED_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LEARNED_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _learned_store_lock(path: Path, timeout_s: float = 5.0) -> Iterator[None]:
+    """Serialize read-modify-write of ``learned_creators.json`` across threads and processes."""
+    tlock = _thread_lock_for(path)
+    if not tlock.acquire(timeout=timeout_s):
+        raise TimeoutError(f"timed out waiting for thread lock on {path}")
+    fh = None
+    locked = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_name(f"{path.name}.lock")
+        fh = open(lock_path, "a+b")
+        if fh.tell() == 0:
+            fh.write(b"\0")
+            fh.flush()
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                fh.seek(0)
+                if os.name == "nt":
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"timed out waiting for file lock {lock_path}")
+                time.sleep(0.02)
+        yield
+    finally:
+        if fh is not None:
+            if locked:
+                try:
+                    fh.seek(0)
+                    if os.name == "nt":
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                fh.close()
+            except OSError:
+                pass
+        tlock.release()
+
+
 def _read_learned_store(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
     if not path.is_file():
         return _empty_learned_store()
@@ -1188,14 +1395,33 @@ def _read_learned_store(path: Path, *, strict: bool = False) -> dict[str, Any] |
     brands = parsed.get("brands")
     if not isinstance(brands, dict):
         return None if strict else _empty_learned_store()
-    return {"version": int(parsed.get("version") or 1), "brands": brands}
+    try:
+        version = int(parsed.get("version") or 1)
+    except (ValueError, TypeError):
+        return None if strict else _empty_learned_store()
+    return {"version": version, "brands": brands}
 
 
 def _write_learned_store(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def _ensure_brand_bucket(store: dict[str, Any], key: str) -> dict[str, Any]:
@@ -1285,65 +1511,73 @@ def observe_matched_clip(
 
     target = Path(path)
     date_str = today or datetime.now(WIB).strftime("%Y-%m-%d")
-    need = max(1, int(min_clips))
     try:
-        # Strict read so a transient lock or edit typo never wipes an existing store.
-        store = _read_learned_store(target, strict=True)
-        if store is None:
-            return False
-        bucket = _ensure_brand_bucket(store, key)
-        if clean_handle in _rejected_set(bucket):
-            return False
+        need = max(1, int(min_clips))
+    except (ValueError, TypeError):
+        need = 3
+    try:
+        with _learned_store_lock(target):
+            # Strict read so a transient lock or edit typo never wipes an existing store.
+            store = _read_learned_store(target, strict=True)
+            if store is None:
+                return False
+            bucket = _ensure_brand_bucket(store, key)
+            if clean_handle in _rejected_set(bucket):
+                return False
 
-        entry_key = f"{norm_plat}:{clean_handle}"
-        cand = bucket["candidates"].get(entry_key)
-        if not isinstance(cand, dict):
-            cand = {
-                "handle": clean_handle,
-                "platform": norm_plat,
-                "clip_ids": [],
-                "sample_captions": [],
-                "first_seen": date_str,
-                "last_seen": date_str,
-                "source": source,
-            }
-        clip_ids = [str(x) for x in (cand.get("clip_ids") or []) if str(x)]
-        if clean_id not in clip_ids:
-            clip_ids.append(clean_id)
-        cand["clip_ids"] = clip_ids
-        cand["last_seen"] = date_str
-        cand["source"] = source
-
-        clean_cap = " ".join((caption or "").split())[:100]
-        samples = [str(s) for s in (cand.get("sample_captions") or []) if str(s)]
-        if clean_cap and clean_cap not in samples:
-            samples.append(clean_cap)
-        cand["sample_captions"] = samples[-_MAX_SAMPLE_CAPTIONS:]
-        bucket["candidates"][entry_key] = cand
-
-        promoted_now = False
-        if len(clip_ids) >= need:
-            existing = bucket["approved"].get(entry_key)
-            if not isinstance(existing, dict):
-                promoted_now = True
-                bucket["approved"][entry_key] = {
+            entry_key = f"{norm_plat}:{clean_handle}"
+            cand = bucket["candidates"].get(entry_key)
+            if not isinstance(cand, dict):
+                cand = {
                     "handle": clean_handle,
                     "platform": norm_plat,
-                    "matched_count": len(clip_ids),
-                    "promoted_at": date_str,
+                    "clip_ids": [],
+                    "sample_captions": [],
+                    "first_seen": date_str,
                     "last_seen": date_str,
-                    "source": f"auto:{need}_matched_clips",
-                    "review_status": "auto",
-                    "sample_captions": cand["sample_captions"],
+                    "source": source,
                 }
-            else:
-                existing["matched_count"] = max(int(existing.get("matched_count") or 0), len(clip_ids))
-                existing["last_seen"] = date_str
-                existing["sample_captions"] = cand["sample_captions"]
+            clip_ids = [str(x) for x in (cand.get("clip_ids") or []) if str(x)]
+            if clean_id not in clip_ids:
+                clip_ids.append(clean_id)
+            cand["clip_ids"] = clip_ids
+            cand["last_seen"] = date_str
+            cand["source"] = source
 
-        _write_learned_store(target, store)
-        return promoted_now
-    except OSError:
+            clean_cap = " ".join((caption or "").split())[:100]
+            samples = [str(s) for s in (cand.get("sample_captions") or []) if str(s)]
+            if clean_cap and clean_cap not in samples:
+                samples.append(clean_cap)
+            cand["sample_captions"] = samples[-_MAX_SAMPLE_CAPTIONS:]
+            bucket["candidates"][entry_key] = cand
+
+            promoted_now = False
+            if len(clip_ids) >= need:
+                existing = bucket["approved"].get(entry_key)
+                if not isinstance(existing, dict):
+                    promoted_now = True
+                    bucket["approved"][entry_key] = {
+                        "handle": clean_handle,
+                        "platform": norm_plat,
+                        "matched_count": len(clip_ids),
+                        "promoted_at": date_str,
+                        "last_seen": date_str,
+                        "source": f"auto:{need}_matched_clips",
+                        "review_status": "auto",
+                        "sample_captions": cand["sample_captions"],
+                    }
+                else:
+                    try:
+                        prev_count = int(existing.get("matched_count") or 0)
+                    except (ValueError, TypeError):
+                        prev_count = 0
+                    existing["matched_count"] = max(prev_count, len(clip_ids))
+                    existing["last_seen"] = date_str
+                    existing["sample_captions"] = cand["sample_captions"]
+
+            _write_learned_store(target, store)
+            return promoted_now
+    except (OSError, TimeoutError):
         return False
 
 

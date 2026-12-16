@@ -317,13 +317,13 @@ def evaluate_fyp_niche_ratio(
     """Evaluate TikTok FYP >= 60% niche saturation gate before allowing Post #1."""
     readable = [t.strip() for t in seen_texts if (t or "").strip()]
     if not readable or (not keywords and matcher is None):
-        return {"samples": len(readable), "matched": 0, "ratio": 1.0, "min_ratio": min_ratio, "ok": True}
+        return {"samples": len(readable), "matched": 0, "ratio": 0.0, "min_ratio": min_ratio, "ok": False}
     if matcher is not None:
         matched = sum(1 for txt in readable if matcher(txt))
     else:
         matched = sum(1 for txt in readable if niche_match(txt, keywords))
     ratio = round(matched / len(readable), 4)
-    ok = True if len(readable) < min_samples else (ratio >= min_ratio)
+    ok = len(readable) >= min_samples and ratio >= min_ratio
     return {
         "samples": len(readable),
         "matched": matched,
