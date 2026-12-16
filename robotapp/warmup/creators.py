@@ -19,9 +19,18 @@ verified search targets. A creator handle that contains the main handle (for exa
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
-from .plan import GAMING_WORDS, OFF_LIMITS_BRANDS, niche_match, norm_handle
+from .plan import (
+    GAMING_WORDS,
+    OFF_LIMITS_BRANDS,
+    _INVISIBLE_RE,
+    niche_match,
+    norm_handle,
+    normalize_niche_text,
+    split_camel_text,
+)
 
 # brand_key (first 8 hex of the brand id) -> creator list.
 BRANDS: dict[str, dict[str, Any]] = {
@@ -58,12 +67,128 @@ BRANDS: dict[str, dict[str, Any]] = {
     "a3fbbea9": {
         "names": ("vtubers clips", "vtubers"),
         "main": {"name": "vtubers", "handle": ""},
-        "fan_pages": [],
+        "fan_pages": [
+            {"name": "Momenzu", "handle": "momenzuvt"},
+            {"name": "PebbleSonaa", "handle": "pebblesonaa"},
+            {"name": "SimpostingCh", "handle": "simpostingch"},
+            {"name": "Takopon Clips", "handle": "takoponclips"},
+            {"name": "Kowkarot", "handle": "Kowkarot"},
+            {"name": "Sushi Clips", "handle": "SushiHololiveClips"},
+            {"name": "Vtube Tengoku", "handle": "VTengoku"},
+            {"name": "Ahoy VTuber", "handle": "AhoyVTuber"},
+            {"name": "Sashimi Clips", "handle": "SashimiClips"},
+        ],
         "related": [
             {"name": "hololive", "handle": ""},
             {"name": "NIJISANJI", "handle": ""},
         ],
-        "keywords": ("vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips"),
+        "keywords": (
+            # Original baseline terms
+            "vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips",
+            # EN/ID/JP unambiguous VTuber terms (never bare '切り抜き')
+            "vtubing", "envtuber", "jpvtuber", "idvtuber",
+            "holostars", "holomem", "holomems", "holomyth", "holoadvent", "holojustice",
+            "holopromise", "holocouncil", "holocure", "hologra", "holofes", "holoexpo",
+            "holox", "holoro", "holoen", "holojp", "holoid", "holotori",
+            "hololive production", "hololive english", "hololive indonesia",
+            "hololive gamers", "hololive dev_is", "hololive regloss", "hololive flow glow",
+            "nijien", "nijijp", "vshojo", "phase connect", "phaseconnect", "vspo", "neoporte",
+            "kronies",
+            "ホロライブ", "ホロスタ", "ホロスターズ", "ホロメン", "ホロぐら", "ホロライブ切り抜き",
+            "にじさんじ", "にじさんじ切り抜き", "ぶいすぽ", "ぶいすぽっ", "ぶいすぽ切り抜き",
+            "ネオポルテ", "ブイチューバー", "バーチャルyoutuber", "vチューバー",
+            "vtuber切り抜き", "vチューバー切り抜き", "ホロ切り抜き",
+            # Hololive JP Gen 0-6 & Gamers (full names EN/JP + unambiguous nicknames)
+            "tokino sora", "ときのそら", "robocosan", "ロボ子さん",
+            "sakura miko", "さくらみこ", "hoshimachi suisei", "星街すいせい", "azki",
+            "aki rosenthal", "アキ・ローゼンタール", "akai haato", "赤井はあと", "haachama", "はあちゃま",
+            "shirakami fubuki", "白上フブキ", "natsuiro matsuri", "夏色まつり",
+            "nakiri ayame", "百鬼あやめ", "yuzuki choco", "癒月ちょこ", "oozora subaru", "大空スバル",
+            "ookami mio", "大神ミオ", "nekomata okayu", "okayu nekomata", "猫又おかゆ",
+            "inugami korone", "korone inugami", "戌神ころね",
+            "usada pekora", "兎田ぺこら", "pekora",
+            "shiranui flare", "不知火フレア", "shirogane noel", "白銀ノエル",
+            "houshou marine", "宝鐘マリン",
+            "tsunomaki watame", "角巻わため", "tokoyami towa", "常闇トワ", "himemori luna", "姫森ルーナ",
+            "kiryu coco", "桐生ココ", "amane kanata", "天音かなた",
+            "yukihana lamy", "雪花ラミィ", "momosuzu nene", "桃鈴ねね",
+            "shishiro botan", "獅白ぼたん", "omaru polka", "尾丸ポルカ",
+            "laplus darknesss", "la+ darknesss", "ラプラス・ダークネス",
+            "takane lui", "鷹嶺ルイ", "hakui koyori", "博衣こより",
+            "sakamata chloe", "沙花叉クロヱ", "kazama iroha", "風真いろは",
+            "murasaki shion", "紫咲シオン", "minato aqua", "湊あくあ",
+            # Hololive DEV_IS (ReGLOSS, FLOW GLOW, ASOBI☆MAWARI-TAI!)
+            "otonose kanade", "音乃瀬奏", "音乃濑奏",
+            "ichijou ririka", "一条莉々華", "juufuutei raden", "儒烏風亭らでん", "todoroki hajime", "轟はじめ",
+            "isaki riona", "響咲リオナ", "koganei niko", "虎金妃笑虎",
+            "mizumiya su", "水宮枢", "rindo chihaya", "輪堂千速", "kikirara vivi", "綺々羅々ヴィヴィ",
+            "suzuna tsuzuri", "鈴鳴つづり", "hyakuto kyoko", "百灯キョーコ",
+            "achichi mela", "熱千めら", "sorashina sopia", "宙科そぴあ",
+            # Hololive ID
+            "ayunda risu", "アユンダ・リス", "moona hoshinova", "ムーナ・ホシノヴァ",
+            "airani iofifteen", "アイラニ・イオフィフティーン",
+            "kureiji ollie", "クレイジー・オリー", "anya melfissa", "アーニャ・メルフィッサ",
+            "pavolia reine", "パヴォリア・レイネ",
+            "vestia zeta", "ベスティア・ゼータ", "kaela kovalskia", "カエラ・コヴァルスキア",
+            "kobo kanaeru", "こぼ・かなえる",
+            # Hololive EN (Myth, Council/Promise, Advent, Justice)
+            "mori calliope", "森カリオペ", "takanashi kiara", "小鳥遊キアラ",
+            "ninomae ina'nis", "ninomae inanis", "一伊那尓栖",
+            "gawr gura", "がうる・ぐら", "watson amelia", "ワトソン・アメリア",
+            "ouro kronii", "オーロ・クロニー", "kronii",
+            "hakos baelz", "ハコス・ベールズ", "baelz",
+            "nanashi mumei", "七詩ムメイ", "ceres fauna", "セレス・ファウナ",
+            "shiori novella", "シオリ・ノヴェラ",
+            "koseki bijou", "古石ビジュー", "biboo",
+            "nerissa ravencroft", "ネリッサ・レイヴンクロフト",
+            "fuwawa abyssgard", "フワワ・アビスガード",
+            "mococo abyssgard", "モココ・アビスガード",
+            "fuwamoco", "fuwawa", "mococo",
+            "elizabeth rose bloodflame", "エリザベス・ローズ・ブラッドフレイム",
+            "gigi murin", "ジジ・ムリン", "cecilia immergreen", "セシリア・イマーグリーン",
+            "raora panthera", "ラオーラ・パンテーラ", "raora",
+            # Nijisanji, major indie VTubers, duos, and unique official handles
+            "chibidoki", "ironmouse", "dokibird", "zentreya", "filian", "shylily", "bipsquamp",
+            "neuro-sama", "neurosama", "henya the genius", "kson", "mikeneko",
+            "vox akuma", "luca kaneshiro", "ike eveland", "shu yamino", "mysta rias",
+            "elira pendora", "pomu rainpuff", "finana ryugu", "selen tatsuki", "scarle yonaguni",
+            "pekomiko", "okakoro", "takamori", "baerys", "kronmei", "autofister",
+            "oll13k", "fbkfoxhololive", "lizrose_holoen",
+        ),
+        "compound_roots": (
+            "vtuber", "vtubing", "hololive", "nijisanji", "holostars", "vshojo",
+            "phaseconnect", "holocure", "fuwamoco", "fuwawa", "mococo", "pekora",
+            "kronii", "biboo", "chibidoki", "ironmouse", "dokibird", "zentreya",
+            "shylily", "haachama", "mikeneko", "bipsquamp",
+            "kosekibijou", "moricalliope", "gawrgura", "ourokronii", "hakosbaelz",
+            "takanashikiara", "ninomaeinanis", "shiorinovella", "nerissaravencroft",
+            "elizabethrosebloodflame", "erbloodflame", "gigimurin", "ceciliaimmergreen", "raorapanthera",
+            "kobokanaeru", "kureijiollie", "vestiazeta", "kaelakovalskia", "moonahoshinova",
+            "ayundarisu", "airaniiofifteen", "pavoliareine", "anyamelfissa",
+            "hoshimachisuisei", "usadapekora", "houshoumarine", "sakuramiko",
+            "shirakamifubuki", "nekomataokayu", "inugamikorone", "sakamatachloe",
+            "robocosan", "momosuzunene", "oozorasubaru", "hakuikoyori", "takanelui",
+            "kazamairoha", "yukihanalamy", "shishirobotan", "omarupolka",
+            "tsunomakiwatame", "tokoyamitowa", "himemoriluna", "nakiriayame",
+            "ookamimio", "tokinosora", "suzunatsuzuri", "rindochihaya", "otonosekanade",
+            "juufuuteiraden", "kikiraravivi", "isakiriona", "koganeiniko", "mizumiyasu",
+            "ichijouririka", "todorokihajime", "momenzuvt", "pebblesonaa", "simpostingch",
+            "hiodoshiao", "tsukumosana", "samekosaba", "niminightmare", "dooby3d",
+            "mintfantome", "vallure", "v4mirai", "pipkinpippa", "rinpenrose",
+            "shigureui", "kizunaai", "vedal987", "holoflowglow", "holodevis", "irysholoen",
+        ),
+        "fan_handle_patterns": (
+            r"(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|flowglow|devis|earth|tori|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"(?<![a-z0-9])hologra(?![a-z])",
+            r"holo(?:en|jp|id|pro|prod|x|ch|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
+            r"(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"niji(?:en|jp|id|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
+        ),
+        "cooccur_groups": (
+            ("ina", "kiara", "calli", "calliope", "gura", "irys", "kronii", "baelz", "mumei", "fauna", "shiori", "biboo", "bijou", "nerissa", "fuwawa", "mococo", "raora", "gigi", "murin", "cecilia", "bloodflame"),
+            ("risu", "moona", "iofi", "ollie", "zeta", "kaela", "kobo"),
+            ("pekora", "miko", "suisei", "fubuki", "mio", "okayu", "korone", "watame", "towa", "lamy", "botan", "polka", "laplus", "koyori", "iroha", "ayame", "haachama", "raden", "chihaya", "tsuzuri", "roboco", "shion", "kanata", "nene", "kanade", "ririka", "hajime", "riona"),
+        ),
         "gaming": False,
         "platform_seeds": {
             "tiktok": [
@@ -272,6 +397,131 @@ BRANDS: dict[str, dict[str, Any]] = {
 }
 
 _FAN_TOKEN_MIN = 6
+_OCR_FUZZY_ROOT_MIN = 5
+_OCR_AUTO_ROOT_MIN = 8
+_OCR_CONFUSABLE_ROOTS: tuple[str, ...] = (
+    "hololive", "vtuber", "vtubers", "nijisanji", "biboo", "pekora", "kronii",
+    "fuwawa", "mococo", "fuwamoco", "baelz", "raora", "chibidoki", "ironmouse",
+    "dokibird", "robocosan", "bipsquamp",
+)
+_CAMEL_SPLIT_ALLOWED_SHORT: frozenset[str] = frozenset({"biboo", "raora", "baelz", "pekora", "kronii", "fuwawa", "mococo"})
+
+
+def _auto_compound_roots(entry: dict[str, Any]) -> list[str]:
+    """Combine explicit ``compound_roots`` with glued ASCII multi-word keywords (len >= 8) for opt-in brands."""
+    explicit = [str(r).lower() for r in (entry.get("compound_roots") or ()) if str(r)]
+    if not explicit:
+        return []
+    roots = list(explicit)
+    seen = set(roots)
+    for kw in entry.get("keywords") or ():
+        s = str(kw or "").strip().lower()
+        if " " not in s:
+            continue
+        glued = re.sub(r"[^a-z0-9]", "", s)
+        if len(glued) >= _OCR_AUTO_ROOT_MIN and glued.isascii() and glued not in seen:
+            seen.add(glued)
+            roots.append(glued)
+    return roots
+
+
+def _levenshtein_le_one(a: str, b: str) -> bool:
+    """True when strings ``a`` and ``b`` are within Levenshtein edit distance <= 1."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        diffs = 0
+        for ca, cb in zip(a, b):
+            if ca != cb:
+                diffs += 1
+                if diffs > 1:
+                    return False
+        return True
+    short, long = (a, b) if la < lb else (b, a)
+    i = j = diffs = 0
+    while i < len(short) and j < len(long):
+        if short[i] == long[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            j += 1
+    return True
+
+
+def _ocr_skeleton(token: str) -> str:
+    """Collapse sans-serif OCR lookalikes (I/l/1/| -> i, 0 -> o, $ -> s) for >=8-char root checks."""
+    return (
+        token.replace("0", "o")
+        .replace("|", "i")
+        .replace("1", "i")
+        .replace("l", "i")
+        .replace("$", "s")
+    )
+
+
+def _ocr_fuzzy_hit(ocr_text: str, entry: dict[str, Any]) -> str:
+    """Match unambiguous VTuber roots inside OCR text tolerant of common OCR confusions and 1-char drops."""
+    cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", ocr_text or ""))
+    if not cleaned:
+        return ""
+    roots = [r for r in _OCR_CONFUSABLE_ROOTS if len(r) >= _OCR_FUZZY_ROOT_MIN]
+    if entry.get("compound_roots") is None and "vtuber" not in (entry.get("keywords") or ()):
+        roots = []
+    auto_roots = [r for r in _auto_compound_roots(entry) if len(r) >= _OCR_AUTO_ROOT_MIN]
+    check_roots = list(dict.fromkeys([*roots, *auto_roots]))
+    if not check_roots:
+        return ""
+    long_roots = [r for r in check_roots if len(r) >= _OCR_AUTO_ROOT_MIN]
+    long_skeletons = [(r, _ocr_skeleton(r)) for r in long_roots]
+
+    raw_words = re.findall(r"[a-z0-9|$_.]+", f"{cleaned} {split_camel_text(cleaned)}".lower())
+    for raw in raw_words:
+        glued = raw.replace("_", "").replace(".", "")
+        if len(glued) < _OCR_FUZZY_ROOT_MIN:
+            continue
+        # 1. Digit/symbol glyph confusions (0/o, 1/i/l, |/l, $/s) on >=5-char unambiguous roots.
+        if any(ch in glued for ch in ("0", "1", "|", "$")):
+            variants = {
+                glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "i"),
+                glued.replace("0", "o").replace("|", "l").replace("$", "s").replace("1", "l"),
+            }
+            for variant in variants:
+                for root in check_roots:
+                    if root == variant or (len(root) >= 6 and root in variant):
+                        return f"fuzzy:{root}"
+        if len(glued) < _OCR_AUTO_ROOT_MIN - 1:
+            continue
+        # 2. Sans-serif I/l/1/| skeleton matching (e.g. @lsakiRiona -> isakiriona) strictly on >=8-char roots.
+        skel = _ocr_skeleton(glued)
+        for root, rskel in long_skeletons:
+            if skel == rskel or (len(root) >= 9 and rskel in skel):
+                return f"fuzzy:{root}"
+        # 3. Classic OCR ligature expansions (d -> ol/lo, rn -> m, vv -> w) on >=8-char roots (e.g. @hdoliveEnglish).
+        if "d" in glued or "rn" in glued or "vv" in glued:
+            lig_variants: set[str] = set()
+            if "d" in glued:
+                lig_variants.add(glued.replace("d", "ol", 1))
+                lig_variants.add(glued.replace("d", "lo", 1))
+            if "rn" in glued:
+                lig_variants.add(glued.replace("rn", "m"))
+            if "vv" in glued:
+                lig_variants.add(glued.replace("vv", "w"))
+            for lv in lig_variants:
+                lv_skel = _ocr_skeleton(lv)
+                for root, rskel in long_skeletons:
+                    if lv == root or lv_skel == rskel or (len(root) >= 8 and rskel in lv_skel):
+                        return f"fuzzy:{root}"
+        # 4. Single-character edit tolerance (e.g. #holoive -> hololive) strictly on exact >=8-char roots.
+        for root in long_roots:
+            if _levenshtein_le_one(glued, root):
+                return f"fuzzy:{root}"
+    return ""
 
 
 def _brand_entry(brand: str) -> dict[str, Any] | None:
@@ -319,24 +569,160 @@ def niche_terms(brand: str, extra_keywords: set[str] | list[str] | None = None) 
     return {t for t in terms if t}
 
 
-def _fan_page_hit(text: str, entry: dict[str, Any]) -> bool:
+def _seed_handle_set(entry: dict[str, Any]) -> set[str]:
+    plat_map = entry.get("platform_seeds") or {}
+    handles: set[str] = set()
+    for seeds in plat_map.values():
+        for seed in seeds:
+            for raw in (
+                seed.get("handle"),
+                *(seed.get("alternate_handles") or ()),
+                *(seed.get("legacy_alternate_handles") or ()),
+            ):
+                clean = norm_handle(str(raw or ""))
+                if clean:
+                    handles.add(clean)
+    return handles
+
+
+def _fan_page_hit_reason(text: str, entry: dict[str, Any]) -> str:
     handles = [norm_handle(c.get("handle") or "") for c in [entry["main"], *entry["fan_pages"]]]
     tokens = [h for h in handles if len(h) >= _FAN_TOKEN_MIN]
-    if not tokens:
-        return False
-    words = re.findall(r"[a-z0-9_.]+", (text or "").lower())
-    return any(tok in w.replace("_", "").replace(".", "") for w in words for tok in tokens)
+    roots = _auto_compound_roots(entry)
+    patterns = [re.compile(p, re.I) for p in (entry.get("fan_handle_patterns") or ())]
+    if not tokens and not roots and not patterns:
+        return ""
+    cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text or ""))
+    words = re.findall(r"[a-z0-9_.]+", cleaned.lower())
+    for w in words:
+        glued = w.replace("_", "").replace(".", "")
+        for tok in tokens:
+            if tok in glued:
+                return f"fan:{tok}"
+        for root in roots:
+            if root in glued:
+                return f"compound:{root}"
+        parts = [p for p in re.split(r"[_.]+", w) if p]
+        for pat in patterns:
+            if pat.search(glued) or any(pat.search(part) for part in parts):
+                return f"fan_handle:{w}"
+    return ""
 
 
-def is_niche(text: str, brand: str, extra_keywords: set[str] | list[str] | None = None) -> bool:
-    """True when a clip's caption + creator ``text`` belongs to ``brand``'s niche (empty text -> False)."""
-    if not (text or "").strip():
-        return False
+def _fan_page_hit(text: str, entry: dict[str, Any]) -> bool:
+    return bool(_fan_page_hit_reason(text, entry))
+
+
+def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
+    groups = entry.get("cooccur_groups") or ()
+    if not groups:
+        return ""
+    words = set(re.findall(r"[a-z0-9]+", normalize_niche_text(text)))
+    if not words:
+        return ""
+    for group in groups:
+        hits = sorted(words & set(group))
+        if len(hits) >= 2:
+            return f"cooccur:{'+'.join(hits[:3])}"
+    return ""
+
+
+def _camel_safe_terms(terms: set[str]) -> set[str]:
+    """Terms safe to match after splitting CamelCase (blocks short generic words like holo/speed/timmy)."""
+    out: set[str] = set()
+    for t in terms:
+        nt = normalize_niche_text(t)
+        if not nt:
+            continue
+        if " " in nt or len(nt) >= 6 or nt in _CAMEL_SPLIT_ALLOWED_SHORT or not nt.isascii():
+            out.add(t)
+    return out
+
+
+def _match_text_static(
+    search_text: str,
+    entry: dict[str, Any] | None,
+    terms: set[str],
+) -> str:
+    """Evaluate ``search_text`` (plus guarded camelCase-split form for compound-enabled brands) against static rules."""
+    if not (search_text or "").strip():
+        return ""
+    allow_camel = bool(entry is not None and entry.get("compound_roots"))
+    camel_split = split_camel_text(search_text) if allow_camel else search_text
+    has_camel = allow_camel and camel_split != search_text
+    if entry is not None:
+        if (fan_reason := _fan_page_hit_reason(search_text, entry)):
+            return fan_reason
+        if has_camel and (fan_reason := _fan_page_hit_reason(camel_split, entry)):
+            return fan_reason
+    if terms:
+        if (kw := niche_match(search_text, terms)):
+            return f"kw:{kw}"
+        if has_camel:
+            safe_terms = _camel_safe_terms(terms)
+            if safe_terms and (kw := niche_match(camel_split, safe_terms)):
+                return f"kw:{kw}"
+    if entry is not None:
+        if (co_reason := _cooccur_hit(search_text, entry)):
+            return co_reason
+        if has_camel and (co_reason := _cooccur_hit(camel_split, entry)):
+            return co_reason
+    return ""
+
+
+def niche_reason(
+    text: str,
+    brand: str,
+    extra_keywords: set[str] | list[str] | None = None,
+    *,
+    creator_handle: str = "",
+    learned_handles: set[str] | frozenset[str] | None = None,
+    ocr_text: str = "",
+) -> str:
+    """Return a concise match reason when ``text`` belongs to ``brand``'s niche, else empty string."""
+    if not (text or "").strip() and not (creator_handle or "").strip() and not (ocr_text or "").strip():
+        return ""
     entry = _brand_entry(brand)
-    if entry is not None and _fan_page_hit(text, entry):
-        return True
+    clean_creator = norm_handle(creator_handle)
+    if entry is not None and clean_creator and clean_creator in _seed_handle_set(entry):
+        return f"seed_handle:{clean_creator}"
+    search_text = f"{creator_handle} {text}".strip() if creator_handle else (text or "")
     terms = niche_terms(brand, extra_keywords)
-    return bool(terms) and bool(niche_match(text, terms))
+    if (static_reason := _match_text_static(search_text, entry, terms)):
+        return static_reason
+    if learned_handles and clean_creator:
+        norm_learned = {norm_handle(h) for h in learned_handles if norm_handle(h)}
+        if clean_creator in norm_learned:
+            return f"learned:{clean_creator}"
+    clean_ocr = (ocr_text or "").strip()
+    if clean_ocr:
+        if (ocr_static := _match_text_static(clean_ocr, entry, terms)):
+            return f"ocr:{ocr_static}"
+        if entry is not None and (ocr_fuzzy := _ocr_fuzzy_hit(clean_ocr, entry)):
+            return f"ocr:{ocr_fuzzy}"
+    return ""
+
+
+def is_niche(
+    text: str,
+    brand: str,
+    extra_keywords: set[str] | list[str] | None = None,
+    *,
+    creator_handle: str = "",
+    learned_handles: set[str] | frozenset[str] | None = None,
+    ocr_text: str = "",
+) -> bool:
+    """True when a clip's caption + creator ``text`` belongs to ``brand``'s niche (empty text -> False)."""
+    return bool(
+        niche_reason(
+            text,
+            brand,
+            extra_keywords,
+            creator_handle=creator_handle,
+            learned_handles=learned_handles,
+            ocr_text=ocr_text,
+        )
+    )
 
 
 _PLATFORM_ALIASES = {"ig": "instagram", "instagram": "instagram", "tt": "tiktok", "tiktok": "tiktok", "yt": "youtube", "youtube": "youtube"}

@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import random
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -13,24 +14,36 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbPhone, Phone
-from ..errors import NonRecoverableStop, RobotError
+from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbLinkLostError, AdbPhone, Phone
+from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
 from ..human import Humanizer
 from ..play_sheet import close_play_sheet
 from ..recovery import detect_non_recoverable
 from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
-from ..window import WIB, build_mode, warmup_active_allowed
+from ..window import LockHeld, OutsideWindow, WIB, build_mode, warmup_active_allowed, warmup_seconds_left
 from . import rules
+from .clip_length import LiveClipLengthTracker, find_seekbar_info
 from .creators import is_niche as brand_is_niche
-from .creators import known_brand, niche_terms
-from .plan import G2G_BRAND_ID, OFF_LIMITS_BRANDS, READ_COMMENTS_S, estimate_clip_len_s, niche_keywords, norm_handle
+from .creators import known_brand, niche_reason, niche_terms
+from .learned_creators import DEFAULT_LEARNED_CREATORS_PATH, load_learned_handles, observe_matched_clip
+from .plan import (
+    G2G_BRAND_ID,
+    OFF_LIMITS_BRANDS,
+    READ_COMMENTS_S,
+    estimate_clip_len_s,
+    niche_keywords,
+    norm_handle,
+    plan_niche_watch_s,
+)
 
 log = logging.getLogger("robotapp")
 
 PROTO = 1
 PLATFORMS = ("youtube", "tiktok", "instagram")
+VTUBERS_BRAND_ID = "a3fbbea9b9fb493bb1473577aa94ad95"
+VTUBERS_USER = 11
 LIKE_STICK_STATE_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "warmup_like_stick.json"
 
 
@@ -78,6 +91,11 @@ FORBIDDEN_PRESS_LABELS = (
     "share to",
     "publish",
 )
+_SOCIAL_APP_PACKAGES: dict[str, tuple[str, ...]] = {
+    "tiktok": ("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+    "instagram": ("com.instagram.android",),
+    "youtube": ("com.google.android.youtube",),
+}
 
 
 class SessionCutoff(RuntimeError):
@@ -86,6 +104,14 @@ class SessionCutoff(RuntimeError):
     def __init__(self, reason_code: str, detail: str = "") -> None:
         self.reason_code = reason_code
         super().__init__(detail or reason_code)
+
+
+def _is_fatal_stop(exc: BaseException) -> bool:
+    """True when an exception is a hard safety/window/lock/link stop that must never be swallowed."""
+    return isinstance(
+        exc,
+        (SessionCutoff, NonRecoverableStop, NeedsHuman, OutsideWindow, LockHeld, AdbLinkLostError),
+    )
 
 
 @dataclass
@@ -351,6 +377,7 @@ class WarmupSessionDriver:
         wall_clock: Callable[[], datetime] | None = None,
         rng: random.Random | None = None,
         recovery_flag_path: Path | None = None,
+        learned_creators_path: Path | None = None,
     ) -> None:
         self.spec = spec
         self.phone = phone
@@ -361,6 +388,11 @@ class WarmupSessionDriver:
         self.shots_dir = shots_dir
         self.search_ledger_path = search_ledger_path
         self._recovery_flag_path = recovery_flag_path or spec.recovery_flag_path
+        self._learned_creators_path: Path | None = (
+            learned_creators_path
+            if learned_creators_path is not None
+            else (DEFAULT_LEARNED_CREATORS_PATH if (isinstance(phone, AdbPhone) and not spec.test_mode) else None)
+        )
         self._base_targets = dict(spec.targets)
         self.clock = clock
         self.sleep = sleep
@@ -403,6 +435,21 @@ class WarmupSessionDriver:
         self.app_package: str = ""
         self._last_play_check = -10.0
         self._play_closed: list[float] = []
+        self._last_focus_check = -10.0
+        self._focus_recovered: list[float] = []
+        self.recovered_focus: bool = False
+        self._last_pip_dismiss: dict[str, float] = {}
+        self._watch_target_s: float | None = None
+        self._active_len_tracker: LiveClipLengthTracker | None = None
+        self._learned_handles: set[str] = (
+            load_learned_handles(
+                self.brand_ref(),
+                platform=spec.platform,
+                path=self._learned_creators_path,
+            )
+            if self._learned_creators_path is not None
+            else set()
+        )
 
     def recovery_flag(self) -> RecoveryFlag:
         return read_recovery_flag(self.spec.profile_id, path=self._recovery_flag_path)
@@ -440,18 +487,90 @@ class WarmupSessionDriver:
         return bool(target_id) and target_id in self.engaged.get(action_type, ())
 
     # --- Niche match (step 4) -------------------------------------------------------------------------------
+    def is_vtubers_test_brand(self) -> bool:
+        """True only for verified vtubers User 11 build probes (no session write-cap clamp)."""
+        if self.spec.brand_id != VTUBERS_BRAND_ID or self.spec.user != VTUBERS_USER:
+            return False
+        from .seed_steer import _vtubers_build_probe_exempt
+
+        exempt, _ = _vtubers_build_probe_exempt(self.phone, self.spec.platform)
+        return bool(exempt)
+
     def brand_ref(self) -> str:
         return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
 
-    def is_niche_text(self, text: str) -> bool:
-        """Brand creator list + persona keywords (``creators.is_niche``)."""
-        return brand_is_niche(text, self.brand_ref(), self.spec.niche_keywords)
+    def is_niche_text(self, text: str, *, creator: str = "", ocr_text: str = "") -> bool:
+        """Brand creator list + persona keywords + learned creators (``creators.is_niche``)."""
+        return brand_is_niche(
+            text,
+            self.brand_ref(),
+            self.spec.niche_keywords,
+            creator_handle=creator,
+            learned_handles=self._learned_handles,
+            ocr_text=ocr_text,
+        )
 
-    def clip_kind(self, text: str, *, off_owed: int = 0) -> str:
+    def observe_niche_clip(
+        self,
+        *,
+        creator: str,
+        caption: str,
+        niche_text: str,
+        clip_id: str = "",
+        ocr_text: str = "",
+    ) -> bool:
+        """Record a statically matched clip so repeat creators promote after 3+ distinct clips."""
+        if self._learned_creators_path is None:
+            return False
+        clean_creator = norm_handle(creator)
+        if not clean_creator:
+            return False
+        static_reason = niche_reason(
+            niche_text,
+            self.brand_ref(),
+            self.spec.niche_keywords,
+            creator_handle=creator,
+            ocr_text=ocr_text,
+        )
+        if not static_reason:
+            return False
+        cid = clip_id or f"{self.spec.platform}:{clean_creator}:{' '.join((caption or '').lower().split())[:80]}"
+        own = set(self.spec.own_handles)
+        if self.spec.account_handle:
+            own.add(norm_handle(self.spec.account_handle))
+        promoted = observe_matched_clip(
+            self.brand_ref(),
+            self.spec.platform,
+            clean_creator,
+            cid,
+            caption=caption,
+            own_handles=own,
+            source=static_reason,
+            path=self._learned_creators_path,
+        )
+        if promoted:
+            self._learned_handles = load_learned_handles(
+                self.brand_ref(),
+                platform=self.spec.platform,
+                path=self._learned_creators_path,
+            )
+        return promoted
+
+    def clip_kind(
+        self,
+        text: str,
+        *,
+        off_owed: int = 0,
+        creator: str = "",
+        ocr_text: str = "",
+        image_reason: str = "",
+    ) -> str:
         """``niche`` | ``owed`` | ``off`` | ``unknown`` for one clip's caption + creator text."""
-        if not (text or "").strip():
+        if (image_reason or "").strip():
+            return "niche"
+        if not (text or "").strip() and not (creator or "").strip() and not (ocr_text or "").strip():
             return "unknown"
-        if self.is_niche_text(text):
+        if self.is_niche_text(text, creator=creator, ocr_text=ocr_text):
             return "niche"
         if not self.spec.niche_keywords and not known_brand(self.brand_ref()):
             return "unknown"
@@ -467,6 +586,7 @@ class WarmupSessionDriver:
         mode: str = "",
         long_form: bool = False,
         texts: list[str] | None = None,
+        image_reason: str = "",
     ) -> dict[str, Any]:
         """Close the open clip (if any) and open a new one. Watch seconds then add to it."""
         self.end_item()
@@ -489,6 +609,9 @@ class WarmupSessionDriver:
         }
         if ui_len_s:
             self.item["ui_len_s"] = round(float(ui_len_s), 1)
+        clean_img_reason = (image_reason or "").strip()
+        if clean_img_reason:
+            self.item["image_reason"] = clean_img_reason
         return self.item
 
     def end_item(self) -> None:
@@ -498,7 +621,8 @@ class WarmupSessionDriver:
         if not item or item["watched_s"] <= 0:
             return
         pct = item["watched_s"] / max(1.0, item["est_len_s"])
-        rec = {**item, "pct": round(pct, 3)}
+        rec = {k: v for k, v in item.items() if k != "max_watch_s"}
+        rec["pct"] = round(pct, 3)
         self.items_log.append(rec)
         self.emit({"t": "watch_item", "job": self.spec.job_id, "platform": self.spec.platform, **rec,
                    "watched_s": round(item["watched_s"], 1)})
@@ -508,6 +632,17 @@ class WarmupSessionDriver:
         if not item:
             return 0.0
         return item["watched_s"] / max(1.0, item["est_len_s"])
+
+    def effective_item_pct(self) -> float:
+        """Watched fraction capped by per-clip short-form `max_watch_s` (never by a truncated session `limit_s`)."""
+        item = self.item
+        if not item:
+            return 0.0
+        est_len = max(1.0, float(item["est_len_s"]))
+        cap = item.get("max_watch_s")
+        if not self.spec.test_mode and cap is not None and float(cap) >= 60.0 and est_len > float(cap):
+            est_len = float(cap)
+        return float(item["watched_s"]) / est_len
 
     def _watched_items(self) -> list[dict[str, Any]]:
         logs = list(self.items_log)
@@ -590,7 +725,7 @@ class WarmupSessionDriver:
             return self._refuse(action, "recovery_blocked")
         factor = flag.factor(now_dt)
         max_writes = scale_cap(int(rules.rule("max_writes_per_session")), factor)
-        if self.writes >= max_writes:
+        if self.writes >= max_writes and not self.is_vtubers_test_brand():
             return self._refuse(action, "session_cap")
         max_comments = scale_cap(int(rules.rule("max_comments_per_session")), factor)
         if action == "comment" and self.comments >= max_comments:
@@ -604,7 +739,7 @@ class WarmupSessionDriver:
         need = float(rules.per_platform("min_watch_pct_before_write", self.spec.platform))
         if item is None or item.get("mode") == "quick_skip":
             return self._refuse(action, "watch_pct")
-        if self.item_pct() < need:
+        if self.effective_item_pct() < need:
             floor_s = float(rules.rule("long_form_min_watch_s_before_write"))
             if not (item.get("long_form") and not self.spec.test_mode and item["watched_s"] >= floor_s):
                 return self._refuse(action, "watch_pct")
@@ -654,7 +789,9 @@ class WarmupSessionDriver:
             self._last_battery = now_mono
             try:
                 bat = self.phone.battery()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
                 bat = None
             if bat is not None:
                 self.last_battery_temp_c = float(bat.temperature_c)
@@ -679,6 +816,8 @@ class WarmupSessionDriver:
             self._check_vpn()
 
         self._close_play_sheet(elements)
+        self.recovered_focus = self._recover_focus_and_os_overlays(elements)
+        self._dismiss_foreign_pip(elements)
 
         if now_mono - self._last_beat >= 30.0:
             self._last_beat = now_mono
@@ -712,6 +851,8 @@ class WarmupSessionDriver:
             check_package=check_pkg, sleep=self.sleep,
         ):
             return
+        if hasattr(self.screen, "elements"):
+            self.screen.elements()
         self._play_closed = [t for t in self._play_closed if now - t < self.PLAY_SHEET_WINDOW_S] + [now]
         self.emit({"t": "info", "name": "play sheet closed", "count": len(self._play_closed)})
         if len(self._play_closed) >= self.PLAY_SHEET_LOOP:
@@ -721,24 +862,285 @@ class WarmupSessionDriver:
                 "the installed TikTok is missing a dynamic module (install the bundle variant)",
             )
 
+    _FOCUS_RECOVERY_MAX = 4
+    _FOCUS_RECOVERY_WINDOW_S = 120.0
+    _HIJACK_CAPTION_ID_SUFFIXES = (
+        ":id/caption",
+        ":id/clips_caption_text",
+        ":id/clips_caption_text_view",
+        ":id/caption_text_view",
+        ":id/desc",
+        ":id/title",
+        ":id/video_title",
+        ":id/description",
+    )
+
+    @staticmethod
+    def _detect_focus_hijack(platform: str, elements: list[Element]) -> str | None:
+        """Detect OS USB chooser, YouTube Shorts PiP, SFA foreground, GMS Help, or launcher hijack from UI elements."""
+        if not elements:
+            return None
+        own_pkgs = _SOCIAL_APP_PACKAGES.get(platform, ())
+        has_own_app_id = any(
+            (rid := e.resource_id or "") and any(rid.startswith(f"{pkg}:") for pkg in own_pkgs)
+            for e in elements
+        )
+        has_os_dialog_id = any(
+            (rid := e.resource_id or "").startswith(
+                ("com.android.settings:", "com.android.systemui:", "com.transsion.", "android:id/")
+            )
+            and rid != "android:id/content"
+            for e in elements
+        )
+        has_sfa_id = any((e.resource_id or "").startswith("io.nekohasekai.sfa:") for e in elements)
+        non_caption_labels = [
+            f"{e.text} {e.desc}".strip().lower()
+            for e in elements
+            if (e.text or e.desc)
+            and (rid := e.resource_id or "") != "vision:ocr"
+            and not rid.startswith("vision:ocr:")
+            and not (
+                rid.endswith(WarmupSessionDriver._HIJACK_CAPTION_ID_SUFFIXES)
+                and any(rid.startswith(f"{pkg}:") for pkg in own_pkgs)
+            )
+        ]
+        if (has_os_dialog_id or not has_own_app_id) and any(
+            phrase in label
+            for label in non_caption_labels
+            for phrase in (
+                "your phone is charging",
+                "before enabling pc connection",
+                "use usb for",
+                "usb preferences",
+            )
+        ):
+            return "usb_chooser"
+        if platform == "youtube":
+            reel_boxes = [
+                e for e in elements
+                if e.area > 0 and e.resource_id.endswith((":id/reel_recycler", ":id/reel_player_page_container"))
+            ]
+            if reel_boxes and all(e.bounds[0] >= 250 and (e.bounds[2] - e.bounds[0]) <= 520 for e in reel_boxes):
+                return "youtube_pip"
+        if (has_sfa_id or not has_own_app_id) and any("goroutines" in label for label in non_caption_labels) and any(
+            key in label for label in non_caption_labels for key in ("dashboard", "upload", "download")
+        ):
+            return "sfa_foreground"
+        if any(
+            e.resource_id.endswith((":id/folder_icon_name", ":id/ts_btn_recents_clear", ":id/recent_overview_panel"))
+            or e.resource_id.startswith(("com.transsion.XOSLauncher:", "com.android.launcher"))
+            or "folder: xos family" in (e.desc or "").lower()
+            for e in elements
+        ):
+            return "launcher_foreground"
+        if any(
+            (e.resource_id or "").startswith("com.google.android.gms:id/gh_")
+            for e in elements
+        ):
+            return "gms_help_overlay"
+        return None
+
+    def _recover_focus_and_os_overlays(self, elements: list[Element] | None) -> bool:
+        """Self-heal repeatable OS USB dialogs, YouTube PiP, GMS Help, and SFA/launcher focus loss across all platforms."""
+        if not self.app_package:
+            return False
+        now = self.clock()
+        trigger: str | None = None
+        if elements is not None:
+            trigger = self._detect_focus_hijack(self.spec.platform, elements)
+        elif isinstance(self.phone, AdbPhone) and now - self._last_focus_check >= 8.0:
+            self._last_focus_check = now
+            try:
+                if hasattr(self.phone, "focused_window"):
+                    focus = self.phone.focused_window() or ""
+                else:
+                    focus = self.phone.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=3.0)
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
+                focus = ""
+            m = re.search(r"\bu(\d+)\s+([\w.]+)/([\w.$]+)", focus or "")
+            if m and int(m[1]) == self.spec.user and m[2] != self.app_package:
+                pkg_low = m[2].lower()
+                act_low = m[3].lower()
+                if pkg_low == "com.android.settings" and "usb" in act_low:
+                    trigger = "usb_chooser"
+                elif pkg_low == "io.nekohasekai.sfa":
+                    trigger = "sfa_foreground"
+                elif pkg_low == "com.google.android.gms" and "help" in act_low:
+                    trigger = "gms_help_overlay"
+                elif "launcher" in pkg_low:
+                    trigger = "launcher_foreground"
+        if not trigger:
+            return False
+        self._focus_recovered = [t for t in self._focus_recovered if now - t < self._FOCUS_RECOVERY_WINDOW_S]
+        if len(self._focus_recovered) >= self._FOCUS_RECOVERY_MAX:
+            return False
+        self._focus_recovered.append(now)
+
+        if trigger in ("usb_chooser", "gms_help_overlay") and hasattr(self.screen, "press_back"):
+            try:
+                self.screen.press_back()
+                self.sleep(1.0 if trigger == "gms_help_overlay" else 0.8)
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
+
+        from ..vpn import start_recovery_app
+
+        if trigger == "gms_help_overlay":
+            if hasattr(self.screen, "elements"):
+                try:
+                    after_els = self.screen.elements()
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
+                    after_els = []
+                if any((e.resource_id or "").startswith("com.google.android.gms:") for e in after_els):
+                    if hasattr(self.screen, "press_back"):
+                        try:
+                            self.screen.press_back()
+                            self.sleep(1.0)
+                        except Exception as exc:  # noqa: BLE001
+                            if _is_fatal_stop(exc):
+                                raise
+        elif trigger in ("youtube_pip", "usb_chooser"):
+            try:
+                start_recovery_app(self.phone, self.app_package, self.spec.user, 2.0)
+                self.sleep(1.0)
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
+        else:
+            if not self._resume_app_after_vpn(self.clock() + 6.0):
+                return False
+        self.emit({"t": "info", "name": "focus recovered", "app": self.spec.platform, "trigger": trigger})
+        return True
+
+    def _dismiss_foreign_pip(self, elements: list[Element] | None) -> bool:
+        """Force-stop any other social app's floating PiP overlay in the same secondary user space."""
+        if self.spec.user == 0 or not elements or not hasattr(self.phone, "force_stop"):
+            return False
+        own_pkgs = set(_SOCIAL_APP_PACKAGES.get(self.spec.platform, ()))
+        if self.app_package:
+            own_pkgs.add(self.app_package)
+        if not own_pkgs:
+            return False
+        has_own = any(
+            (rid := e.resource_id or "") and any(rid.startswith(f"{pkg}:") for pkg in own_pkgs)
+            for e in elements
+        )
+        if not has_own:
+            return False
+        foreign_pkgs = {
+            pkg
+            for plat, pkgs in _SOCIAL_APP_PACKAGES.items()
+            if plat != self.spec.platform
+            for pkg in pkgs
+            if pkg not in own_pkgs
+        }
+        present = sorted({
+            pkg for pkg in foreign_pkgs
+            if any((e.resource_id or "").startswith(f"{pkg}:") for e in elements)
+        })
+        if not present:
+            return False
+        now = self.clock()
+        dismissed = False
+        for pkg in present:
+            if now - self._last_pip_dismiss.get(pkg, -1e9) < 3.0:
+                continue
+            self._last_pip_dismiss[pkg] = now
+            if hasattr(self.phone, "shell"):
+                from ..upload_watch import parse_upload_notifications
+
+                try:
+                    notif_dump = self.phone.shell("dumpsys notification --noredact", timeout=8) or ""
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
+                    if isinstance(self.phone, AdbPhone):
+                        continue
+                    notif_dump = ""
+                if notif_dump and parse_upload_notifications(notif_dump, pkg, user=self.spec.user).active:
+                    continue
+            try:
+                self.phone.force_stop(pkg, user=self.spec.user)
+                dismissed = True
+                self.emit({
+                    "t": "info",
+                    "name": "foreign pip dismissed",
+                    "package": pkg,
+                    "platform": self.spec.platform,
+                    "user": self.spec.user,
+                })
+            except Exception as exc:  # noqa: BLE001 - best-effort PiP cleanup
+                if _is_fatal_stop(exc):
+                    raise
+        if dismissed:
+            self.sleep(0.6)
+            if hasattr(self.screen, "elements"):
+                try:
+                    self.screen.elements()
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
+        return dismissed
+
+    def _remaining_window_s(self) -> float | None:
+        """Seconds remaining before warmup cutoff or spec.must_finish_by, or None if unbounded in build mode."""
+        now_dt = self.wall_clock()
+        rem: float | None = None
+        if not build_mode():
+            if not warmup_active_allowed(now_dt):
+                return 0.0
+            rem = warmup_seconds_left(now_dt)
+        if self.spec.must_finish_by is not None:
+            by_s = max(0.0, (self.spec.must_finish_by - now_dt).total_seconds())
+            rem = by_s if rem is None else min(rem, by_s)
+        return rem
+
     def _check_vpn(self) -> None:
         from ..vpn import vpn_ready, vpn_state
 
         self._last_vpn = self.clock()
+        state: dict[str, object] = {}
         try:
             if isinstance(self.phone, AdbPhone):
-                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 1.5)
+                state = vpn_state(self.phone, self.spec.user, deadline=time.monotonic() + 5.0)
             else:
                 state = vpn_state(self.phone, self.spec.user)
             ready = vpn_ready(state)
-        except Exception:  # noqa: BLE001 - a failed probe takes the same recovery path as a down tunnel
+        except Exception as exc:  # noqa: BLE001 - a failed probe takes the same recovery path as a down tunnel
+            if _is_fatal_stop(exc):
+                raise
             ready = False
+        if (
+            not ready
+            and isinstance(self.phone, AdbPhone)
+            and state.get("sfa_alive") is None
+            and not state.get("always_on_app")
+        ):
+            try:
+                state = vpn_state(self.phone, self.spec.user, deadline=time.monotonic() + 5.0)
+                ready = vpn_ready(state)
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
+                ready = False
         if ready:
             return
         deadline = self.clock() + 10.0
         if not self.ensure_vpn():
             raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
-        if not self._resume_app_after_vpn(deadline):
+        now_after = self.clock()
+        resume_deadline = max(deadline, now_after + 6.0) if isinstance(self.phone, AdbPhone) else deadline
+        win_rem = self._remaining_window_s()
+        if win_rem is not None:
+            if win_rem <= 0.0:
+                raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached during VPN recovery")
+            resume_deadline = min(resume_deadline, now_after + win_rem)
+        if not self._resume_app_after_vpn(resume_deadline):
             raise SessionCutoff("vpn_resume_failed", f"space {self.spec.user} VPN recovered but {self.app_package} lost focus")
         self._last_vpn = self.clock()
 
@@ -755,29 +1157,64 @@ class WarmupSessionDriver:
                 self.phone.start_app(self.app_package, user)
             return True
         target = (self.app_package, user)
+        is_adb = isinstance(self.phone, AdbPhone)
+
+        def _still_allowed() -> bool:
+            if self.clock() > deadline:
+                return False
+            win_rem = self._remaining_window_s()
+            return win_rem is None or win_rem > 0.0
 
         def foreground() -> tuple[str, int] | None:
-            return recovery_foreground(self.phone, min(0.6, deadline - self.clock()))
+            rem = deadline - self.clock()
+            win_rem = self._remaining_window_s()
+            if win_rem is not None:
+                rem = min(rem, win_rem)
+            if rem <= 0:
+                return None
+            cap = 2.5 if is_adb else 0.6
+            return recovery_foreground(self.phone, min(cap, rem))
 
         if foreground() == target:
-            return self.clock() <= deadline
-        timeout = min(0.6, deadline - self.clock())
+            return _still_allowed()
+        rem_collapse = deadline - self.clock()
+        win_rem = self._remaining_window_s()
+        if win_rem is not None:
+            rem_collapse = min(rem_collapse, win_rem)
+        timeout = min(2.0 if is_adb else 0.6, rem_collapse)
         if timeout <= 0:
             return False
         try:
             self.phone.shell("cmd statusbar collapse", timeout=timeout)
-        except Exception:  # noqa: BLE001 - the shade may already be closed
-            pass
+        except Exception as exc:  # noqa: BLE001 - the shade may already be closed
+            if _is_fatal_stop(exc):
+                raise
         if foreground() == target:
-            return self.clock() <= deadline
+            return _still_allowed()
+        rem_start = deadline - self.clock()
+        win_rem = self._remaining_window_s()
+        if win_rem is not None:
+            rem_start = min(rem_start, win_rem)
+        if rem_start <= 0:
+            return False
         try:
-            start_recovery_app(self.phone, self.app_package, user, min(1.5, deadline - self.clock()))
+            start_recovery_app(self.phone, self.app_package, user, min(3.0 if is_adb else 1.5, rem_start))
         except Exception as exc:  # noqa: BLE001
+            if _is_fatal_stop(exc):
+                raise
             log.info("warmup: could not bring %s back after the VPN restart (%s)", self.app_package, type(exc).__name__)
         while self.clock() < deadline:
+            win_rem = self._remaining_window_s()
+            if win_rem is not None and win_rem <= 0.0:
+                return False
             if foreground() == target:
-                return self.clock() <= deadline
-            self.sleep(min(0.25, max(0.0, deadline - self.clock())))
+                return _still_allowed()
+            sleep_cap = deadline - self.clock()
+            if win_rem is not None:
+                sleep_cap = min(sleep_cap, win_rem)
+            if sleep_cap <= 0.0:
+                return False
+            self.sleep(min(0.25, sleep_cap))
         return False
 
     def pause(self, base_s: float, *, jitter: float = 0.28, min_s: float = 0.15) -> float:
@@ -800,34 +1237,152 @@ class WarmupSessionDriver:
             try:
                 tap_xy(ix, iy)
                 return
-            except Exception:  # noqa: BLE001 - fall back to keyevent if tap_xy fails
-                pass
+            except Exception as exc:  # noqa: BLE001 - fall back to keyevent if tap_xy fails
+                if _is_fatal_stop(exc):
+                    raise
         self.phone.shell("input keyevent 66", timeout=15)
 
     def watch_slice_loop(self, total_s: float) -> float:
         """Sleep through a video watch in <=5 s VPN-guarded slices while detaching u2 during long passive watches."""
         if total_s <= 0:
+            self._watch_target_s = 0.0
+            self._active_len_tracker = None
             return 0.0
-        if total_s >= 4.0:
+        tracker = self._active_len_tracker
+        if (
+            total_s >= 4.0
+            and (tracker is None or not tracker.is_active())
+            and not getattr(self, "_playback_proof_active", False)
+        ):
             detach = getattr(self.screen, "detach", None)
             if callable(detach):
                 try:
                     detach()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_stop(exc):
+                        raise
         slice_hi = 5.0 if self.ensure_vpn is not None else 5.5
+        target_s = float(total_s)
+        self._watch_target_s = target_s
         spent = 0.0
-        while spent < total_s:
-            self.check_environment()
-            chunk = min(self.rng.uniform(4.2, slice_hi), total_s - spent)
-            self.sleep(chunk)
-            spent += chunk
-            self.watch_s += chunk
+        is_adb = isinstance(self.phone, AdbPhone)
+        loop_t0 = self.clock()
+        tracker_sampled = False
+
+        def _credit(delta: float) -> None:
+            nonlocal spent
+            if delta <= 0:
+                return
+            spent += delta
+            self.watch_s += delta
             if self.item is None:
                 # A watch with no clip opened (search paths): track it as an unknown clip of typical length.
                 self.begin_item("unknown")
-            self.item["watched_s"] += chunk
+            self.item["watched_s"] += delta
+
+        try:
+            if tracker is not None and tracker.is_active():
+                tracker.sample(0.0, allow_screen_read=False)
+                if is_adb:
+                    _credit(max(0.0, (self.clock() - loop_t0) - spent))
+            while spent < target_s:
+                self.check_environment()
+                if is_adb:
+                    _credit(max(0.0, (self.clock() - loop_t0) - spent))
+                    if spent >= target_s:
+                        break
+                tracker_active = tracker is not None and tracker.is_active()
+                lo_s, hi_s = (2.2, 3.0) if tracker_active else (4.2, slice_hi)
+                chunk = min(self.rng.uniform(lo_s, hi_s), target_s - spent)
+                self.sleep(chunk)
+                step_s = max(chunk, (self.clock() - loop_t0) - spent) if is_adb else chunk
+                _credit(step_s)
+                found = None
+                if tracker_active and (spent < target_s - 0.5 or not tracker_sampled):
+                    tracker_sampled = True
+                    found = tracker.sample(spent)
+                    if is_adb:
+                        _credit(max(0.0, (self.clock() - loop_t0) - spent))
+                if found is not None:
+                    real_len, src = found
+                    self.item["est_len_s"] = round(real_len, 1)
+                    self.item["len_src"] = src
+                    refined = tracker.planned_watch_s(real_len)
+                    target_s = spent if (src == "loop" and spent >= refined) else max(spent, refined)
+                    self._watch_target_s = target_s
+        finally:
+            self._active_len_tracker = None
         return spent
+
+    def watch_niche_item(
+        self,
+        elements: list[Element],
+        *,
+        limit_s: float | None = None,
+        min_watch_s: float = 3.0,
+        max_watch_s: float = 85.0,
+        keep_open: bool = False,
+        image_reason: str = "",
+    ) -> tuple[float, bool]:
+        """Watch one niche short clip for 70-130% of its UI or live-measured length."""
+        texts = [f"{e.text} {e.desc}" for e in elements]
+        est_len_s, len_src = estimate_clip_len_s(texts, self.spec.platform, test_mode=self.spec.test_mode)
+        if (
+            self.spec.platform == "tiktok"
+            and len_src == "typical"
+            and not self.spec.test_mode
+            and getattr(self.phone, "serial", "") != "fake:5555"
+        ):
+            try:
+                screen_h = int(self.screen.size()[1]) if hasattr(self.screen, "size") else 2460
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
+                screen_h = 2460
+            tt_val, tt_bar = find_seekbar_info(elements, "tiktok", screen_h)
+            if tt_bar is not None and tt_val is None:
+                # TikTok hides the numeric seekbar child (vxb) on short clips (< ~30 s).
+                est_len_s = 22.0
+        if limit_s is not None and limit_s < min_watch_s:
+            return 0.0, False
+        eff_max_s = min(max_watch_s, float(limit_s)) if limit_s is not None else max_watch_s
+        planned_s, factor = plan_niche_watch_s(
+            self.rng, est_len_s, test_mode=self.spec.test_mode, min_s=min_watch_s, max_s=eff_max_s,
+        )
+        mode = "full" if factor >= 1.0 else "watch"
+        item = self.begin_item(
+            "niche", est_len_s=est_len_s, len_src=len_src, mode=mode, texts=texts, image_reason=image_reason,
+        )
+        if self.spec.test_mode and item["est_len_s"] != est_len_s:
+            planned_s, factor = plan_niche_watch_s(
+                self.rng, float(item["est_len_s"]), test_mode=True, min_s=min_watch_s, max_s=eff_max_s,
+            )
+            item["mode"] = "full" if factor >= 1.0 else "watch"
+        item["watch_factor"] = factor
+        if not self.spec.test_mode and max_watch_s >= 60.0:
+            item["max_watch_s"] = round(float(max_watch_s), 1)
+        cap_s = min(planned_s, float(limit_s)) if limit_s is not None else planned_s
+        if len_src == "typical" and not self.spec.test_mode:
+            self._active_len_tracker = LiveClipLengthTracker(
+                self.phone,
+                self.screen,
+                self.spec.platform,
+                elements,
+                factor=factor,
+                min_s=min_watch_s,
+                max_s=eff_max_s,
+                clock=self.clock,
+            )
+        else:
+            self._active_len_tracker = None
+        try:
+            spent = self.watch_slice_loop(cap_s)
+            final_target = float(self._watch_target_s if self._watch_target_s is not None else cap_s)
+            full = spent >= min_watch_s and spent >= final_target - 0.25 and self.effective_item_pct() >= 0.70 - 1e-3
+            return spent, full
+        finally:
+            if not keep_open:
+                self.end_item()
 
     def swipe_prev_feed_item(self) -> None:
         """Occasional natural human scroll-back to briefly re-view the previous clip."""
@@ -908,15 +1463,25 @@ class WarmupSessionDriver:
     FEED_STUCK_SWIPES = 3
     FEED_STUCK_RECOVERIES = 2
 
+    _VOLATILE_FP_IDS = (":id/scrubber", ":id/dvc", ":id/tv_upvote", ":id/vxb", ":id/video_player_progress")
+    _YT_ELAPSED_SEEK_RE = re.compile(
+        r"^\d+\s+minutes?\s+\d+\s+seconds?\s+(of\s+\d+\s+minutes?\s+\d+\s+seconds?)$",
+        re.IGNORECASE,
+    )
+
     def _feed_fingerprint(self) -> tuple[str, ...] | None:
         try:
             els = self.screen.elements()
-        except Exception:  # noqa: BLE001 - a missed read never counts as stuck
+        except Exception as exc:  # noqa: BLE001 - a missed read never counts as stuck
+            if _is_fatal_stop(exc):
+                raise
             return None
         words = sorted(
-            f"{e.text}|{e.desc}"
+            f"{e.text}|{self._YT_ELAPSED_SEEK_RE.sub(r'\1', (e.desc or '').strip())}"
             for e in els
-            if (e.text or e.desc) and not (e.resource_id or "").startswith("com.android.systemui:")
+            if (e.text or e.desc)
+            and not (e.resource_id or "").startswith("com.android.systemui:")
+            and not (e.resource_id or "").endswith(self._VOLATILE_FP_IDS)
         )
         return tuple(words) or None
 

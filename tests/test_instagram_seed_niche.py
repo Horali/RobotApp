@@ -212,7 +212,7 @@ def test_s11_empty_reels_tab_falls_back_to_grid_reel_tiles():
     assert warmup._seed_creator(SeedTarget("hololive", OLLIE), seed_deadline_t=driver.clock() + 260) == OLLIE
     assert "Grid view" in screen.metrics.taps
     assert any(tap.startswith("Reel by Kureiji Ollie") for tap in screen.metrics.taps)
-    assert driver.watch_stats()["niche_full"] == 3
+    assert driver.watch_stats()["niche"] == 3 and all(i["pct"] >= 0.7 for i in driver.items_log if i["kind"] == "niche")
     assert driver.item is None
 
 
@@ -326,7 +326,7 @@ def test_partial_seed_watches_continue_with_the_same_accounts_search(watch_count
     warmup, screen, driver = _warmup([_row(handle, 400 + 200 * i) for i, handle in enumerate(handles)])
     watched_by_handle = dict(zip(handles, watch_counts))
 
-    def watch_creator(handle, *, count, deadline, seed):
+    def watch_creator(handle, *, count, deadline, seed, verified_state=None):
         assert screen.screen_state == "seed_watch"
         assert seed and count == 3
         return watched_by_handle[handle]
@@ -400,7 +400,7 @@ def test_niche_feed_author_can_chain_two_reels_without_search():
     assert warmup._chain_creator_reels(screen.elements())
     assert screen.screen_state == "reels"
     assert not warmup._chain_creator_reels(screen.elements())
-    assert driver.watch_stats()["niche_full"] == 2
+    assert driver.watch_stats()["niche"] == 2 and all(i["pct"] >= 0.7 for i in driver.items_log if i["kind"] == "niche")
     assert not screen.metrics.typed_queries
 
 

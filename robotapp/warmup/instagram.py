@@ -5,17 +5,28 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import replace
 from datetime import datetime
 import time
 from pathlib import Path
 
+from ..adb import AdbPhone
 from ..config import Settings
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
 from ..post.instagram import HOME, INSTAGRAM, PROFILE, InstagramPoster
 from ..ui import Element, find, find_exact
-from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, comment_appears_in_sheet, filter_app_elements
-from .creators import platform_seed_allowlist
+from .base import (
+    SessionCutoff,
+    WarmupResult,
+    WarmupSessionDriver,
+    comment_appears_in_sheet,
+    filter_app_elements,
+    is_safe_warmup_target,
+)
+from .creators import is_niche, platform_seed_allowlist
+from .feed_enrich import enrich_feed_niche
+from .niche_extract import extract_niche_signals, merge_niche_signals
 from .plan import (
     AVG_FEED_ITEM_S,
     action_probability,
@@ -36,6 +47,7 @@ from .profile_setup import setup_instagram_profile
 from .search_stream import GridTile, find_results_tab, run_search_stream, video_grid
 from .seed_steer import (
     MAX_SEED_PHASE_S,
+    Nsf2VerifiedLoopState,
     SeedTarget,
     creator_query_from_text,
     find_profile_follow_button,
@@ -44,6 +56,7 @@ from .seed_steer import (
     is_real_video_player,
     live_search_allowed,
     norm_handle_strict,
+    nsf2_verified_watch_count,
     pick_seed_targets,
     recent_seeded_handles,
     record_seeded_handle,
@@ -60,6 +73,13 @@ IG_LOOKALIKE_ROTATION_ENV = "ROBOTAPP_IG_LOOKALIKE_ROTATION"
 _MAX_ITERS = 80
 _TARGET_NICHE_SHARE = 0.85
 _MIN_NICHE_SHARE = 0.80
+_NSF2_TARGET_NICHE_SHARE = 0.90
+_NSF2_MIN_NICHE_SHARE = 0.90
+_NSF2_LONG_SESSION_TARGET_REELS = 10
+_NSF2_NAV_BUDGET_S = 180.0
+_COMPETING_SEARCH_TABS = ("For you", "Top", "Reels", "Features", "Audio", "Tags", "Places")
+_BROAD_GROUP_QUERIES = frozenset({"hololive", "nijisanji", "vtuber", "vtubers"})
+_IG_REEL_VIEWER_SURFACES = (":id/clips_viewer_container", ":id/clips_media_component", ":id/clips_video_container")
 _REEL_AUTHOR = re.compile(r"@[a-z0-9._]{1,30}|[a-z0-9._]{1,30}", re.I | re.ASCII)
 _REEL_TILE_IDS = (
     ":id/image_button", ":id/preview_clip_thumbnail", ":id/clips_grid_item_imageview",
@@ -133,12 +153,37 @@ def _reel_caption(elements: list[Element], creator: str) -> str:
                 and el.bounds[3] <= box[3] + 4
             ):
                 candidates.append(val)
+    # Instagram's expanded Reel caption sheet drops clips_caption_component and exposes "<creator> said <full caption>".
+    if not caption_boxes and creator:
+        author_box = next(
+            (el.bounds for el in elements if el.resource_id.endswith(":id/clips_author_username") and el.area > 0),
+            None,
+        )
+        prefix = f"{creator.casefold()} said "
+        for el in elements:
+            val = el.text or el.desc
+            if not val or el.area <= 0:
+                continue
+            if author_box is not None and not (author_box[3] - 10 <= el.bounds[1] <= author_box[3] + 220):
+                continue
+            norm_val = " ".join(strip_bidi(val).split())
+            if norm_val.casefold().startswith(prefix):
+                body = norm_val[len(prefix):].strip()
+                if body:
+                    candidates.append(body)
+    parts: list[str] = []
+    creator_cf = creator.casefold()
     for value in candidates:
         caption = " ".join(strip_bidi(value).split())
         caption = re.sub(r"(?:\s*[.\u2026]+)?\s*\bsee more$", "", caption, flags=re.I).strip()
-        if caption and caption.casefold() not in {"more", "see more", "see less", creator}:
-            return caption
-    return ""
+        cf = caption.casefold()
+        if not caption or cf in {"more", "see more", "see less", creator_cf}:
+            continue
+        if any(cf in existing.casefold() for existing in parts):
+            continue
+        parts = [existing for existing in parts if existing.casefold() not in cf]
+        parts.append(caption)
+    return " ".join(parts).strip()
 
 
 class InstagramWarmup:
@@ -150,6 +195,8 @@ class InstagramWarmup:
         self._chained_creators: set[str] = set()
         self._phase_seeded_handles: list[str] = []
         self._seeded = False
+        self._nsf2_search_used = False
+        self._seen_seed_reels: set[tuple[str, str]] | None = None
         self.spec = driver.spec
         self.phone = driver.phone
         self.screen = driver.screen
@@ -199,6 +246,7 @@ class InstagramWarmup:
                     self.driver.videos_seen += 1
                 setup_instagram_profile(self.driver, self.poster)
 
+            did_search = bool(spec.search_stream or spec.seed_and_steer or spec.anchor_query or spec.search_queries)
             if spec.search_stream:
                 self._run_search_stream()
             elif spec.seed_and_steer:
@@ -207,10 +255,12 @@ class InstagramWarmup:
                 query = spec.anchor_query or spec.search_queries[0]
                 self._search_steer(query, off_niche=False)
 
-            self._open_reels_tab()
+            if not (did_search and self._refresh_feed_after_search()):
+                self._open_reels_tab()
             self._reels_loop()
+            min_share = _NSF2_MIN_NICHE_SHARE if self._is_nsf2_long_session() else _MIN_NICHE_SHARE
             if (spec.seed_and_steer and float(spec.targets.get("watch_time_s") or 0) > 0
-                and self.driver.niche_watch_share() < _MIN_NICHE_SHARE):
+                and self.driver.niche_watch_share() < min_share):
                 raise SessionCutoff("niche_watch_budget", "Instagram could not reach the niche watch target")
             return self.driver.build_result("done")
         except SessionCutoff as stop:
@@ -222,6 +272,11 @@ class InstagramWarmup:
             log.warning("instagram warmup failed: %s", exc)
             self.driver.shot("failed")
             return self.driver.build_result("failed", reason=str(exc))
+
+    def _refresh_feed_after_search(self) -> bool:
+        from .first_post import refresh_feed_tab
+
+        return refresh_feed_tab(self)
 
     def _open_reels_tab(self) -> None:
         for _ in range(3):
@@ -239,20 +294,10 @@ class InstagramWarmup:
 
     def _enter_search_and_submit(self, query: str) -> list[Element] | None:
         self.driver.check_environment()
-        if not self.poster._tap_nav("Search and explore"):
-            btn, elements, _ = find_with_ocr_fallback(
-                self.screen,
-                lambda f_els: find(f_els, "Search and explore") or find(f_els, "Search"),
-                filter_fn=filter_app_elements,
-            )
-            self.driver.check_environment(elements)
-            if btn is None or not self.driver.safe_tap(btn):
-                return None
-        self.driver.pause(1.5)
         _, height = self.screen.size()
-        box, els, _ = find_with_ocr_fallback(
-            self.screen,
-            lambda f_els: next(
+
+        def _find_search_box(f_els: list[Element]) -> Element | None:
+            return next(
                 (
                     e for e in f_els
                     if e.enabled
@@ -263,10 +308,35 @@ class InstagramWarmup:
                     )
                 ),
                 None,
-            ),
-            filter_fn=filter_app_elements,
-        )
-        self.driver.check_environment(els)
+            )
+
+        box: Element | None = None
+        for attempt in range(2):
+            if not self.poster._tap_nav("Search and explore"):
+                btn, elements, _ = find_with_ocr_fallback(
+                    self.screen,
+                    lambda f_els: find(f_els, "Search and explore") or find(f_els, "Search"),
+                    filter_fn=filter_app_elements,
+                )
+                self.driver.check_environment(elements)
+                if btn is None or not self.driver.safe_tap(btn):
+                    if attempt == 0:
+                        self.screen.press_back()
+                        self.driver.pause(0.8)
+                        continue
+                    return None
+            self.driver.pause(1.5)
+            box, els, _ = find_with_ocr_fallback(
+                self.screen,
+                _find_search_box,
+                filter_fn=filter_app_elements,
+            )
+            self.driver.check_environment(els)
+            if box is not None:
+                break
+            if attempt == 0:
+                self.screen.press_back()
+                self.driver.pause(0.8)
         if box is None or not self.driver.safe_tap(box):
             return None
         self.driver.pause(0.8)
@@ -295,18 +365,103 @@ class InstagramWarmup:
         results = None
 
         def read_tiles(elements: list[Element]) -> list[GridTile] | None:
-            return video_grid(elements, (width, height), "Reels", explicit=lambda e: (
-                bool(_VIDEO_TILE_RE.match(e.desc or e.text))
-            ))
+            if find_results_tab(elements, "Reels", height) is not None:
+                return video_grid(elements, (width, height), "Reels", explicit=lambda e: (
+                    bool(_VIDEO_TILE_RE.match(e.desc or e.text))
+                ))
+            if is_real_video_player("instagram", elements):
+                return None
+            tab_el = (
+                find_results_tab(elements, "For you", height)
+                or find_results_tab(elements, "Features", height)
+            )
+            follow_boxes = [
+                e.bounds for e in elements
+                if e.resource_id.endswith(":id/row_search_user_follow_button")
+                or (e.resource_id.endswith(":id/row_search_user_container") and e.bounds[1] < height * 0.70)
+            ]
+            follow_bottom = max((b[3] for b in follow_boxes if b[1] < height * 0.70), default=0)
+            overlay_top = min(
+                (
+                    e.bounds[1] for e in elements
+                    if e.resource_id.endswith((":id/bottom_search_card_view", ":id/bottom_bar_search_edit_text"))
+                    and e.bounds[1] > height * 0.60
+                ),
+                default=height,
+            )
+            bottom = max(tab_el.bounds[3] if tab_el is not None else height * 0.14, follow_bottom)
+            max_center_y = min(height * 0.84, overlay_top - 24)
+            tiles = sorted(
+                (
+                    tile for tile in elements
+                    if tile.enabled
+                    and tile.clickable
+                    and bottom <= tile.bounds[1] < height * 0.86
+                    and tile.center[1] < max_center_y
+                    and tile.area >= width * height * 0.025
+                    and bool(_VIDEO_TILE_RE.match(tile.desc or tile.text))
+                    and not any(
+                        not (tile.bounds[2] <= fb[0] or fb[2] <= tile.bounds[0] or tile.bounds[3] <= fb[1] or fb[3] <= tile.bounds[1])
+                        for fb in follow_boxes
+                    )
+                ),
+                key=lambda e: (e.bounds[1], e.bounds[0]),
+            )
+            if tab_el is None and not (
+                tiles and any(t.resource_id.endswith(":id/grid_card_layout_container") for t in tiles)
+            ):
+                return None
+            return [
+                GridTile(tile, " ".join((tile.desc or tile.text).casefold().split()))
+                for tile in tiles
+            ]
 
         def open_grid(query: str) -> bool:
             nonlocal results
             results = self._enter_search_and_submit(query)
-            tab = find_results_tab(results or [], "Reels", height)
-            if tab is None or not self.driver.safe_tap(tab):
+            if not results:
                 return False
-            self.driver.sleep(2.0)
-            return True
+            reels_tab = find_results_tab(results, "Reels", height)
+            if reels_tab is not None and self.driver.safe_tap(reels_tab):
+                self.driver.sleep(2.0)
+                return True
+            fy_tab = find_results_tab(results, "For you", height)
+            if fy_tab is not None:
+                if not fy_tab.selected and self.driver.safe_tap(fy_tab):
+                    self.driver.sleep(1.5)
+                    results = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(results)
+                has_user_rows = any(
+                    e.resource_id.endswith((":id/row_search_user_container", ":id/row_search_user_follow_button"))
+                    for e in results
+                )
+                initial_tiles = read_tiles(results)
+                if initial_tiles and not has_user_rows:
+                    return True
+                plan = self.driver.human.curve_swipe(
+                    (width * 0.5, height * 0.78),
+                    (width * 0.5, height * 0.25),
+                    width=width,
+                    height=height,
+                    duration_s=0.5,
+                )
+                self.driver._do_swipe_plan(plan)
+                self.driver.sleep(0.8)
+                after_scroll = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(after_scroll)
+                if read_tiles(after_scroll):
+                    results = after_scroll
+                    return True
+                if initial_tiles:
+                    return True
+            feat_tab = find_results_tab(results, "Features", height)
+            if feat_tab is not None and self.driver.safe_tap(feat_tab):
+                self.driver.sleep(2.0)
+                results = filter_app_elements(self.screen.elements())
+                self.driver.check_environment(results)
+                if read_tiles(results):
+                    return True
+            return False
 
         def fallback(query: str) -> bool:
             if results is None:
@@ -339,14 +494,21 @@ class InstagramWarmup:
 
     def _seed_history_path(self) -> Path | None:
         ledger = self.driver.search_ledger_path
-        return Path(ledger).with_name("recent_seeds.json") if ledger is not None else None
+        if ledger is None:
+            return None
+        return Path(ledger).parent / "recent_seeds.json"
 
     def _seed_history_enabled(self) -> bool:
         return self.driver.search_ledger_path is not None or getattr(self.phone, "serial", "") != "fake:5555"
 
     def _seed_miss_history_path(self) -> Path:
-        history = self._seed_history_path() or Settings().data_dir / "sst-tmp" / "recent_seeds.json"
-        return history.with_name("instagram_seed_misses.json")
+        ledger = self.driver.search_ledger_path
+        if ledger is not None:
+            return Path(ledger).parent / "instagram_seed_misses.json"
+        return Settings().data_dir / "sst-tmp" / "instagram_seed_misses.json"
+
+    def _lookalike_rotation_enabled(self) -> bool:
+        return os.environ.get(IG_LOOKALIKE_ROTATION_ENV) == "1" or self.driver.is_vtubers_test_brand()
 
     def _recent_seed_handles(self) -> set[str]:
         if not self._seed_history_enabled():
@@ -356,7 +518,7 @@ class InstagramWarmup:
         except OSError:
             log.warning("Could not read Instagram seed history")
             recent = set()
-        if os.environ.get(IG_LOOKALIKE_ROTATION_ENV) == "1":
+        if self._lookalike_rotation_enabled():
             try:
                 recent.update(recent_seeded_handles("instagram", ledger_path=self._seed_miss_history_path()))
             except OSError:
@@ -371,24 +533,81 @@ class InstagramWarmup:
         except OSError:
             log.warning("Could not save Instagram seed history")
 
+    def _is_nsf2_long_session(self) -> bool:
+        """True only for explicit opt-in vtubers long-session probes via driver.nsf2_long_session."""
+        if getattr(self.driver, "nsf2_long_session", False) is not True:
+            return False
+        brand_ref = (self.driver.brand_ref() or "").strip().lower()
+        return brand_ref == "vtubers" or brand_ref.startswith("a3fbbea9") or "vtuber" in brand_ref
+
     def _seed_watch_left(self) -> float:
+        target_watch_s = float(self.spec.targets.get("watch_time_s") or 0)
+        watched_s = self.driver.watch_stats()["niche_watch_s"]
+        if self._is_nsf2_long_session():
+            return seed_watch_budget_s(
+                target_watch_s,
+                watched_s=watched_s,
+                target_niche_share=_NSF2_TARGET_NICHE_SHARE,
+                max_phase_s=max(MAX_SEED_PHASE_S, target_watch_s * _NSF2_TARGET_NICHE_SHARE),
+            )
         return seed_watch_budget_s(
-            float(self.spec.targets.get("watch_time_s") or 0),
-            watched_s=self.driver.watch_stats()["niche_watch_s"],
+            target_watch_s,
+            watched_s=watched_s,
             target_niche_share=_TARGET_NICHE_SHARE,
         )
 
+    def _nsf2_seed_deadline(self, start: float) -> float:
+        """Separate navigation allowance from watch target, leaving room for feed/end and real deadline."""
+        phase_budget_s = max(MAX_SEED_PHASE_S, self._seed_watch_left() + _NSF2_NAV_BUDGET_S)
+        deadline = start + phase_budget_s
+        if self.spec.must_finish_by is not None:
+            real_left_s = (self.spec.must_finish_by - self.driver.wall_clock()).total_seconds()
+            if real_left_s <= 0:
+                return start
+            tail_s = min(45.0, max(15.0, real_left_s * 0.10)) if real_left_s > 60.0 else min(10.0, real_left_s * 0.15)
+            deadline = min(deadline, start + max(0.0, real_left_s - tail_s))
+        return deadline
+
+    @staticmethod
+    def _seed_search_query(target: SeedTarget) -> str:
+        """Prefer exact primary handle for single-creator targets to reduce IG lookalikes."""
+        base = creator_query_from_text(target.query) or target.query
+        handle = norm_handle_strict(target.handle)
+        if not handle or target.alternate_handles:
+            return base
+        low_base = base.strip().lower()
+        if " " not in low_base and low_base in _BROAD_GROUP_QUERIES:
+            return base
+        if _REEL_AUTHOR.fullmatch(handle):
+            return handle
+        return base
+
     def _run_seed_phase(self) -> bool:
+        long_session = self._is_nsf2_long_session()
+        if long_session:
+            target_total = 1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_REELS
+            prior_verified = nsf2_verified_watch_count(self.driver)
+            if prior_verified is not None and prior_verified >= target_total:
+                self._seeded = True
+                self.driver.emit({
+                    "t": "seed_phase_done", "app": "instagram", "ok": True,
+                    "seeded_handles": [], "seed_phase_s": 0.0,
+                })
+                return True
+        if long_session and self._nsf2_search_used:
+            return False
         if self._seed_watch_left() <= 0 or not self.driver.take_niche_search():
             return False
         start = self.driver.clock()
         remaining = float(self.spec.targets.get("watch_time_s") or 0) - self.driver.watch_s
-        deadline = start + min(MAX_SEED_PHASE_S, remaining)
+        deadline = self._nsf2_seed_deadline(start) if long_session else start + min(MAX_SEED_PHASE_S, remaining)
         recent = self._recent_seed_handles() if self._seed_history_enabled() else None
         own = {norm_handle_strict(h) for h in self.spec.own_handles | {self.spec.account_handle}}
         targets = pick_seed_targets(
             self.driver.brand_ref(), "instagram", used_handles=self._seed_attempted | own, recent_handles=recent,
         )
+        if long_session:
+            targets = self._nsf2_rank_seed_targets(targets, recent)
         fixture_handles = getattr(self.screen, "expected_seed_handles", ())
         if getattr(self.phone, "serial", "") == "fake:5555" and self._seed_attempted and fixture_handles:
             targets = [
@@ -397,6 +616,7 @@ class InstagramWarmup:
             ]
 
         self._phase_seeded_handles.clear()
+        vtubers_miss_retries = 0
         for target in targets:
             if self.driver.clock() >= deadline or self._seed_watch_left() <= 0:
                 break
@@ -408,6 +628,12 @@ class InstagramWarmup:
             if self._seed_creator(target, seed_deadline_t=deadline):
                 break
             self._seed_attempted.add(target.handle)
+            if long_session and self._nsf2_search_used:
+                if self.driver.is_vtubers_test_brand() and not self._phase_seeded_handles and vtubers_miss_retries < 2:
+                    vtubers_miss_retries += 1
+                    self._nsf2_search_used = False
+                    continue
+                break
 
         seeded = bool(self._phase_seeded_handles)
         self._seeded |= seeded
@@ -417,14 +643,38 @@ class InstagramWarmup:
         })
         return seeded
 
+    def _nsf2_rank_seed_targets(
+        self, targets: list[SeedTarget], recent: set[str] | None,
+    ) -> list[SeedTarget]:
+        """Stable-sort targets so handles that mark the niche on their own come first."""
+        brand = self.driver.brand_ref()
+        recent_norm = {norm_handle_strict(h) for h in recent or ()}
+
+        def tier(target: SeedTarget) -> int:
+            handle = norm_handle_strict(target.handle)
+            if handle not in recent_norm:
+                if is_niche(handle, brand):
+                    return 0
+                if any(is_niche(norm_handle_strict(h), brand) for h in target.alternate_handles):
+                    return 1
+                return 2
+            return 3 if is_niche(handle, brand) else 4
+
+        return sorted(targets, key=tier)
+
     def _seed_creator(self, target: SeedTarget, *, seed_deadline_t: float) -> str | bool:
-        query = creator_query_from_text(target.query) or target.query
+        long_session = self._is_nsf2_long_session()
+        if long_session and self._nsf2_search_used:
+            return False
+        query = self._seed_search_query(target)
         allowed, why = reserve_live_search(
             self.phone, "instagram", query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
         )
         if not allowed:
             log.info("instagram seed search skipped by budget (%s)", why)
             return False
+        if long_session:
+            self._nsf2_search_used = True
 
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         results = self._enter_search_and_submit(query)
@@ -439,6 +689,13 @@ class InstagramWarmup:
             self._open_reels_tab()
             return False
 
+        long_session = self._is_nsf2_long_session()
+        target_total = (
+            (1 if self.spec.test_mode else _NSF2_LONG_SESSION_TARGET_REELS)
+            if long_session
+            else (1 if self.spec.test_mode else 3)
+        )
+        verified_state = Nsf2VerifiedLoopState(self.driver, target=target_total) if long_session else None
         allowed_handles = set(platform_seed_allowlist(self.driver.brand_ref(), "instagram"))
         allowed_handles.update(norm_handle_strict(h) for h in target.all_handles())
         recent = self._recent_seed_handles()
@@ -447,59 +704,100 @@ class InstagramWarmup:
         total_watched = 0
         search_ok = False
         attempted = False
-        for _ in range(6):
-            if self.driver.clock() >= seed_deadline_t or self._seed_watch_left() <= 0:
-                break
-            candidate = self._find_seed_account(
-                target, allowed_handles, recent, deadline=seed_deadline_t,
-                remember_miss=(
-                    not attempted and os.environ.get(IG_LOOKALIKE_ROTATION_ENV) == "1"
-                    and self._seed_history_enabled()
-                ),
-            )
-            if candidate is None:
-                break
-            chosen = norm_handle_strict(candidate.text or candidate.desc)
-            self._seed_attempted.add(chosen)
-            self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": chosen})
-            attempted = True
-            if not self.driver.safe_tap(candidate):
-                continue
-            self.driver.sleep(2.2)
-            title, profile = self._read_seed_profile(seed_deadline_t)
-            matched = handles_equal(title or "", chosen)
-            self.driver.emit({
-                "t": "seed_profile", "app": "instagram", "expected": chosen, "actual": title or "",
-                "ok": matched, "wrong_profile": bool(title) and not matched,
-            })
-            if not matched:
-                log.warning("instagram seed: could not verify profile %r (expected %r); backing out", title, chosen)
-                break
-
-            if not search_ok:
-                self.driver.emit_search(query, ok=True, off_niche=False)
-                search_ok = True
-            tiles = self._select_profile_reel_tiles(profile, expected_handle=chosen)
-            watched = 0
-            if tiles and self.driver.safe_tap(tiles[0]):
-                self.driver.sleep(2.0)
-                watched = self._watch_creator_reels(
-                    chosen, count=1 if self.spec.test_mode else 3, deadline=seed_deadline_t, seed=True,
+        prev_seen = self._seen_seed_reels
+        self._seen_seed_reels = set()
+        try:
+            for _ in range(6):
+                if verified_state is not None and verified_state.exhausted():
+                    break
+                if self.driver.clock() >= seed_deadline_t or self._seed_watch_left() <= 0:
+                    break
+                candidate = self._find_seed_account(
+                    target, allowed_handles, recent, deadline=seed_deadline_t,
+                    remember_miss=(
+                        not attempted and self._lookalike_rotation_enabled()
+                        and self._seed_history_enabled()
+                    ),
                 )
-            if watched:
-                total_watched += watched
-                self._record_seed_history(chosen)
-                self._phase_seeded_handles.append(chosen)
-                recent.add(chosen)
-                # Allow a second creator and keep searching if their combined watch count is still low.
-                if first and total_watched >= 3:
+                if candidate is None:
                     break
-                first = first or chosen
-                if single_creator_replay or self._seed_watch_left() <= 0:
+                chosen = norm_handle_strict(candidate.text or candidate.desc)
+                self._seed_attempted.add(chosen)
+                self.driver.emit({"t": "seed_search_attempt", "app": "instagram", "expected": chosen})
+                attempted = True
+                if not self.driver.safe_tap(candidate):
+                    continue
+                self.driver.sleep(2.2)
+                title, profile = self._read_seed_profile(seed_deadline_t)
+                if title is None and self._still_on_seed_accounts(profile):
+                    retry_row = next(
+                        (
+                            row for row in self._account_rows(profile)
+                            if norm_handle_strict(row.text or row.desc) == chosen
+                        ),
+                        None,
+                    )
+                    if retry_row is not None and self.driver.safe_tap(retry_row):
+                        self.driver.sleep(2.2)
+                        title, profile = self._read_seed_profile(seed_deadline_t)
+                if title is None and self._still_on_seed_accounts(profile):
+                    log.warning("instagram seed: tap stayed on Accounts results for %r; skipping", chosen)
+                    continue
+                matched = handles_equal(title or "", chosen)
+                self.driver.emit({
+                    "t": "seed_profile", "app": "instagram", "expected": chosen, "actual": title or "",
+                    "ok": matched, "wrong_profile": bool(title) and not matched,
+                })
+                if not matched:
+                    log.warning("instagram seed: could not verify profile %r (expected %r); backing out", title, chosen)
                     break
 
-            if self.driver.clock() >= seed_deadline_t or not self._back_to_seed_accounts():
-                break
+                if not search_ok:
+                    self.driver.emit_search(query, ok=True, off_niche=False)
+                    search_ok = True
+                tiles = self._select_profile_reel_tiles(profile, expected_handle=chosen)
+                watched = 0
+                want_count = (
+                    max(1, verified_state.remaining_needed())
+                    if verified_state is not None
+                    else target_total
+                )
+                if tiles and self.driver.safe_tap(tiles[0]):
+                    self.driver.sleep(2.0)
+                    cur = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(cur)
+                    if not is_real_video_player("instagram", cur) and self._profile_title(cur) is not None:
+                        retry_tile = tiles[1] if len(tiles) > 1 else tiles[0]
+                        if self.driver.safe_tap(retry_tile):
+                            self.driver.sleep(2.0)
+                    watched = self._watch_creator_reels(
+                        chosen, count=want_count, deadline=seed_deadline_t, seed=True,
+                        verified_state=verified_state,
+                    )
+                if watched:
+                    total_watched += watched
+                    self._record_seed_history(chosen)
+                    self._phase_seeded_handles.append(chosen)
+                    recent.add(chosen)
+                    if long_session:
+                        first = first or chosen
+                        assert verified_state is not None
+                        if verified_state.exhausted() or single_creator_replay or self._seed_watch_left() <= 0:
+                            break
+                    else:
+                        # Allow a second creator and keep searching if their combined watch count is still low.
+                        if first and total_watched >= 3:
+                            break
+                        first = first or chosen
+                        if single_creator_replay or self._seed_watch_left() <= 0:
+                            break
+                elif verified_state is not None and verified_state.exhausted():
+                    break
+
+                if self.driver.clock() >= seed_deadline_t or not self._back_to_seed_accounts():
+                    break
+        finally:
+            self._seen_seed_reels = prev_seen
 
         if not search_ok:
             if not attempted:
@@ -508,23 +806,104 @@ class InstagramWarmup:
         self._open_reels_tab()
         return first or False
 
+    @staticmethod
+    def _tab_label(elements: list[Element], label: str, height: int) -> Element | None:
+        return next(
+            (e for e in elements if e.enabled and e.area and 0 <= e.bounds[1] < height * 0.35 and e.says(label)),
+            None,
+        )
+
+    @staticmethod
+    def _encloses(outer: Element, inner: Element, pad: int = 4) -> bool:
+        return (
+            outer.bounds[0] <= inner.bounds[0] + pad
+            and outer.bounds[1] <= inner.bounds[1] + pad
+            and outer.bounds[2] >= inner.bounds[2] - pad
+            and outer.bounds[3] >= inner.bounds[3] - pad
+        )
+
+    def _enclosing_clickable_chip(
+        self, elements: list[Element], label: Element, width: int, height: int,
+    ) -> Element | None:
+        competing = [
+            e for e in elements
+            if e is not label and e.enabled and e.area and 0 <= e.bounds[1] < height * 0.35
+            and any(e.says(tab) for tab in _COMPETING_SEARCH_TABS)
+        ]
+        candidates: list[Element] = []
+        for e in elements:
+            if not (e.enabled and e.clickable and e.area and is_safe_warmup_target(e)):
+                continue
+            if not (0 <= e.bounds[1] < height * 0.35):
+                continue
+            if (e.bounds[2] - e.bounds[0]) > width * 0.65 or (e.bounds[3] - e.bounds[1]) > height * 0.12:
+                continue
+            if not self._encloses(e, label):
+                continue
+            if any(self._encloses(e, other) for other in competing):
+                continue
+            candidates.append(e)
+        return min(candidates, key=lambda e: e.area) if candidates else None
+
+    def _accounts_tab_selected(self, elements: list[Element], width: int, height: int) -> bool:
+        has_competing = False
+        for name in _COMPETING_SEARCH_TABS:
+            other = self._tab_label(elements, name, height)
+            if other is None:
+                continue
+            has_competing = True
+            other_chip = self._enclosing_clickable_chip(elements, other, width, height)
+            if other.selected or (other_chip is not None and other_chip.selected):
+                return False
+        acc_label = self._tab_label(elements, "Accounts", height)
+        if acc_label is not None:
+            acc_chip = self._enclosing_clickable_chip(elements, acc_label, width, height)
+            if acc_label.selected or (acc_chip is not None and acc_chip.selected):
+                return True
+            if has_competing:
+                return False
+            return any(e.resource_id.endswith(":id/row_search_user_username") for e in elements)
+        return (not has_competing) and bool(self._account_rows(elements))
+
     def _open_seed_accounts(self, elements: list[Element]) -> bool:
-        _, height = self.screen.size()
-
-        def find_tab(current: list[Element]) -> Element | None:
-            return next(
-                (e for e in current if e.enabled and e.bounds[1] < height * 0.35 and e.says("Accounts")),
-                None,
-            )
-
-        tab = find_tab(elements)
-        if tab is None:
-            tab, elements, _ = find_with_ocr_fallback(self.screen, find_tab, filter_fn=filter_app_elements)
-        self.driver.check_environment(elements)
-        if tab is None or not self.driver.safe_tap(tab):
-            return False
-        self.driver.sleep(2.0)
-        return True
+        width, height = self.screen.size()
+        current = filter_app_elements(elements)
+        used_ocr = False
+        for attempt in range(2):
+            label = self._tab_label(current, "Accounts", height)
+            if label is None and attempt == 0:
+                label, raw, used_ocr = find_with_ocr_fallback(
+                    self.screen,
+                    lambda f_els: self._tab_label(f_els, "Accounts", height),
+                    filter_fn=filter_app_elements,
+                )
+                self.driver.check_environment(raw)
+                current = filter_app_elements(raw)
+            if label is None:
+                return False
+            target = self._enclosing_clickable_chip(current, label, width, height)
+            if target is None:
+                return False
+            if not (target.text or target.desc):
+                target = replace(target, desc=label.text or label.desc)
+            if not self.driver.safe_tap(target):
+                return False
+            self.driver.sleep(2.0)
+            raw = self.screen.elements()
+            self.driver.check_environment(raw)
+            current = filter_app_elements(raw)
+            if self._accounts_tab_selected(current, width, height):
+                return True
+            if used_ocr and self._tab_label(current, "Accounts", height) is None:
+                try:
+                    raw = self.screen.elements(force_ocr=True)
+                except TypeError:
+                    raw = self.screen.elements()
+                self.driver.check_environment(raw)
+                current = filter_app_elements(raw)
+                if self._accounts_tab_selected(current, width, height):
+                    return True
+        return False
 
     @staticmethod
     def _account_rows(elements: list[Element]) -> list[Element]:
@@ -542,8 +921,11 @@ class InstagramWarmup:
         own = self.spec.own_handles | {self.spec.account_handle}
         primary = norm_handle_strict(target.handle)
         primary_compact = re.sub(r"[._]", "", primary)
+        long_session = self._is_nsf2_long_session()
+        brand = self.driver.brand_ref()
         primary_seen = False
         lookalike_seen = False
+        any_rows_seen = False
         for page in range(3):
             rows: list[Element] = []
             for poll in range(5):
@@ -559,6 +941,8 @@ class InstagramWarmup:
                     break
                 if poll < 4:
                     self.driver.sleep(1.0)
+            if rows:
+                any_rows_seen = True
             candidates = []
             for row in rows:
                 raw = strip_bidi(row.text or row.desc)
@@ -569,15 +953,12 @@ class InstagramWarmup:
                     _REEL_AUTHOR.fullmatch(raw) and handle in allowed and handle not in self._seed_attempted
                     and not is_own_account(handle, own) and height * 0.08 <= row.center[1] <= height * 0.92
                 ):
-                    candidates.append((handle in recent, priority.get(handle, len(priority)), row))
+                    niche_rank = 0 if not long_session or is_niche(handle, brand) else 1
+                    candidates.append((
+                        handle in recent, niche_rank, priority.get(handle, len(priority)), row,
+                    ))
             if candidates:
-                return min(candidates, key=lambda candidate: candidate[:2])[2]
-            if (remember_miss and page == 2 and rows and lookalike_seen and not primary_seen
-                and not is_own_account(primary, own)):
-                try:
-                    record_seeded_handle("instagram", primary, ledger_path=self._seed_miss_history_path())
-                except OSError:
-                    log.warning("Could not save Instagram seed search miss")
+                return min(candidates, key=lambda candidate: candidate[:3])[3]
             if not rows or page == 2 or not hasattr(self.screen, "swipe_curve"):
                 break
             self.screen.swipe_curve(self.driver.human.curve_swipe(
@@ -585,15 +966,24 @@ class InstagramWarmup:
                 width=width, height=height, duration_s=0.55,
             ))
             self.driver.sleep(1.5)
+        if (remember_miss and any_rows_seen and lookalike_seen and not primary_seen
+            and not is_own_account(primary, own)):
+            try:
+                record_seeded_handle("instagram", primary, ledger_path=self._seed_miss_history_path())
+            except OSError:
+                log.warning("Could not save Instagram seed search miss")
         return None
 
     def _back_to_seed_accounts(self) -> bool:
+        width, height = self.screen.size()
         for _ in range(3):
             self.screen.press_back()
             self.driver.sleep(1.2)
             elements = filter_app_elements(self.screen.elements())
             self.driver.check_environment(elements)
-            if self._account_rows(elements) or any(e.says("Accounts") for e in elements):
+            if self._accounts_tab_selected(elements, width, height):
+                return True
+            if self._tab_label(elements, "Accounts", height) is not None and self._open_seed_accounts(elements):
                 return True
         return False
 
@@ -611,6 +1001,17 @@ class InstagramWarmup:
         title, elements, _ = find_with_ocr_fallback(self.screen, self._profile_title, filter_fn=filter_app_elements)
         self.driver.check_environment(elements)
         return title, elements
+
+    def _still_on_seed_accounts(self, elements: list[Element]) -> bool:
+        if self._profile_title(elements) is not None:
+            return False
+        if any(
+            e.resource_id.endswith((":id/profile_tab_icon_view", ":id/profile_header_follow_button"))
+            for e in elements
+        ):
+            return False
+        width, height = self.screen.size()
+        return bool(self._account_rows(elements)) or self._accounts_tab_selected(elements, width, height)
 
     def _profile_title(self, elements: list[Element]) -> str | None:
         if self._account_rows(elements):
@@ -652,6 +1053,7 @@ class InstagramWarmup:
         for e in elements:
             if (
                 not (e.enabled and e.clickable and e.area) or e.bounds[1] < tabs_bottom - 4
+                or (e.bounds[3] - e.bounds[1]) < 60
                 or not height * 0.20 <= e.center[1] <= height * 0.94
                 or e.resource_id.endswith((":id/profile_tab_icon_view", ":id/clips_tab"))
             ):
@@ -673,6 +1075,7 @@ class InstagramWarmup:
         ))
 
     def _select_profile_reel_tiles(self, elements: list[Element], *, expected_handle: str = "") -> list[Element]:
+        width, height = self.screen.size()
         tab = self._profile_tab(elements, "Reels")
         if tab is None:
             return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
@@ -680,14 +1083,33 @@ class InstagramWarmup:
             if not self.driver.safe_tap(tab):
                 return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
             self.driver.sleep(2.0)
+        scrolled = False
         for poll in range(4):
             elements = filter_app_elements(self.screen.elements())
             self.driver.check_environment(elements)
             tab = self._profile_tab(elements, "Reels")
+            if tab and not tab.selected and poll == 1:
+                if self.driver.safe_tap(tab):
+                    self.driver.sleep(2.0)
+                    elements = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(elements)
+                    tab = self._profile_tab(elements, "Reels")
             if tab and tab.selected:
                 tiles = self._profile_reel_tiles(elements, on_reels_tab=True, expected_handle=expected_handle)
                 if tiles:
                     return tiles
+                if not scrolled and tab.bounds[3] > height * 0.65 and hasattr(self.screen, "swipe_curve"):
+                    scrolled = True
+                    self.screen.swipe_curve(self.driver.human.curve_swipe(
+                        (width * 0.5, height * 0.72), (width * 0.5, height * 0.30),
+                        width=width, height=height, duration_s=0.45,
+                    ))
+                    self.driver.sleep(1.5)
+                    elements = filter_app_elements(self.screen.elements())
+                    self.driver.check_environment(elements)
+                    tiles = self._profile_reel_tiles(elements, on_reels_tab=True, expected_handle=expected_handle)
+                    if tiles:
+                        return tiles
             if poll < 3:
                 self.driver.sleep(1.5)
         grid = self._profile_tab(elements, "Grid view")
@@ -701,12 +1123,29 @@ class InstagramWarmup:
             self.driver.check_environment(elements)
         return self._profile_reel_tiles(elements, on_reels_tab=False, expected_handle=expected_handle)
 
-    def _watch_creator_reels(self, handle: str, *, count: int, deadline: float, seed: bool) -> int:
+    def _watch_creator_reels(
+        self,
+        handle: str,
+        *,
+        count: int,
+        deadline: float,
+        seed: bool,
+        verified_state: Nsf2VerifiedLoopState | None = None,
+    ) -> int:
+        long_session = self._is_nsf2_long_session()
         full_watches = 0
         skips = 0
-        seen_captions: set[str] = set()
+        max_skips = 6 if long_session else 4
+        non_niche_skips = 0
+        max_non_niche_skips = 6
+        brand = self.driver.brand_ref()
+        seen_reels = self._seen_seed_reels if (seed and self._seen_seed_reels is not None) else set()
+        last_failed_sig: tuple[tuple[str, ...], str] | None = None
+        same_failed_streak = 0
         target = float(self.spec.targets.get("watch_time_s") or 0)
-        while full_watches < count:
+        while (not verified_state.exhausted()) if verified_state is not None else (full_watches < count):
+            reel_key: tuple[str, str] | None = None
+            skipped_non_niche = False
             for poll in range(3):
                 if self.driver.clock() >= deadline:
                     return full_watches
@@ -717,42 +1156,154 @@ class InstagramWarmup:
                 authors = reel_authors(elements)
                 if any(handles_equal(author, handle) for author in authors):
                     caption = _reel_caption(elements, authors[0])
-                    if caption and caption not in seen_captions and (
-                        seed or self.driver.is_niche_text(f"{authors[0]} {caption}")
-                    ):
-                        break
+                    norm_cap = " ".join(caption.casefold().split())
+                    candidate_key = (norm_handle_strict(authors[0]), norm_cap)
+                    if seed and long_session and caption and candidate_key not in seen_reels:
+                        meta_author, meta_caption = reel_metadata(elements)
+                        sig = extract_niche_signals(
+                            "instagram",
+                            elements,
+                            creator=meta_author,
+                            caption=meta_caption,
+                            screen_size=self.screen.size(),
+                        )
+                        match_author = sig.primary_handle or meta_author
+                        if (
+                            meta_author and meta_caption
+                            and not is_niche(
+                                sig.text or f"{meta_author} {meta_caption}",
+                                brand,
+                                creator_handle=match_author,
+                            )
+                        ):
+                            if non_niche_skips >= max_non_niche_skips:
+                                if seed:
+                                    self.driver.emit({
+                                        "t": "seed_skip", "app": "instagram", "handle": handle,
+                                        "reason": "non_niche_exhausted",
+                                    })
+                                return full_watches
+                            non_niche_skips += 1
+                            skipped_non_niche = True
+                            if seed:
+                                self.driver.emit({
+                                    "t": "seed_skip", "app": "instagram", "handle": handle,
+                                    "reason": "non_niche",
+                                })
+                            self.driver.swipe_next_feed_item()
+                            break
+                    if caption and candidate_key not in seen_reels:
+                        sig = extract_niche_signals(
+                            "instagram",
+                            elements,
+                            creator=authors[0],
+                            caption=caption,
+                            screen_size=self.screen.size(),
+                        )
+                        if seed or self.driver.is_niche_text(
+                            sig.text or f"{authors[0]} {caption}",
+                            creator=sig.primary_handle or authors[0],
+                        ):
+                            reel_key = candidate_key
+                            break
                 if poll < 2:
                     self.driver.sleep(1.0)
-            else:
-                if skips >= 4 or not is_real_video_player("instagram", elements):
+            if skipped_non_niche:
+                last_failed_sig = None
+                same_failed_streak = 0
+                continue
+            if reel_key is None:
+                has_viewer = any(e.resource_id.endswith(_IG_REEL_VIEWER_SURFACES) for e in elements)
+                is_player = is_real_video_player("instagram", elements)
+                can_skip_surface = is_player or (long_session and has_viewer and full_watches > 0)
+                if skips >= max_skips or not can_skip_surface:
+                    return full_watches
+                fail_authors = reel_authors(elements)
+                fail_cap = _reel_caption(elements, fail_authors[0]) if fail_authors else ""
+                if seed:
+                    if not any(handles_equal(a, handle) for a in fail_authors):
+                        skip_why = "wrong_or_missing_author"
+                    elif not fail_cap:
+                        skip_why = "missing_caption"
+                    elif (norm_handle_strict(fail_authors[0]), " ".join(fail_cap.casefold().split())) in seen_reels:
+                        skip_why = "duplicate_reel"
+                    else:
+                        skip_why = "unmatched_reel"
+                    self.driver.emit({
+                        "t": "seed_skip", "app": "instagram", "handle": handle, "reason": skip_why,
+                    })
+                sig = (fail_authors, " ".join(fail_cap.casefold().split()))
+                if sig == last_failed_sig:
+                    same_failed_streak += 1
+                else:
+                    last_failed_sig = sig
+                    same_failed_streak = 1
+                if long_session and same_failed_streak >= 3:
                     return full_watches
                 skips += 1
                 self.driver.swipe_next_feed_item()
                 continue
 
-            seen_captions.add(caption)
+            last_failed_sig = None
+            same_failed_streak = 0
+            assert reel_key is not None
+            seen_reels.add(reel_key)
             limit = min(deadline - self.driver.clock(), target - self.driver.watch_s)
             if seed:
                 limit = min(limit, self._seed_watch_left())
-            if limit <= 0:
+            min_s = 1.0 if self.spec.test_mode else 3.0
+            if limit < min_s:
                 break
-            item = self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in elements])
+            full = False
+            spent = 0.0
+            stop_for_count = False
             try:
-                spent = self.driver.watch_slice_loop(min(item["est_len_s"], limit))
-                self.driver.videos_seen += 1
-                full = spent >= item["est_len_s"]
-                full_watches += int(full)
-                finished = not full or full_watches == count or self.driver.clock() >= deadline
-                if seed:
-                    self.driver.emit({
-                        "t": "seed_watch", "app": "instagram", "handle": handle, "kind": "reel",
-                        "full_watch": full, "length_source": item["len_src"], "watch_s": round(spent, 2),
-                    })
-                    finished = finished or self._seed_watch_left() <= 0
-                    if full_watches == count:
-                        self._maybe_follow_seed_creator(handle)
+                spent, full = self.driver.watch_niche_item(
+                    elements, limit_s=limit, min_watch_s=min_s, keep_open=True,
+                )
+                item = self.driver.item
+                if spent > 0 and item is not None:
+                    self.driver.videos_seen += 1
+                    if full:
+                        non_niche_skips = 0
+                    full_watches += int(full)
+                    if seed:
+                        self.driver.emit({
+                            "t": "seed_watch", "app": "instagram", "handle": handle, "kind": "reel",
+                            "full_watch": full, "length_source": item["len_src"],
+                            "est_len_s": item["est_len_s"], "watch_s": round(spent, 2),
+                        })
+                    if full:
+                        from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
+
+                        write_author = authors[0] if authors else handle
+                        write_tid = stable_target_id("instagram", write_author, caption)
+                        maybe_like_current_niche_item(
+                            self, elements, target_id=write_tid, author_handle=write_author, caption=caption,
+                        )
+                        maybe_follow_inline_niche_creator(self, elements, author_handle=write_author)
+                stop_for_count = (
+                    verified_state.record_full_watch()
+                    if (verified_state is not None and full)
+                    else (verified_state.exhausted() if verified_state is not None else full_watches >= count)
+                )
+                if seed and full and stop_for_count and (
+                    (full_watches == count and not long_session)
+                    or (
+                        long_session
+                        and self.driver.is_vtubers_test_brand()
+                        and verified_state is not None
+                        and verified_state.target_reached()
+                        and self.driver.remaining("follows") > 0
+                        and not self.driver.has_engaged("follow", f"handle:@{norm_handle(handle)}")
+                    )
+                ):
+                    self._maybe_follow_seed_creator(handle)
             finally:
                 self.driver.end_item()
+            finished = not full or stop_for_count or self.driver.clock() >= deadline
+            if seed:
+                finished = finished or self._seed_watch_left() <= 0
             if finished:
                 break
             self.driver.swipe_next_feed_item()
@@ -760,7 +1311,8 @@ class InstagramWarmup:
 
     def _maybe_follow_seed_creator(self, handle: str) -> None:
         if (
-            self.spec.day_index <= 1 or self.driver.remaining("follows") <= 0 or not self.driver.can_write("follow")
+            (self.spec.day_index <= 1 and not self.driver.is_vtubers_test_brand())
+            or self.driver.remaining("follows") <= 0 or not self.driver.can_write("follow")
             or self.driver.has_engaged("follow", f"handle:@{handle}")
         ):
             return
@@ -896,14 +1448,22 @@ class InstagramWarmup:
         if not self.spec.seed_and_steer or not self._seeded:
             return float("inf")
         stats = self.driver.watch_stats()
-        return max(0.0, stats["niche_watch_s"] / _MIN_NICHE_SHARE - stats["total_watch_s"])
+        min_share = _NSF2_MIN_NICHE_SHARE if self._is_nsf2_long_session() else _MIN_NICHE_SHARE
+        return max(0.0, stats["niche_watch_s"] / min_share - stats["total_watch_s"])
 
     def _chain_creator_reels(self, elements: list[Element]) -> bool:
         handle, caption = reel_metadata(elements)
         own = self.spec.own_handles | {self.spec.account_handle}
         if not handle or not caption or handle in self._chained_creators or is_own_account(handle, own):
             return False
-        if not self.driver.is_niche_text(f"{handle} {caption}"):
+        sig = extract_niche_signals(
+            "instagram",
+            elements,
+            creator=handle,
+            caption=caption,
+            screen_size=self.screen.size(),
+        )
+        if not self.driver.is_niche_text(sig.text or f"{handle} {caption}", creator=sig.primary_handle or handle):
             return False
         author = next(
             (e for e in elements if e.enabled and e.clickable and e.resource_id.endswith(":id/clips_author_username")
@@ -950,6 +1510,49 @@ class InstagramWarmup:
 
             creator, caption = self._extract_meta(app_els)
             combined = f"{creator} {caption}".strip()
+            if "sponsored" in combined.lower() or any(
+                (e.text or "").strip().lower() == "sponsored" or (e.desc or "").strip().lower() == "sponsored"
+                for e in app_els
+            ):
+                self.driver.begin_item("ad", mode="ad")
+                ad_s = 1.2 if self.spec.test_mode else self.driver.rng.uniform(2.5, 4.5)
+                self.driver.watch_slice_loop(min(ad_s, self._non_niche_watch_left()))
+                self.driver.videos_seen += 1
+                self.driver.swipe_next_feed_item()
+                continue
+
+            own_handles = set(self.spec.own_handles) | ({self.spec.account_handle} if self.spec.account_handle else set())
+            if is_own_account(creator, own_handles):
+                log.info("instagram warmup: skipping own account @%s", norm_handle(creator))
+                self.driver.swipe_next_feed_item()
+                continue
+
+            live_enrich = isinstance(self.phone, AdbPhone) and not self.spec.test_mode
+            enriched = enrich_feed_niche(
+                "instagram",
+                self.screen,
+                app_els,
+                brand=self.driver.brand_ref(),
+                creator=creator,
+                caption=caption,
+                extra_keywords=self.spec.niche_keywords,
+                learned_handles=self.driver._learned_handles,
+                sleep=self.driver.sleep,
+                allow_tap_expand=live_enrich,
+                allow_ocr=live_enrich,
+                allow_image_check=None if live_enrich else False,
+                deadline=self.spec.must_finish_by,
+                now=self.driver.wall_clock,
+                expected_user=self.spec.user,
+                expected_package=self.driver.app_package or None,
+            )
+            app_els = enriched.elements
+            creator = enriched.creator or creator
+            caption = enriched.caption or caption
+            combined = f"{creator} {caption}".strip()
+            sig = enriched.signals
+            niche_text = sig.text or combined
+            niche_creator = sig.primary_handle or creator
 
             if "sponsored" in combined.lower():
                 self.driver.begin_item("ad", mode="ad")
@@ -959,39 +1562,56 @@ class InstagramWarmup:
                 self.driver.swipe_next_feed_item()
                 continue
 
-            if is_own_account(creator, self.spec.own_handles):
-                log.info("instagram warmup: skipping own account @%s", norm_handle(creator))
+            if is_own_account(niche_creator or creator, own_handles) or is_own_account(creator, own_handles):
+                log.info("instagram warmup: skipping own account @%s", norm_handle(niche_creator or creator))
                 self.driver.swipe_next_feed_item()
                 continue
 
             off_owed = max(0, off_quota - self.driver.off_niche_videos)
-            kind = self.driver.clip_kind(combined, off_owed=off_owed)
+            img_reason = enriched.reason if enriched.source == "local_image" else ""
+            img_dhash = enriched.image_dhash if enriched.source == "local_image" else ""
+            kind = self.driver.clip_kind(
+                niche_text, off_owed=off_owed, creator=niche_creator, ocr_text=sig.ocr_text, image_reason=img_reason,
+            )
             matched = kind == "niche"
             off_item = kind in ("off", "owed")
-            item = self.driver.begin_item(kind, texts=[f"{e.text} {e.desc}" for e in app_els])
-            quick_skip = self.spec.seed_and_steer and kind == "off"
-            if quick_skip:
-                item["mode"] = "quick_skip"
-                watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
-            else:
-                plan = plan_item_watch(
-                    self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
-                    test_mode=self.spec.test_mode,
-                )
-                item["mode"] = plan.mode
-                watch_s, is_skip = plan.watch_s, plan.is_skip
             rem_session = target_watch_s - self.driver.watch_s
-            if self.spec.seed_and_steer:
-                watch_s = min(watch_s, rem_session)
-            elif self.spec.test_mode:
-                watch_s = min(watch_s, max(1.0, rem_session))
-            if not matched:
+            if matched:
+                min_s = 1.0 if self.spec.test_mode else 3.0
+                watch_s, _ = self.driver.watch_niche_item(
+                    app_els,
+                    limit_s=rem_session if (self.spec.seed_and_steer or self.spec.test_mode) else None,
+                    min_watch_s=min_s,
+                    keep_open=True,
+                    image_reason=img_reason,
+                )
+                if watch_s <= 0:
+                    break
+                is_skip = False
+            else:
+                item = self.driver.begin_item(
+                    kind, texts=[f"{e.text} {e.desc}" for e in app_els], image_reason=img_reason,
+                )
+                quick_skip = self.spec.seed_and_steer and kind == "off"
+                if quick_skip:
+                    item["mode"] = "quick_skip"
+                    watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
+                else:
+                    plan = plan_item_watch(
+                        self.driver.rng, kind=kind, est_len_s=item["est_len_s"], skip_streak=skip_streak,
+                        test_mode=self.spec.test_mode,
+                    )
+                    item["mode"] = plan.mode
+                    watch_s, is_skip = plan.watch_s, plan.is_skip
+                if self.spec.seed_and_steer:
+                    watch_s = min(watch_s, rem_session)
+                elif self.spec.test_mode:
+                    watch_s = min(watch_s, max(1.0, rem_session))
                 remaining_off = self._non_niche_watch_left()
                 if remaining_off < min(1.5, watch_s):
                     raise SessionCutoff("niche_watch_budget", "Instagram reached the non-niche watch limit")
                 watch_s = min(watch_s, remaining_off)
-
-            self.driver.watch_slice_loop(watch_s)
+                self.driver.watch_slice_loop(watch_s)
             self.driver.videos_seen += 1
             if off_item:
                 self.driver.off_niche_videos += 1
@@ -1004,9 +1624,20 @@ class InstagramWarmup:
             if self._action_blocked(fresh_els):
                 raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
             f_creator, f_caption = self._extract_meta(fresh_els)
+            same_creator = not norm_handle(creator) or not norm_handle(f_creator) or norm_handle(creator) == norm_handle(f_creator)
             creator = f_creator or creator
-            caption = f_caption or caption
+            raw_f_sig = extract_niche_signals(
+                "instagram",
+                fresh_els,
+                creator=creator,
+                caption=f_caption,
+                screen_size=self.screen.size(),
+            )
+            f_sig = merge_niche_signals(sig, raw_f_sig) if same_creator else raw_f_sig
+            caption = f_sig.caption or f_caption or caption
             combined = f"{creator} {caption}".strip()
+            f_niche_text = f_sig.text or combined
+            f_niche_creator = f_sig.primary_handle or creator
             feed_key = f"{norm_handle(creator)}|{' '.join(caption.lower().split())}"
             if combined and feed_key not in seen_reel_keys:
                 seen_reel_keys.add(feed_key)
@@ -1019,7 +1650,31 @@ class InstagramWarmup:
                         "after_seed": self._seeded,
                     }
                 )
-            matched = self.driver.is_niche_text(combined)
+            from .organic_feed import observe_organic_feed_item
+
+            post_img_reason = img_reason if same_creator else ""
+            post_img_dhash = img_dhash if same_creator else ""
+            observe_organic_feed_item(
+                self.driver,
+                platform="instagram",
+                elements=fresh_els,
+                creator=f_creator,
+                caption=f_caption,
+                screen_size=self.screen.size(),
+                image_reason=post_img_reason,
+                image_dhash=post_img_dhash,
+            )
+            matched = bool(post_img_reason) or self.driver.is_niche_text(
+                f_niche_text, creator=f_niche_creator, ocr_text=f_sig.ocr_text,
+            )
+            if matched and f_niche_creator:
+                self.driver.observe_niche_clip(
+                    creator=f_niche_creator,
+                    caption=caption,
+                    niche_text=f_niche_text,
+                    clip_id=stable_target_id("instagram", creator, caption),
+                    ocr_text=f_sig.ocr_text,
+                )
             if not is_skip and (matched or not self.spec.niche_keywords) and self.driver.watch_s >= self.spec.engage_after_s:
                 tid = stable_target_id("instagram", creator, caption)
                 if tid:
@@ -1027,13 +1682,14 @@ class InstagramWarmup:
                         fresh_els, tid, creator, caption, max(1.0, (target_watch_s - self.driver.watch_s) / AVG_FEED_ITEM_S)
                     )
 
-            if (kind == "niche" and self.spec.seed_and_steer and self.driver.watch_s < target_watch_s
+            if (matched and self.spec.seed_and_steer and self.driver.watch_s < target_watch_s
                 and self.driver.niche_watch_share() < _TARGET_NICHE_SHARE):
                 if self._chain_creator_reels(fresh_els):
                     self.driver.swipe_next_feed_item()
                     continue
 
-            if not self.spec.search_stream and off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s:
+            if (not self.spec.search_stream and not (self._is_nsf2_long_session() and self._nsf2_search_used)
+                and off_streak >= 5 and re_searches < 2 and self.driver.watch_s < target_watch_s):
                 may_reseed = self.spec.seed_and_steer and self.driver.niche_search_left() and live_search_allowed(
                     self.phone, "instagram", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
                 )[0]
@@ -1052,7 +1708,8 @@ class InstagramWarmup:
                     self._open_reels_tab()
                     continue
 
-            if not self.spec.search_stream and not off_searched and off_quota > 0 and self._non_niche_watch_left() >= 1.5:
+            if (not self.spec.search_stream and not (self._is_nsf2_long_session() and self._nsf2_search_used)
+                and not off_searched and off_quota > 0 and self._non_niche_watch_left() >= 1.5):
                 shortfall = off_niche_shortfall(off_quota, self.driver.off_niche_videos, self.driver.watch_s, target_watch_s)
                 if shortfall > 0:
                     off_searched = True
@@ -1288,7 +1945,53 @@ class InstagramWarmup:
         self.driver.sleep(1.0)
         return posted
 
+    _META_NOISE_PREFIXES = (
+        "followed by ",
+        "liked by ",
+        "reposted by ",
+        "saved by ",
+        "suggested for you",
+        "because you ",
+        "template from ",
+        "profile picture of ",
+        "reel by ",
+        "watch full feature",
+    )
+    _META_NOISE_EXACT = frozenset(
+        {
+            "follow",
+            "following",
+            "reels",
+            "home",
+            "profile",
+            "message",
+            "search and explore",
+            "create",
+            "not interested",
+            "interested",
+            "made with edits",
+            "use template",
+            "meta ai",
+            "see more",
+            "see less",
+            "more",
+        }
+    )
+
     def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
+        clean_author, clean_caption = reel_metadata(els)
+        if clean_author:
+            if clean_caption:
+                return clean_author, clean_caption
+            # On "See more"-only initial Reels, keep a clean non-chrome creator display name if present.
+            for e in els:
+                if e.resource_id.endswith(":id/inline_follow_button"):
+                    d = (e.desc or "").replace("\xa0", " ").strip()
+                    if d.lower().startswith("follow "):
+                        disp = d[7:].strip()
+                        if disp and disp.casefold() != clean_author.casefold():
+                            return clean_author, disp
+            return clean_author, ""
         width, height = self.screen.size()
         creator = ""
         caption_parts: list[str] = []
@@ -1316,12 +2019,18 @@ class InstagramWarmup:
                 and not t.isdigit()
                 and e.bounds[0] < width * 0.72
                 and height * 0.60 <= e.bounds[1] <= height * 0.90
-                and t.lower() not in ("follow", "following", "reels", "home", "profile")
+                and t.lower() not in InstagramWarmup._META_NOISE_EXACT
             ):
                 creator = t
             elif (t or d) and e.bounds[0] < width * 0.78 and height * 0.65 <= e.bounds[1] <= height * 0.90:
                 val = t or d
-                if val.lower() not in ("follow", "following") and val != creator:
+                low = val.casefold()
+                if (
+                    low not in InstagramWarmup._META_NOISE_EXACT
+                    and not low.startswith(InstagramWarmup._META_NOISE_PREFIXES)
+                    and not re.fullmatch(r"\d+(?:\.\d+)?", val)
+                    and val != creator
+                ):
                     caption_parts.append(val)
         return creator, " ".join(caption_parts).strip()
 
