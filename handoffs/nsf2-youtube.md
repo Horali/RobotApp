@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 18:40
+Updated: 2026-12-16 18:56
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -15,15 +15,16 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 3. `yt_fx_15` / `16`: mid-watch `U2Screen.detach()` stalled `PlaybackProofObserver` 30–45s/clip (`efec4c6`); hot start (>40 C) throttled dumps & opened Recents before OCR (`07a7fbc` + cool <38.5 C).
 4. `yt_fx_19` (seed verified **7/9**): organic caption `"mr puzzles..."` false-triggered `CAPTCHA_WORDS` (`7b3147e`).
 5. `yt_fx_22` (`kosekibijou`): `scale=0.65` blurred OCR text/spaces and punctuation jittered (`1a239ed`: `scale=1.0` + `_canonicalize_ocr_shorts_caption`).
-6. `yt_fx_23`: `More options` landed in GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 GMS sync burst caused `"Process system isn't responding"` during typing -> `FastInputIME` `send_keys` hung >30s (`b3dbe8d`: dismiss ANR + retry atomic `set_text` on `send_keys` `TimeoutError` across all apps + tap exact YT recent suggestion fallback).
+6. `yt_fx_23`: `More options` landed in GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 low-RAM bloat (76 MB free; 42 junk User 0 pkgs removed by PM at 18:34) triggered `"Process system isn't responding"` during typing -> `FastInputIME` `send_keys` hung >30s (`b3dbe8d`: keep ANR dismiss + atomic `set_text` retry across apps + YT recent suggestion fallback).
 
 ## Live proof streak (target: 3/3 in a row, branch `5e4385d`)
-1. Prior clean passes on `d1b91d5`: `yt_fx_27` **PASS** (7/8 verified, `195.9s`, `100%` share), `yt_fx_28` **PASS** (4/7 verified, `136.1s`, `100%` share). `yt_fx_29` fixed in `b3dbe8d` (`send_keys` ANR self-heal). `yt_fx_30` (`hakosbaelz`, 6/6 watched, `0` ANR, `0` VPN drops, `feed_refreshed=true`) hit `@`/bracket/`!!`/trailing-`#` OCR spacing jitter (fixed in `5e4385d`).
-2. Fresh 3/3 streak on `5e4385d`: queuing `yt_fx_31` (1/3), then `yt_fx_32` (2/3), `yt_fx_33` (3/3).
+1. Prior clean passes on `d1b91d5`: `yt_fx_27` **PASS** (7/8, `195.9s`, `100%`), `yt_fx_28` **PASS** (4/7, `136.1s`, `100%`). `yt_fx_29` fixed in `b3dbe8d`; `yt_fx_30` OCR spacing jitter fixed in `5e4385d`.
+2. **Run 1/3 (`yt_fx_31`) — PASS** (`kosekibijou`, 3 distinct verified seed watches / 7 watched, `98.2s` verified / `214.7s` runner, `100%` verified share, `len_from_ui=6`, `avg_pct=0.74`, `feed_refreshed=true`, `4/4` stuck-swipe recovery, `0` VPN drops, `0` ANR, `0` cleanup errors).
+3. Next: run `yt_fx_32` (2/3) now, then `yt_fx_33` (3/3).
 
-## Current state (2026-12-16 18:40)
-- Branch `explore/nsf2-youtube` (`5e4385d`) is clean, synced with peer branches, and pushed to `Horali` (`55/55` targeted tests pass).
-- Queuing `yt_fx_31` (1/3) via `data/run_yt_probe.ps1` (waiting for Infinix to cool below `38.5 C`, `86%` battery unplugged).
+## Current state (2026-12-16 18:56)
+- Branch `explore/nsf2-youtube` (`5e4385d`) is clean, 0 peer commits ahead, pushed to `Horali`.
+- `yt_fx_31` passed (1/3) with `0` ANR after PM's User 0 cleanup; queuing `yt_fx_32` (2/3) via `data/run_yt_probe.ps1` (waits `< 38.5 C`, lock free).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
