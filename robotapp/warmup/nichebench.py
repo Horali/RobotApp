@@ -2320,17 +2320,18 @@ def sample_probe_feed(
                             if full:
                                 from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
 
+                                write_author = creator or creator_ref
                                 maybe_like_current_niche_item(
                                     worker,
                                     elements,
                                     target_id=item_id,
-                                    author_handle=creator_ref,
+                                    author_handle=write_author,
                                     caption=effective_caption,
                                 )
                                 maybe_follow_inline_niche_creator(
                                     worker,
                                     elements,
-                                    author_handle=creator_ref,
+                                    author_handle=write_author,
                                 )
                         finally:
                             gate.driver.end_item()
