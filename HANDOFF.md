@@ -58,6 +58,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- Watch variety (task in ClipMaker): `../ClipMaker/handoffs/watch-variety.md`, branch `feat/watch-variety`.
 - Phone slot swap + account guard (task in ClipMaker): `../ClipMaker/handoffs/phone-slot-swap.md`, branch `feat/phone-slot-swap`.
 - Brand files, no code edit per brand (Status: `waiting` on PM merge, ULTRA 2 Neon, worktree `RobotApp-brandfiles`, branch `feat/brand-files` pushed in 3 repos; touches ClipMaker, CustomBrowser): `handoffs/brand-files.md`.
 - TikTok Continue with Google (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-ttgoogle`): `handoffs/tiktok-google-signin.md`.
