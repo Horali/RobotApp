@@ -2492,11 +2492,26 @@ class YouTubeWarmup:
                 self.driver.safe_tap(skip)
                 self.driver.sleep(1.0)
                 return
+            player_el = next(
+                (
+                    e for e in els
+                    if e.area > 0
+                    and (
+                        e.says("Video player")
+                        or e.resource_id.endswith((":id/watch_player", ":id/player_view", ":id/player_fragment_container"))
+                    )
+                ),
+                None,
+            )
+            player_bottom = (player_el.bounds[3] + 40) if player_el is not None else None
             has_ad = any(
                 e.resource_id.endswith((":id/ad_progress_text", ":id/ad_countdown", ":id/ad_badge", ":id/skip_ad_button"))
-                or any(
-                    tok in f"{e.text} {e.desc}".lower()
-                    for tok in ("sponsored", "visit advertiser", "skip in ", "ad ·", "ad •", "skip ad")
+                or (
+                    (player_bottom is None or e.bounds == (0, 0, 0, 0) or e.bounds[1] <= player_bottom)
+                    and any(
+                        tok in f"{e.text} {e.desc}".lower()
+                        for tok in ("sponsored", "visit advertiser", "skip in ", "ad ·", "ad •", "skip ad")
+                    )
                 )
                 for e in els
             )

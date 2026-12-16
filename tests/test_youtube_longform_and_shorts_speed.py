@@ -319,3 +319,18 @@ def test_youtube_longform_player_control_play_pause_replay_button_strict() -> No
     ]
     assert is_real_video_player("youtube", playing, long_form=True) is True
     assert is_real_video_player("youtube", paused, long_form=True) is False
+
+    # Companion "Sponsored" card below portrait player (y=1400) must NOT reject real playing long-form video,
+    # whereas an in-player "Sponsored" ad overlay (y=600) MUST still reject.
+    with_below_ad = [
+        Element(resource_id="com.google.android.youtube:id/watch_player", desc="Video player", bounds=(0, 108, 1080, 716)),
+        *playing,
+        Element(text="Sponsored", bounds=(40, 1400, 260, 1450)),
+    ]
+    with_inplayer_ad = [
+        Element(resource_id="com.google.android.youtube:id/watch_player", desc="Video player", bounds=(0, 108, 1080, 716)),
+        *playing,
+        Element(text="Sponsored", bounds=(40, 600, 260, 650)),
+    ]
+    assert is_real_video_player("youtube", with_below_ad, long_form=True) is True
+    assert is_real_video_player("youtube", with_inplayer_ad, long_form=True) is False
