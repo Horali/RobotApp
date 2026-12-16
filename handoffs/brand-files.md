@@ -2,16 +2,19 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 19:08
+Updated: 2026-12-16 19:16
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 Touches: ClipMaker, CustomBrowser
 
 ## Current state
-- Step 1 DONE: Mapped all brand/niche readers across RobotApp, ClipMaker, and CustomBrowser in `docs/brand-files-map.md` (in `RobotApp-brandfiles`, `feat/brand-files`).
-- Next: Step 2 — design JSON schema + shared loader + drift check + convert the 4 current brands with 1:1 parity tests.
+- Step 1 DONE: `docs/brand-files-map.md` pushed (`RobotApp` `4478d81`).
+- Step 2 DONE: Schema (`presets/brands/schema.json`), identical stdlib loader (`brand_files.py`), 4 converted brand JSON files (G2G, Speed, Timmy, vtubers with exact 1:1 creator parity and frozen 273-term SHA-256), and drift check (`tools/sync_brand_files.py`) pushed in RobotApp and ClipMaker (`15/15` + `5/5` tests green).
+- Next: Step 3 — switch RobotApp and ClipMaker readers to brand files (with one-release fallback) and prove 1:1 parity.
 
 ## Decisions
-- Safest recommended design: store canonical brand files in `presets/brands/<brand_id>.json` (32-hex id or slug for test brands), validated by a strict zero-dependency schema validator module copied identically in RobotApp (`robotapp/warmup/brand_files.py`) and ClipMaker (`brand_files.py`) with a drift check (`tools/sync_brand_files.py` + `tools/sync_laptop_rules.py`). Keep `creators.py` legacy fallback for one release and keep `FROZEN_VTUBERS_TERMS` (273 terms) 100% bit-exact.
+- Shared loader `brand_files.py` is zero-dependency and byte-for-byte identical in `RobotApp/robotapp/warmup/brand_files.py` and `ClipMaker/brand_files.py`, enforced by `tools/sync_brand_files.py --check`.
+- Hard safety checks enforced in schema validation: rejects secret-like keys, GTA 6 off-limits, User 0 for non-G2G, Samsung models, and `uncapped=true` without `test_brand=true`. `phone_space_user` allows `null` for laptop/unprovisioned brands.
+- Keep `_LEGACY_BRANDS` / `laptop_rules.json` fallback for one release so pre-brand-files code cannot break during rollout.
 
 ## Goal and why
 Queen Hora will run 6 new brands soon (2 for her friend Une, 4 her own; phone and laptop). Today a brand's niche lives in Python: `robotapp/warmup/creators.py` BRANDS dict (names, main creator, fan pages, related creators) plus a `personas` row in `warmup.db`; `plan.py` niche_keywords/niche_match reads them. Make each brand ONE data file (e.g. `presets/brands/<brand_id>.json`, schema-checked) with: name, niche keywords and search queries, creators/fan pages, platforms (tt/ig/yt), device (phone space user id or laptop Chameleon profile ids), proxy id, email type per platform (devloop alias, gmail, google-signin), language/region, caps (or "test brand: uncapped"). Robot (phone) and laptop warmup both read it. Then the Chameleon New Brand wizard writes it.
