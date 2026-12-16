@@ -13,19 +13,29 @@ the shared outbox). Side searches never repeat on the same WIB day.
 
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager
 import json
 import logging
 import os
 import re
 import tempfile
+import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from ..config import REPO_ROOT
 from ..log import Secret
@@ -39,8 +49,19 @@ log = logging.getLogger("robotapp")
 VALID_QUERY_KINDS = frozenset({"core", "side", "creator", "hashtag"})
 VALID_DISCOVERY_KINDS = frozenset({"creator", "topic", "hashtag"})
 VALID_DISCOVERY_WHERES = frozenset({"title", "suggested_accounts", "others_searched", "channel", "caption"})
+DISCOVERY_MAX_LEN: dict[str, int] = {"creator": 80, "topic": 100, "hashtag": 48}
 QUERY_MEMORY_RETENTION_DAYS = 7
 MAX_OUTBOX_LINES = 10000
+_BRAND_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{1,63}")
+_URL_SCHEME_RE = re.compile(r"(?:https?://|ftp://|www\.|javascript:|data:)", re.IGNORECASE)
+_URL_DOMAIN_PATH_RE = re.compile(
+    r"(?:^|\s)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|io|gg|tv|co|me|ly|be|app|xyz|info|biz|ru|cn)/",
+    re.IGNORECASE,
+)
+_OFF_LIMITS_NAME_RE = re.compile(r"\b(?:gta[\s_-]*(?:6|vi)|grand[\s_-]+theft[\s_-]+auto[\s_-]*(?:6|vi))\b", re.IGNORECASE)
+_OFF_LIMITS_COMPACT = frozenset({"gta6", "gtavi", "grandtheftauto6", "grandtheftautovi"})
+_OUTBOX_LOCKS_GUARD = threading.Lock()
+_OUTBOX_THREAD_LOCKS: dict[str, threading.Lock] = {}
 _SECRET_KEY_TOKENS = (
     "password",
     "passwd",
@@ -54,19 +75,115 @@ _SECRET_KEY_TOKENS = (
 )
 
 
-def _coerce_plan_id(raw: Any) -> int | str | None:
-    if raw is None:
-        return None
-    if isinstance(raw, bool):
+def _coerce_plan_id(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, int):
-        return raw
+        return raw if raw > 0 else None
     s = str(raw).strip()
-    if not s:
+    if not s or not s.isascii() or not s.isdigit():
         return None
-    if s.isdigit():
-        return int(s)
-    return s
+    val = int(s)
+    return val if val > 0 else None
+
+
+def clean_discovery_text(kind: str, raw: str | None) -> str:
+    """Align discovery text with ClipMaker clean_entry_text(): strip Cc, reject URLs, cap by kind."""
+    clean_kind = (kind or "").strip().lower()
+    if clean_kind not in VALID_DISCOVERY_KINDS:
+        return ""
+    chars: list[str] = []
+    for ch in raw or "":
+        if ch in ("\r", "\n", "\t"):
+            chars.append(" ")
+            continue
+        if unicodedata.category(ch) == "Cc":
+            continue
+        chars.append(ch)
+    cleaned = " ".join("".join(chars).split()).strip()
+    if not cleaned:
+        return ""
+    if _URL_SCHEME_RE.search(cleaned) or _URL_DOMAIN_PATH_RE.search(cleaned):
+        return ""
+    max_len = DISCOVERY_MAX_LEN[clean_kind]
+    cleaned = cleaned[:max_len].strip()
+    if not cleaned or (clean_kind == "hashtag" and cleaned == "#"):
+        return ""
+    return cleaned
+
+
+def _quarantine_corrupt_file(path: Path, *, label: str) -> bool:
+    """Rename a corrupt JSON state file to ``<name>.corrupt.<ts>`` before starting fresh."""
+    ts = int(time.time())
+    dest = path.with_name(f"{path.name}.corrupt.{ts}")
+    if dest.exists():
+        dest = path.with_name(f"{path.name}.corrupt.{ts}.{uuid.uuid4().hex[:6]}")
+    try:
+        os.replace(path, dest)
+        log.warning("%s: quarantined corrupt file %s -> %s", label, path, dest.name)
+        return True
+    except OSError as exc:
+        log.warning("%s: failed to quarantine corrupt file %s: %s", label, path, exc)
+        return False
+
+
+def _get_outbox_thread_lock(lock_path: Path) -> threading.Lock:
+    key = str(lock_path.resolve())
+    with _OUTBOX_LOCKS_GUARD:
+        lock = _OUTBOX_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _OUTBOX_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _outbox_lock(outbox_path: Path, *, timeout_s: float = 10.0) -> Iterator[None]:
+    """Acquire per-path thread lock and cross-process advisory file lock on ``<outbox>.lock``."""
+    lock_path = outbox_path.with_name(f"{outbox_path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    tlock = _get_outbox_thread_lock(lock_path)
+    tlock.acquire()
+    fh = None
+    locked = False
+    try:
+        fh = lock_path.open("a+b")
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b"\0")
+            fh.flush()
+        deadline = time.monotonic() + max(0.5, float(timeout_s))
+        if os.name == "nt":
+            while True:
+                fh.seek(0)
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
+        else:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            locked = True
+        yield
+    finally:
+        if fh is not None:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                fh.close()
+            except OSError:
+                pass
+        tlock.release()
 
 
 def norm_query_text(text: str) -> str:
@@ -85,7 +202,12 @@ def _is_off_limits_brand(brand_id: str) -> bool:
     raw = (brand_id or "").strip().lower()
     if not raw:
         return False
-    return raw in OFF_LIMITS_BRANDS or any(raw == b[:8] for b in OFF_LIMITS_BRANDS)
+    if raw in OFF_LIMITS_BRANDS or any(raw == b[:8] for b in OFF_LIMITS_BRANDS):
+        return True
+    compact = re.sub(r"[^a-z0-9]+", "", raw)
+    if compact in _OFF_LIMITS_COMPACT:
+        return True
+    return bool(_OFF_LIMITS_NAME_RE.search(raw))
 
 
 def _as_wib(now: datetime | None) -> datetime:
@@ -178,23 +300,45 @@ class QueryMemory:
     def __init__(self, path: Path | None) -> None:
         self.path = Path(path) if path is not None else None
         self._mem: dict[str, Any] = {"version": 1, "entries": []}
+        self._last_load_failed = False
+
+    def _load_state(self) -> tuple[dict[str, Any], bool]:
+        if self.path is None:
+            return self._mem, True
+        if not self.path.exists():
+            return {"version": 1, "entries": []}, True
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except OSError as exc:
+            log.warning("query_memory: read failed (%s): %s", self.path, exc)
+            return {"version": 1, "entries": []}, False
+        except UnicodeDecodeError:
+            quarantined = _quarantine_corrupt_file(self.path, label="query_memory")
+            return {"version": 1, "entries": []}, quarantined
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            quarantined = _quarantine_corrupt_file(self.path, label="query_memory")
+            return {"version": 1, "entries": []}, quarantined
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("entries"), list):
+            quarantined = _quarantine_corrupt_file(self.path, label="query_memory")
+            return {"version": 1, "entries": []}, quarantined
+        return {
+            "version": int(parsed.get("version") or 1),
+            "entries": [dict(e) for e in parsed["entries"] if isinstance(e, dict)],
+        }, True
 
     def _load(self) -> dict[str, Any]:
-        if self.path is None:
-            return self._mem
-        if not self.path.is_file():
-            return {"version": 1, "entries": []}
-        try:
-            parsed = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            return {"version": 1, "entries": []}
-        if not isinstance(parsed, dict) or not isinstance(parsed.get("entries"), list):
-            return {"version": 1, "entries": []}
-        return {"version": int(parsed.get("version") or 1), "entries": [dict(e) for e in parsed["entries"] if isinstance(e, dict)]}
+        store, ok_to_save = self._load_state()
+        self._last_load_failed = not ok_to_save
+        return store
 
     def _save(self, store: dict[str, Any]) -> None:
         if self.path is None:
             self._mem = store
+            return
+        if self._last_load_failed:
+            log.warning("query_memory: refusing to overwrite %s after load OSError", self.path)
             return
         try:
             _atomic_write_json(self.path, store)
@@ -262,12 +406,13 @@ class QueryMemory:
         return {k: (counts[k], latest.get(k, "")) for k in counts}
 
     def day_counts(self, brand: str, app: str, day: str) -> tuple[int, int]:
-        """Return ``(core_count, non_core_count)`` recorded for ``day``."""
+        """Return ``(core_count, side_count)`` recorded for ``day`` (excluding ``creator`` entries)."""
         core = side = 0
         for entry in self.entries_for_day(brand, app, day):
-            if str(entry.get("kind") or "") == "core":
+            kind = str(entry.get("kind") or "")
+            if kind == "core":
                 core += 1
-            else:
+            elif kind in ("side", "hashtag"):
                 side += 1
         return core, side
 
@@ -297,7 +442,11 @@ class QueryMemory:
             "plan_id": str(plan_id or "").strip(),
             "ts": now_wib.isoformat(timespec="seconds"),
         }
-        store = self._load()
+        store, ok_to_save = self._load_state()
+        self._last_load_failed = not ok_to_save
+        if not ok_to_save:
+            log.warning("query_memory: skipping save to %s because prior load failed", self.path)
+            return None
         entries = self._prune(store.get("entries", []), now_wib)
         entries.append(rec)
         store["entries"] = entries[-2000:]
@@ -373,25 +522,39 @@ class SearchPlanBridgeClient:
         try:
             self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
             line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-            with self.outbox_path.open("a", encoding="utf-8", newline="\n") as fh:
-                fh.write(line)
-            self._trim_outbox_if_oversized()
+            with _outbox_lock(self.outbox_path):
+                with self.outbox_path.open("a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(line)
+                self._trim_outbox_if_oversized_locked()
             return True
         except OSError as exc:
             log.warning("search_plan: outbox append failed (%s): %s", self.outbox_path, exc)
             return False
 
-    def _trim_outbox_if_oversized(self) -> None:
+    def _trim_outbox_if_oversized_locked(self) -> None:
         if self.outbox_path is None or not self.outbox_path.is_file():
             return
         try:
             if self.outbox_path.stat().st_size < 4 * 1024 * 1024:
                 return
-            lines = [ln for ln in self.outbox_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            lines = [
+                ln
+                for ln in self.outbox_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                if ln.strip()
+            ]
             if len(lines) <= MAX_OUTBOX_LINES:
                 return
             self._rewrite_outbox(lines[-MAX_OUTBOX_LINES:])
-        except OSError:
+        except (OSError, UnicodeDecodeError):
+            pass
+
+    def _trim_outbox_if_oversized(self) -> None:
+        if self.outbox_path is None or not self.outbox_path.is_file():
+            return
+        try:
+            with _outbox_lock(self.outbox_path):
+                self._trim_outbox_if_oversized_locked()
+        except (OSError, UnicodeDecodeError):
             pass
 
     def _rewrite_outbox(self, lines: list[str]) -> None:
@@ -404,7 +567,7 @@ class SearchPlanBridgeClient:
                 pass
             return
         self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.outbox_path.with_name(f".{self.outbox_path.name}.{os.getpid()}.tmp")
+        tmp = self.outbox_path.with_name(f".{self.outbox_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             tmp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
             os.replace(tmp, self.outbox_path)
@@ -415,39 +578,46 @@ class SearchPlanBridgeClient:
                 except OSError:
                     pass
 
+    def _count_search_plan_lines(self, lines: list[str]) -> int:
+        mine = 0
+        for ln in lines:
+            try:
+                if self._is_search_plan_outbox_record(json.loads(ln)):
+                    mine += 1
+            except ValueError:
+                pass
+        return mine
+
     def flush_outbox(self, *, max_items: int | None = None) -> tuple[int, int]:
         """Deliver queued search-plan/discovery lines in FIFO order while preserving other outbox lines."""
         if self.outbox_path is None or not self.outbox_path.is_file():
             return 0, 0
         try:
-            raw_lines = [ln for ln in self.outbox_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        except OSError:
+            with _outbox_lock(self.outbox_path):
+                if not self.outbox_path.is_file():
+                    return 0, 0
+                raw_lines = [
+                    ln
+                    for ln in self.outbox_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    if ln.strip()
+                ]
+        except (OSError, UnicodeDecodeError):
             return 0, 0
         if not raw_lines or not self.base_url:
-            mine = 0
-            for ln in raw_lines:
-                try:
-                    if self._is_search_plan_outbox_record(json.loads(ln)):
-                        mine += 1
-                except ValueError:
-                    pass
-            return 0, mine
+            return 0, self._count_search_plan_lines(raw_lines)
 
         sent = 0
         remaining_mine = 0
-        kept_lines: list[str] = []
+        removed_indices: set[int] = set()
         stopped = False
         for idx, raw in enumerate(raw_lines):
             try:
                 parsed = json.loads(raw)
             except ValueError:
-                kept_lines.append(raw)
                 continue
             if not self._is_search_plan_outbox_record(parsed):
-                kept_lines.append(raw)
                 continue
             if stopped or (max_items is not None and sent >= max_items):
-                kept_lines.append(raw)
                 remaining_mine += 1
                 continue
             endpoint = str(parsed["endpoint"])
@@ -456,26 +626,49 @@ class SearchPlanBridgeClient:
                 status, _ = self._request("POST", endpoint, body)
                 if 200 <= status < 300:
                     sent += 1
-                elif status in (400, 422):
+                    removed_indices.add(idx)
+                elif status in (400, 403, 422):
                     log.warning("search_plan: dropping rejected outbox line (%d) for %s", status, endpoint)
+                    removed_indices.add(idx)
                 else:
                     # Keep 404/429/5xx queued (404 can occur before search-plan API lands).
                     self._down_until = self._clock() + self.down_cooldown_s
-                    kept_lines.append(raw)
                     remaining_mine += 1
                     stopped = True
             except (urllib.error.URLError, TimeoutError, OSError, ValueError):
                 self._down_until = self._clock() + self.down_cooldown_s
-                kept_lines.append(raw)
                 remaining_mine += 1
                 stopped = True
 
         if not stopped and sent > 0:
             self._down_until = 0.0
-        if sent > 0 or len(kept_lines) != len(raw_lines):
+        if removed_indices:
             try:
-                self._rewrite_outbox(kept_lines)
-            except OSError as exc:
+                with _outbox_lock(self.outbox_path):
+                    current_lines = (
+                        [
+                            ln
+                            for ln in self.outbox_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                            if ln.strip()
+                        ]
+                        if self.outbox_path.is_file()
+                        else []
+                    )
+                    if current_lines[: len(raw_lines)] == raw_lines:
+                        final_lines = [
+                            ln for i, ln in enumerate(raw_lines) if i not in removed_indices
+                        ] + current_lines[len(raw_lines) :]
+                    else:
+                        to_drop = Counter(raw_lines[i] for i in removed_indices)
+                        final_lines = []
+                        for ln in current_lines:
+                            if to_drop.get(ln, 0) > 0:
+                                to_drop[ln] -= 1
+                            else:
+                                final_lines.append(ln)
+                    self._rewrite_outbox(final_lines)
+                    remaining_mine = self._count_search_plan_lines(final_lines)
+            except (OSError, UnicodeDecodeError) as exc:
                 log.warning("search_plan: outbox rewrite failed (%s): %s", self.outbox_path, exc)
         return sent, remaining_mine
 
@@ -505,19 +698,20 @@ class SearchPlanBridgeClient:
             self.flush_outbox(max_items=25)
 
         queries: list[PlanQuery] = []
-        seen_q: set[str] = set()
+        seen_non_core: set[str] = set()
         for item in payload.get("queries") or ():
             if not isinstance(item, dict):
                 continue
             text = " ".join(str(item.get("text") or "").strip().split())
             if not text:
                 continue
-            nt = norm_query_text(text)
-            if nt in seen_q:
-                continue
-            seen_q.add(nt)
             raw_kind = str(item.get("kind") or "side").strip().lower()
             kind = raw_kind if raw_kind in VALID_QUERY_KINDS else "side"
+            nt = norm_query_text(text)
+            if kind != "core":
+                if nt in seen_non_core:
+                    continue
+                seen_non_core.add(nt)
             raw_id = item.get("id")
             pid = "" if raw_id is None else str(raw_id).strip()
             queries.append(PlanQuery(id=pid, text=text, kind=kind))
@@ -551,7 +745,7 @@ class SearchPlanBridgeClient:
             if 200 <= status < 300:
                 self._down_until = 0.0
                 return True
-            if status in (400, 422):
+            if status in (400, 403, 422):
                 log.warning("search_plan: bridge rejected POST %s with %d", endpoint, status)
                 return False
             self._down_until = self._clock() + self.down_cooldown_s
@@ -600,7 +794,7 @@ class SearchPlanBridgeClient:
         clean_id = (brand_id or "").strip()
         clean_kind = (kind or "").strip().lower()
         clean_where = (where or "").strip().lower()
-        clean_text = " ".join((text or "").strip().split())[:120]
+        clean_text = clean_discovery_text(clean_kind, text)
         if (
             not clean_id
             or _is_off_limits_brand(clean_id)
@@ -630,11 +824,21 @@ def load_brand_file_queries(
 ) -> tuple[str, list[str]]:
     """Read optional ``presets/brands/<brand_id>.json`` fallback queries (returns ``(anchor, queries)``)."""
     clean_id = (brand_id or "").strip()
-    if not clean_id or _is_off_limits_brand(clean_id):
+    if (
+        not clean_id
+        or _is_off_limits_brand(clean_id)
+        or _is_off_limits_brand(brand_name)
+        or not _BRAND_ID_RE.fullmatch(clean_id.lower())
+    ):
         return "", []
     base = brand_files_dir or (REPO_ROOT / "presets" / "brands")
-    candidates = [base / f"{clean_id}.json"]
-    if not candidates[0].is_file() and base.is_dir():
+    try:
+        base_resolved = base.resolve()
+    except OSError:
+        return "", []
+    direct = base / f"{clean_id}.json"
+    candidates = [direct]
+    if not direct.is_file() and base.is_dir():
         for p in sorted(base.glob("*.json")):
             if p.name == "schema.json":
                 continue
@@ -643,7 +847,10 @@ def load_brand_file_queries(
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            resolved = path.resolve()
+            if not resolved.is_relative_to(base_resolved):
+                continue
+            data = json.loads(resolved.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         if not isinstance(data, dict):
@@ -651,12 +858,37 @@ def load_brand_file_queries(
         file_bid = str(data.get("brand_id") or "").strip().lower()
         file_name = str(data.get("name") or "").strip().lower()
         aliases = {str(a).strip().lower() for a in (data.get("aliases") or ()) if str(a).strip()}
-        if path != base / f"{clean_id}.json":
+        if (
+            _is_off_limits_brand(file_bid)
+            or _is_off_limits_brand(file_name)
+            or any(_is_off_limits_brand(a) for a in aliases)
+        ):
+            continue
+        if path != direct:
             want_name = (brand_name or "").strip().lower()
             if file_bid != clean_id.lower() and (not want_name or (want_name != file_name and want_name not in aliases)):
                 continue
         niche = data.get("niche") if isinstance(data.get("niche"), dict) else {}
-        anchor = str(data.get("anchor_query") or niche.get("anchor_query") or niche.get("topic") or "").strip()
+        niche_anchors = niche.get("anchor_queries")
+        first_niche_anchor = (
+            next((str(a).strip() for a in niche_anchors if isinstance(a, str) and str(a).strip()), "")
+            if isinstance(niche_anchors, list)
+            else ""
+        )
+        top_anchors = data.get("anchor_queries")
+        first_top_anchor = (
+            next((str(a).strip() for a in top_anchors if isinstance(a, str) and str(a).strip()), "")
+            if isinstance(top_anchors, list)
+            else ""
+        )
+        anchor = str(
+            data.get("anchor_query")
+            or first_top_anchor
+            or first_niche_anchor
+            or niche.get("anchor_query")
+            or niche.get("topic")
+            or ""
+        ).strip()
         raw_queries = data.get("search_queries") or niche.get("search_queries") or []
         queries = [" ".join(str(q).strip().split()) for q in raw_queries if isinstance(q, str) and str(q).strip()]
         if anchor or queries:
@@ -759,11 +991,17 @@ class SessionSearchPlan:
         self.client = client
         self.wall_clock = wall_clock
         self._used_in_session: set[str] = set()
-        self._query_lookup: dict[str, PlanQuery] = {q.norm: q for q in plan.queries}
+        self._query_lookup: dict[str, PlanQuery] = {}
+        for q in plan.queries:
+            if q.norm not in self._query_lookup or q.is_core:
+                self._query_lookup[q.norm] = q
         self._creator_lookup: dict[str, PlanCreator] = {}
         for c in plan.creators:
             self._creator_lookup[c.norm] = c
             self._creator_lookup[norm_query_text(c.text)] = c
+            compact = re.sub(r"[^a-z0-9]+", "", c.norm)
+            if len(compact) >= 4:
+                self._creator_lookup.setdefault(compact, c)
         self.active_query_id: str | None = None
         self.active_query_text: str = ""
         self.active_query_kind: str = ""
@@ -837,13 +1075,16 @@ class SessionSearchPlan:
             allow_brand_file_fallback=allow_brand_file_fallback,
         )
         self.plan = SearchPlan(queries=fb.queries, creators=self.plan.creators, source=fb.source)
-        self._query_lookup = {q.norm: q for q in self.plan.queries}
+        self._query_lookup = {}
+        for q in self.plan.queries:
+            if q.norm not in self._query_lookup or q.is_core:
+                self._query_lookup[q.norm] = q
 
     def _today(self) -> str:
         return _as_wib(self.wall_clock()).strftime("%Y-%m-%d")
 
     def ordered_queries(self, *, limit: int | None = None, include_used_in_session: bool = False) -> list[PlanQuery]:
-        """Return today's ordered queries: no side query repeated today, >=60% core share in fallback."""
+        """Return today's ordered queries: no side query repeated today, >=60% core prefix in BOTH bridge & fallback."""
         day = self._today()
         bref = self.brand_id or self.brand_name
         used_side_texts, used_side_ids = self.memory.used_side_today(bref, self.app, day)
@@ -857,57 +1098,89 @@ class SessionSearchPlan:
                     return False
             return True
 
-        if self.plan.source == "bridge":
-            eligible = [q for q in self.plan.queries if _eligible(q)]
-            # Preserve bridge order, rotating cores already used today behind unused cores so consecutive
-            # sessions do not hammer the exact same top query when multiple cores exist.
-            unused_cores = [q for q in eligible if q.is_core and core_usage.get(q.norm, (0, ""))[0] == 0]
-            used_cores = sorted(
-                [q for q in eligible if q.is_core and core_usage.get(q.norm, (0, ""))[0] > 0],
-                key=lambda q: core_usage.get(q.norm, (0, "")),
-            )
-            core_iter = iter(unused_cores + used_cores)
-            out: list[PlanQuery] = []
-            for q in eligible:
-                if q.is_core:
-                    out.append(next(core_iter))
-                else:
-                    out.append(q)
-            return out[:limit] if limit is not None else out
+        # Deduplicate distinct cores for LRU rotation while preserving plan order on ties.
+        all_cores: list[PlanQuery] = []
+        seen_core_norms: set[str] = set()
+        for q in self.plan.queries:
+            if q.is_core and q.norm not in seen_core_norms:
+                seen_core_norms.add(q.norm)
+                all_cores.append(q)
 
-        # Local fallback: enforce >= 60% daily core share (2 * c >= 3 * (s + 1) before inserting a side query)
-        # while rotating core queries LRU and excluding any side query already used today.
-        cores = [q for q in self.plan.queries if q.is_core and _eligible(q)]
-        sides = [q for q in self.plan.queries if not q.is_core and _eligible(q)]
-        cores.sort(key=lambda q: core_usage.get(q.norm, (0, "")))
+        eligible_core_norms = {q.norm for q in all_cores if _eligible(q)}
+        sides: list[PlanQuery] = []
+        seen_side_norms: set[str] = set()
+        for q in self.plan.queries:
+            if not q.is_core and _eligible(q) and q.norm not in seen_side_norms:
+                seen_side_norms.add(q.norm)
+                sides.append(q)
+
+        if not eligible_core_norms and not sides:
+            return []
+
+        # Track simulated usage counts so cycling all_cores rotates LRU across all core queries.
+        sim_core_state: dict[str, list[Any]] = {}
+        for idx, q in enumerate(all_cores):
+            uses, last_ts = core_usage.get(q.norm, (0, ""))
+            in_sess_penalty = 0 if q.norm in eligible_core_norms else 1
+            sim_core_state[q.norm] = [uses, last_ts, in_sess_penalty, idx, 0]
+
+        pick_seq = 0
+
+        def _pick_next_core() -> PlanQuery | None:
+            nonlocal pick_seq
+            if not all_cores:
+                return None
+            best = min(
+                all_cores,
+                key=lambda q: (
+                    sim_core_state[q.norm][0],  # least used today (plus simulated picks)
+                    sim_core_state[q.norm][1],  # oldest timestamp
+                    sim_core_state[q.norm][2],  # unused in current session first
+                    sim_core_state[q.norm][4],  # least recently picked in this ordered_queries call
+                    sim_core_state[q.norm][3],  # original plan order
+                ),
+            )
+            pick_seq += 1
+            sim_core_state[best.norm][0] += 1
+            sim_core_state[best.norm][2] = 1
+            sim_core_state[best.norm][4] = pick_seq
+            return best
 
         c_count, s_count = self.memory.day_counts(bref, self.app, day)
-        out = []
-        core_idx = 0
+        out: list[PlanQuery] = []
+        emitted_eligible_cores: set[str] = set()
         side_idx = 0
-        max_len = limit if limit is not None else (len(cores) + len(sides))
-        while len(out) < max_len and (core_idx < len(cores) or side_idx < len(sides)):
-            allow_side = side_idx < len(sides) and (
-                (c_count >= 1 and 2 * c_count >= 3 * (s_count + 1)) or core_idx >= len(cores)
-            )
+        # Enforce >= 60% daily core share on every prefix: 2 * c_count >= 3 * (s_count + 1)
+        # before emitting any side query. Cycle all_cores LRU whenever more core share is required.
+        max_steps = limit if limit is not None else max(len(self.plan.queries), len(all_cores) + 3 * len(sides) + 4)
+        while len(out) < max_steps:
+            if limit is None and side_idx >= len(sides) and len(emitted_eligible_cores) >= len(eligible_core_norms):
+                break
+            allow_side = side_idx < len(sides) and c_count >= 1 and 2 * c_count >= 3 * (s_count + 1)
             if allow_side:
                 out.append(sides[side_idx])
                 side_idx += 1
                 s_count += 1
-            elif core_idx < len(cores):
-                out.append(cores[core_idx])
-                core_idx += 1
+            elif all_cores:
+                picked_core = _pick_next_core()
+                if picked_core is None:
+                    break
+                out.append(picked_core)
+                if picked_core.norm in eligible_core_norms:
+                    emitted_eligible_cores.add(picked_core.norm)
                 c_count += 1
             else:
                 break
-        return out
+        return out[:limit] if limit is not None else out
 
     def next_query(self, *, for_re_search: bool = False, advance: bool = False) -> PlanQuery | None:
+        distinct_cores = {q.norm for q in self.plan.queries if q.is_core}
         if (
             for_re_search
             and not self._used_in_session
             and self.plan.source != "bridge"
             and len(self.plan.queries) > 1
+            and (not self.plan.queries[0].is_core or len(distinct_cores) > 1)
         ):
             self._used_in_session.add(self.plan.queries[0].norm)
         items = self.ordered_queries(limit=1)
@@ -924,6 +1197,9 @@ class SessionSearchPlan:
         nt = norm_query_text(query_text)
         if nt in self._query_lookup:
             return self._query_lookup[nt]
+        pc = self.plan_creator_for(query_text)
+        if pc is not None:
+            return PlanQuery(id=pc.id, text=pc.text, kind="creator")
         return PlanQuery(id="", text=query_text.strip(), kind="side")
 
     def plan_creator_for(self, handle_or_name: str) -> PlanCreator | None:
@@ -931,7 +1207,12 @@ class SessionSearchPlan:
         if nh and nh in self._creator_lookup:
             return self._creator_lookup[nh]
         nq = norm_query_text(handle_or_name)
-        return self._creator_lookup.get(nq)
+        if nq and nq in self._creator_lookup:
+            return self._creator_lookup[nq]
+        compact = re.sub(r"[^a-z0-9]+", "", nh or nq)
+        if len(compact) >= 4:
+            return self._creator_lookup.get(compact)
+        return None
 
     def rank_seed_targets(self, targets: list[Any]) -> list[Any]:
         """Prioritize allowlisted SeedTargets present in today's vetted bridge creator list without loosening allowlists."""
@@ -960,6 +1241,21 @@ class SessionSearchPlan:
 
         return sorted(targets, key=_rank)
 
+    def set_active_source(self, entry_id: int | str | None, *, text: str = "", kind: str = "") -> None:
+        """Set the active parent search/creator entry ID used for max-1-hop discovery attribution."""
+        clean_id = "" if entry_id is None else str(entry_id).strip()
+        self.active_query_id = clean_id or None
+        if text:
+            self.active_query_text = text.strip()
+        if kind:
+            self.active_query_kind = kind.strip()
+
+    def clear_active_query(self) -> None:
+        """Clear active search/creator source attribution upon leaving search/seed surfaces."""
+        self.active_query_id = None
+        self.active_query_text = ""
+        self.active_query_kind = ""
+
     def note_query_started(self, query_text: str) -> PlanQuery:
         pq = self.plan_query_for(query_text)
         self._used_in_session.add(pq.norm)
@@ -968,13 +1264,32 @@ class SessionSearchPlan:
         self.active_query_kind = pq.kind
         return pq
 
-    def mark_query_used(self, query_text: str, *, ok: bool = True) -> PlanQuery:
+    def mark_query_used(
+        self,
+        query_text: str,
+        *,
+        ok: bool = True,
+        kind: str | None = None,
+        preserve_active_source: bool = False,
+    ) -> PlanQuery:
         """Record a completed search in local query memory and notify bridge (or outbox)."""
         pq = self.plan_query_for(query_text)
+        if (
+            kind
+            and kind in VALID_QUERY_KINDS
+            and not pq.id
+            and pq.norm not in self._query_lookup
+        ):
+            pq = PlanQuery(id=pq.id, text=pq.text, kind=kind)
         self._used_in_session.add(pq.norm)
-        self.active_query_id = pq.id or None
-        self.active_query_text = pq.text
-        self.active_query_kind = pq.kind
+        if pq.id:
+            self.active_query_id = pq.id
+            self.active_query_text = pq.text
+            self.active_query_kind = pq.kind
+        elif not (preserve_active_source and self.active_query_id is not None):
+            self.active_query_id = None
+            self.active_query_text = pq.text
+            self.active_query_kind = pq.kind
         if not ok:
             return pq
         now_wib = _as_wib(self.wall_clock())
@@ -996,6 +1311,8 @@ class SessionSearchPlan:
         pc = self.plan_creator_for(handle_or_name)
         if pc is None or not ok:
             return pc
+        if pc.id:
+            self.set_active_source(pc.id, text=pc.text, kind="creator")
         now_wib = _as_wib(self.wall_clock())
         bref = self.brand_id or self.brand_name
         self.memory.record_used(bref, self.app, pc.text, kind="creator", plan_id=pc.id, now=now_wib)

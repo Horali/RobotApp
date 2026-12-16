@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from ..window import WIB
-from .plan import OFF_LIMITS_BRANDS, norm_handle, stable_target_id
+from .plan import norm_handle, stable_target_id
 from .search_budget import normalize_app
+from .search_plan import _is_off_limits_brand, _quarantine_corrupt_file
 from .seed_steer import strip_bidi
 
 log = logging.getLogger("robotapp")
@@ -27,6 +28,7 @@ WATCHED_TTL_DAYS = 5
 MAX_ENTRIES_PER_BUCKET = 2500
 _MIN_EXACT_TITLE_LEN = 10
 _MIN_SUBSTR_TITLE_LEN = 14
+_MIN_CREATORLESS_SUBSTR_LEN = 20
 
 _T = TypeVar("_T")
 
@@ -40,11 +42,12 @@ _YT_META_SEGMENT_RE = re.compile(
     r"go\s+to\s+channel|"
     r"action\s+menu|"
     r"more\s+options|"
-    r"\d+(?:\.\d+)?\s*[kmb]?\s+views?|"
+    r"\d+(?:[.,]\d+)?\s*(?:[kmb]|thousand|million|billion)?\s+views?|"
     r"no\s+views?|"
     r"\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|"
     r"streamed\s+\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|"
     r"(?:\d+\s+hours?,?\s*)?(?:\d+\s+minutes?,?\s*)?\d+\s+seconds?|"
+    r"(?:\d+\s+hours?,?\s*)?\d+\s+minutes?|"
     r"\d{1,2}:\d{2}(?::\d{2})?|"
     r"play\s+(?:video|short)|"
     r"shorts"
@@ -67,13 +70,6 @@ def _brand_key(brand: str) -> str:
     if re.fullmatch(r"[0-9a-f]{32}", raw):
         return raw[:8]
     return " ".join(raw.split())
-
-
-def _is_off_limits_brand(brand: str) -> bool:
-    raw = (brand or "").strip().lower()
-    if not raw:
-        return False
-    return raw in OFF_LIMITS_BRANDS or any(raw == b[:8] for b in OFF_LIMITS_BRANDS)
 
 
 def _as_wib(now: datetime | None) -> datetime:
@@ -112,8 +108,8 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
                 pass
 
 
-def extract_card_creator_and_title(card_label: str) -> tuple[str, str]:
-    """Extract normalized ``(creator_hint, clean_title)`` from a YouTube/TikTok/IG card or tile label."""
+def strip_youtube_card_metadata(card_label: str) -> tuple[str, str]:
+    """Strip trailing YouTube metadata segments from the right, preserving hyphenated titles and casing."""
     text = " ".join(strip_bidi(card_label or "").replace("\xa0", " ").split()).strip()
     if not text:
         return "", ""
@@ -127,28 +123,58 @@ def extract_card_creator_and_title(card_label: str) -> tuple[str, str]:
     text = _YT_PLAY_SUFFIX_RE.sub("", text).strip()
     if " - " in text:
         segments = [seg.strip() for seg in text.split(" - ") if seg.strip()]
-        kept: list[str] = []
-        for idx, seg in enumerate(segments):
+        end = len(segments)
+        stripped_meta = False
+        while end > 1:
+            seg = segments[end - 1]
             low = seg.casefold()
-            if low == "go to channel" and idx + 1 < len(segments):
-                if not creator_hint:
-                    creator_hint = norm_handle(segments[idx + 1])
+            if _YT_META_SEGMENT_RE.match(low):
+                end -= 1
+                stripped_meta = True
                 continue
             if low.startswith("go to channel "):
                 if not creator_hint:
                     creator_hint = norm_handle(seg[len("go to channel ") :])
+                end -= 1
+                stripped_meta = True
                 continue
-            if idx > 0 and segments[idx - 1].casefold() == "go to channel":
+            if low == "go to channel":
+                end -= 1
+                stripped_meta = True
                 continue
-            if _YT_META_SEGMENT_RE.match(low):
+            if end >= 2 and segments[end - 2].casefold() == "go to channel":
+                if not creator_hint:
+                    creator_hint = norm_handle(seg)
+                end -= 2
+                stripped_meta = True
                 continue
-            kept.append(seg)
-        if kept:
-            text = kept[0]
+            if end >= 2 and segments[end - 2].casefold().startswith("go to channel "):
+                prev_creator = norm_handle(segments[end - 2][len("go to channel ") :])
+                if prev_creator and norm_handle(seg) == prev_creator:
+                    if not creator_hint:
+                        creator_hint = prev_creator
+                    end -= 2
+                    stripped_meta = True
+                    continue
+            if stripped_meta and end >= 2 and _YT_META_SEGMENT_RE.match(segments[end - 2].casefold()):
+                if not creator_hint:
+                    creator_hint = norm_handle(seg)
+                end -= 1
+                continue
+            break
+        text = " - ".join(segments[:end])
 
     text = _TRAILING_VIEWS_AGE_RE.sub("", text).strip()
     text = _TRAILING_DUR_RE.sub("", text).strip()
     text = _TRAILING_MORE_RE.sub("", text).strip()
+    return creator_hint, text
+
+
+def extract_card_creator_and_title(card_label: str) -> tuple[str, str]:
+    """Extract normalized ``(creator_hint, clean_title)`` from a YouTube/TikTok/IG card or tile label."""
+    creator_hint, text = strip_youtube_card_metadata(card_label)
+    if not text and not creator_hint:
+        return "", ""
     clean_title = " ".join(text.casefold().split())[:180]
     return creator_hint, clean_title
 
@@ -168,7 +194,11 @@ def _creators_compatible(a: str, b: str) -> bool:
         return True
     compact_a = re.sub(r"[^a-z0-9]+", "", na)
     compact_b = re.sub(r"[^a-z0-9]+", "", nb)
-    if compact_a and compact_b and (compact_a == compact_b or compact_a in compact_b or compact_b in compact_a):
+    if (
+        len(compact_a) >= 4
+        and len(compact_b) >= 4
+        and (compact_a == compact_b or compact_a in compact_b or compact_b in compact_a)
+    ):
         return True
     return False
 
@@ -180,23 +210,42 @@ class WatchedVideoMemory:
         self.path = Path(path) if path is not None else None
         self.ttl_days = max(1, int(ttl_days))
         self._mem: dict[str, Any] = {"version": 1, "buckets": {}}
+        self._last_load_failed = False
+
+    def _load_state(self) -> tuple[dict[str, Any], bool]:
+        if self.path is None:
+            return self._mem, True
+        if not self.path.exists():
+            return {"version": 1, "buckets": {}}, True
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except OSError as exc:
+            log.warning("watched_memory: read failed (%s): %s", self.path, exc)
+            return {"version": 1, "buckets": {}}, False
+        except UnicodeDecodeError:
+            quarantined = _quarantine_corrupt_file(self.path, label="watched_memory")
+            return {"version": 1, "buckets": {}}, quarantined
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            quarantined = _quarantine_corrupt_file(self.path, label="watched_memory")
+            return {"version": 1, "buckets": {}}, quarantined
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("buckets"), dict):
+            quarantined = _quarantine_corrupt_file(self.path, label="watched_memory")
+            return {"version": 1, "buckets": {}}, quarantined
+        return {"version": int(parsed.get("version") or 1), "buckets": dict(parsed["buckets"])}, True
 
     def _load(self) -> dict[str, Any]:
-        if self.path is None:
-            return self._mem
-        if not self.path.is_file():
-            return {"version": 1, "buckets": {}}
-        try:
-            parsed = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            return {"version": 1, "buckets": {}}
-        if not isinstance(parsed, dict) or not isinstance(parsed.get("buckets"), dict):
-            return {"version": 1, "buckets": {}}
-        return {"version": int(parsed.get("version") or 1), "buckets": dict(parsed["buckets"])}
+        store, ok_to_save = self._load_state()
+        self._last_load_failed = not ok_to_save
+        return store
 
     def _save(self, store: dict[str, Any]) -> None:
         if self.path is None:
             self._mem = store
+            return
+        if self._last_load_failed:
+            log.warning("watched_memory: refusing to overwrite %s after load OSError", self.path)
             return
         try:
             _atomic_write_json(self.path, store)
@@ -272,11 +321,12 @@ class WatchedVideoMemory:
             if clean_title and rec_title and len(clean_title) >= _MIN_EXACT_TITLE_LEN and clean_title == rec_title:
                 if _creators_compatible(clean_creator, rec_creator):
                     return True
-            if rec_title and len(rec_title) >= _MIN_SUBSTR_TITLE_LEN:
+            min_sub = _MIN_SUBSTR_TITLE_LEN if (clean_creator and rec_creator) else _MIN_CREATORLESS_SUBSTR_LEN
+            if rec_title and len(rec_title) >= min_sub:
                 if (clean_title and rec_title in clean_title) or (raw_card_norm and rec_title in raw_card_norm):
                     if _creators_compatible(clean_creator, rec_creator):
                         return True
-            if clean_title and len(clean_title) >= _MIN_SUBSTR_TITLE_LEN and rec_title and clean_title in rec_title:
+            if clean_title and len(clean_title) >= min_sub and rec_title and clean_title in rec_title:
                 if _creators_compatible(clean_creator, rec_creator):
                     return True
         return False
@@ -312,7 +362,11 @@ class WatchedVideoMemory:
             "watched_at": now_wib.isoformat(timespec="seconds"),
         }
 
-        store = self._load()
+        store, ok_to_save = self._load_state()
+        self._last_load_failed = not ok_to_save
+        if not ok_to_save:
+            log.warning("watched_memory: skipping save to %s because prior load failed", self.path)
+            return None
         bkey = self._bucket_key(brand, norm_plat)
         active = self._active_entries(store, bkey, now_wib)
         filtered = [

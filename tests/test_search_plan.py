@@ -48,13 +48,13 @@ def test_bridge_fetch_mark_used_and_no_side_repeat_same_day(tmp_path: Path) -> N
             return _FakeResp(
                 {
                     "queries": [
-                        {"id": "q1", "text": "hololive", "kind": "core"},
-                        {"id": "q2", "text": "koseki bijou clips", "kind": "side"},
-                        {"id": "q3", "text": "hololive english", "kind": "core"},
-                        {"id": "q4", "text": "fuwamoco moments", "kind": "side"},
+                        {"id": 1, "text": "hololive", "kind": "core"},
+                        {"id": 2, "text": "koseki bijou clips", "kind": "side"},
+                        {"id": 3, "text": "hololive english", "kind": "core"},
+                        {"id": 4, "text": "fuwamoco moments", "kind": "side"},
                     ],
                     "creators": [
-                        {"id": "c1", "text": "KosekiBijou"},
+                        {"id": 10, "text": "KosekiBijou"},
                     ],
                 }
             )
@@ -78,10 +78,12 @@ def test_bridge_fetch_mark_used_and_no_side_repeat_same_day(tmp_path: Path) -> N
         wall_clock=lambda: DAY1,
     )
     assert s1.plan.source == "bridge"
+    # Bridge ordering still enforces >= 60% core share on every prefix (2 cores before 1st side).
     assert [q.text for q in s1.ordered_queries()] == [
         "hololive",
-        "koseki bijou clips",
         "hololive english",
+        "koseki bijou clips",
+        "hololive",
         "fuwamoco moments",
     ]
     assert calls[0][0] == "GET"
@@ -94,7 +96,7 @@ def test_bridge_fetch_mark_used_and_no_side_repeat_same_day(tmp_path: Path) -> N
     used_posts = [c for c in calls if c[0] == "POST" and c[1].endswith("/search-plan/used")]
     assert len(used_posts) == 2
     assert used_posts[1][2]["app"] == "youtube"
-    assert used_posts[1][2]["id"] == "q2"
+    assert used_posts[1][2]["id"] == 2
 
     # Session 2 on the same day: even if bridge still returns q2, local QueryMemory blocks q2,
     # and unused core q3 rotates ahead of already-used core q1!
@@ -212,14 +214,14 @@ def test_shared_outbox_queues_when_down_flushes_and_preserves_phone_events(tmp_p
         opener=opener,
     )
 
-    assert not client.post_used(VTUBERS, "instagram", "q-10", ts=DAY1.isoformat(timespec="seconds"))
+    assert not client.post_used(VTUBERS, "instagram", 10, ts=DAY1.isoformat(timespec="seconds"))
     assert not client.post_discovery(
         VTUBERS,
         app="instagram",
         kind="creator",
         text="nerissa_ravencroft",
         where="suggested_accounts",
-        query_id="q-10",
+        query_id=10,
         ts=DAY1.isoformat(timespec="seconds"),
     )
     # 404 stays queued; phone event line is preserved.
@@ -312,4 +314,4 @@ def test_numeric_ids_coerce_to_int_and_long_text_truncates_to_120_chars(tmp_path
     ) is True
     assert sent[0]["id"] == 101 and isinstance(sent[0]["id"], int)
     assert sent[1]["query_id"] == 101 and isinstance(sent[1]["query_id"], int)
-    assert len(sent[1]["text"]) == 120
+    assert len(sent[1]["text"]) == 100

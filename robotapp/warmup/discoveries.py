@@ -20,9 +20,17 @@ from typing import Any, Callable, Iterable
 from ..ui import Element
 from ..window import WIB
 from .base import filter_app_elements
-from .plan import OFF_LIMITS_BRANDS, is_own_account, norm_handle
+from .plan import is_own_account, norm_handle
 from .search_budget import normalize_app
-from .search_plan import SearchPlanBridgeClient, VALID_DISCOVERY_KINDS, VALID_DISCOVERY_WHERES, norm_query_text
+from .search_plan import (
+    SearchPlanBridgeClient,
+    VALID_DISCOVERY_KINDS,
+    VALID_DISCOVERY_WHERES,
+    _coerce_plan_id,
+    _is_off_limits_brand,
+    clean_discovery_text,
+    norm_query_text,
+)
 from .seed_steer import strip_bidi
 
 MAX_DISCOVERIES_PER_SESSION = 20
@@ -129,9 +137,83 @@ _UI_CHROME_STOPWORDS = frozenset(
         "people also searched for",
         "sponsored",
         "ad",
+        "paid partnership",
         "original sound",
         "original audio",
+        "verified",
+        "highlights",
+        "highlight",
+        "tagged",
+        "threads",
+        "like",
+        "likes",
+        "share",
+        "save",
+        "saved",
+        "comment",
+        "comments",
+        "send",
+        "story",
+        "stories",
+        "followers",
+        "options",
+        "settings",
+        "notifications",
+        "explore",
+        "activity",
+        "discover",
+        "people",
+        "discover people",
+        "edit profile",
+        "share profile",
+        "website",
+        "menu",
+        "details",
+        "pinned",
+        "subscriptions",
+        "broadcast",
+        "channel",
+        "links",
+        "link",
+        "contact",
+        "call",
+        "about",
+        "popular",
+        "latest",
+        "oldest",
+        "new",
+        "meta",
+        "instagram",
+        "facebook",
+        "whatsapp",
+        "tiktok",
+        "youtube",
     }
+)
+
+_IG_NON_USERNAME_IDS = (
+    ":id/verified_badge",
+    ":id/row_feed_button_like",
+    ":id/row_feed_button_share",
+    ":id/row_feed_button_save",
+    ":id/profile_tab_icon_view",
+)
+_IG_SECTION_BOUNDARY_LABELS = frozenset({"posts", "reels", "tagged", "grid"})
+_OTHERS_STOP_HEADERS = (
+    "sponsored",
+    "promoted",
+    "people also watched",
+    "for you",
+    "top results",
+    "videos",
+    "shorts",
+    "live",
+    "channels",
+)
+_OTHERS_VIDEO_META_RE = re.compile(
+    r"(?:\b\d+(?:\.\d+)?\s*(?:[kmb]|thousand|million)?\s+views?\b|\b\d+\s+(?:sec|min|hour|day|week|month|year)s?\s+ago\b|"
+    r"\bplay\s+(?:video|short)\b|\bgo\s+to\s+channel\b|^reel\s+by\s+)",
+    re.IGNORECASE,
 )
 
 _SUGGESTED_HEADERS = ("suggested for you", "similar accounts")
@@ -268,8 +350,17 @@ def extract_ig_suggested_accounts(
 
     own = {norm_handle(h) for h in own_handles if norm_handle(h)}
     cur_norm = norm_handle(current_handle)
+    cap_items = max(1, min(int(max_items), 10))
     min_y = header.bounds[1]
     max_y = min(int(height * 0.88), header.bounds[3] + int(height * 0.42))
+    # Stop before lower profile grid tabs (Posts / Reels / Tagged) if present below the carousel.
+    for el in app_els:
+        if el.bounds[1] > header.bounds[3] + 40 and el.bounds[1] < max_y:
+            lbl = _clean_text(el.text or el.desc).casefold()
+            if (el.resource_id or "").endswith(":id/profile_tab_icon_view") or (
+                lbl in _IG_SECTION_BOUNDARY_LABELS and el.selected
+            ):
+                max_y = min(max_y, el.bounds[1])
 
     out: list[DiscoveryCandidate] = []
     seen: set[str] = set()
@@ -277,6 +368,8 @@ def extract_ig_suggested_accounts(
         if e is header or not (min_y < e.bounds[1] <= max_y):
             continue
         rid = e.resource_id or ""
+        if rid.endswith(_IG_NON_USERNAME_IDS):
+            continue
         raw_val = _clean_text(e.text or e.desc)
         if not raw_val:
             continue
@@ -302,7 +395,7 @@ def extract_ig_suggested_accounts(
             continue
         seen.add(cand)
         out.append(DiscoveryCandidate(kind="creator", text=cand, where="suggested_accounts"))
-        if len(out) >= max_items:
+        if len(out) >= cap_items:
             break
     return out
 
@@ -332,25 +425,39 @@ def extract_others_searched(
     if header is None:
         return []
 
-    min_y = header.bounds[1]
-    max_y = min(int(height * 0.88), header.bounds[3] + int(height * 0.38))
+    cap_items = max(1, min(int(max_items), 10))
+    min_y = max(header.bounds[1], header.bounds[3] - 4)
+    max_y = min(int(height * 0.88), header.bounds[3] + int(height * 0.28))
+    max_chip_gap = int(height * 0.12)
     out: list[DiscoveryCandidate] = []
     seen: set[str] = set()
+    prev_chip_y2: int | None = None
     for e in sorted(app_els, key=lambda el: (el.bounds[1], el.bounds[0])):
-        if e is header or not (min_y < e.bounds[1] <= max_y):
-            continue
-        if (e.bounds[3] - e.bounds[1]) > int(height * 0.14):
+        if e is header or not (min_y <= e.bounds[1] <= max_y):
             continue
         raw = _clean_text(e.text or e.desc)
+        low = raw.casefold()
+        # Stop immediately when we hit a tall video card or a new section header (Sponsored, Videos, etc.).
+        if (e.bounds[3] - e.bounds[1]) > int(height * 0.14):
+            break
+        if low and (low == "ad" or any(low.startswith(stop) for stop in _OTHERS_STOP_HEADERS)):
+            break
+        if prev_chip_y2 is not None and (e.bounds[1] - prev_chip_y2) > max_chip_gap:
+            break
+        if not e.clickable:
+            continue
+        if _OTHERS_VIDEO_META_RE.search(raw):
+            break
         topic = _is_valid_topic(raw, current_query=current_query)
-        if not topic:
+        if not topic or not clean_discovery_text("topic", topic):
             continue
         nt = norm_query_text(topic)
         if nt in seen:
             continue
         seen.add(nt)
+        prev_chip_y2 = max(prev_chip_y2 or e.bounds[3], e.bounds[3])
         out.append(DiscoveryCandidate(kind="topic", text=topic, where="others_searched"))
-        if len(out) >= max_items:
+        if len(out) >= cap_items:
             break
     return out
 
@@ -381,23 +488,24 @@ class DiscoveryReporter:
         self,
         candidates: Iterable[DiscoveryCandidate],
         *,
-        query_id: str | None = None,
+        query_id: int | str | None = None,
     ) -> int:
         """Send deduped discoveries to the bridge (or outbox). Returns number of newly reported items."""
-        if not self.brand_id or self.brand_id.lower() in OFF_LIMITS_BRANDS:
+        if not self.brand_id or _is_off_limits_brand(self.brand_id):
             return 0
         count = 0
         now_dt = self.wall_clock()
         if now_dt.tzinfo is None:
             now_dt = now_dt.replace(tzinfo=WIB)
         ts = now_dt.astimezone(WIB).isoformat(timespec="seconds")
+        coerced_qid = _coerce_plan_id(query_id)
 
         for cand in candidates:
             if len(self.reported) >= self.max_per_session:
                 break
             if cand.kind not in VALID_DISCOVERY_KINDS or cand.where not in VALID_DISCOVERY_WHERES:
                 continue
-            text = _clean_text(cand.text)
+            text = clean_discovery_text(cand.kind, _clean_text(cand.text))
             if not text:
                 continue
             key = (cand.kind, norm_query_text(text))
@@ -413,7 +521,7 @@ class DiscoveryReporter:
                     kind=cand.kind,
                     text=text,
                     where=cand.where,
-                    query_id=query_id,
+                    query_id=coerced_qid,
                     ts=ts,
                 )
             rec = {
@@ -421,7 +529,7 @@ class DiscoveryReporter:
                 "kind": cand.kind,
                 "text": text,
                 "where": cand.where,
-                "query_id": query_id,
+                "query_id": coerced_qid,
                 "ts": ts,
                 "sent": sent,
             }

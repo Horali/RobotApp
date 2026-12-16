@@ -96,13 +96,13 @@ def test_discovery_reporter_dedupes_caps_and_queues_to_outbox_when_bridge_down(t
         search_topic="hololive english",
     )
     # Dedupe + max_per_session=2 cap.
-    assert reporter.report(cands, query_id="q-core-1") == 2
-    assert reporter.report(cands, query_id="q-core-1") == 0
+    assert reporter.report(cands, query_id="101") == 2
+    assert reporter.report(cands, query_id="101") == 0
     assert len(events) == 2
-    assert all(ev["t"] == "discovery" and ev["query_id"] == "q-core-1" for ev in events)
+    assert all(ev["t"] == "discovery" and ev["query_id"] == 101 for ev in events)
 
     lines = [json.loads(ln) for ln in outbox.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert len(lines) == 2
     assert lines[0]["endpoint"] == f"/v1/brands/{VTUBERS}/discoveries"
-    assert lines[0]["body"]["query_id"] == "q-core-1"
+    assert lines[0]["body"]["query_id"] == 101
     assert lines[0]["body"]["app"] == "youtube"
