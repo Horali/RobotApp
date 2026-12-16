@@ -72,6 +72,7 @@ _BLOCKER_IDS: tuple[str, ...] = (
     ":id/reel_playback_loading_spinner",
     ":id/immersive_live_preview_player",
     ":id/play_pause_button",
+    ":id/player_control_play_pause_replay_button",
     ":id/profile_tab_icon_view",
     ":id/profile_header_container",
     ":id/photo_mode",

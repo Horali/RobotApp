@@ -490,6 +490,12 @@ def is_youtube_blank_litho_shorts_container(elements: list[Element]) -> bool:
     return not bool(labels & _YT_SHORTS_BLANK_REJECT_LABELS)
 
 
+_YT_LONG_PLAY_PAUSE_IDS = (
+    ":id/play_pause_button",
+    ":id/player_control_play_pause_replay_button",
+)
+
+
 def is_real_video_player(app: str, elements: list[Element], *, long_form: bool = False) -> bool:
     """Check the player controls exposed on the Infinix Android 13 accessibility surface."""
     try:
@@ -513,7 +519,7 @@ def is_real_video_player(app: str, elements: list[Element], *, long_form: bool =
             return False
         if long_form:
             return any(
-                el.enabled and el.resource_id.endswith(":id/play_pause_button") and el.says("Pause video")
+                el.enabled and el.resource_id.endswith(_YT_LONG_PLAY_PAUSE_IDS) and el.says("Pause video")
                 for el in elements
             )
         if ids & {"immersive_live_preview_player", "reel_playback_loading_spinner", "search_query", "search_edit_text"}:

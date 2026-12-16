@@ -296,3 +296,26 @@ def test_youtube_longform_skips_ad_reveals_video_player_desc_and_retries_second_
     long_events = [e for e in events if e.get("t") == "seed_watch" and e.get("kind") == "long"]
     assert len(long_events) == 1
     assert float(long_events[0]["watch_s"]) >= 180.0
+
+
+def test_youtube_longform_player_control_play_pause_replay_button_strict() -> None:
+    from robotapp.warmup.seed_steer import is_real_video_player
+
+    playing = [
+        Element(
+            desc="Pause video",
+            resource_id="com.google.android.youtube:id/player_control_play_pause_replay_button",
+            bounds=(480, 320, 600, 440),
+            clickable=True,
+        )
+    ]
+    paused = [
+        Element(
+            desc="Play video",
+            resource_id="com.google.android.youtube:id/player_control_play_pause_replay_button",
+            bounds=(480, 320, 600, 440),
+            clickable=True,
+        )
+    ]
+    assert is_real_video_player("youtube", playing, long_form=True) is True
+    assert is_real_video_player("youtube", paused, long_form=True) is False

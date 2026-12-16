@@ -2296,10 +2296,11 @@ class YouTubeWarmup:
             if any(e.resource_id.endswith((":id/search_query", ":id/search_edit_text")) for e in cur_els):
                 return cur_els
             # If the long-form player opened paused, tap Play once to start playback.
+            long_pp_ids = (":id/play_pause_button", ":id/player_control_play_pause_replay_button")
             play_btn = next(
                 (
                     e for e in cur_els
-                    if e.enabled and e.resource_id.endswith(":id/play_pause_button") and e.says("Play video")
+                    if e.enabled and e.resource_id.endswith(long_pp_ids) and e.says("Play video")
                 ),
                 None,
             )
@@ -2347,10 +2348,11 @@ class YouTubeWarmup:
             tap_xy = getattr(self.screen, "tap_xy", None)
             if callable(tap_xy):
                 if player_box is not None:
-                    tx = (player_box.bounds[0] + player_box.bounds[2]) // 2
+                    # Tap off-center (25% width) so we reveal the HUD without hitting a centered Pause button.
+                    tx = player_box.bounds[0] + max(40, int((player_box.bounds[2] - player_box.bounds[0]) * 0.25))
                     ty = (player_box.bounds[1] + player_box.bounds[3]) // 2
                 else:
-                    tx, ty = int(width * 0.50), int(height * 0.18)
+                    tx, ty = int(width * 0.25), int(height * 0.18)
                 tap_xy(tx, ty)
             elif player_box is not None:
                 self.driver.safe_tap(player_box)
@@ -2361,7 +2363,7 @@ class YouTubeWarmup:
             play_after = next(
                 (
                     e for e in after
-                    if e.enabled and e.resource_id.endswith(":id/play_pause_button") and e.says("Play video")
+                    if e.enabled and e.resource_id.endswith(long_pp_ids) and e.says("Play video")
                 ),
                 None,
             )
@@ -2407,9 +2409,10 @@ class YouTubeWarmup:
                     sample = [
                         (e.resource_id.rsplit("/", 1)[-1], (e.desc or "")[:40], (e.text or "")[:40], e.bounds)
                         for e in cur
-                        if e.resource_id or e.desc or e.text
-                    ][:12]
-                    log.info("youtube seed Videos tab (%s): long-form player not confirmed playing; sample=%s", handle, sample)
+                        if (e.desc or e.text or "play" in e.resource_id or "pause" in e.resource_id or "time_bar" in e.resource_id)
+                        and e.bounds[1] <= int(height * 0.45)
+                    ][:16]
+                    log.info("youtube seed Videos tab (%s): long-form player not confirmed playing; controls=%s", handle, sample)
                     self._back_to_channel(handle)
                     continue
                 parsed = parse_duration_s(f"{cards[index].text} {cards[index].desc}")
