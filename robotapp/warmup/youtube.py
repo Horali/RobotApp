@@ -452,7 +452,7 @@ class YouTubeWarmup:
         for e in elements:
             if not (e.enabled and e.clickable and is_safe_warmup_target(e)):
                 continue
-            if not (height * 0.18 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.04):
+            if not (height * 0.14 <= e.bounds[1] <= height * 0.86 and e.area >= (width * height) * 0.03):
                 continue
             own_low = " ".join(f"{e.text} {e.desc}".strip().lower().split())
             if own_low.startswith(_VIDEO_CARD_ACTION_PREFIXES) or _VIDEO_CARD_AD_RE.search(own_low):
@@ -2155,15 +2155,20 @@ class YouTubeWarmup:
                 None,
             )
 
-        shorts = channel_tab("Shorts")
         can_subscribe = False
-        if shorts is not None and self._seed_watch_left(deadline) and (shorts.selected or self.driver.safe_tap(shorts)):
+
+        def _watch_shorts_section() -> None:
+            nonlocal watched, can_subscribe
+            shorts = channel_tab("Shorts")
+            if shorts is None or not self._seed_watch_left(deadline) or not (shorts.selected or self.driver.safe_tap(shorts)):
+                return
             if not shorts.selected:
                 self.driver.sleep(1.5)
             seen = set()
+            shorts_watched = 0
             max_shorts = 1 if self.spec.test_mode else 3
             for index in range(1 if self.spec.test_mode else 6):
-                if watched >= max_shorts or not self._seed_watch_left(deadline):
+                if shorts_watched >= max_shorts or not self._seed_watch_left(deadline):
                     break
                 els = filter_app_elements(self.screen.elements())
                 tab_bottom = max(
@@ -2219,6 +2224,7 @@ class YouTubeWarmup:
                             if spent > 0 and item is not None:
                                 self.driver.videos_seen += 1
                                 watched += 1
+                                shorts_watched += 1
                                 self.driver.emit({
                                     "t": "seed_watch", "app": "youtube", "handle": handle,
                                     "kind": "short", "full_watch": full,
@@ -2259,12 +2265,52 @@ class YouTubeWarmup:
                         finally:
                             self.driver.end_item()
                 self._back_to_channel(handle)
-        if can_subscribe:
-            self._subscribe_seed_channel(handle, title)
 
-        videos = channel_tab("Videos")
-        if max_long and videos is not None and self._seed_watch_left(deadline) > 45.0 and self.driver.safe_tap(videos):
-            self.driver.sleep(1.5)
+        def _reveal_long_controls(cur_els: list[Element]) -> list[Element]:
+            if self._seed_playing(cur_els, shorts=False):
+                return cur_els
+            if any(e.resource_id.endswith((":id/search_query", ":id/search_edit_text")) for e in cur_els):
+                return cur_els
+            player_box = next(
+                (
+                    e for e in cur_els
+                    if e.resource_id.endswith((":id/watch_player", ":id/player_view", ":id/player_fragment_container"))
+                    and e.area > 0
+                ),
+                None,
+            )
+            has_watch_surface = player_box is not None or any(
+                e.resource_id.endswith((":id/next_gen_watch_layout", ":id/watch_while_time_bar_view"))
+                or e.says("Minimize")
+                or e.says("Collapse")
+                for e in cur_els
+            )
+            if not has_watch_surface:
+                return cur_els
+            tap_xy = getattr(self.screen, "tap_xy", None)
+            if callable(tap_xy):
+                if player_box is not None:
+                    tx = (player_box.bounds[0] + player_box.bounds[2]) // 2
+                    ty = (player_box.bounds[1] + player_box.bounds[3]) // 2
+                else:
+                    tx, ty = int(width * 0.50), int(height * 0.18)
+                tap_xy(tx, ty)
+            elif player_box is not None:
+                self.driver.safe_tap(player_box)
+            else:
+                return cur_els
+            self.driver.sleep(0.6)
+            return self._read_checked_elements()
+
+        def _watch_videos_section() -> None:
+            nonlocal watched
+            videos = channel_tab("Videos")
+            if not (max_long and videos is not None and self._seed_watch_left(deadline) > 45.0):
+                return
+            if not (videos.selected or self.driver.safe_tap(videos)):
+                return
+            if not videos.selected:
+                self.driver.sleep(1.5)
             for index in range(1 if self.spec.test_mode else max_long):
                 remaining = self._seed_watch_left(deadline)
                 if remaining <= (45.0 if index else 0.0):
@@ -2272,12 +2318,20 @@ class YouTubeWarmup:
                 els = filter_app_elements(self.screen.elements())
                 cards = self._video_cards(els, width, height)
                 cards = [card for card in cards if "members only" not in f"{card.text} {card.desc}".casefold()]
+                if not cards:
+                    self.driver.swipe_next_feed_item()
+                    els = filter_app_elements(self.screen.elements())
+                    cards = self._video_cards(els, width, height)
+                    cards = [card for card in cards if "members only" not in f"{card.text} {card.desc}".casefold()]
                 if index >= len(cards) or not self.driver.safe_tap(cards[index]):
+                    log.info("youtube seed Videos tab (%s): cards=%d index=%d", handle, len(cards), index)
                     break
                 self.driver.sleep(2.0)
                 self._skip_preroll_if_present()
-                cur = filter_app_elements(self.screen.elements())
+                cur = self._read_checked_elements()
+                cur = _reveal_long_controls(cur)
                 if not self._seed_playing(cur, shorts=False):
+                    log.info("youtube seed Videos tab (%s): long-form player not confirmed playing", handle)
                     self._back_to_channel(handle)
                     continue
                 parsed = parse_duration_s(f"{cards[index].text} {cards[index].desc}")
@@ -2289,6 +2343,15 @@ class YouTubeWarmup:
                     self._watch_seed_item(handle, dwell, short=False)
                     watched += 1
                 self._back_to_channel(handle)
+
+        if self.spec.day_index <= 1 and max_long > 0:
+            _watch_videos_section()
+            _watch_shorts_section()
+        else:
+            _watch_shorts_section()
+            if can_subscribe:
+                self._subscribe_seed_channel(handle, title)
+            _watch_videos_section()
         return watched
 
     def _watch_seed_item(self, handle: str, dwell: float, *, short: bool, allow_subscribe: bool = False) -> bool:
@@ -2516,19 +2579,27 @@ class YouTubeWarmup:
                 off_streak = 0
             skip_streak = skip_streak + 1 if is_skip else 0
 
-            fresh_els = filter_app_elements(self.screen.elements())
-            f_creator, f_title = self._extract_shorts_meta_with_ocr(fresh_els)
-            same_creator = not norm_handle(creator) or not norm_handle(f_creator) or norm_handle(creator) == norm_handle(f_creator)
-            creator = f_creator or creator
-            raw_fresh_sig = extract_niche_signals(
-                "youtube",
-                fresh_els,
-                creator=creator,
-                caption=f_title,
-                screen_size=self.screen.size(),
-            )
-            fresh_sig = merge_niche_signals(sig, raw_fresh_sig) if same_creator else raw_fresh_sig
-            title = fresh_sig.caption or f_title or title
+            if not matched and watch_s <= 3.0:
+                fresh_els = app_els
+                obs_els = app_els
+                f_creator, f_title = creator, title
+                same_creator = True
+                fresh_sig = sig
+            else:
+                fresh_els = filter_app_elements(self.screen.elements())
+                f_creator, f_title = self._extract_shorts_meta_with_ocr(fresh_els)
+                obs_els = getattr(self, "_last_shorts_ocr_els", None) or fresh_els
+                same_creator = not norm_handle(creator) or not norm_handle(f_creator) or norm_handle(creator) == norm_handle(f_creator)
+                creator = f_creator or creator
+                raw_fresh_sig = extract_niche_signals(
+                    "youtube",
+                    fresh_els,
+                    creator=creator,
+                    caption=f_title,
+                    screen_size=self.screen.size(),
+                )
+                fresh_sig = merge_niche_signals(sig, raw_fresh_sig) if same_creator else raw_fresh_sig
+                title = fresh_sig.caption or f_title or title
             combined = f"{creator} {title}".strip()
             feed_key = f"{norm_handle(creator)}|{' '.join(title.lower().split())}"
             if combined and feed_key not in seen_shorts_keys:
@@ -2549,7 +2620,7 @@ class YouTubeWarmup:
             observe_organic_feed_item(
                 self.driver,
                 platform="youtube",
-                elements=fresh_els,
+                elements=obs_els,
                 creator=f_creator,
                 caption=f_title,
                 screen_size=self.screen.size(),

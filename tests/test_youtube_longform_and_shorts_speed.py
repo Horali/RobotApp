@@ -1,0 +1,191 @@
+"""Tests for Bug #2: YouTube Day-1 long-form priority, HUD reveal, quick-skip OCR reuse, and organic_feed OCR."""
+
+from __future__ import annotations
+
+from robotapp.fake import FakePhone, fake_warmup_guard
+from robotapp.ui import Element
+from robotapp.warmup.base import VTUBERS_BRAND_ID, WarmupSessionDriver, WarmupSpec
+from robotapp.warmup.organic_feed import get_organic_feed_collector
+from robotapp.warmup.youtube import YouTubeWarmup
+
+
+class _LongFormRevealScreen:
+    """Simulates a YouTube channel Videos tab whose long-form video auto-hides controls until canvas tap."""
+
+    def __init__(self) -> None:
+        self.state = "channel_home"
+        self.hud_revealed = False
+        self.taps: list[tuple[int, int]] = []
+
+    def size(self) -> tuple[int, int]:
+        return (1080, 2460)
+
+    def tap(self, el: Element) -> None:
+        if el.says("Videos"):
+            self.state = "channel_videos"
+        elif "hololive" in f"{el.text} {el.desc}".lower():
+            self.state = "long_playing"
+            self.hud_revealed = False
+
+    def tap_xy(self, x: int, y: int) -> None:
+        self.taps.append((x, y))
+        if self.state == "long_playing":
+            self.hud_revealed = True
+
+    def press_back(self) -> None:
+        if self.state == "long_playing":
+            self.state = "channel_videos"
+
+    def swipe_curve(self, _plan) -> None:
+        return None
+
+    def elements(self, force_ocr: bool = False) -> list[Element]:
+        del force_ocr
+        if self.state == "channel_home":
+            return [
+                Element(text="Home", bounds=(40, 620, 220, 700), clickable=True),
+                Element(text="Videos", bounds=(240, 620, 440, 700), clickable=True),
+                Element(text="Shorts", bounds=(460, 620, 660, 700), clickable=True),
+            ]
+        if self.state == "channel_videos":
+            return [
+                Element(text="Home", bounds=(40, 620, 220, 700), clickable=True),
+                Element(text="Videos", bounds=(240, 620, 440, 700), clickable=True, selected=True),
+                Element(text="Shorts", bounds=(460, 620, 660, 700), clickable=True),
+                Element(
+                    desc="hololive English Full Stream Highlight 8 minutes, 20 seconds - play video",
+                    bounds=(20, 820, 1060, 1060),
+                    clickable=True,
+                ),
+            ]
+        # long_playing: auto-hidden HUD initially, reveals :id/play_pause_button after canvas tap
+        base = [
+            Element(resource_id="com.google.android.youtube:id/watch_player", bounds=(0, 80, 1080, 690)),
+            Element(text="hololive English Full Stream Highlight", bounds=(40, 740, 960, 820)),
+        ]
+        if self.hud_revealed:
+            base.append(
+                Element(
+                    desc="Pause video",
+                    resource_id="com.google.android.youtube:id/play_pause_button",
+                    bounds=(480, 320, 600, 440),
+                    clickable=True,
+                )
+            )
+        return base
+
+
+def test_youtube_day1_seed_channel_reveals_longform_hud_and_watches_long_video() -> None:
+    events: list[dict] = []
+    spec = WarmupSpec(
+        job_id="yt-bug2-longform",
+        brand="vtubers",
+        brand_id=VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="p1",
+        profile_id="prof-yt",
+        platform="youtube",
+        day_index=1,
+        targets={"watch_time_s": 300, "likes": 0, "subscribes": 0, "comments": 0, "saves": 0, "off_niche": 0},
+        account_handle="vtubersclips90",
+        seed_and_steer=True,
+        test_mode=False,
+    )
+    phone = FakePhone(guard=fake_warmup_guard())
+    phone.serial = "test-live-serial"
+    screen = _LongFormRevealScreen()
+    now_t = [100.0]
+
+    def _clock() -> float:
+        return now_t[0]
+
+    def _sleep(sec: float) -> None:
+        now_t[0] += float(sec)
+
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, clock=_clock, sleep=_sleep)
+    yt = YouTubeWarmup(driver)
+    watched = yt._watch_seed_channel("hololiveenglish", "hololive English", deadline=now_t[0] + 600.0, max_long=1)
+
+    assert watched >= 1
+    assert screen.taps, "expected one canvas tap to reveal auto-hidden Pause video HUD"
+    long_events = [e for e in events if e.get("t") == "seed_watch" and e.get("kind") == "long"]
+    assert len(long_events) == 1
+    assert float(long_events[0]["watch_s"]) >= 180.0
+
+
+def test_youtube_shorts_loop_skips_redundant_ocr_on_quick_skip_and_records_organic_feed() -> None:
+    events: list[dict] = []
+    spec = WarmupSpec(
+        job_id="yt-bug2-quickskip",
+        brand="vtubers",
+        brand_id=VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="p1",
+        profile_id="prof-yt",
+        platform="youtube",
+        day_index=1,
+        targets={"watch_time_s": 10, "likes": 0, "subscribes": 0, "comments": 0, "saves": 0, "off_niche": 0},
+        account_handle="vtubersclips90",
+        niche_keywords={"vtuber", "hololive"},
+        seed_and_steer=True,
+        test_mode=False,
+    )
+    phone = FakePhone(guard=fake_warmup_guard())
+    phone.serial = "test-live-serial"
+
+    class _QuickSkipShortsScreen:
+        def __init__(self) -> None:
+            self.ocr_calls = 0
+            self.item_idx = 0
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def tap(self, _el: Element) -> None:
+            return None
+
+        def swipe_curve(self, _plan) -> None:
+            self.item_idx += 1
+
+        def press_back(self) -> None:
+            return None
+
+        def elements(self, force_ocr: bool = False) -> list[Element]:
+            base = [
+                Element(resource_id="com.google.android.youtube:id/reel_watch_fragment_root", bounds=(0, 0, 1080, 2260)),
+                Element(resource_id="com.google.android.youtube:id/reel_watch_player", bounds=(0, 0, 1080, 2260)),
+                Element(resource_id="com.google.android.youtube:id/reel_player_overlay_root", bounds=(0, 0, 1080, 2260)),
+                Element(resource_id="com.google.android.youtube:id/reel_time_bar", bounds=(0, 2240, 1080, 2260)),
+                Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(0, 0, 1080, 2260)),
+                Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(0, 0, 1080, 2260)),
+                Element(
+                    desc=f"Like this video along with {100 + self.item_idx} other people",
+                    bounds=(920, 1400, 1040, 1520),
+                    clickable=True,
+                ),
+                Element(desc="Shorts", bounds=(220, 2280, 420, 2400), clickable=True, selected=True),
+            ]
+            if force_ocr:
+                self.ocr_calls += 1
+                base.extend([
+                    Element(text=f"@randomcreator{self.item_idx}", resource_id="vision:ocr", bounds=(40, 1850, 420, 1910)),
+                    Element(text=f"Cooking pasta recipe number {self.item_idx}", resource_id="vision:ocr", bounds=(40, 1920, 820, 1990)),
+                ])
+            return base
+
+    screen = _QuickSkipShortsScreen()
+    now_t = [100.0]
+    driver = WarmupSessionDriver(spec, phone, screen, events.append, clock=lambda: now_t[0], sleep=lambda s: now_t.__setitem__(0, now_t[0] + s))
+    yt = YouTubeWarmup(driver)
+    # Seed 20s niche time first so _feed_watch_left allows 2s quick-skip on off-niche Short
+    driver.begin_item("niche", est_len_s=20.0, len_src="ui")
+    driver.watch_slice_loop(20.0)
+    driver.end_item()
+    # Stop after ~2 quick-skipped Shorts (each ~2s)
+    yt._shorts_loop(total_target_s=23.0)
+
+    # Without the fix, each quick-skipped Short ran OCR twice; now at most 1 OCR per seen Short.
+    assert driver.videos_seen >= 1
+    assert screen.ocr_calls <= driver.videos_seen
+    feed_items = [e for e in events if e.get("t") == "feed_item"]
+    assert len(feed_items) >= 1
