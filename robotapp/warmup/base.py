@@ -981,7 +981,7 @@ class WarmupSessionDriver:
         state: dict[str, object] = {}
         try:
             if isinstance(self.phone, AdbPhone):
-                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 2.5)
+                state = vpn_state(self.phone, self.spec.user, deadline=self._last_vpn + 5.0)
             else:
                 state = vpn_state(self.phone, self.spec.user)
             ready = vpn_ready(state)
@@ -994,7 +994,7 @@ class WarmupSessionDriver:
             and not state.get("always_on_app")
         ):
             try:
-                state = vpn_state(self.phone, self.spec.user, deadline=self.clock() + 2.5)
+                state = vpn_state(self.phone, self.spec.user, deadline=self.clock() + 5.0)
                 ready = vpn_ready(state)
             except Exception:  # noqa: BLE001
                 ready = False
@@ -1003,7 +1003,8 @@ class WarmupSessionDriver:
         deadline = self.clock() + 10.0
         if not self.ensure_vpn():
             raise SessionCutoff("vpn_dropped", f"space {self.spec.user} VPN dropped")
-        if not self._resume_app_after_vpn(deadline):
+        resume_deadline = max(deadline, self.clock() + 6.0) if isinstance(self.phone, AdbPhone) else deadline
+        if not self._resume_app_after_vpn(resume_deadline):
             raise SessionCutoff("vpn_resume_failed", f"space {self.spec.user} VPN recovered but {self.app_package} lost focus")
         self._last_vpn = self.clock()
 
@@ -1020,13 +1021,18 @@ class WarmupSessionDriver:
                 self.phone.start_app(self.app_package, user)
             return True
         target = (self.app_package, user)
+        is_adb = isinstance(self.phone, AdbPhone)
 
         def foreground() -> tuple[str, int] | None:
-            return recovery_foreground(self.phone, min(0.6, deadline - self.clock()))
+            rem = deadline - self.clock()
+            if rem <= 0:
+                return None
+            cap = 2.5 if is_adb else 0.6
+            return recovery_foreground(self.phone, min(cap, rem))
 
         if foreground() == target:
-            return self.clock() <= deadline
-        timeout = min(0.6, deadline - self.clock())
+            return True if is_adb else (self.clock() <= deadline)
+        timeout = min(2.0 if is_adb else 0.6, deadline - self.clock())
         if timeout <= 0:
             return False
         try:
@@ -1034,14 +1040,14 @@ class WarmupSessionDriver:
         except Exception:  # noqa: BLE001 - the shade may already be closed
             pass
         if foreground() == target:
-            return self.clock() <= deadline
+            return True if is_adb else (self.clock() <= deadline)
         try:
-            start_recovery_app(self.phone, self.app_package, user, min(1.5, deadline - self.clock()))
+            start_recovery_app(self.phone, self.app_package, user, min(3.0 if is_adb else 1.5, max(0.2, deadline - self.clock())))
         except Exception as exc:  # noqa: BLE001
             log.info("warmup: could not bring %s back after the VPN restart (%s)", self.app_package, type(exc).__name__)
         while self.clock() < deadline:
             if foreground() == target:
-                return self.clock() <= deadline
+                return True if is_adb else (self.clock() <= deadline)
             self.sleep(min(0.25, max(0.0, deadline - self.clock())))
         return False
 

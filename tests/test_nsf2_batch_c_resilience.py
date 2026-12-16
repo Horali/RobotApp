@@ -602,4 +602,56 @@ def test_warmup_driver_dismisses_foreign_youtube_pip_only_when_target_foreground
     assert any(e.get("t") == "info" and e.get("name") == "foreign pip dismissed" for e in events)
 
 
+def test_check_vpn_on_adb_phone_gives_fresh_resume_budget_after_slow_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from robotapp.adb import AdbPhone
+
+    clock = _SimClock(start=100.0)
+    seen_fg_timeouts: list[float] = []
+
+    class _SlowAdbPhone(AdbPhone):
+        def __init__(self) -> None:
+            self.serial = "adb-wifi"
+
+    def _down_vpn_state(phone: Any, user: int, *, deadline: float | None = None) -> dict[str, Any]:
+        return {"up": False, "sfa_alive": None, "always_on_app": "", "lockdown": False, "detail": "timeout"}
+
+    def _slow_ensure_vpn() -> bool:
+        # Simulate slow WiFi ADB recover_vpn taking 11s (> initial 10s deadline) and succeeding.
+        clock.sleep(11.0)
+        return True
+
+    def _fake_recovery_fg(phone: Any, timeout: float) -> tuple[str, int]:
+        seen_fg_timeouts.append(timeout)
+        return ("com.zhiliaoapp.musically", 11)
+
+    monkeypatch.setattr("robotapp.vpn.vpn_state", _down_vpn_state)
+    monkeypatch.setattr("robotapp.vpn.recovery_foreground", _fake_recovery_fg)
+
+    spec = WarmupSpec(
+        job_id="j_vpn_slow",
+        brand="vtubers",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        user=11,
+        proxy_id="",
+        profile_id="p_vpn_slow",
+        platform="tiktok",
+        day_index=1,
+        targets={"watch_time_s": 120},
+        test_mode=True,
+    )
+    driver = WarmupSessionDriver(
+        spec,
+        _SlowAdbPhone(),
+        FakeScreen(),
+        lambda e: None,
+        clock=clock.now,
+        sleep=clock.sleep,
+        ensure_vpn=_slow_ensure_vpn,
+    )
+    driver.app_package = "com.zhiliaoapp.musically"
+    driver._check_vpn()
+    assert seen_fg_timeouts == [2.5]
+
+
+
 
