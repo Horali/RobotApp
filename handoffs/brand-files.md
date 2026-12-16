@@ -2,14 +2,15 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 19:16
+Updated: 2026-12-16 19:27
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 Touches: ClipMaker, CustomBrowser
 
 ## Current state
 - Step 1 DONE: `docs/brand-files-map.md` pushed (`RobotApp` `4478d81`).
-- Step 2 DONE: Schema (`presets/brands/schema.json`), identical stdlib loader (`brand_files.py`), 4 converted brand JSON files (G2G, Speed, Timmy, vtubers with exact 1:1 creator parity and frozen 273-term SHA-256), and drift check (`tools/sync_brand_files.py`) pushed in RobotApp and ClipMaker (`15/15` + `5/5` tests green).
-- Next: Step 3 — switch RobotApp and ClipMaker readers to brand files (with one-release fallback) and prove 1:1 parity.
+- Step 2 DONE: Schema, shared loader (`brand_files.py`), 4 brand JSON files, and drift check (`tools/sync_brand_files.py`) pushed (`RobotApp` `840bd59`, `ClipMaker` `d75d40c`).
+- Step 3 DONE: RobotApp (`creators.py`, `base.py`, `niche_image.py`, `sitting.py`) and ClipMaker (`niche.py`, `laptop_rules.py`, `laptop_session.py`, `warmup_gates.py`, `tools/phone_warmup.py`, `tools/phone_robot.py`, `tools/sync_laptop_rules.py`) now read `presets/brands/*.json` first with one-release fallback; `233` RobotApp tests and `119` ClipMaker tests (including live cross-repo `test_niche_logic_matches_robotapp_creators`) pass with zero skips.
+- Next: Step 4 — bridge endpoints to read/write brand files + Chameleon New Brand wizard and Brand Edit UI.
 
 ## Decisions
 - Shared loader `brand_files.py` is zero-dependency and byte-for-byte identical in `RobotApp/robotapp/warmup/brand_files.py` and `ClipMaker/brand_files.py`, enforced by `tools/sync_brand_files.py --check`.
