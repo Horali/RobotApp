@@ -135,6 +135,7 @@ _LITHO_OVERLAY_REJECT = frozenset({
 })
 _LITHO_AD_RE = re.compile(
     r"\b(?:sponsored|paid partnership|advertisement|promoted|install|download|shop now|buy now|visit advertiser|visit site|skip ad)\b"
+    r"|#sponsore\b"
     r"|^ad(?:\s+\d+(?:\s+of\s+\d+)?)?$",
     re.IGNORECASE,
 )

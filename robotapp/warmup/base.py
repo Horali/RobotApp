@@ -924,6 +924,23 @@ class WarmupSessionDriver:
             for e in elements
         ):
             return "gms_help_overlay"
+        if not has_own_app_id and (
+            any(
+                (e.resource_id or "").startswith(
+                    (
+                        "com.android.systemui:id/faceunlock_view",
+                        "com.android.systemui:id/keyguard_",
+                        "com.android.systemui:id/lock_icon",
+                    )
+                )
+                for e in elements
+            )
+            or (
+                any((e.resource_id or "") == "com.android.systemui:id/scrim_behind" for e in elements)
+                and any((e.resource_id or "") == "com.android.systemui:id/notification_panel" for e in elements)
+            )
+        ):
+            return "screen_locked"
         return None
 
     def _recover_focus_and_os_overlays(self, elements: list[Element] | None) -> bool:
@@ -990,6 +1007,17 @@ class WarmupSessionDriver:
                         except Exception as exc:  # noqa: BLE001
                             if _is_fatal_stop(exc):
                                 raise
+        elif trigger == "screen_locked":
+            try:
+                from ..spaces import wake_screen_stealth
+
+                wake_screen_stealth(self.phone, user_id=self.spec.user, sleep=self.sleep)
+                self.sleep(1.0)
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_stop(exc):
+                    raise
+            if not self._resume_app_after_vpn(self.clock() + 6.0):
+                return False
         elif trigger in ("youtube_pip", "usb_chooser"):
             try:
                 start_recovery_app(self.phone, self.app_package, self.spec.user, 2.0)
