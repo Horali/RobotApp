@@ -152,6 +152,10 @@ class WarmupSpec:
     light: bool = False
     recovery_flag_path: Path | None = None
     search_stream: bool = False
+    bridge_url: str = ""
+    query_memory_path: Path | None = None
+    watched_memory_path: Path | None = None
+    bridge_outbox_path: Path | None = None
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -269,6 +273,10 @@ class WarmupSpec:
             light=light,
             recovery_flag_path=Path(str(body["recovery_flag_path"])) if body.get("recovery_flag_path") else None,
             search_stream=body.get("search_stream") is True,
+            bridge_url=str(body.get("bridge_url") or "").strip().rstrip("/"),
+            query_memory_path=Path(str(body["query_memory_path"])) if body.get("query_memory_path") else None,
+            watched_memory_path=Path(str(body["watched_memory_path"])) if body.get("watched_memory_path") else None,
+            bridge_outbox_path=Path(str(body["bridge_outbox_path"])) if body.get("bridge_outbox_path") else None,
         )
 
 
@@ -378,6 +386,12 @@ class WarmupSessionDriver:
         rng: random.Random | None = None,
         recovery_flag_path: Path | None = None,
         learned_creators_path: Path | None = None,
+        query_memory_path: Path | None = None,
+        watched_memory_path: Path | None = None,
+        bridge_url: str | None = None,
+        bridge_token: str = "",
+        bridge_outbox_path: Path | None = None,
+        search_plan_client: Any = None,
     ) -> None:
         self.spec = spec
         self.phone = phone
@@ -450,6 +464,212 @@ class WarmupSessionDriver:
             if self._learned_creators_path is not None
             else set()
         )
+        self._init_watch_variety_state(
+            query_memory_path=query_memory_path,
+            watched_memory_path=watched_memory_path,
+            bridge_url=bridge_url,
+            bridge_token=bridge_token,
+            bridge_outbox_path=bridge_outbox_path,
+            search_plan_client=search_plan_client,
+        )
+
+    def _init_watch_variety_state(
+        self,
+        *,
+        query_memory_path: Path | None,
+        watched_memory_path: Path | None,
+        bridge_url: str | None,
+        bridge_token: str,
+        bridge_outbox_path: Path | None,
+        search_plan_client: Any,
+    ) -> None:
+        from ..config import Settings
+        from .discoveries import DiscoveryReporter
+        from .search_plan import QueryMemory, SearchPlanBridgeClient, SessionSearchPlan
+        from .watched_memory import WatchedVideoMemory
+
+        is_adb = isinstance(self.phone, AdbPhone)
+        settings = Settings.load() if is_adb else None
+        qmem_path = (
+            query_memory_path
+            if query_memory_path is not None
+            else (self.spec.query_memory_path or (settings.query_memory_path if settings is not None else None))
+        )
+        wmem_path = (
+            watched_memory_path
+            if watched_memory_path is not None
+            else (self.spec.watched_memory_path or (settings.watched_memory_path if settings is not None else None))
+        )
+        outbox_path = (
+            bridge_outbox_path
+            if bridge_outbox_path is not None
+            else (self.spec.bridge_outbox_path or (settings.bridge_outbox_path if settings is not None else None))
+        )
+        resolved_url = (
+            bridge_url
+            if bridge_url is not None
+            else (self.spec.bridge_url or (settings.bridge_url if settings is not None else ""))
+        )
+        resolved_tok = bridge_token or (settings.bridge_token if settings is not None else "")
+
+        if search_plan_client is not None:
+            client = search_plan_client
+        elif resolved_url or outbox_path is not None:
+            client = SearchPlanBridgeClient(
+                resolved_url,
+                resolved_tok,
+                outbox_path=outbox_path,
+                clock=self.clock,
+            )
+        else:
+            client = None
+
+        self.search_plan_client = client
+        self.query_memory = QueryMemory(qmem_path)
+        self.watched_memory = WatchedVideoMemory(wmem_path)
+        self.skip_watched_in_feed: bool = True
+        self.watch_variety_deep_scroll: bool = True
+        self.variety_rng = (
+            random.Random()
+            if is_adb and not self.spec.test_mode
+            else random.Random(f"{self.spec.job_id}|{self.spec.platform}|{self.spec.brand_id}|watch-variety")
+        )
+        self._allow_brand_file_fallback = is_adb or bool(resolved_url) or (search_plan_client is not None)
+        self._spec_queries_snapshot = (self.spec.anchor_query, tuple(self.spec.search_queries))
+        self.search_plan = SessionSearchPlan.load(
+            brand_id=self.spec.brand_id,
+            brand_name=self.spec.brand,
+            app=self.spec.platform,
+            anchor_query=self.spec.anchor_query,
+            search_queries=self.spec.search_queries,
+            memory=self.query_memory,
+            client=client,
+            wall_clock=self.wall_clock,
+            allow_brand_file_fallback=self._allow_brand_file_fallback,
+        )
+        self.discoveries = DiscoveryReporter(
+            brand_id=self.spec.brand_id,
+            app=self.spec.platform,
+            client=client,
+            emit=self.emit,
+            wall_clock=self.wall_clock,
+        )
+
+    def _sync_fallback_search_plan(self) -> None:
+        snap = (self.spec.anchor_query, tuple(self.spec.search_queries))
+        if snap != self._spec_queries_snapshot:
+            self._spec_queries_snapshot = snap
+            self.search_plan.refresh_fallback_queries(
+                anchor_query=self.spec.anchor_query,
+                search_queries=self.spec.search_queries,
+                allow_brand_file_fallback=self._allow_brand_file_fallback,
+            )
+
+    def planned_queries(self, *, limit: int | None = None) -> list[str]:
+        """Return today's ordered queries from the search plan (no repeated side search today)."""
+        self._sync_fallback_search_plan()
+        return [q.text for q in self.search_plan.ordered_queries(limit=limit)]
+
+    def next_planned_query(self, *, for_re_search: bool = False) -> str | None:
+        """Return the next eligible search-plan query for this session, or None."""
+        self._sync_fallback_search_plan()
+        q = self.search_plan.next_query(for_re_search=for_re_search, advance=for_re_search)
+        return q.text if q is not None else None
+
+    def has_watched_video(
+        self,
+        *,
+        video_id: str = "",
+        creator: str = "",
+        title: str = "",
+        card_label: str = "",
+    ) -> bool:
+        """True when this video was already watched for this brand/app within the last 5 days."""
+        return self.watched_memory.has_watched(
+            self.brand_ref(),
+            self.spec.platform,
+            video_id=video_id,
+            creator=creator,
+            title=title,
+            card_label=card_label,
+            now=self.wall_clock(),
+        )
+
+    def record_watched_video(
+        self,
+        *,
+        video_id: str = "",
+        creator: str = "",
+        title: str = "",
+        card_label: str = "",
+    ) -> None:
+        """Record a watched video in the 5-day per-brand watched-video memory."""
+        self.watched_memory.record_watched(
+            self.brand_ref(),
+            self.spec.platform,
+            video_id=video_id,
+            creator=creator,
+            title=title,
+            card_label=card_label,
+            now=self.wall_clock(),
+        )
+
+    def report_niche_video_discoveries(
+        self,
+        *,
+        creator: str = "",
+        title_or_caption: str = "",
+        search_topic: str = "",
+    ) -> int:
+        """Report close-to-niche discoveries from a niche-verified video (never acted on unvetted)."""
+        from .discoveries import extract_niche_video_discoveries
+
+        own = set(self.spec.own_handles)
+        if self.spec.account_handle:
+            own.add(self.spec.account_handle)
+        cands = extract_niche_video_discoveries(
+            self.spec.platform,
+            creator=creator,
+            title_or_caption=title_or_caption,
+            search_topic=search_topic,
+            own_handles=own,
+        )
+        return self.discoveries.report(cands, query_id=self.search_plan.active_query_id)
+
+    def report_screen_discoveries(
+        self,
+        elements: list[Element],
+        *,
+        current_query: str = "",
+        current_handle: str = "",
+    ) -> int:
+        """Read IG 'Suggested for you' or TT/YT 'Others searched for' from an already-read niche screen."""
+        from .discoveries import extract_ig_suggested_accounts, extract_others_searched
+
+        size = self.screen.size() if hasattr(self.screen, "size") else (1080, 2400)
+        own = set(self.spec.own_handles)
+        if self.spec.account_handle:
+            own.add(self.spec.account_handle)
+        cands = []
+        if self.spec.platform == "instagram" and current_handle:
+            cands.extend(
+                extract_ig_suggested_accounts(
+                    elements,
+                    own_handles=own,
+                    current_handle=current_handle,
+                    screen_size=size,
+                )
+            )
+        if current_query:
+            cands.extend(
+                extract_others_searched(
+                    elements,
+                    platform=self.spec.platform,
+                    current_query=current_query,
+                    screen_size=size,
+                )
+            )
+        return self.discoveries.report(cands, query_id=self.search_plan.active_query_id)
 
     def recovery_flag(self) -> RecoveryFlag:
         return read_recovery_flag(self.spec.profile_id, path=self._recovery_flag_path)
@@ -1652,8 +1872,10 @@ class WarmupSessionDriver:
     def emit_search(self, query: str, *, ok: bool = True, off_niche: bool = False) -> None:
         """Emit a search event for ``warmup_actions`` logging."""
         self.end_item()
-        if not off_niche and ok:
-            self.searches += 1
+        if not off_niche:
+            self.search_plan.mark_query_used(query, ok=ok)
+            if ok:
+                self.searches += 1
         self.emit(
             {
                 "t": "search",

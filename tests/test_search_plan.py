@@ -277,3 +277,39 @@ def test_fallback_plan_preserves_order_and_never_loses_queries() -> None:
         search_queries=["hololive", "vtuber"],
     )
     assert [(q.text, q.kind) for q in fb.queries] == [("hololive", "core"), ("vtuber", "side")]
+
+
+def test_post_used_supports_null_id_fallback_payload(tmp_path: Path) -> None:
+    sent: list[dict] = []
+
+    def fake_opener(req, timeout=4.0):
+        sent.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp({"ok": True})
+
+    client = SearchPlanBridgeClient("http://127.0.0.1:8765", outbox_path=tmp_path / "ob.jsonl", opener=fake_opener)
+    ok = client.post_used(VTUBERS, "youtube", None, ts=DAY1.isoformat(timespec="seconds"), text="hololive", kind="core")
+    assert ok is True
+    assert sent == [{"app": "youtube", "id": None, "text": "hololive", "kind": "core", "ts": DAY1.isoformat(timespec="seconds")}]
+
+
+def test_numeric_ids_coerce_to_int_and_long_text_truncates_to_120_chars(tmp_path: Path) -> None:
+    sent: list[dict] = []
+
+    def fake_opener(req, timeout=4.0):
+        sent.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp({"ok": True})
+
+    client = SearchPlanBridgeClient("http://127.0.0.1:8765", outbox_path=tmp_path / "ob.jsonl", opener=fake_opener)
+    assert client.post_used(VTUBERS, "youtube", "101", ts=DAY1.isoformat(timespec="seconds")) is True
+    assert client.post_discovery(
+        VTUBERS,
+        app="youtube",
+        kind="topic",
+        text="x" * 200,
+        where="title",
+        query_id="101",
+        ts=DAY1.isoformat(timespec="seconds"),
+    ) is True
+    assert sent[0]["id"] == 101 and isinstance(sent[0]["id"], int)
+    assert sent[1]["query_id"] == 101 and isinstance(sent[1]["query_id"], int)
+    assert len(sent[1]["text"]) == 120

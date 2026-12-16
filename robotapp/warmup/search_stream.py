@@ -16,8 +16,15 @@ from . import niche_image
 from .base import SessionCutoff, WarmupSessionDriver, filter_app_elements, is_already_liked
 from .feed_enrich import _has_ad_or_search
 from .niche_extract import extract_niche_signals
-from .plan import AVG_FEED_ITEM_S, action_probability, is_own_account, norm_handle, stable_target_id
+from .plan import AVG_FEED_ITEM_S, is_own_account, norm_handle, stable_target_id
 from .seed_steer import is_real_video_player, reserve_live_search
+from .watch_variety import (
+    MAX_CONSECUTIVE_WATCHED_SKIPS,
+    niche_like_probability,
+    plan_deep_scrolls,
+    scroll_surface_deeper,
+    select_diverse_candidates,
+)
 
 
 def _normalized(text: str) -> str:
@@ -180,6 +187,8 @@ def _watch_item(
         driver.videos_seen += 1
         driver.off_niche_videos += int(kind == "off")
         tid = stable_target_id(driver.spec.platform, creator, caption)
+        if spent >= min_s and (creator or caption):
+            driver.record_watched_video(video_id=tid, creator=creator, title=caption)
         if niche and match_creator:
             driver.observe_niche_clip(
                 creator=match_creator,
@@ -187,13 +196,19 @@ def _watch_item(
                 niche_text=sig.text,
                 clip_id=tid,
             )
+        if niche:
+            driver.report_niche_video_discoveries(
+                creator=match_creator or creator,
+                title_or_caption=caption,
+                search_topic=sig.search_topic,
+            )
         likes_left = driver.remaining("likes") if full else 0
         if (
             likes_left and tid and driver.watch_s >= driver.spec.engage_after_s
             and getattr(driver, "allow_writes", True)
             and not is_own_account(creator, driver.spec.own_handles | {driver.spec.account_handle})
             and not driver.has_engaged("like", tid)
-            and driver.rng.random() < action_probability(likes_left, max(1.0, watch_left / AVG_FEED_ITEM_S), driver.spec.test_mode)
+            and driver.rng.random() < niche_like_probability(driver, likes_left, max(1.0, watch_left / AVG_FEED_ITEM_S))
         ):
             current = filter_app_elements(driver.screen.elements())
             driver.check_environment(current)
@@ -219,7 +234,9 @@ def run_search_stream(
 ) -> bool:
     """Watch from the grid until the plan ends, the grid is lost, or the budget blocks a search."""
     app = driver.spec.platform
-    queries = dict.fromkeys(q.strip() for q in [driver.spec.anchor_query, *driver.spec.search_queries] if q.strip())
+    queries = driver.planned_queries() if callable(getattr(driver, "planned_queries", None)) else list(
+        dict.fromkeys(q.strip() for q in [driver.spec.anchor_query, *driver.spec.search_queries] if q.strip())
+    )
     limits = [limit for limit in (deadline, driver.spec.must_finish_by) if limit is not None]
     finish_by = min(limits) if limits else None
     target = float(driver.spec.targets.get("watch_time_s") or 0)
@@ -251,12 +268,25 @@ def run_search_stream(
         if not reserve_live_search(driver.phone, app, query, **budget)[0] or not driver.take_niche_search():
             break
         driver.emit({"t": "step", "job": driver.spec.job_id, "name": "search", "query": query})
+        if getattr(driver, "search_plan", None) is not None:
+            driver.search_plan.note_query_started(query)
         tiles = read_grid() if open_grid(query) else None
         if tiles is None:
             if fallback is not None and watch_left() >= 1.5 and fallback(query):
                 return True
             driver.emit_search(query, ok=False)
             break
+        if callable(getattr(driver, "report_screen_discoveries", None)):
+            driver.report_screen_discoveries(read(), current_query=query)
+        if getattr(driver, "watch_variety_deep_scroll", True):
+            deep_swipes = plan_deep_scrolls(
+                getattr(driver, "variety_rng", driver.rng), test_mode=driver.spec.test_mode, min_swipes=1, max_swipes=2,
+            )
+            if deep_swipes:
+                scroll_surface_deeper(driver, driver.screen, swipes=deep_swipes, pause_s=1.0)
+                deeper_tiles = read_grid()
+                if deeper_tiles:
+                    tiles = deeper_tiles
 
         state = SearchStreamDrift()
         watched_query = False
@@ -264,7 +294,18 @@ def run_search_stream(
         for _ in range(80):
             if watch_left() < 1.5:
                 return watched_any
-            tile = state.next_tile(tiles)
+            unseen = [card for card in tiles if card.key not in state.watched_tiles]
+            diverse = select_diverse_candidates(
+                unseen,
+                watched_memory=getattr(driver, "watched_memory", None),
+                brand=driver.brand_ref(),
+                platform=app,
+                label_fn=lambda card: card.label,
+                rng=getattr(driver, "variety_rng", driver.rng),
+                now=driver.wall_clock(),
+                test_mode=driver.spec.test_mode,
+            )
+            tile = diverse[0] if diverse else None
             if tile is None:
                 if tiles:
                     width, height = driver.screen.size()
@@ -292,6 +333,7 @@ def run_search_stream(
                 continue
             driver.sleep(1.5)
             state.window.clear()
+            watched_skip_streak = 0
             for _ in range(80):
                 elements = read()
                 playing = is_real_video_player(app, elements)
@@ -304,6 +346,17 @@ def run_search_stream(
                 clip_id = stable_target_id(app, creator, caption) if caption else ""
                 if clip_id in state.watched_clips:
                     break
+                if (
+                    (creator or caption)
+                    and callable(getattr(driver, "has_watched_video", None))
+                    and driver.has_watched_video(video_id=clip_id, creator=creator, title=caption)
+                ):
+                    watched_skip_streak += 1
+                    if watched_skip_streak >= MAX_CONSECUTIVE_WATCHED_SKIPS or watch_left() < 1.5:
+                        break
+                    driver.swipe_next_feed_item()
+                    continue
+                watched_skip_streak = 0
                 result = _watch_item(
                     driver,
                     elements,

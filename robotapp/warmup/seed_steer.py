@@ -307,6 +307,8 @@ def run_seed_phase(
     targets = pick_seed_targets(
         driver.brand_ref(), spec.platform, used_handles=excluded, recent_handles=recent if rotate else None,
     )
+    if getattr(driver, "search_plan", None) is not None:
+        targets = driver.search_plan.rank_seed_targets(targets)
     if _is_fake_phone(driver.phone) and attempted_handles:
         # A replay phone can only open profiles present in its fixture.
         fixture_handles = getattr(getattr(driver, "screen", None), "expected_seed_handles", ())
@@ -328,6 +330,8 @@ def run_seed_phase(
         attempted_handles.add(chosen)
         if result:
             verified = verify_allowlisted_handle(chosen, target)
+            if getattr(driver, "search_plan", None) is not None:
+                driver.search_plan.mark_creator_used(verified or chosen, ok=True)
             if rotate and verified:
                 try:
                     record_seeded_handle(spec.platform, verified, ledger_path=seed_ledger)

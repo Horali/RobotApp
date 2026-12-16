@@ -54,6 +54,21 @@ _SECRET_KEY_TOKENS = (
 )
 
 
+def _coerce_plan_id(raw: Any) -> int | str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    s = str(raw).strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    return s
+
+
 def norm_query_text(text: str) -> str:
     """Normalize a query or creator text for case-insensitive deduplication."""
     return " ".join((text or "").strip().casefold().split())
@@ -545,15 +560,30 @@ class SearchPlanBridgeClient:
         self._append_outbox(endpoint, payload, ts)
         return False
 
-    def post_used(self, brand_id: str, app: str, plan_id: str, *, ts: str) -> bool:
-        """POST ``/v1/brands/{id}/search-plan/used`` with ``{app, id, ts}`` or queue to outbox."""
+    def post_used(
+        self,
+        brand_id: str,
+        app: str,
+        plan_id: int | str | None,
+        *,
+        ts: str,
+        text: str = "",
+        kind: str = "",
+    ) -> bool:
+        """POST ``/v1/brands/{id}/search-plan/used`` with ``{app, id, ts}`` (optional ``text``, ``kind`` when ``id`` is null)."""
         clean_id = (brand_id or "").strip()
-        clean_pid = str(plan_id or "").strip()
-        if not clean_id or not clean_pid or _is_off_limits_brand(clean_id):
+        coerced_pid = _coerce_plan_id(plan_id)
+        clean_text = " ".join((text or "").strip().split())[:120]
+        if not clean_id or (coerced_pid is None and not clean_text) or _is_off_limits_brand(clean_id):
             return False
         norm_app = normalize_app(app)
         endpoint = f"/v1/brands/{urllib.parse.quote(clean_id, safe='')}/search-plan/used"
-        return self._post_or_outbox(endpoint, {"app": norm_app, "id": clean_pid, "ts": ts}, ts)
+        body: dict[str, Any] = {"app": norm_app, "id": coerced_pid, "ts": ts}
+        if coerced_pid is None:
+            body["text"] = clean_text
+            if kind:
+                body["kind"] = str(kind).strip()[:20]
+        return self._post_or_outbox(endpoint, body, ts)
 
     def post_discovery(
         self,
@@ -563,14 +593,14 @@ class SearchPlanBridgeClient:
         kind: str,
         text: str,
         where: str,
-        query_id: str | None = None,
+        query_id: int | str | None = None,
         ts: str,
     ) -> bool:
         """POST ``/v1/brands/{id}/discoveries`` or queue to outbox when the bridge is down."""
         clean_id = (brand_id or "").strip()
         clean_kind = (kind or "").strip().lower()
         clean_where = (where or "").strip().lower()
-        clean_text = " ".join((text or "").strip().split())
+        clean_text = " ".join((text or "").strip().split())[:120]
         if (
             not clean_id
             or _is_off_limits_brand(clean_id)
@@ -586,7 +616,7 @@ class SearchPlanBridgeClient:
             "kind": clean_kind,
             "text": clean_text,
             "where": clean_where,
-            "query_id": str(query_id).strip() if query_id else None,
+            "query_id": _coerce_plan_id(query_id),
             "ts": ts,
         }
         return self._post_or_outbox(endpoint, payload, ts)
@@ -661,18 +691,19 @@ def build_fallback_plan(
     anchor_query: str = "",
     search_queries: list[str] | tuple[str, ...] = (),
     brand_files_dir: Path | None = None,
+    allow_brand_file_fallback: bool = True,
 ) -> SearchPlan:
     """Build a local fallback plan classifying core vs side queries when the bridge is down."""
     anchor = " ".join((anchor_query or "").strip().split())
     raw_list = [" ".join(str(q).strip().split()) for q in (search_queries or ()) if str(q).strip()]
     source = "spec"
-    if not anchor and not raw_list:
+    if allow_brand_file_fallback and not anchor and not raw_list:
         bf_anchor, bf_queries = load_brand_file_queries(brand_id, brand_name, brand_files_dir=brand_files_dir)
         anchor = bf_anchor
         raw_list = bf_queries
         if anchor or raw_list:
             source = "brand_file"
-    elif not raw_list:
+    elif allow_brand_file_fallback and not raw_list:
         _, bf_queries = load_brand_file_queries(brand_id, brand_name, brand_files_dir=brand_files_dir)
         if bf_queries:
             raw_list = bf_queries
@@ -750,6 +781,7 @@ class SessionSearchPlan:
         client: SearchPlanBridgeClient | None = None,
         wall_clock: Callable[[], datetime] = lambda: datetime.now(WIB),
         brand_files_dir: Path | None = None,
+        allow_brand_file_fallback: bool = True,
     ) -> "SessionSearchPlan":
         mem = memory if memory is not None else QueryMemory(None)
         day = _as_wib(wall_clock()).strftime("%Y-%m-%d")
@@ -765,6 +797,7 @@ class SessionSearchPlan:
                 anchor_query=anchor_query,
                 search_queries=search_queries,
                 brand_files_dir=brand_files_dir,
+                allow_brand_file_fallback=allow_brand_file_fallback,
             )
         elif not plan.queries:
             fb = build_fallback_plan(
@@ -773,6 +806,7 @@ class SessionSearchPlan:
                 anchor_query=anchor_query,
                 search_queries=search_queries,
                 brand_files_dir=brand_files_dir,
+                allow_brand_file_fallback=allow_brand_file_fallback,
             )
             plan = SearchPlan(queries=fb.queries, creators=plan.creators, source=plan.source)
         return cls(
@@ -784,6 +818,26 @@ class SessionSearchPlan:
             client=client,
             wall_clock=wall_clock,
         )
+
+    def refresh_fallback_queries(
+        self,
+        *,
+        anchor_query: str = "",
+        search_queries: list[str] | tuple[str, ...] = (),
+        allow_brand_file_fallback: bool = False,
+    ) -> None:
+        """Rebuild local fallback queries when spec.search_queries is updated after init."""
+        if self.plan.source == "bridge":
+            return
+        fb = build_fallback_plan(
+            brand_id=self.brand_id,
+            brand_name=self.brand_name,
+            anchor_query=anchor_query,
+            search_queries=search_queries,
+            allow_brand_file_fallback=allow_brand_file_fallback,
+        )
+        self.plan = SearchPlan(queries=fb.queries, creators=self.plan.creators, source=fb.source)
+        self._query_lookup = {q.norm: q for q in self.plan.queries}
 
     def _today(self) -> str:
         return _as_wib(self.wall_clock()).strftime("%Y-%m-%d")
@@ -848,9 +902,23 @@ class SessionSearchPlan:
                 break
         return out
 
-    def next_query(self) -> PlanQuery | None:
+    def next_query(self, *, for_re_search: bool = False, advance: bool = False) -> PlanQuery | None:
+        if (
+            for_re_search
+            and not self._used_in_session
+            and self.plan.source != "bridge"
+            and len(self.plan.queries) > 1
+        ):
+            self._used_in_session.add(self.plan.queries[0].norm)
         items = self.ordered_queries(limit=1)
-        return items[0] if items else None
+        picked = items[0] if items else None
+        if picked is None and for_re_search:
+            # Never repeat a side query today; wrap to core queries when all session entries were used.
+            cores = [q for q in self.ordered_queries(include_used_in_session=True) if q.is_core]
+            picked = cores[0] if cores else None
+        if picked is not None and advance:
+            self._used_in_session.add(picked.norm)
+        return picked
 
     def plan_query_for(self, query_text: str) -> PlanQuery:
         nt = norm_query_text(query_text)
@@ -912,8 +980,15 @@ class SessionSearchPlan:
         now_wib = _as_wib(self.wall_clock())
         bref = self.brand_id or self.brand_name
         self.memory.record_used(bref, self.app, pq.text, kind=pq.kind, plan_id=pq.id, now=now_wib)
-        if self.client is not None and pq.id and self.brand_id:
-            self.client.post_used(self.brand_id, self.app, pq.id, ts=now_wib.isoformat(timespec="seconds"))
+        if self.client is not None and self.brand_id and (pq.id or pq.text):
+            self.client.post_used(
+                self.brand_id,
+                self.app,
+                pq.id or None,
+                ts=now_wib.isoformat(timespec="seconds"),
+                text=pq.text,
+                kind=pq.kind,
+            )
         return pq
 
     def mark_creator_used(self, handle_or_name: str, *, ok: bool = True) -> PlanCreator | None:

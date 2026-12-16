@@ -107,14 +107,15 @@ def scroll_surface_deeper(
     if count <= 0:
         return 0
     width, height = screen.size()
+    vrng = getattr(driver, "variety_rng", driver.rng)
     done = 0
     for _ in range(count):
         driver.check_environment()
-        x0 = width * driver.rng.uniform(0.42, 0.62)
-        x1 = x0 + driver.rng.uniform(-24.0, 24.0)
-        y0 = height * driver.rng.uniform(0.74, 0.82)
-        y1 = height * driver.rng.uniform(0.24, 0.34)
-        dur = driver.rng.uniform(0.42, 0.65)
+        x0 = width * vrng.uniform(0.42, 0.62)
+        x1 = x0 + vrng.uniform(-24.0, 24.0)
+        y0 = height * vrng.uniform(0.74, 0.82)
+        y1 = height * vrng.uniform(0.24, 0.34)
+        dur = vrng.uniform(0.42, 0.65)
         if hasattr(screen, "swipe_curve"):
             plan = driver.human.curve_swipe((x0, y0), (x1, y1), width=width, height=height, duration_s=dur)
             screen.swipe_curve(plan)
@@ -180,7 +181,10 @@ def select_diverse_candidates(
         remaining = [item for item in unwatched if item is not first]
         return [first, *remaining]
 
-    # No explicit age labels (e.g. TikTok/IG grids): pick a deeper non-top unwatched tile first.
+    # No explicit age labels (e.g. TikTok/IG grids): pick a deeper non-top unwatched tile first
+    # when there are at least 3 candidates (avoid flipping a 2-tile top row).
+    if len(unwatched) < 3:
+        return unwatched
     deep_pool = unwatched[1 : min(len(unwatched), 6)]
     first = rng.choice(deep_pool)
     remaining = [item for item in unwatched if item is not first]
@@ -203,7 +207,10 @@ def should_visit_niche_profile(
         return False
     if not force and watch_left_s < 45.0:
         return False
-    return force or driver.rng.random() < prob
+    if not force and float(getattr(driver, "watch_s", 0.0)) < float(getattr(driver.spec, "engage_after_s", 0.0)):
+        return False
+    vrng = getattr(driver, "variety_rng", driver.rng)
+    return force or vrng.random() < prob
 
 
 def watched_to_end(driver: Any) -> bool:
