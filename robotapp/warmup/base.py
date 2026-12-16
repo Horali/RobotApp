@@ -850,18 +850,49 @@ class WarmupSessionDriver:
 
     _FOCUS_RECOVERY_MAX = 4
     _FOCUS_RECOVERY_WINDOW_S = 120.0
+    _HIJACK_CAPTION_ID_SUFFIXES = (
+        ":id/caption",
+        ":id/clips_caption_text",
+        ":id/clips_caption_text_view",
+        ":id/caption_text_view",
+        ":id/desc",
+        ":id/title",
+        ":id/video_title",
+        ":id/description",
+    )
 
     @staticmethod
     def _detect_focus_hijack(platform: str, elements: list[Element]) -> str | None:
-        """Detect OS USB chooser, YouTube Shorts PiP, SFA foreground, or launcher hijack from UI elements."""
-        labels = [
+        """Detect OS USB chooser, YouTube Shorts PiP, SFA foreground, GMS Help, or launcher hijack from UI elements."""
+        if not elements:
+            return None
+        own_pkgs = _SOCIAL_APP_PACKAGES.get(platform, ())
+        has_own_app_id = any(
+            (rid := e.resource_id or "") and any(rid.startswith(f"{pkg}:") for pkg in own_pkgs)
+            for e in elements
+        )
+        has_os_dialog_id = any(
+            (rid := e.resource_id or "").startswith(
+                ("com.android.settings:", "com.android.systemui:", "com.transsion.", "android:id/")
+            )
+            and rid != "android:id/content"
+            for e in elements
+        )
+        has_sfa_id = any((e.resource_id or "").startswith("io.nekohasekai.sfa:") for e in elements)
+        non_caption_labels = [
             f"{e.text} {e.desc}".strip().lower()
             for e in elements
             if (e.text or e.desc)
+            and (rid := e.resource_id or "") != "vision:ocr"
+            and not rid.startswith("vision:ocr:")
+            and not (
+                rid.endswith(WarmupSessionDriver._HIJACK_CAPTION_ID_SUFFIXES)
+                and any(rid.startswith(f"{pkg}:") for pkg in own_pkgs)
+            )
         ]
-        if any(
+        if (has_os_dialog_id or not has_own_app_id) and any(
             phrase in label
-            for label in labels
+            for label in non_caption_labels
             for phrase in (
                 "your phone is charging",
                 "before enabling pc connection",
@@ -877,8 +908,8 @@ class WarmupSessionDriver:
             ]
             if reel_boxes and all(e.bounds[0] >= 250 and (e.bounds[2] - e.bounds[0]) <= 520 for e in reel_boxes):
                 return "youtube_pip"
-        if any("goroutines" in label for label in labels) and any(
-            key in label for label in labels for key in ("dashboard", "upload", "download")
+        if (has_sfa_id or not has_own_app_id) and any("goroutines" in label for label in non_caption_labels) and any(
+            key in label for label in non_caption_labels for key in ("dashboard", "upload", "download")
         ):
             return "sfa_foreground"
         if any(
@@ -906,7 +937,10 @@ class WarmupSessionDriver:
         elif isinstance(self.phone, AdbPhone) and now - self._last_focus_check >= 8.0:
             self._last_focus_check = now
             try:
-                focus = self.phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=1.0)
+                if hasattr(self.phone, "focused_window"):
+                    focus = self.phone.focused_window() or ""
+                else:
+                    focus = self.phone.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=3.0)
             except Exception as exc:  # noqa: BLE001
                 if _is_fatal_stop(exc):
                     raise
@@ -964,7 +998,8 @@ class WarmupSessionDriver:
                 if _is_fatal_stop(exc):
                     raise
         else:
-            self._resume_app_after_vpn(self.clock() + 6.0)
+            if not self._resume_app_after_vpn(self.clock() + 6.0):
+                return False
         self.emit({"t": "info", "name": "focus recovered", "app": self.spec.platform, "trigger": trigger})
         return True
 

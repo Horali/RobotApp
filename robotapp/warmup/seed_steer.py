@@ -614,6 +614,7 @@ def find_with_ocr_fallback(
     finder: Callable[[list[Element]], _T | None],
     *,
     filter_fn: Callable[[list[Element]], list[Element]] | None = None,
+    ocr_filter_fn: Callable[[list[Element]], list[Element]] | None = None,
 ) -> tuple[_T | None, list[Element], bool]:
     """Run `finder` on normal accessibility elements first, falling back to `force_ocr=True` on miss."""
     raw = screen.elements()
@@ -625,7 +626,8 @@ def find_with_ocr_fallback(
         raw_ocr = screen.elements(force_ocr=True)
     except TypeError:
         return None, els, False
-    ocr_els = filter_fn(raw_ocr) if filter_fn else list(raw_ocr)
+    use_ocr_filter = ocr_filter_fn if ocr_filter_fn is not None else filter_fn
+    ocr_els = use_ocr_filter(raw_ocr) if use_ocr_filter else list(raw_ocr)
     ocr_hit = finder(ocr_els)
     return ocr_hit, ocr_els, ocr_hit is not None
 

@@ -1092,6 +1092,138 @@ def test_open_channel_filter_recovers_from_gms_help_overlay_and_retries(tmp_path
     assert "Search filters" in scr.taps and "Channels" in scr.taps and "Apply" in scr.taps
 
 
+def test_youtube_optional_ocr_and_helpers_propagate_fatal_stops_without_retouch(tmp_path):
+    from robotapp.adb import AdbLinkLostError
+    from robotapp.errors import NeedsHuman, NonRecoverableStop, RobotError
+    from robotapp.warmup.base import SessionCutoff
+    from robotapp.window import LockHeld, OutsideWindow
+
+    fatal_errors = [
+        OutsideWindow("05:30 blackout"),
+        LockHeld("owner lock"),
+        AdbLinkLostError(["shell", "echo"], 1, "transport lost"),
+        RobotError("hard robot stop"),
+        NeedsHuman("captcha"),
+        NonRecoverableStop("thermal", scope="phone", kind="heat"),
+        SessionCutoff("main_busy", "main running"),
+    ]
+    for exc in fatal_errors:
+        calls = {"n": 0}
+
+        class _BoomScreen:
+            def size(self):
+                return (1080, 2460)
+
+            def elements(self, *, force_ocr=False):
+                calls["n"] += 1
+                raise exc
+
+        driver, _ = _make_yt_driver(_BoomScreen(), SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=60)
+        worker = YouTubeWarmup(driver)
+        with pytest.raises(type(exc)):
+            worker._with_optional_ocr(lambda _els: None)
+        assert calls["n"] == 1, f"{type(exc).__name__} re-touched screen ({calls['n']} calls)"
+
+    # Also verify _resolve_shorts_frame and _extract_shorts_meta_with_ocr propagate OutsideWindow / AdbLinkLostError.
+    blank_litho = _blank_litho_shorts()
+    for exc in (OutsideWindow("blackout"), AdbLinkLostError(["shell", "echo"], 1, "lost"), LockHeld("locked"), RobotError("stop")):
+        class _OcrBoomScreen:
+            def size(self):
+                return (1080, 2460)
+
+            def elements(self, *, force_ocr=False):
+                raise exc
+
+        driver, _ = _make_yt_driver(_OcrBoomScreen(), SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=60)
+        worker = YouTubeWarmup(driver)
+        with pytest.raises(type(exc)):
+            worker._resolve_shorts_frame(blank_litho)
+        with pytest.raises(type(exc)):
+            worker._extract_shorts_meta_with_ocr(blank_litho)
+
+
+def test_with_optional_ocr_preserves_force_ocr_after_focus_recovery(tmp_path):
+    empty_yt = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(0, 108, 1080, 2196)),
+    ]
+    recents = [
+        Element(resource_id="com.transsion.XOSLauncher:id/recent_overview_panel", bounds=(0, 0, 1080, 2460)),
+        Element(desc="Clear all", resource_id="com.transsion.XOSLauncher:id/ts_btn_recents_clear", bounds=(477, 2190, 603, 2316), clickable=True),
+    ]
+    ocr_target = Element(text="@vtubersclips90", desc="@vtubersclips90", resource_id="vision:ocr", bounds=(312, 420, 720, 480))
+
+    class _OcrRecoverScreen:
+        def __init__(self):
+            self.calls: list[bool] = []
+            self.resumed = False
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            self.calls.append(bool(force_ocr))
+            if len(self.calls) == 1:
+                return list(empty_yt)
+            if not self.resumed:
+                return list(recents)
+            return [ocr_target] if force_ocr else list(empty_yt)
+
+    scr = _OcrRecoverScreen()
+    driver, _ = _make_yt_driver(scr, SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=120)
+    driver.app_package = "com.google.android.youtube"
+    driver._resume_app_after_vpn = lambda _deadline: (setattr(scr, "resumed", True) or True)
+    worker = YouTubeWarmup(driver)
+
+    hit, els, used_ocr = worker._with_optional_ocr(
+        lambda cur: next((e for e in cur if e.text == "@vtubersclips90"), None),
+    )
+    assert hit is not None and hit.text == "@vtubersclips90"
+    assert used_ocr is True
+    assert scr.calls == [False, True, True]
+
+
+def test_detect_focus_hijack_ignores_video_captions_and_ocr_and_resume_failure_returns_false(tmp_path):
+    from robotapp.warmup.base import WarmupSessionDriver
+
+    yt_caption_els = [
+        Element(resource_id="com.google.android.youtube:id/reel_recycler", bounds=(0, 108, 1080, 2052)),
+        Element(resource_id="com.google.android.youtube:id/reel_player_page_container", bounds=(0, 108, 1080, 2052)),
+        Element(text="Download", desc="Download", resource_id="com.google.android.youtube:id/button", bounds=(920, 1500, 1040, 1580)),
+        Element(text="Your phone is charging while testing goroutines in Go!", resource_id="vision:ocr", bounds=(40, 1940, 860, 2010)),
+        Element(text="Use USB for faster debug goroutines", resource_id="com.google.android.youtube:id/video_title", bounds=(40, 1880, 860, 1930)),
+    ]
+    assert WarmupSessionDriver._detect_focus_hijack("youtube", yt_caption_els) is None
+
+    tt_caption_els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/desc", text="Your phone is charging and goroutines upload fast", bounds=(40, 1800, 860, 1920)),
+        Element(resource_id="com.zhiliaoapp.musically:id/title", text="Download dashboard", bounds=(40, 1700, 500, 1760)),
+    ]
+    assert WarmupSessionDriver._detect_focus_hijack("tiktok", tt_caption_els) is None
+
+    # Real OS / SFA surfaces still trigger cleanly.
+    real_sfa = [
+        Element(text="Dashboard", resource_id="io.nekohasekai.sfa:id/title", bounds=(40, 120, 400, 180)),
+        Element(text="Goroutines", resource_id="io.nekohasekai.sfa:id/label", bounds=(40, 500, 300, 560)),
+    ]
+    assert WarmupSessionDriver._detect_focus_hijack("youtube", real_sfa) == "sfa_foreground"
+
+    # When _resume_app_after_vpn returns False, _recover_focus_and_os_overlays returns False and emits no false recovery.
+    class _StaticScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(real_sfa)
+
+    driver, events = _make_yt_driver(_StaticScreen(), SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=120)
+    driver.app_package = "com.google.android.youtube"
+    driver._resume_app_after_vpn = lambda _deadline: False
+    driver.check_environment(real_sfa)
+    assert driver.recovered_focus is False
+    assert not any(ev.get("name") == "focus recovered" for ev in events)
+
+
+
 
 
 
