@@ -1883,14 +1883,34 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     73 minutes until the VPN was rebuilt by hand. With lockdown on nothing leaks, but nothing uploads
     either. Returns False when the VPN is still not up (the sitting must not post then).
     """
+    from .adb import AdbLinkLostError
+    from .errors import NeedsHuman, NonRecoverableStop
     from .vpn import SFA_PACKAGE, vpn_ready, vpn_state, whitelist_doze
+    from .window import LockHeld, OutsideWindow
+
+    fatal_stops = (OutsideWindow, LockHeld, AdbLinkLostError, NonRecoverableStop, NeedsHuman)
 
     if in_run:
         return _recover_vpn_in_run(phone, screen, user, emit, wait_s=10.0 if wait_s is None else wait_s,
                                    clock=clock, sleep=sleep)
     wait_s = 25.0 if wait_s is None else wait_s
 
+    waited = 0.0
     state = vpn_state(phone, user)
+    # Retry an unreadable initial vpn_state hiccup (always_on_app="" and sfa_alive=None) before
+    # skipping the 25s wait loop or triggering a destructive rebuild.
+    while (
+        not vpn_ready(state)
+        and not state.get("always_on_app")
+        and state.get("sfa_alive") is None
+        and waited < min(wait_s, 3.0)
+    ):
+        step = min(1.5, wait_s - waited)
+        if step <= 0:
+            break
+        sleep(step)
+        waited += step
+        state = vpn_state(phone, user)
     # 2026-12-01: Android stops a space in the background, and its always-on VPN comes back by itself a
     # few seconds after the robot enters the space again. Wait for that (or kick dead SFA awake) before
     # paying for a full profile rebuild.
@@ -1900,19 +1920,24 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
             try:
                 phone.start_app(SFA_PACKAGE, user)
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, fatal_stops):
+                    raise
                 emit({"t": "warning", "name": "sfa start failed", "user": user, "reason": str(exc)[:120]})
             whitelist_doze(phone, SFA_PACKAGE)
-        waited = 0.0
         polls = 0
         while waited < wait_s and not vpn_ready(state):
-            sleep(2.5)
-            waited += 2.5
+            step = min(2.5, wait_s - waited)
+            if step <= 0:
+                break
+            sleep(step)
+            waited += step
             polls += 1
             if screen is not None and (polls == 1 or polls % 2 == 1):
                 try:
                     _tap_start_if_present(screen, emit, phone=phone, user=user)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, fatal_stops):
+                        raise
             state = vpn_state(phone, user)
     if vpn_ready(state):
         emit({"t": "info", "name": "vpn ok", "user": user})
@@ -1931,6 +1956,8 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         try:
             state = rebuild()
         except Exception as exc:  # noqa: BLE001 - Chameleon off, adb hiccup: report it, do not post blind
+            if isinstance(exc, fatal_stops):
+                raise
             emit({"t": "error", "name": "vpn rebuild", "try": attempt, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
             log.error("vpn rebuild try %d failed (user %s): %s: %s", attempt, user, type(exc).__name__, str(exc)[:300])
             state = {"up": False}

@@ -77,6 +77,24 @@ def test_always_on_comes_back_by_itself(monkeypatch):
     assert ok and not calls
 
 
+def test_transient_initial_unreadable_vpn_state_retries_then_enters_wait_loop(monkeypatch):
+    """H-C10-7: an initial unreadable vpn_state must retry instead of skipping the 25s wait or rebuilding."""
+    unreadable = {"up": False, "always_on_app": "", "lockdown": False, "sfa_alive": None, "detail": "timeout"}
+    states = iter([unreadable, DOWN, DOWN, UP])
+    monkeypatch.setattr(vpn, "vpn_state", lambda phone, user: dict(next(states)))
+    rebuilds = []
+    sleeps = []
+    ok = cli.ensure_vpn(
+        None, None, None, None, 11, "p1", lambda e: None,
+        rebuild=lambda: rebuilds.append(1), sleep=sleeps.append,
+    )
+    assert ok is True
+    assert rebuilds == []
+    assert sum(sleeps) <= 25.0
+    assert len(sleeps) >= 3
+
+
+
 def test_vpn_check_starts_the_space_and_waits_for_always_on(monkeypatch):
     class Phone:
         started = []
