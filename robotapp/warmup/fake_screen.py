@@ -197,6 +197,7 @@ class FakeWarmupScreen(FakeScreen):
             if self.state == "creator_profile":
                 label = "Following" if self.followed else "Follow"
                 return [
+                    Element(text=f"@creator{self.item_idx}", bounds=(200, 400, 600, 460)),
                     Element(text="Followers", bounds=(400, 500, 600, 560)),
                     Element(text=label, bounds=(300, 620, 650, 710), clickable=True),
                 ]
