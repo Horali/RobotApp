@@ -145,3 +145,25 @@ All image-check code lives in `robotapp/warmup/niche_image.py`, with precomputed
   - **Multi-line `FOC` / ANR / `mLastResumedActivity` / `TimeoutExpired` (`H-C10-3`, `M-C12-5`):** `_parse_batched_guard_output()` + `_validate_focus_lines()` scan every non-`=null` `FOC` line for challenge/ANR/`SYSTEM_POPUP`/`permissioncontroller`/wrong-package/wrong-user, fail closed when `FOC` is empty, ignore `mLastResumedActivity`, disable `RELINK_ROUNDS` during optional `niche_image` calls, and catch `subprocess.TimeoutExpired` cleanly.
   - **Active-player subtitles & Litho captions (`H-C10-5`):** When `active_player and not has_modal`, excludes in-canvas `vision:ocr` subtitles, lower-band YouTube Shorts Litho `resource_id=""` captions, and TikTok `:id/ptm`/`:id/psc`/`:id/vp6` metadata while keeping modals and non-player screens fully scanned.
   - **Strict evidence auditor & drift/parity (`H-N3` #2, `H-C10-4`, `H-C12-2`, `M-C12-4`):** `tools/nsf2_evidence.py` gates `image_reason` strictly on `phase == "search_stream" and kind != "seed"`, requires score `>= 0.50`, and validates the tag against `niche_image` allowlist; `feed_enrich.py` fails closed on empty/errored live reads and empty post-mutation creators while preserving unfiltered `raw_els`; `cli.py` uses `getattr(stop, "kind", "needs_human")` and stripped `image_reason`; `first_post.py`, `nichebench.py`, `instagram.py`, and `tiktok.py` enforce pre-enrich ad/LIVE/`own_handles | {account_handle}` parity.
+
+---
+
+## 7. Live Phone Proof on Infinix X6815D (User 11, `ROBOTAPP_NICHE_IMAGE_CHECK=1`)
+
+Tested strictly `--feed-only` (zero searches, zero writes, User 11 only, `NSF2_MAX_START_C=43`, shared `PhoneLock`, verified mDNS `adb-0953925324001286-5g4Eab._adb-tls-connect._tcp`):
+
+1. **`img_ig_1` (`20261217-002525-307075-instagram-img_ig_1`, pre-fix `6ebc4f6`):**
+   - Passed (`exit=0`, `5/8` text hits, `0` VPN drops, `0` stuck swipes, clean User 0 `Asia/Jakarta` free-lock cleanup), but surfaced a real live-only bug missed by synthetic unit tests: every real Infinix Android 13 hierarchy dump includes 33 permanent `com.android.systemui:` nodes for the top status bar (`y2 <= 108`) and bottom nav bar (`y1 >= 2340`), causing the naive `com.android.systemui:` check in `_check_live_capture_guards()` to skip Step 4 (`image_used=false` on all 3 unmatched Reels).
+   - Fixed in `8f772ff` via `_has_blocking_systemui_overlay()`: ignores permanent top status-bar (`<= 8%`) and bottom nav-bar (`>= 90%`) chrome while still failing closed on real SystemUI overlays (notification shade, USB dialog, keyguard, Recents, mid-screen widgets).
+2. **`img_ig_2` (`20261217-003852-527095-instagram-img_ig_2`, post-fix `8f772ff`, `00:38:51–00:42:43 WIB`, `3m 52s`):**
+   - **PASSED (`exit=0`):** `10` feed positions read, `8` unique items, `organic_feed_confirmed=true`, `0` VPN drops, `0/9` stuck swipes, temp `42.4–43.5 C`, zero searches, zero writes, clean User 0 `Asia/Jakarta` free-lock cleanup.
+   - **Image check ran live on `8/8` unmatched reads (`image_used=true`), reusing Step 3 OCR frames with zero double ADB captures:**
+     - **Text-only hits:** `2/8` (`25.0%` — `pandabearlilyy` `#vtuber`, `moricalliope_official` seed handle).
+     - **With Option 2 image check:** **`4/8` (`50.0%`) — doubled live recall with `0/8` false hits!**
+     - **Live image rescues (hand-audited true positives):**
+       - `@cyannicavt` (*Cyannica*, indie dog-girl VTuber & kindergarten teacher; caption `"Seemore"`, OCR `"so I will try my best to be the best teacher"`): missed by text/OCR -> **rescued `image:virtual_youtuber:0.94`** (`enrichment_source=local_image`).
+       - `@lollipawpup` (*LolliPaw*, indie candy-puppy VTuber & VSinger; caption `"Chat only has one thing on their mind! …"`): missed by text/OCR -> **rescued `image:virtual_youtuber:0.63` & `0.79`** (`enrichment_source=local_image`).
+     - **Live rejections (`0` false hits):** `@clixr` / `@claireslullabies` (*Claire Brooks* live-action Christmas singing video) rejected twice cleanly (`image_used=true`, `image_reason=""`); `@dozyriach` and `@enochvt` conservatively rejected on non-qualifying frames.
+3. **TikTok (`img_tt_1` `20261217-003240-754981-tiktok-img_tt_1` & `img_tt_2`):**
+   - `img_tt_1` timed out at startup (`ScreenTimeout`) because User 11 TikTok `@vtubersclips70` was logged out (`"Welcome back"` since `00:21 WIB`); cleanup left User 0 `Asia/Jakarta`, User 11 `SHUTDOWN`, and `PhoneLock` free.
+   - `img_tt_2` is queued strictly behind `handoffs/tiktok-google-signin.md` logging `@vtubersclips70` back in (cutoff `05:00 WIB`).
