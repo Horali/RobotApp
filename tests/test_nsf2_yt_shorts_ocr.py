@@ -1309,6 +1309,39 @@ def test_submit_results_query_and_u2_write_recover_from_send_keys_timeout(tmp_pa
     assert "hololive" in s_scr.taps
 
 
+def test_screen_locked_focus_self_heal_and_truncated_sponsored_tag(tmp_path, monkeypatch):
+    from robotapp.warmup.base import WarmupSessionDriver
+    from robotapp.warmup.youtube import _LITHO_AD_RE
+
+    lock_els = [
+        Element(resource_id="com.android.systemui:id/scrim_behind", bounds=(0, 0, 1080, 2460)),
+        Element(resource_id="com.android.systemui:id/faceunlock_view", bounds=(400, 100, 680, 300)),
+        Element(resource_id="com.android.systemui:id/notification_panel", bounds=(0, 0, 1080, 2460)),
+    ]
+    for platform in ("tiktok", "instagram", "youtube"):
+        assert WarmupSessionDriver._detect_focus_hijack(platform, lock_els) == "screen_locked"
+
+    woke: list[int] = []
+    monkeypatch.setattr("robotapp.spaces.wake_screen_stealth", lambda _p, user_id=None, **_kw: woke.append(user_id))
+
+    class _LockScreen:
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(lock_els)
+
+    driver, events = _make_yt_driver(_LockScreen(), SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=120)
+    driver.app_package = "com.google.android.youtube"
+    monkeypatch.setattr(driver, "_resume_app_after_vpn", lambda _deadline: True)
+    assert driver._recover_focus_and_os_overlays(lock_els) is True
+    assert woke == [driver.spec.user]
+    assert any(ev.get("name") == "focus recovered" and ev.get("trigger") == "screen_locked" for ev in events)
+
+    assert _LITHO_AD_RE.search("BIBO0 pawn ready to serve! 6... #sponsore") is not None
+
+
+
 
 
 
