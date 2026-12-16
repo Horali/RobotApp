@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 21:29
+Updated: 2026-12-16 21:42
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -18,12 +18,12 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 6. `yt_fx_23`: GMS `Help` (`84f3005`). `yt_fx_25`/`29`: User 0 bloat ANR (`b3dbe8d`, PM cleaned User 0). `yt_fx_35`: Shorts refresh spinner swapped feed 2s after read + stale pre-watch `Subscribe` -> `write_guard` (`07396cd`: wait for spinner + refresh live screen/OCR & verify creator before writes across all 3 platforms). `yt_fx_36`: tall `Sponsored` card above featured `View Channel` on All-results falsely set `filtered=True`, skipped `_open_channel_filter`, and scrolled into Shorts-less clipper `ahoyvtuber` (`5db1c13`: track `filter_applied` separately & require unblocked `View Channel`).
 
 ## Live proof streak (target: 3/3 in a row, branch `0212683`)
-1. Prior clean passes: `yt_fx_31` **PASS**, `yt_fx_34` **PASS**. `yt_fx_37` fixed in `1ba90c1` (old `run_c10_probes.ps1` sleep bug exited; added all-app `screen_locked` wake+resume & `#sponsore` skip). `yt_fx_38` hit toolbar-less Sponsored Home screen hiding `Search`; fixed in `0212683` (`_open_search_edit` retries via `Home` / `Back`, `90/90` tests pass).
-2. Fresh consecutive 3/3 streak on `0212683`: queuing `yt_fx_39` (1/3), then `yt_fx_40` (2/3), `yt_fx_41` (3/3).
+1. **Run 1/3 (`yt_fx_39`) — PASS** (`kosekibijou`, **5** distinct verified seed watches / 7 watched, `185.5s` verified / `218.4s` runner, `100%` verified share, `len_from_ui=7/7`, `feed_refreshed=true`, `5/5` off-niche quick skips, `0` VPN drops, `0` ANR, `0` cleanup errors).
+2. Next: run `yt_fx_40` (2/3) now, then `yt_fx_41` (3/3).
 
-## Current state (2026-12-16 21:29)
-- Branch `explore/nsf2-youtube` (`0212683`) is clean, 0 peer commits ahead, pushed to `Horali` (`90/90` tests pass).
-- Queuing `yt_fx_39` (1/3) via `data/run_yt_probe.ps1` (Infinix sleeping at `46%` battery unplugged, lock free).
+## Current state (2026-12-16 21:42)
+- Branch `explore/nsf2-youtube` (`0212683`) is clean, 0 peer commits ahead, pushed to `Horali`.
+- `yt_fx_39` passed (1/3); queuing `yt_fx_40` (2/3) via `data/run_yt_probe.ps1` (Infinix sleeping at `39.6 C`, `41%` battery unplugged, lock free).
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
