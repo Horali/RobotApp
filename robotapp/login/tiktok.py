@@ -148,6 +148,9 @@ class TikTokLogin:
     def login(self, profile_id: str, email: str, package: str, platform: str = "tiktok") -> LoginResult:
         from ..post.permissions import grant_all
 
+        if is_devloop_email(email):
+            DevloopCodeReader.snapshot_existing(self.phone, app=platform, email=email)
+
         grant_all(self.phone, package, self.user)
         self.phone.force_stop(package, self.user)
         self.phone.start_app(package, self.user)
@@ -2331,7 +2334,7 @@ class TikTokLogin:
         raw_override = ""
         if cp is not None:
             raw_override = (cp() or "").strip()
-        digits = re.sub(r"\D", "", raw_override)
+        digits = raw_override if re.fullmatch(r"\d{6}", raw_override) else ""
         if len(digits) != 6:
             digits = code_reader_for_email(email).poll_fresh_code(
                 self.phone,

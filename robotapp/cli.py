@@ -1136,6 +1136,9 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
     enter_space(phone, args.user)
     leave = True
     try:
+        if is_devloop_email(email):
+            DevloopCodeReader.snapshot_existing(phone, app=args.platform, email=email)
+
         def code_provider() -> str:
             if args.code:
                 return args.code
@@ -1260,6 +1263,7 @@ def _cmd_account_make_alias(args: argparse.Namespace, settings: Settings) -> int
     """Create a random unrelated @devloop.store alias, save it, and link it to a brand."""
     from .devloop_alias import create_and_link_alias
     from .registry import Registry
+    from .warmup.plan import OFF_LIMITS_BRANDS
 
     platform_arg = str(getattr(args, "platform", "") or "").strip().lower()
     platforms = ("tiktok", "instagram") if platform_arg == "both" else (platform_arg,)
@@ -1269,6 +1273,19 @@ def _cmd_account_make_alias(args: argparse.Namespace, settings: Settings) -> int
     single_pid = (getattr(args, "profile_id", "") or "").strip()
     tt_pid = (getattr(args, "tiktok_profile_id", "") or "").strip()
     ig_pid = (getattr(args, "instagram_profile_id", "") or "").strip()
+
+    try:
+        if brand_id:
+            bid_low = brand_id.lower()
+            if bid_low in OFF_LIMITS_BRANDS or any(bid_low == b[:8] for b in OFF_LIMITS_BRANDS):
+                raise RobotError(f"refusing protected GTA 6 Clips brand {brand_id}")
+            check_account_allowed(profile_id=brand_id)
+        for pid in (single_pid, tt_pid, ig_pid):
+            if pid:
+                check_account_allowed(profile_id=pid)
+    except RobotError as exc:
+        emit({"t": "error", "reason": str(exc)})
+        return EXIT_ERROR
 
     profile_ids: dict[str, str] = {}
     if single_pid and len(platforms) > 1:
@@ -1288,21 +1305,24 @@ def _cmd_account_make_alias(args: argparse.Namespace, settings: Settings) -> int
     chameleon = None if no_chameleon else Chameleon(settings.chameleon_url, settings.chameleon_token)
     registry = Registry(settings.db_path)
     try:
-        reg_for_link = registry if (brand_id and registry.brand(brand_id) is not None) else None
-        if brand_id and reg_for_link is None:
+        if brand_id and registry.brand(brand_id) is None:
             emit({"t": "error", "reason": f"brand {brand_id} not found in RobotApp registry"})
             return EXIT_ERROR
-        result = create_and_link_alias(
-            chameleon=chameleon,
-            registry=reg_for_link,
-            brand_id=brand_id,
-            brand_name=brand_name,
-            platforms=platforms,
-            profile_ids=profile_ids,
-            handle=(getattr(args, "handle", "") or "").strip(),
-            notes=(getattr(args, "notes", "") or "").strip(),
-        )
-        emit({"t": "alias", "ok": True, "registry_linked": reg_for_link is not None, **result})
+        try:
+            result = create_and_link_alias(
+                chameleon=chameleon,
+                registry=registry,
+                brand_id=brand_id,
+                brand_name=brand_name,
+                platforms=platforms,
+                profile_ids=profile_ids,
+                handle=(getattr(args, "handle", "") or "").strip(),
+                notes=(getattr(args, "notes", "") or "").strip(),
+            )
+        except RobotError as exc:
+            emit({"t": "error", "reason": str(exc)})
+            return EXIT_ERROR
+        emit({"t": "alias", "ok": True, "registry_linked": bool(brand_id), **result})
         return EXIT_OK
     finally:
         registry.close()

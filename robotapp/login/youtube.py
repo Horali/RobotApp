@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..adb import Phone
+from ..errors import RobotError
 from ..log import Secret
 from ..secrets import Chameleon
 from ..ui import Element, Screen, find, find_exact
@@ -20,6 +21,7 @@ from .common import (
     sanitize_hierarchy_xml,
     stop_with_dump,
 )
+from .devloop import is_devloop_email
 from .google import GoogleLogin
 
 log = logging.getLogger("robotapp")
@@ -59,6 +61,8 @@ class YouTubeAccount:
         switch: bool = False,
         job_id: str = "",
     ) -> AccountResult:
+        if is_devloop_email(email):
+            raise RobotError(f"YouTube {'switch' if switch else 'login'} requires a Google/Gmail account, not @devloop.store ({email})")
         t0 = time.monotonic()
         act_name = "switch" if switch else "login"
         if not account_in_space(self.phone, user, email):
@@ -306,6 +310,8 @@ class YouTubeAccount:
         capture_dir: Path | None = None,
         job_id: str = "",
     ) -> AccountResult:
+        if is_devloop_email(email):
+            raise RobotError(f"YouTube signup requires a Google/Gmail account, not @devloop.store ({email})")
         t0 = time.monotonic()
         if not account_in_space(self.phone, user, email):
             if dry_run:
