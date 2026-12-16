@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..account_guard import preflight_warmup_account, verify_warmup_account
 from ..adb import AdbPhone
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
 from ..journal import Journal
@@ -105,21 +106,14 @@ class TikTokWarmup:
             log.warning("%s warmup refused (recovery needs_human): %s", spec.platform, nh)
             return self.driver.build_result("needs_human", reason=nh, reason_code="needs_human")
         try:
+            preflight_warmup_account(spec, emit=self.driver.emit)
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "tiktok"})
             self.poster._open()
             self._dismiss_play_sheet()
             self.driver.check_environment(self.screen.elements())
 
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "check handle", "platform": "tiktok"})
-            try:
-                handle = self.poster._handle(spec.account_handle)
-                if spec.account_handle:
-                    check_handle(handle, spec.account_handle, strict=(spec.user == 0))
-            except AbortPost as exc:
-                raise NonRecoverableStop(str(exc), scope="brand", kind="logged_out") from exc
-            finally:
-                self._return_to_foryou()
-            self.driver.handle = handle
+            verify_warmup_account(self, return_to_feed=True)
 
             if "like_stick_check" in (spec.gates or ()):
                 self._check_like_stick()

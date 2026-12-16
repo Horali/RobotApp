@@ -952,7 +952,7 @@ def build_vtubers_spec(
 ) -> WarmupSpec:
     """Create a Day-1 safe vtubers WarmupSpec (0 writes)."""
     seed_list = seed_creators("a3fbbea9")
-    handle = "vtubersclips70" if app == "tiktok" else "vtubersclips90"
+    handle = "vtubersclips70" if app == "tiktok" else ("horalixscripts8" if app == "instagram" else "vtubersclips90")
     q_list = list(queries or [c["name"] for c in seed_list] or ["vtuber clips"])
     return WarmupSpec.from_json(
         {
@@ -979,7 +979,7 @@ def build_vtubers_spec(
             "search_queries": q_list,
             "anchor_query": q_list[0],
             "niche_keywords": ["vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips"],
-            "own_handles": ["vtubersclips70", "vtubersclips90"],
+            "own_handles": ["vtubersclips70", "horalixscripts8", "vtubersclips90"],
             "test_mode": test_mode,
         }
     )

@@ -944,6 +944,15 @@ def _call_handle(fn, expected: str) -> str | None:
         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
     ):
         return fn(expected=expected)
+    pos = [
+        p
+        for p in sig.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if any(p.default is inspect.Parameter.empty for p in pos) or any(
+        p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
+    ):
+        return fn(expected)
     return fn()
 
 
@@ -1468,39 +1477,72 @@ def verify_probe_account(
       search, or write action.
     """
     spec = getattr(worker, "spec", None)
+    driver = getattr(worker, "driver", None)
+    emit_fn = getattr(driver, "emit", None)
+    brand_id = str(getattr(spec, "brand_id", "") or "").strip()
     platform = str(getattr(spec, "platform", "") or "").strip().lower()
+
+    def _emit_probe_guard(ok: bool, *, expected: str = "", actual: str | None = None, reason: str = "", detail: str = "") -> None:
+        if not callable(emit_fn):
+            return
+        try:
+            emit_fn({
+                "t": "guard_ok" if ok else "guard_fail",
+                "brand_id": brand_id,
+                "user": expected_user,
+                "app": platform,
+                "platform": platform,
+                "expected_handle": expected,
+                "actual_handle": actual,
+                "source": "probe_device",
+                "reason": reason,
+                "detail": detail,
+            })
+        except Exception:  # noqa: BLE001
+            pass
+
     if platform not in PINNED_HANDLES:
+        _emit_probe_guard(False, reason="unsupported_platform", detail=f"unsupported probe platform: {platform!r}")
         raise SessionCutoff("account_guard", f"unsupported probe platform: {platform!r}")
 
     spec_user = getattr(spec, "user", None)
     if spec_user != expected_user:
-        raise SessionCutoff(
-            "account_guard",
-            f"probe account verification requires User {expected_user}, got {spec_user!r}",
-        )
+        detail = f"probe account verification requires User {expected_user}, got {spec_user!r}"
+        _emit_probe_guard(False, reason="wrong_space", detail=detail)
+        raise SessionCutoff("account_guard", detail)
 
-    want = norm_handle_strict(expected_handle or getattr(spec, "account_handle", "") or "")
+    from . import brand_files as _bf
+
+    brand_handle = _bf.brand_expected_handle(brand_id, platform) if brand_id else ""
+    want = norm_handle_strict(expected_handle or getattr(spec, "account_handle", "") or brand_handle or "")
     if not want:
+        _emit_probe_guard(False, reason="missing_expected_handle", detail="expected probe account handle is empty")
         raise SessionCutoff("account_guard", "expected probe account handle is empty")
+    if brand_handle and not expected_handle and norm_handle_strict(brand_handle) != want:
+        detail = f"probe handle @{want} disagrees with brand file @{norm_handle_strict(brand_handle)}"
+        _emit_probe_guard(False, expected=norm_handle_strict(brand_handle), actual=f"@{want}", reason="spec_handle_mismatch", detail=detail)
+        raise SessionCutoff("account_guard", detail)
 
     phone = getattr(worker, "phone", None) or getattr(getattr(worker, "driver", None), "phone", None)
     if phone is not None and hasattr(phone, "shell"):
         active_raw = str(phone.shell("am get-current-user") or "").strip()
         if not active_raw.isdigit():
             if isinstance(phone, adb_mod.AdbPhone):
+                _emit_probe_guard(False, expected=want, reason="wrong_android_user", detail="Android user is unreadable")
                 raise SessionCutoff("user_guard", "Android user is unreadable")
         elif int(active_raw) != expected_user:
-            raise SessionCutoff(
-                "user_guard",
-                f"expected Android User {expected_user}, active user is {active_raw}",
-            )
+            detail = f"expected Android User {expected_user}, active user is {active_raw}"
+            _emit_probe_guard(False, expected=want, reason="wrong_android_user", detail=detail)
+            raise SessionCutoff("user_guard", detail)
 
     _check_worker_environment(worker)
 
     if platform == "instagram":
         handle, profile_els, used_identity_only = _read_instagram_identity_only(worker, expected_handle=want)
         if norm_handle_strict(handle or "") != want:
+            _emit_probe_guard(False, expected=want, actual=handle, reason="wrong_account", detail="could not verify the exact vtubers account")
             raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+        _emit_probe_guard(True, expected=want, actual=str(handle), reason="ok")
         if return_to_feed and used_identity_only and profile_els is not None:
             _call_back_to_feed(worker.poster, initial_elements=profile_els)
         return str(handle)
@@ -1508,7 +1550,9 @@ def verify_probe_account(
     if platform == "youtube":
         handle, you_els, used_identity_only = _read_youtube_identity_only(worker, expected_handle=want)
         if norm_handle_strict(handle or "") != want:
+            _emit_probe_guard(False, expected=want, actual=handle, reason="wrong_account", detail="could not verify the exact vtubers account")
             raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+        _emit_probe_guard(True, expected=want, actual=str(handle), reason="ok")
         if return_to_feed and used_identity_only:
             driver = getattr(worker, "driver", None)
             screen = getattr(worker, "screen", None) or getattr(driver, "screen", None)
@@ -1529,7 +1573,9 @@ def verify_probe_account(
     # TikTok: read Profile identity first; NEVER call `_return_to_foryou()` before exact match.
     handle, _tt_els, _used = _read_tiktok_identity_only(worker, expected_handle=want)
     if norm_handle_strict(handle or "") != want:
+        _emit_probe_guard(False, expected=want, actual=handle, reason="wrong_account", detail="could not verify the exact vtubers account")
         raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+    _emit_probe_guard(True, expected=want, actual=str(handle), reason="ok")
     if return_to_feed and hasattr(worker, "_return_to_foryou"):
         worker._return_to_foryou()
     return str(handle)

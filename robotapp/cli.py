@@ -34,7 +34,7 @@ from .adb import AdbLinkLostError, AdbPhone
 from .apk import ApkRejected, install as install_apk, install_bundle, verify as verify_apk
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
-from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
+from .fake import FakePhone, fake_account_guard, fake_guard, fake_swap_guard, fake_warmup_guard
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import (
@@ -71,12 +71,14 @@ from .window import (
     build_mode,
     describe,
     describe_account,
+    describe_swap,
     describe_warmup,
     in_account_window,
     in_warmup_window,
     in_window,
     prep_mode,
     seconds_left,
+    swap_window_allowed,
     warmup_seconds_left,
 )
 
@@ -169,6 +171,8 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post", s
             guard = fake_warmup_guard()
         elif mode == "account":
             guard = fake_account_guard()
+        elif mode == "swap":
+            guard = fake_swap_guard()
         else:
             guard = fake_guard()
         phone = FakePhone(guard=guard)
@@ -245,6 +249,12 @@ def require_window(mode: str = "post") -> None:
             return
         raise OutsideWindow(
             f"it is {datetime.now().strftime('%H:%M')} WIB and warmup only works 00:00-05:00 ({describe_warmup()})"
+        )
+    if mode == "swap":
+        if swap_window_allowed():
+            return
+        raise OutsideWindow(
+            f"it is {datetime.now().strftime('%H:%M')} WIB and slot swap is blocked during 05:30-10:00 WIB ({describe_swap()})"
         )
     if mode == "account":
         if in_account_window():
@@ -2614,6 +2624,7 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
 
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     """Run one native Android account warmup session inside 00:00-05:00 WIB (never posts)."""
+    from .bridge_events import BridgeClient, WarmupBridgeSink
     from .vpn import ensure_standby_active, whitelist_doze
     from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
     from .warmup import creators
@@ -2654,7 +2665,20 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             elif event["t"] in seed_event_types:
                 seed_events.append(event)
 
+    outbox_path = None if (is_fake and settings.data_dir == REPO_ROOT / "data" and not settings.bridge_url) else settings.bridge_outbox_path
+    bridge_client = BridgeClient(settings.bridge_url, settings.bridge_token, outbox_path=outbox_path)
+    bridge_sink = WarmupBridgeSink(
+        bridge_client,
+        brand_id=spec.brand_id or spec.brand,
+        user=spec.user,
+        app=spec.platform,
+        job_id=spec.job_id,
+        profile_id=spec.profile_id,
+        day_index=spec.day_index,
+        target_watch_s=int(spec.targets.get("watch_time_s") or 0) or None,
+    )
     package = ""
+    driver = None
     try:
         if spec.user != 0:
             for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
@@ -2705,7 +2729,9 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             shots_dir=settings.shots_dir,
             search_ledger_path=None if is_fake else default_ledger_path(settings.data_dir),
             sleep=(lambda _s: None) if is_fake else time.sleep,
+            bridge_sink=bridge_sink,
         )
+        bridge_sink.session_start(expected_handle=spec.account_handle)
         if spec.platform == "tiktok":
             worker = TikTokWarmup(driver, journal=journal)
         elif spec.platform == "instagram":
@@ -2779,17 +2805,45 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         if evidence is not None:
             event["first_post_evidence"] = evidence
         warmup_emit(event)
+        bridge_sink.on_runner_event(event)
         return EXIT_OK if result.ok else EXIT_ERROR
     except NeedsHuman as stop:
+        reason_code = getattr(stop, "kind", "needs_human") or "needs_human"
         emit({
             **stop.as_event(),
-            "reason_code": getattr(stop, "kind", "needs_human"),
+            "reason_code": reason_code,
             "profile_id": spec.profile_id,
             "platform": spec.platform,
             "brand": spec.brand,
         })
+        bridge_sink.session_end(
+            outcome="guard_fail" if reason_code in ("account_guard", "wrong_account", "needs_signup") else "needs_human",
+            watch_s=int(getattr(driver, "watch_s", 0) or 0),
+            videos_seen=int(getattr(driver, "videos_seen", 0) or 0),
+            likes=int(getattr(driver, "likes", 0) or 0),
+            saves=int(getattr(driver, "saves", 0) or 0),
+            follows=int(getattr(driver, "follows", 0) or 0),
+            subscribes=int(getattr(driver, "subscribes", 0) or 0),
+            comments=int(getattr(driver, "comments", 0) or 0),
+            off_niche_videos=int(getattr(driver, "off_niche_videos", 0) or 0),
+            handle=getattr(driver, "handle", None),
+            reason=str(stop),
+            reason_code=reason_code,
+            temp_c=getattr(driver, "last_battery_temp_c", None),
+        )
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
+    except Exception as exc:
+        bridge_sink.session_end(
+            outcome="failed",
+            watch_s=int(getattr(driver, "watch_s", 0) or 0),
+            videos_seen=int(getattr(driver, "videos_seen", 0) or 0),
+            handle=getattr(driver, "handle", None),
+            reason=f"{type(exc).__name__}: {exc}",
+            reason_code="error",
+            temp_c=getattr(driver, "last_battery_temp_c", None),
+        )
+        raise
     finally:
         if seed_events:
             try:

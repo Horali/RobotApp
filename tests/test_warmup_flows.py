@@ -36,7 +36,7 @@ def _spec(platform: str, **overrides) -> WarmupSpec:
         "proxy_id": "7d8a1a48-e530-474b-8ba3-632dbf879ff9",
         "profile_id": f"prof-{platform}",
         "platform": platform,
-        "account_handle": "vtubersclips70" if platform == "tiktok" else ("vtubersclips90" if platform == "instagram" else "HoraliCript"),
+        "account_handle": "vtubersclips70" if platform == "tiktok" else ("horalixscripts8" if platform == "instagram" else "vtubersclips90"),
         "day_index": 1,
         "targets": {
             "watch_time_s": 40,
@@ -373,6 +373,8 @@ def test_youtube_extract_handle_ignores_email_and_separates_channel_name() -> No
 
     spec = _spec(
         "youtube",
+        brand="TestYT",
+        brand_id="test_yt_extract_brand",
         account_handle="HoraliCript",
         targets={"watch_time_s": 0, "likes": 0, "saves": 0, "subscribes": 0, "comments": 0},
     )

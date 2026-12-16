@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
+from ..account_guard import preflight_warmup_account, verify_warmup_account
 from ..adb import AdbLinkLostError, AdbPhone
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop, RobotError
 from ..journal import Journal
@@ -242,6 +243,7 @@ class YouTubeWarmup:
             log.warning("%s warmup refused (recovery needs_human): %s", spec.platform, nh)
             return self.driver.build_result("needs_human", reason=nh, reason_code="needs_human")
         try:
+            preflight_warmup_account(spec, emit=self.driver.emit)
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "youtube"})
             self.poster._open()
             open_els = self.screen.elements()
@@ -249,9 +251,7 @@ class YouTubeWarmup:
             self.driver.check_environment(open_els)
 
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "check channel", "platform": "youtube"})
-            channel, yt_handle = self._read_you_channel_and_handle()
-            self.driver.channel_name = channel
-            self.driver.handle = yt_handle
+            verify_warmup_account(self, return_to_feed=True)
 
             total_watch_s = float(spec.targets.get("watch_time_s") or 0)
             if (spec.profile_setup or {}).get("enabled") and not self.driver.recovery_writes_blocked():

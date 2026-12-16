@@ -10,6 +10,7 @@ from datetime import datetime
 import time
 from pathlib import Path
 
+from ..account_guard import preflight_warmup_account, verify_warmup_account
 from ..adb import AdbPhone
 from ..config import Settings
 from ..errors import AbortPost, NeedsHuman, NonRecoverableStop
@@ -220,22 +221,14 @@ class InstagramWarmup:
             log.warning("%s warmup refused (recovery needs_human): %s", spec.platform, nh)
             return self.driver.build_result("needs_human", reason=nh, reason_code="needs_human")
         try:
+            expected = preflight_warmup_account(spec, emit=self.driver.emit)
+            self.poster._expect_handle = expected.expected_handle
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "open app", "platform": "instagram"})
             self.poster._open()
             self.driver.check_environment(self.screen.elements())
 
             self.driver.emit({"t": "step", "job": spec.job_id, "name": "check handle", "platform": "instagram"})
-            try:
-                handle = self.poster._handle()
-            except AbortPost as exc:
-                raise NonRecoverableStop(str(exc), scope="brand", kind="logged_out") from exc
-            if spec.account_handle and handle and norm_handle(handle) != norm_handle(spec.account_handle):
-                raise NonRecoverableStop(
-                    f"Instagram signed in as {handle}, expected @{norm_handle(spec.account_handle)}",
-                    scope="brand",
-                    kind="logged_out",
-                )
-            self.driver.handle = handle
+            verify_warmup_account(self, return_to_feed=True)
 
             if (spec.profile_setup or {}).get("enabled") and not self.driver.recovery_writes_blocked():
                 pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)

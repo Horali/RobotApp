@@ -133,7 +133,7 @@ def test_cmd_warmup_sets_us_timezone_and_restores_jakarta(tmp_path, monkeypatch)
                 "user": 11,
                 "profile_id": "p1",
                 "platform": "instagram",
-                "account_handle": "vtubersclips90",
+                "account_handle": "horalixscripts8",
                 "day_index": 1,
                 "targets": {"watch_time_s": 8, "likes": 0},
                 "search_queries": ["vtuber"],
