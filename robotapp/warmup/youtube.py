@@ -80,9 +80,13 @@ def _canonicalize_ocr_shorts_caption(caption: str) -> str:
     s = s.translate(_OCR_BRACKET_TRANS)
     s = re.sub(r"\[{2,}", "[", s)
     s = re.sub(r"\]{2,}", "]", s)
-    s = re.sub(r"(?<=\S)#", " #", s)
+    s = re.sub(r"([\[\(])\s+", r"\1", s)
+    s = re.sub(r"\s+([\]\)])", r"\1", s)
+    s = re.sub(r"(?<=[^\s\[\(])#", " #", s)
+    s = re.sub(r"(?<=[^\s\[\(])@", " @", s)
+    s = re.sub(r"\s+([!?])", r"\1", s)
     s = re.sub(r"[!?]{2,}", lambda m: "?!" if ("?" in m.group(0) and "!" in m.group(0)) else m.group(0), s)
-    s = re.sub(r"[\s.…@|~·•]+$", "", s)
+    s = re.sub(r"[\s.…@|~·•#]+$", "", s)
     return " ".join(s.split())
 _YT_STAT_COUNT_RE = re.compile(
     r"^(\d+(?:\.\d+)?[kmb]?)\s+(?:videos?|subscribers?|shorts?)\b",
@@ -571,9 +575,37 @@ class YouTubeWarmup:
             if emit_step:
                 self.driver.emit_search(query, ok=False)
             return []
-        self.screen.type_text(query, index=0)
-        self.driver.pause(0.55)
-        self.driver.submit_search()
+        submitted_via_suggestion = False
+        try:
+            self.screen.type_text(query, index=0)
+        except (TimeoutError, RuntimeError) as exc:
+            if _is_youtube_fatal_stop(exc):
+                raise
+            # Self-heal ANR/IME timeout during typing: dismiss popups via elements(), tap exact recent suggestion if visible, else retry once.
+            _, height = self.screen.size()
+            want_q = " ".join(strip_bidi(query).casefold().split())
+            cur_els = filter_app_elements(self.screen.elements())
+            self.driver.check_environment(cur_els)
+            suggestion = next(
+                (
+                    e
+                    for e in cur_els
+                    if e.enabled
+                    and e.resource_id.endswith(":id/text")
+                    and height * 0.10 <= e.bounds[1] <= height * 0.85
+                    and " ".join(strip_bidi(e.text or e.desc).casefold().split()) == want_q
+                ),
+                None,
+            )
+            if suggestion is not None and self.driver.safe_tap(self._clickable_enclosing(cur_els, suggestion)):
+                submitted_via_suggestion = True
+            elif self._open_search_edit(allow_existing_query=True):
+                self.screen.type_text(query, index=0)
+            else:
+                raise
+        if not submitted_via_suggestion:
+            self.driver.pause(0.55)
+            self.driver.submit_search()
         self.driver.pause(2.5)
         elements = self._search_results(query)
         if not elements and emit_step:
