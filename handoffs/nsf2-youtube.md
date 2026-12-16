@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 14:57
+Updated: 2026-12-16 15:07
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh (phone single-user)
 Touches: none
 
@@ -18,12 +18,12 @@ The vtubers warmup robot must teach YouTube the niche (Shorts). YouTube seed fai
 6. `yt_fx_23` (`hololive`): tapping `More options` landed in Google `Help` (`com.google.android.gms:id/gh_help_*`), stalling `_open_channel_filter` (`84f3005`: self-heal `gms_help_overlay` across all platforms in `base.py` + retry `_open_channel_filter`).
 
 ## Live proof streak (target: 3/3 in a row, branch `84f3005`)
-1. Prior passes: `yt_fx_18` (4 verified), `yt_fx_20` (4 verified); `yt_fx_21` verified 3/3 before external `AutoWirelessADB` `netsh` timeout dropped mDNS.
-2. Fresh 3/3 streak on `84f3005`: queuing `yt_fx_24` (1/3), then `yt_fx_25` (2/3), `yt_fx_26` (3/3), then Cycle 10 review fixes (`C-C10-2`, `H-C10-8`) + 1 final live check.
+1. **Run 1/3 PASS (`yt_fx_24`):** `seed_ok=true`, `passed=true`, **6/7** distinct verified seed watches on `hololiveenglish`, `184.4s` verified niche watch (`100%` share), `7/7` UI lengths, `feed_refreshed=true`, `organic_feed_confirmed=true`, `5/5` off skips, `0` VPN drops.
+2. Queuing `yt_fx_25` (2/3), then `yt_fx_26` (3/3), then Cycle 10 review fixes (`C-C10-2`, `H-C10-8`) + 1 final live check.
 
-## Current state (2026-12-16 14:57)
-- Branch `explore/nsf2-youtube` (`84f3005`) is synced with peer branches, `68/68` targeted tests pass, pushed to `Horali`.
-- Phone on User 0, `Asia/Jakarta`, verified mDNS online; queuing `yt_fx_24` (1/3) via `data/run_yt_probe.ps1`.
+## Current state (2026-12-16 15:07)
+- Branch `explore/nsf2-youtube` (`84f3005`) is synced with peer branches and pushed to `Horali`.
+- Streak 1/3 complete (`yt_fx_24`); queuing `yt_fx_25` (2/3) via `data/run_yt_probe.ps1`.
 
 ## Where to work
 - Worktree `C:\Users\child\PROJECTS\RobotApp-nsf2-yt`, branch `explore/nsf2-youtube` (made from `explore/niche-seed-feed-2`). Commit small, push often.
