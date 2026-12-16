@@ -37,6 +37,10 @@ WARMUP_HARD_STOP = dtime(4, 55)
 ACCOUNT_START = dtime(10, 0)
 ACCOUNT_END = dtime(23, 30)
 
+# Slot swap window: allowed at any hour EXCEPT 05:30-10:00 WIB (morning posts + prep).
+SWAP_BLOCKED_START = dtime(5, 30)
+SWAP_BLOCKED_END = dtime(10, 0)
+
 # Build mode: while the robot is being built there is no other script on the phone, so the user allowed it to be
 # used at any hour (2026-11-18). Off unless this variable is set, and every use is logged loudly.
 BUILD_MODE_ENV = "ROBOTAPP_BUILD_MODE"
@@ -257,17 +261,36 @@ def describe_account(moment: datetime | None = None) -> str:
     )
 
 
+def swap_window_allowed(moment: datetime | None = None) -> bool:
+    """Slot swaps may run only outside 05:30-10:00 WIB (never during morning posts/prep)."""
+    moment = (moment or now_wib()).astimezone(WIB)
+    t = moment.time()
+    return not (SWAP_BLOCKED_START <= t < SWAP_BLOCKED_END)
+
+
+def describe_swap(moment: datetime | None = None) -> str:
+    moment = (moment or now_wib()).astimezone(WIB)
+    if swap_window_allowed(moment):
+        next_block = datetime.combine(moment.date(), SWAP_BLOCKED_START, WIB)
+        if moment >= next_block:
+            next_block = datetime.combine(moment.date() + timedelta(days=1), SWAP_BLOCKED_START, WIB)
+        return f"slot swap allowed ({(next_block - moment).total_seconds() / 60:.0f} min until 05:30 WIB block)"
+    reopen = datetime.combine(moment.date(), SWAP_BLOCKED_END, WIB)
+    return f"blocked during 05:30-10:00 WIB morning window (reopens 10:00 WIB, in {(reopen - moment).total_seconds() / 60:.0f} min)"
+
+
 class WindowGuard:
     """The gate every phone command passes. `clock` is injectable so tests can move time.
 
     `mode`: ``"post"`` (06:00-10:00 WIB), ``"warmup"`` (00:00-05:00 WIB, never allows posting),
-    or ``"account"`` (10:00-23:30 WIB, never allows posting).
+    ``"account"`` (10:00-23:30 WIB, never allows posting), or ``"swap"`` (outside 05:30-10:00 WIB,
+    never allows posting and never bypassed by build mode).
     `allow_outside` overrides the window for a test; the build-mode switch is the environment variable, so a
     normal run can never be outside the window by accident.
     """
 
     def __init__(self, clock=now_wib, allow_outside: bool | None = None, mode: str = "post") -> None:
-        if mode not in ("post", "warmup", "account"):
+        if mode not in ("post", "warmup", "account", "swap"):
             raise ValueError(f"unknown WindowGuard mode {mode!r}")
         self._clock = clock
         self._allow_outside = allow_outside
@@ -314,6 +337,15 @@ class WindowGuard:
                 f"refusing to {action}: it is {moment:%H:%M} WIB, outside the 10:00-23:30 account window "
                 f"({describe_account(moment)})."
             )
+        if self.mode == "swap":
+            if swap_window_allowed(moment):
+                return
+            if self._allow_outside:
+                return
+            raise OutsideWindow(
+                f"refusing to {action}: it is {moment:%H:%M} WIB, inside the 05:30-10:00 WIB block "
+                f"({describe_swap(moment)})."
+            )
         if in_window(moment):
             return
         if self._allow_outside is None and prep_mode(moment):
@@ -327,7 +359,7 @@ class WindowGuard:
         )
 
     def check_post(self, action: str = "press Post") -> None:
-        if self.mode in ("warmup", "account"):
+        if self.mode in ("warmup", "account", "swap"):
             raise OutsideWindow(f"refusing to {action}: {self.mode} mode never presses Post/Share/Upload.")
         moment = self._clock()
         if post_allowed(moment):
