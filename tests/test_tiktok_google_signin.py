@@ -539,6 +539,29 @@ def test_tiktok_google_wrong_account_guard_on_chooser_and_consent(monkeypatch, t
     assert "une.clips@gmail.com" not in screen.taps
     assert list(tmp_path.rglob("hierarchy.xml"))  # sanitized dump saved
 
+    # A2. 2-account chooser where NEITHER row matches expected email -> NEVER tap first account, stop and report
+    phone._fore = TIKTOK_PKG
+    states_two_wrong = {
+        "login_choice": "tiktok_login_choice.xml",
+        "chooser_two_wrong": "tiktok_gms_chooser_two_accounts.xml",  # other.clips + une.clips
+    }
+    scr_tw = GoogleReplayScreen("login_choice", states_two_wrong, phone)
+    scr_tw.set_transitions(
+        on_tap=lambda lbl, _e, s: (setattr(s, "state", "chooser_two_wrong"), setattr(phone, "_fore", GMS_PACKAGE))
+        if s.state == "login_choice" and "google" in lbl.lower()
+        else None
+    )
+    with pytest.raises(NeedsHuman) as caught_tw:
+        TikTokLogin(phone, scr_tw, None, user=11, incidents_dir=tmp_path).login_account(
+            "expected.une@gmail.com", None, method="google"
+        )
+    assert "refusing to pick another account" in str(caught_tw.value).lower()
+    assert "other.clips@gmail.com" in str(caught_tw.value).lower()
+    assert "une.clips@gmail.com" in str(caught_tw.value).lower()
+    assert "other.clips@gmail.com" not in scr_tw.taps
+    assert "une.clips@gmail.com" not in scr_tw.taps
+    assert "Add another account" not in scr_tw.taps
+
     # B. Consent screen displays wrong email -> REFUSE
     phone._fore = TIKTOK_PKG
     states_consent_wrong = {
