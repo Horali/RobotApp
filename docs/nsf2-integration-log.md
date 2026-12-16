@@ -250,3 +250,31 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 ### 5. Notes from `5d0cde9` review
 - `explore/nsf2-robustness` recorded passing live probe `robust_tt_3` (`10:04 WIB`, `verified_mdns`, SFA restart, TikTok `@vtubersclips70` `account_guard`, Play-sheet dismiss, swipe recovery, thermal stop at `43.8-44.5 C`, clean User 0/lock cleanup) and moved to `Status: waiting`.
 - Note for PM: `robust_tt_3` (`--feed-only` on TikTok) did not exercise the four open code-level CRITICAL blockers on `explore/nsf2-robustness` (`C-N2` `popups.py` `android:id/content` match + direct ADB tap, `C-N3` `input_driver.py` `bufsize=1` double-Post risk + `long_press` `retries=1`, `C-N5` YouTube `You`-tab OCR overwriting a confirmed wrong handle, and `C10` `recovery.py:stage_2d` / `vpn.py` swallowed stops). Those still need code fixes before landing on `main`.
+
+---
+
+## Cycle 9 — 2026-12-16 11:34–11:37 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 9 Tip SHA | Status in Cycle 9 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `047e775` | `8f38cd3` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date |
+| `origin/explore/nsf2-fixes` | `d2343f9` | `d12d75f` | Merged cleanly -> `efeffb4` (catch-up merge of `niche-seed-feed-2` `fddd6a7`) |
+| `origin/explore/nsf2-youtube` | `5274f17` | `26b9bb1` | Merged cleanly -> `2293c63` (catch-up merge of `niche-seed-feed-2` `fddd6a7`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date |
+| `origin/explore/niche-image-check` | `0fe1784` | `0fe1784` | Already up to date |
+
+### 2. Conflicts and resolutions
+- **0 conflicts** on both merges (`efeffb4`, `2293c63`). `git diff dc11604..2293c63` is empty (byte-identical tree across the entire repo, because `explore/nsf2-integration` already integrated `fddd6a7` in Cycles 2–4).
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree origin/main HEAD` (`8f38cd3` vs `2293c63`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only.
+
+### 4. Test suite status
+- Verified `git diff f1754c7..HEAD -- robotapp/ tools/ tests/` is empty (`0` code or test lines changed since Cycle 3).
+- Skipped duplicate 26-minute pytest re-run on byte-identical code/tests; Cycle 3 full-suite result remains exact: **`2116 passed, 18 failed, 0 skipped, 0 errors`** (`2134` total).
+
+### 5. Status note
+- Both `explore/nsf2-fixes` (`11:25 WIB`) and `explore/nsf2-youtube` (`11:24 WIB`) resumed after the morning window and pulled `niche-seed-feed-2` ahead of live probes (`fx_done_tt_2..3`, `yt_fx_14..16`). Expect new code/test commits in Cycle 10.
