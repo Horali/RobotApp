@@ -18,11 +18,19 @@ Hard safety invariants enforced on every load and save:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import logging
 import os
 import re
+import threading
+import time
+import unicodedata
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 
@@ -74,18 +82,57 @@ CREATOR_ROLES: tuple[str, ...] = ("main", "fan_page", "related")
 
 G2G_BRAND_ID = "f3a1aa5ae667442fb1f2b799ccad30c7"
 OFF_LIMITS_BRANDS: frozenset[str] = frozenset({"a71775cde9e44208b00c71b2be00fdce"})
-OFF_LIMITS_NAME_TOKENS: tuple[str, ...] = ("gta 6", "gta6", "grand theft auto")
-FORBIDDEN_PHONE_TOKENS: tuple[str, ...] = ("sm_", "sm-", "samsung", "rrcy1032y6f", "192.168.1.67")
+OFF_LIMITS_NAME_TOKENS: tuple[str, ...] = ("gta6", "gtavi", "grandtheftauto")
+FORBIDDEN_PHONE_TOKENS: tuple[str, ...] = (
+    "sm_",
+    "sm-",
+    "sm ",
+    "samsung",
+    "galaxy",
+    "s936b",
+    "s918b",
+    "rrcy1032y6f",
+    "192.168.1.67",
+)
+_FORBIDDEN_PHONE_COLLAPSED: tuple[str, ...] = (
+    "samsung",
+    "galaxy",
+    "s936b",
+    "s918b",
+    "rrcy1032y6f",
+    "192168167",
+)
+_SAMSUNG_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])sm[\s_-]*[a-z]\d{3}[a-z0-9]*")
 FORBIDDEN_SECRET_KEY_TOKENS: tuple[str, ...] = (
     "password",
     "passwd",
+    "pwd",
+    "passphrase",
     "secret",
     "token",
-    "api_key",
     "apikey",
+    "privatekey",
     "cookie",
-    "auth_header",
-    "private_key",
+    "sessionid",
+    "bearer",
+    "oauth",
+    "authorization",
+    "credential",
+    "proxyurl",
+    "auth",
+)
+_SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"://[^/\s:@]+:[^/\s@]+@"),
+    re.compile(r"\bbearer\s+\S+", re.I),
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}", re.I),
+    re.compile(r"ghp_[A-Za-z0-9]{10,}"),
+    re.compile(r"AIza[A-Za-z0-9_-]{10,}"),
+    re.compile(r"(?:password|passwd|api[_-]?key|access[_-]?token)\s*[:=]\s*\S+", re.I),
+)
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
 )
 
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -165,10 +212,14 @@ class BrandFileError(ValueError):
     """Raised when a brand JSON file fails schema or safety validation."""
 
 
-# Directory cache: key = resolved dir string -> (snapshot_signature, {brand_key: brand_doc})
-_DIR_CACHE: dict[str, tuple[tuple[tuple[str, int, int], ...], dict[str, dict[str, Any]]]] = {}
+# Directory cache: key = resolved dir string -> (snapshot_signature, {brand_key: brand_doc}, error_messages)
+_DIR_CACHE: dict[
+    str,
+    tuple[tuple[tuple[str, int, int], ...], dict[str, dict[str, Any]], tuple[str, ...]],
+] = {}
 # Explicitly registered runtime brand files (e.g. from WarmupSpec.brand_file): brand_key -> (path_str, mtime_ns, doc)
 _REGISTERED: dict[str, tuple[str, int, dict[str, Any]]] = {}
+_SAVE_LOCK = threading.RLock()
 
 
 def clear_cache() -> None:
@@ -223,16 +274,49 @@ def email_types_for_route(route: str) -> dict[str, str]:
     return dict(SIGNIN_ROUTE_EMAIL_TYPES[clean])
 
 
+def _strip_invisible(text: str) -> str:
+    """NFKC-normalize and strip invisible format/control characters (Cf/Cc, incl. zero-width & bidi)."""
+    norm = unicodedata.normalize("NFKC", text or "")
+    return "".join(ch for ch in norm if unicodedata.category(ch) not in ("Cf", "Cc"))
+
+
+def is_valid_brand_id(brand_id: str) -> bool:
+    """True when ``brand_id`` matches safe filename rules and is not ``schema`` or a Windows reserved device name."""
+    clean = (brand_id or "").strip().lower()
+    if not _BRAND_ID_RE.fullmatch(clean):
+        return False
+    if clean == "schema" or clean in _WINDOWS_RESERVED_NAMES:
+        return False
+    return True
+
+
 def is_off_limits_ref(brand_ref: str) -> bool:
     """True when ``brand_ref`` identifies an off-limits brand (e.g. GTA 6 Clips)."""
-    raw = (brand_ref or "").strip().lower()
+    raw = _strip_invisible(brand_ref or "").strip().lower()
     if not raw:
         return False
-    if raw in OFF_LIMITS_BRANDS or any(raw == b[:8] for b in OFF_LIMITS_BRANDS):
+    collapsed = re.sub(r"[^a-z0-9]+", "", raw)
+    if not collapsed:
+        return False
+    for off in OFF_LIMITS_BRANDS:
+        prefix8 = off[:8]
+        if collapsed == off or prefix8 in collapsed:
+            return True
+        if len(collapsed) >= 8 and off.startswith(collapsed):
+            return True
+    return any(tok in collapsed for tok in OFF_LIMITS_NAME_TOKENS)
+
+
+def _is_forbidden_phone_model(model: str) -> bool:
+    raw = _strip_invisible(model or "").strip().lower()
+    if not raw:
+        return False
+    if any(tok in raw for tok in FORBIDDEN_PHONE_TOKENS):
         return True
-    if _HEX32_RE.fullmatch(raw) and any(raw.startswith(b[:8]) for b in OFF_LIMITS_BRANDS):
+    if _SAMSUNG_MODEL_RE.search(raw):
         return True
-    return any(tok in raw for tok in OFF_LIMITS_NAME_TOKENS)
+    collapsed = re.sub(r"[^a-z0-9]+", "", raw)
+    return any(tok in collapsed for tok in _FORBIDDEN_PHONE_COLLAPSED)
 
 
 def brand_key_for(brand_id: str) -> str:
@@ -243,17 +327,29 @@ def brand_key_for(brand_id: str) -> str:
     return clean
 
 
+def _normalize_secret_key(key: Any) -> str:
+    cleaned = _strip_invisible(str(key))
+    return re.sub(r"[\s_\-.]+", "", cleaned).lower()
+
+
 def _check_no_secrets(obj: Any, path: str = "") -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
-            kl = str(k).lower()
+            knorm = _normalize_secret_key(k)
             here = f"{path}.{k}" if path else str(k)
-            if any(tok in kl for tok in FORBIDDEN_SECRET_KEY_TOKENS):
+            if any(tok in knorm for tok in FORBIDDEN_SECRET_KEY_TOKENS):
                 raise BrandFileError(f"{here}: forbidden secret-like key in brand file")
             _check_no_secrets(v, here)
     elif isinstance(obj, list):
         for idx, item in enumerate(obj):
             _check_no_secrets(item, f"{path}[{idx}]")
+    elif isinstance(obj, str):
+        cleaned = _strip_invisible(obj)
+        for candidate in (obj, cleaned):
+            for pat in _SECRET_VALUE_PATTERNS:
+                if pat.search(candidate):
+                    where = path or "root"
+                    raise BrandFileError(f"{where}: forbidden secret-like value in brand file")
 
 
 def _require_dict(value: Any, path: str, allowed_keys: frozenset[str]) -> dict[str, Any]:
@@ -433,8 +529,8 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         raise BrandFileError(f"schema_version: expected {SCHEMA_VERSION}, got {version!r}")
 
     brand_id = _req_str(data.get("brand_id"), "brand_id").lower()
-    if not _BRAND_ID_RE.fullmatch(brand_id) or brand_id == "schema":
-        raise BrandFileError(f"brand_id: invalid id {brand_id!r}")
+    if not is_valid_brand_id(brand_id):
+        raise BrandFileError(f"brand_id: invalid or reserved id {brand_id!r}")
     if expected_id and brand_id != expected_id.strip().lower():
         raise BrandFileError(f"brand_id: {brand_id!r} does not match filename stem {expected_id!r}")
     if is_off_limits_ref(brand_id):
@@ -466,10 +562,21 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
     # --- niche ---
     niche_in = _require_dict(data.get("niche"), "niche", _NICHE_KEYS)
     topic = _opt_str(niche_in.get("topic"), "niche.topic", default=name)
+    if is_off_limits_ref(topic):
+        raise BrandFileError(f"niche.topic: {topic!r} is off-limits")
     gaming = _req_bool(niche_in.get("gaming"), "niche.gaming", default=False)
     keywords = _str_list(niche_in.get("keywords"), "niche.keywords")
+    for idx, kw in enumerate(keywords):
+        if is_off_limits_ref(kw):
+            raise BrandFileError(f"niche.keywords[{idx}]: {kw!r} is off-limits")
     search_queries = _str_list(niche_in.get("search_queries"), "niche.search_queries")
+    for idx, q in enumerate(search_queries):
+        if is_off_limits_ref(q):
+            raise BrandFileError(f"niche.search_queries[{idx}]: {q!r} is off-limits")
     anchor_queries = _str_list(niche_in.get("anchor_queries"), "niche.anchor_queries")
+    for idx, q in enumerate(anchor_queries):
+        if is_off_limits_ref(q):
+            raise BrandFileError(f"niche.anchor_queries[{idx}]: {q!r} is off-limits")
 
     raw_ig_urls = niche_in.get("instagram_start_urls")
     ig_urls: list[dict[str, str]] = []
@@ -488,6 +595,8 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         if niche_in.get("main_creator") is not None
         else {"name": "", "handle": ""}
     )
+    if is_off_limits_ref(main_creator["name"]) or is_off_limits_ref(main_creator["handle"]):
+        raise BrandFileError(f"niche.main_creator: {main_creator!r} is off-limits")
     raw_fan_pages = niche_in.get("fan_pages")
     if raw_fan_pages is None:
         fan_pages: list[dict[str, str]] = []
@@ -495,6 +604,9 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         fan_pages = [_validate_creator(c, f"niche.fan_pages[{i}]") for i, c in enumerate(raw_fan_pages)]
     else:
         raise BrandFileError("niche.fan_pages: expected list")
+    for i, c in enumerate(fan_pages):
+        if is_off_limits_ref(c["name"]) or is_off_limits_ref(c["handle"]):
+            raise BrandFileError(f"niche.fan_pages[{i}]: {c!r} is off-limits")
 
     raw_related = niche_in.get("related_creators")
     if raw_related is None:
@@ -503,6 +615,9 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         related_creators = [_validate_creator(c, f"niche.related_creators[{i}]") for i, c in enumerate(raw_related)]
     else:
         raise BrandFileError("niche.related_creators: expected list")
+    for i, c in enumerate(related_creators):
+        if is_off_limits_ref(c["name"]) or is_off_limits_ref(c["handle"]):
+            raise BrandFileError(f"niche.related_creators[{i}]: {c!r} is off-limits")
 
     compound_roots = _str_list(niche_in.get("compound_roots"), "niche.compound_roots", lower=True)
     fan_handle_patterns = _str_list(niche_in.get("fan_handle_patterns"), "niche.fan_handle_patterns")
@@ -607,7 +722,7 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         raise BrandFileError(f"device.mode: expected one of {DEVICE_MODES}, got {mode!r}")
 
     phone_model = _opt_str(dev_in.get("phone_model"), "device.phone_model")
-    if any(tok in phone_model.lower() for tok in FORBIDDEN_PHONE_TOKENS):
+    if _is_forbidden_phone_model(phone_model):
         raise BrandFileError(f"device.phone_model: forbidden device {phone_model!r}")
 
     phone_user = _opt_pos_int(dev_in.get("phone_space_user"), "device.phone_space_user", allow_zero=True)
@@ -716,9 +831,12 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
 def load_brand_file(path: Path | str) -> dict[str, Any]:
     """Read and validate one brand JSON file from disk."""
     p = Path(path)
+    stem = p.stem.strip().lower()
+    if stem.split(".", 1)[0] in _WINDOWS_RESERVED_NAMES or not is_valid_brand_id(stem):
+        raise BrandFileError(f"{p}: invalid or reserved brand filename {p.name!r}")
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BrandFileError(f"{p}: failed to read JSON: {exc}") from exc
     return validate_brand_data(raw, expected_id=p.stem)
 
@@ -747,39 +865,71 @@ def _dir_snapshot(directory: Path) -> tuple[tuple[str, int, int], ...]:
     return tuple(entries)
 
 
-def load_brands(brands_dir: Path | str | None = None) -> dict[str, dict[str, Any]]:
+def load_brands(
+    brands_dir: Path | str | None = None,
+    *,
+    strict: bool = False,
+) -> dict[str, dict[str, Any]]:
     """Load all validated brand files in ``brands_dir`` (mtime-cached) plus registered files.
 
     Keyed by ``brand_key`` (first 8 hex chars for 32-hex IDs, else full slug).
+    When ``strict=False`` (default), corrupt/invalid files are logged and skipped (fail-closed per brand)
+    so healthy brands continue to load. When ``strict=True``, any invalid or duplicate file raises
+    ``BrandFileError``.
     """
     directory = Path(brands_dir).resolve() if brands_dir is not None else default_brands_dir().resolve()
     key = str(directory)
     snap = _dir_snapshot(directory)
     cached = _DIR_CACHE.get(key)
     if cached is not None and cached[0] == snap:
+        if strict and cached[2]:
+            raise BrandFileError(cached[2][0])
         loaded = dict(cached[1])
     else:
         loaded = {}
         seen_ids: set[str] = set()
         seen_spaces: dict[int, str] = {}
+        errors: list[str] = []
         for name, _mtime, _size in snap:
             path = directory / name
-            doc = load_brand_file(path)
+            try:
+                doc = load_brand_file(path)
+            except BrandFileError as exc:
+                if strict:
+                    raise
+                log.warning("Skipping invalid brand file %s: %s", path, exc)
+                errors.append(str(exc))
+                continue
             if doc["brand_id"] in seen_ids:
-                raise BrandFileError(f"{path}: duplicate brand_id {doc['brand_id']!r}")
+                msg = f"{path}: duplicate brand_id {doc['brand_id']!r}"
+                if strict:
+                    raise BrandFileError(msg)
+                log.warning("Skipping duplicate brand file %s: %s", path, msg)
+                errors.append(msg)
+                continue
             if doc["brand_key"] in loaded:
-                raise BrandFileError(f"{path}: duplicate brand_key {doc['brand_key']!r}")
+                msg = f"{path}: duplicate brand_key {doc['brand_key']!r}"
+                if strict:
+                    raise BrandFileError(msg)
+                log.warning("Skipping duplicate brand file %s: %s", path, msg)
+                errors.append(msg)
+                continue
             space_user = doc["device"].get("phone_space_user")
             if space_user is not None:
                 if space_user in seen_spaces:
-                    raise BrandFileError(
+                    msg = (
                         f"{path}: duplicate device.phone_space_user {space_user} "
                         f"(already assigned to {seen_spaces[space_user]!r})"
                     )
+                    if strict:
+                        raise BrandFileError(msg)
+                    log.warning("Skipping duplicate phone_space_user brand file %s: %s", path, msg)
+                    errors.append(msg)
+                    continue
                 seen_spaces[space_user] = doc["brand_id"]
             seen_ids.add(doc["brand_id"])
             loaded[doc["brand_key"]] = doc
-        _DIR_CACHE[key] = (snap, dict(loaded))
+        _DIR_CACHE[key] = (snap, dict(loaded), tuple(errors))
 
     if brands_dir is None and _REGISTERED:
         for bkey, (rpath, rmtime, rdoc) in list(_REGISTERED.items()):
@@ -796,10 +946,10 @@ def load_brands(brands_dir: Path | str | None = None) -> dict[str, dict[str, Any
     return loaded
 
 
-def list_brands(brands_dir: Path | str | None = None) -> list[dict[str, Any]]:
+def list_brands(brands_dir: Path | str | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
     """Return all loaded brand documents sorted by ``name`` then ``brand_id``."""
     return sorted(
-        load_brands(brands_dir).values(),
+        load_brands(brands_dir, strict=strict).values(),
         key=lambda d: (d["name"].lower(), d["brand_id"]),
     )
 
@@ -1158,55 +1308,129 @@ def dumps_brand_data(data: dict[str, Any]) -> str:
     return json.dumps(validated, indent=2, ensure_ascii=False) + "\n"
 
 
+@contextmanager
+def _brands_file_lock(directory: Path, timeout_s: float = 10.0) -> Iterator[None]:
+    """Serialize brand-file mutations across threads (RLock) and processes (.brands.lock)."""
+    with _SAVE_LOCK:
+        directory.mkdir(parents=True, exist_ok=True)
+        lock_path = directory / ".brands.lock"
+        fh = lock_path.open("a+b")
+        locked = False
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                if lock_path.stat().st_size == 0:
+                    fh.write(b"\0")
+                    fh.flush()
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    fh.seek(0)
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise BrandFileError(f"{lock_path}: timed out waiting for brand file lock") from exc
+                        time.sleep(0.01)
+            else:
+                import fcntl
+
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise BrandFileError(f"{lock_path}: timed out waiting for brand file lock") from exc
+                        time.sleep(0.01)
+            yield
+        finally:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
 def save_brand_file(data: dict[str, Any], brands_dir: Path | str | None = None) -> Path:
-    """Validate and atomically write ``<brands_dir>/<brand_id>.json``."""
+    """Validate and atomically write ``<brands_dir>/<brand_id>.json`` under thread + file locks."""
     validated = validate_brand_data(data)
     directory = Path(brands_dir).resolve() if brands_dir is not None else default_brands_dir().resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / f"{validated['brand_id']}.json"
-
-    space_user = validated["device"].get("phone_space_user")
-    if space_user is not None:
+    with _brands_file_lock(directory):
+        target = (directory / f"{validated['brand_id']}.json").resolve()
+        if not target.is_relative_to(directory):
+            raise BrandFileError(f"brand_id: path escapes brands_dir: {validated['brand_id']!r}")
         for existing in sorted(directory.glob("*.json")):
             if existing.name == "schema.json" or existing.name.startswith((".", "_")):
                 continue
-            if existing.resolve() == target.resolve():
+            estem = existing.stem.strip().lower()
+            if estem == validated["brand_id"]:
                 continue
-            try:
-                other = json.loads(existing.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            other_space = (other.get("device") or {}).get("phone_space_user") if isinstance(other, dict) else None
-            if other_space == space_user:
-                other_id = other.get("brand_id") or existing.stem
+            if brand_key_for(estem) == validated["brand_key"]:
                 raise BrandFileError(
-                    f"device.phone_space_user: Android User {space_user} is already assigned to {other_id!r}"
+                    f"{validated['brand_id']!r}: duplicate brand_key {validated['brand_key']!r} "
+                    f"already used by {estem!r}"
                 )
-
-    tmp = directory / f".{validated['brand_id']}.{os.getpid()}.tmp"
-    text = dumps_brand_data(validated)
-    try:
-        tmp.write_text(text, encoding="utf-8", newline="\n")
-        os.replace(tmp, target)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-    clear_cache()
-    return target
+        space_user = validated["device"].get("phone_space_user")
+        if space_user is not None:
+            for existing in sorted(directory.glob("*.json")):
+                if existing.name == "schema.json" or existing.name.startswith((".", "_")):
+                    continue
+                if existing.resolve() == target.resolve():
+                    continue
+                try:
+                    other = json.loads(existing.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                other_space = (other.get("device") or {}).get("phone_space_user") if isinstance(other, dict) else None
+                if other_space == space_user:
+                    other_id = other.get("brand_id") or existing.stem
+                    raise BrandFileError(
+                        f"device.phone_space_user: Android User {space_user} is already assigned to {other_id!r}"
+                    )
+        tmp = directory / f".{validated['brand_id']}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        text = dumps_brand_data(validated)
+        try:
+            tmp.write_text(text, encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        clear_cache()
+        return target
 
 
 def delete_brand_file(brand_id: str, brands_dir: Path | str | None = None) -> bool:
     """Delete ``<brands_dir>/<brand_id>.json`` if it exists. Returns True if removed."""
     clean = (brand_id or "").strip().lower()
-    if not _BRAND_ID_RE.fullmatch(clean) or clean == "schema":
+    if not is_valid_brand_id(clean):
         return False
     directory = Path(brands_dir).resolve() if brands_dir is not None else default_brands_dir().resolve()
-    target = directory / f"{clean}.json"
-    if not target.is_file():
+    target = (directory / f"{clean}.json").resolve()
+    if not target.is_relative_to(directory) or not directory.is_dir():
         return False
-    target.unlink()
-    clear_cache()
-    return True
+    with _brands_file_lock(directory):
+        if not target.is_file():
+            return False
+        target.unlink()
+        clear_cache()
+        return True

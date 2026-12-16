@@ -150,16 +150,21 @@ class Sitting:
         budget_minutes = float(raw_budget) if isinstance(raw_budget, (int, float)) and raw_budget > 0 else None
         raw_budget_info = body.get("budget_info")
         budget_info = dict(raw_budget_info) if isinstance(raw_budget_info, dict) else {}
+        from .warmup import brand_files
+
+        brand_name = str(body.get("brand") or "").strip()
+        brand_id_raw = str(body.get("brand_id") or "").strip()
+        if brand_files.is_off_limits_ref(brand_name) or brand_files.is_off_limits_ref(brand_id_raw):
+            raise RobotError(f"refusing sitting for off-limits brand {brand_id_raw or brand_name!r}")
         brand_file = str(body.get("brand_file") or "").strip()
         if brand_file:
             bf_path = Path(brand_file)
-            if bf_path.is_file():
-                from .warmup import brand_files
-
-                try:
-                    brand_files.register_brand_file(bf_path)
-                except brand_files.BrandFileError as exc:
-                    raise RobotError(f"invalid brand_file {bf_path}: {exc}") from exc
+            if not bf_path.is_file():
+                raise RobotError(f"brand_file not found: {bf_path}")
+            try:
+                brand_files.register_brand_file(bf_path)
+            except brand_files.BrandFileError as exc:
+                raise RobotError(f"invalid brand_file {bf_path}: {exc}") from exc
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
