@@ -215,3 +215,38 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 - `docs/niche-detection-findings.md:256` states the `42b701d` change excludes user captions from `recovery.py` `CAPTCHA_WORDS`, confirming that the actual implementation (`robotapp/recovery.py:66-76, 156-165`, stripping `:id/title` and `:id/desc` across all four Guard 0 wordlists) is broader than intended (**C-N1**).
 - Taxonomy note for Queen Hora / PM: `docs/niche-detection-findings.md:264` counts `taotan_cos` (Hakos Baelz cosplay Reel) as a VTuber hit via text tags, while `docs/niche-image-check-findings.md:82, 110` vetoes `taotan_cos` as cosplay (`cosplay >= 0.40`).
 - Added a **Per-Branch PM Action Matrix** to `docs/nsf2-review.md` so each thread can fix its open blockers and failing tests cleanly during the `06:00-10:00 WIB` no-phone window.
+
+---
+
+## Cycles 5–7 — 2026-12-16 07:29, 08:29, 09:30 WIB (No-Op Checks)
+
+- Hourly `git fetch --all --prune` checks found `0` new commits across all 5 branches while phone threads paused for the `05:30-10:00 WIB` morning posting window. Skipped empty commits and duplicate test runs.
+
+---
+
+## Cycle 8 — 2026-12-16 10:30–10:35 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 8 Tip SHA | Status in Cycle 8 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `0348b9f` | `047e775` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date |
+| `origin/explore/nsf2-fixes` | `d2343f9` | `d2343f9` | Already up to date |
+| `origin/explore/nsf2-youtube` | `5274f17` | `5274f17` | Already up to date |
+| `origin/explore/nsf2-robustness` | `3ee2cec` | `5d0cde9` | Merged cleanly -> `0408551` (1 docs-only commit: `docs/nsf2-robustness-findings.md`) |
+| `origin/explore/niche-image-check` | `0fe1784` | `0fe1784` | Already up to date |
+
+### 2. Conflicts and resolutions
+- **0 conflicts** (only `docs/nsf2-robustness-findings.md` changed, `+12 / -0` lines).
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree origin/main HEAD` (`047e775` vs `0408551`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only.
+
+### 4. Test suite status
+- Verified `git diff f1754c7..HEAD -- robotapp/ tools/ tests/` is empty (`0` code or test lines changed since Cycle 3).
+- Skipped duplicate 26-minute pytest re-run on byte-identical code/tests; Cycle 3 full-suite result remains exact: **`2116 passed, 18 failed, 0 skipped, 0 errors`** (`2134` total).
+
+### 5. Notes from `5d0cde9` review
+- `explore/nsf2-robustness` recorded passing live probe `robust_tt_3` (`10:04 WIB`, `verified_mdns`, SFA restart, TikTok `@vtubersclips70` `account_guard`, Play-sheet dismiss, swipe recovery, thermal stop at `43.8-44.5 C`, clean User 0/lock cleanup) and moved to `Status: waiting`.
+- Note for PM: `robust_tt_3` (`--feed-only` on TikTok) did not exercise the four open code-level CRITICAL blockers on `explore/nsf2-robustness` (`C-N2` `popups.py` `android:id/content` match + direct ADB tap, `C-N3` `input_driver.py` `bufsize=1` double-Post risk + `long_press` `retries=1`, `C-N5` YouTube `You`-tab OCR overwriting a confirmed wrong handle, and `C10` `recovery.py:stage_2d` / `vpn.py` swallowed stops). Those still need code fixes before landing on `main`.
