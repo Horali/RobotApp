@@ -2660,9 +2660,35 @@ class YouTubeWarmup:
                     return True
 
         more_btn = next((e for e in res_els if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")), None)
-        if more_btn is not None and self.driver.safe_tap(self._clickable_enclosing(res_els, more_btn)):
-            self.driver.sleep(1.0)
-            menu_els = filter_app_elements(self.screen.elements())
+        if more_btn is not None:
+            menu_els: list[Element] = []
+            menu_opened = False
+            cur_res = res_els
+            for _more_try in range(2):
+                if not self.driver.safe_tap(self._clickable_enclosing(cur_res, more_btn)):
+                    break
+                self.driver.sleep(1.0)
+                menu_els = filter_app_elements(self.screen.elements())
+                if any((e.resource_id or "").startswith("com.google.android.gms:") for e in menu_els):
+                    # Accidental tap into Help & feedback: wait for Help transition to settle, press Back, retry.
+                    self.driver.sleep(1.2)
+                    for _ in range(2):
+                        self.screen.press_back()
+                        self.driver.sleep(1.0)
+                        cur_res = filter_app_elements(self.screen.elements())
+                        if not any((e.resource_id or "").startswith("com.google.android.gms:") for e in cur_res):
+                            break
+                    more_btn = next(
+                        (e for e in cur_res if e.enabled and e.bounds[1] < height * 0.25 and e.says("More options")),
+                        None,
+                    )
+                    if more_btn is None:
+                        break
+                    continue
+                menu_opened = True
+                break
+            if not menu_opened:
+                return False
 
             def _in_filter_dialog(cur: list[Element]) -> bool:
                 return any(

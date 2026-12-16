@@ -1025,6 +1025,74 @@ def test_extract_shorts_meta_canonicalizes_ocr_punctuation_and_hashtag_spacing()
     assert _cap("Hololive clip Part 1") != _cap("Hololive clip Part 2")
 
 
+def test_open_channel_filter_recovers_from_gms_help_overlay_and_retries(tmp_path):
+    res_screen = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+        Element(desc="More options", bounds=(960, 108, 1080, 252), clickable=True),
+    ]
+    gms_help = [
+        Element(resource_id="com.google.android.gms:id/gh_help_toolbar_text", desc="Help", bounds=(168, 167, 287, 240)),
+        Element(resource_id="com.google.android.gms:id/gh_home_screen_webview", bounds=(0, 300, 1080, 2340), clickable=True),
+    ]
+    menu_screen = [
+        Element(text="Search filters", bounds=(528, 147, 1020, 212), clickable=True),
+        Element(text="Help & feedback", bounds=(528, 291, 1020, 356), clickable=True),
+    ]
+    filter_dialog = [
+        Element(resource_id="com.google.android.youtube:id/filter_dialog_content", bounds=(60, 360, 1020, 1600)),
+        Element(text="Type", bounds=(180, 580, 396, 637)),
+        Element(text="All", bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Apply", bounds=(780, 1500, 960, 1580), clickable=True),
+    ]
+    spinner_open = [
+        Element(text="All", bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Channels", bounds=(420, 969, 888, 1113), clickable=True),
+    ]
+    selected_dialog = [
+        Element(resource_id="com.google.android.youtube:id/filter_dialog_content", bounds=(60, 360, 1020, 1600)),
+        Element(text="Channels", bounds=(420, 537, 888, 681), clickable=True),
+        Element(text="Apply", bounds=(780, 1500, 960, 1580), clickable=True),
+    ]
+    filtered_results = [
+        Element(text="hololive", resource_id="com.google.android.youtube:id/search_query", bounds=(168, 132, 672, 228), clickable=True),
+    ]
+
+    class _HelpRecoveryScreen:
+        def __init__(self):
+            self.backs = 0
+            self.taps: list[str] = []
+            self._queue = [gms_help, res_screen, menu_screen, filter_dialog, spinner_open, selected_dialog, filtered_results]
+            self._cur = res_screen
+
+        def size(self):
+            return (1080, 2460)
+
+        def elements(self, *, force_ocr=False):
+            return list(self._cur)
+
+        def tap(self, el):
+            self.taps.append(el.text or el.desc)
+            if self._queue:
+                self._cur = self._queue.pop(0)
+
+        def press_back(self):
+            self.backs += 1
+            if self._queue:
+                self._cur = self._queue.pop(0)
+
+    scr = _HelpRecoveryScreen()
+    driver, events = _make_yt_driver(scr, SimClock(start=0.0), tmp_path=tmp_path, watch_time_s=120, nsf2_long_session=True)
+    # 1) Base check_environment detects and recovers gms_help_overlay across all platforms.
+    assert driver._detect_focus_hijack("youtube", gms_help) == "gms_help_overlay"
+    assert driver._detect_focus_hijack("tiktok", gms_help) == "gms_help_overlay"
+    # 2) _open_channel_filter backs out of accidental GMS Help and succeeds on retry.
+    worker = YouTubeWarmup(driver)
+    assert worker._open_channel_filter(res_screen, 2460) is True
+    assert scr.backs >= 1
+    assert "Search filters" in scr.taps and "Channels" in scr.taps and "Apply" in scr.taps
+
+
+
 
 
 
