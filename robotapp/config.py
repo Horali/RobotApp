@@ -76,7 +76,8 @@ class Settings:
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
-        env_file = env_file or (REPO_ROOT / ".env")
+        env_override = os.environ.get("ROBOTAPP_ENV_FILE", "").strip()
+        env_file = env_file or (Path(env_override) if env_override else (REPO_ROOT / ".env"))
         file_values = load_dotenv(env_file)
 
         def get(name: str, default: str | None = None) -> str | None:
