@@ -414,3 +414,39 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
   - `explore/niche-image-check` (`0` CRITICALs): `H-N3 #2` (`nsf2_evidence.py:324-335` `phase=="search_stream"` inside `kind=="seed"`), `H-C10-5` (`niche_image.py:1077-1171` `vision:ocr` & YT Shorts Litho `resource_id=""` captions), `H-C10-3` (`niche_image.py:1211-1236,1315-1341` multi-line `ChallengeActivity` + ANR/system overlays + `mLastResumedActivity`), `M-C10-5` (`cli.py:2522-2527,2575` plain `NeedsHuman` swallowed & `stop.kind` `AttributeError`).
   - `explore/nsf2-fixes`: `H-C12-1` (`nichebench.py:1843-1855` `_mkdir_with_retry` uncreated path on final `FileExistsError`), `H-C12-2` (`nichebench.py:2276` & `tiktok.py:421` bare `except Exception` swallowing fatal stops), `C-C3-2` residual (`base.py:1019-1033` fail-open on empty `dumpsys notification`), `H-N2` residual (`first_post.py:535-628` fail-open empty `fore_app()` & Launcher strand), plus `M-C12-1` (`_is_ig_comments_sheet` `:id/layout_comment_thread_edittext` typo).
   - `explore/nsf2-youtube`: `H-C12-3` (`youtube.py:2685-2807` `_open_channel_filter` zero `check_environment()`/deadline checks + broad `com.google.android.gms:` + no GMS Help check on `"Search filters"`), `H-C3-1` (`base.py:923` `timeout=1.0` `mCurrentFocus`).
+
+---
+
+## Cycle 13 — 2026-12-16 16:54–17:16 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 13 Tip SHA | Status in Cycle 13 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `fd2f2fa` | `3c5ea1f` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `cdc1dd5` | `cdc1dd5` | Already up to date (`Status: waiting`) |
+| `origin/explore/nsf2-youtube` | `84f3005` | `d1b91d5` | Merged cleanly -> `2134ec5` (0 conflicts; 2 new commits: `129d030`, `d1b91d5`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `f524583` | `f524583` | Already up to date |
+
+### 2. Conflicts and resolutions
+- **0 conflicts** (`2134ec5`). All 5 branches are ancestors of `2134ec5`.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree --name-only origin/main HEAD` (`5628415` / `3c5ea1f` vs `2134ec5`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -B -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest --tb=short
+  ```
+- Result: **`2170 passed, 0 failed, 0 skipped, 0 errors`** (`2170` total, duration `20m 08s`, `EXIT_CODE=0`) — **FIRST 100% GREEN FULL-SUITE RUN ACROSS ALL 5 MERGED BRANCHES!**
+- **Delta since Cycle 12 (`2164 passed, 3 failed`):** `+3` new tests in `tests/test_nsf2_yt_shorts_ocr.py` (`129d030`) + the final `3` failures in `tests/test_nsf2_route_integration.py` FIXED (`d1b91d5` `_uses_guarded_screen` MRO fallback across `nichebench` reloads). Every branch now has **`0` test failures**.
+
+### 5. Review highlights (details in `docs/nsf2-review.md`)
+- `explore/nsf2-youtube` (`129d030`, `d1b91d5`) closed the `youtube.py` half of **`C-C10-2`** and **`C10`** (`0` bare-catch sites remain in `youtube.py`), closed **`H-C10-8`**, **`H-C3-1`**, **`M-C10-6(b)`** (`_resume_app_after_vpn`), and the YouTube half of **`M-C10-6(d)`**, and fixed the final `3` test failures.
+- Residual findings kept open: `probe_device.py:1021, 1027` (`_read_screen_ocr` bare `except Exception` -> tracked under `explore/nsf2-robustness` `C-C10-2` residual / `C10`) and minor `M-C13-1` (`base.py:888-894` `has_os_dialog_id` includes `android:id/statusBarBackground` / `navigationBarBackground`, plus `gms_help_overlay` unverified 2x Back return).
+- Operational note from `handoffs/nsf2-youtube.md`: YouTube live streak (`yt_fx_27..29`) is paused waiting for Queen Hora to unplug and reboot the Infinix phone (`system_server` ANR loop at `41.3 C`, load `31.4`).
