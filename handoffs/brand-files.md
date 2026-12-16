@@ -2,15 +2,16 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 19:27
+Updated: 2026-12-16 19:33
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 Touches: ClipMaker, CustomBrowser
 
 ## Current state
 - Step 1 DONE: `docs/brand-files-map.md` pushed (`RobotApp` `4478d81`).
 - Step 2 DONE: Schema, shared loader (`brand_files.py`), 4 brand JSON files, and drift check (`tools/sync_brand_files.py`) pushed (`RobotApp` `840bd59`, `ClipMaker` `d75d40c`).
-- Step 3 DONE: RobotApp (`creators.py`, `base.py`, `niche_image.py`, `sitting.py`) and ClipMaker (`niche.py`, `laptop_rules.py`, `laptop_session.py`, `warmup_gates.py`, `tools/phone_warmup.py`, `tools/phone_robot.py`, `tools/sync_laptop_rules.py`) now read `presets/brands/*.json` first with one-release fallback; `233` RobotApp tests and `119` ClipMaker tests (including live cross-repo `test_niche_logic_matches_robotapp_creators`) pass with zero skips.
-- Next: Step 4 — bridge endpoints to read/write brand files + Chameleon New Brand wizard and Brand Edit UI.
+- Step 3 DONE: RobotApp and ClipMaker readers switched to `presets/brands/*.json` with one-release fallback (`RobotApp` `2c162ec`, `ClipMaker` `52d1991`; `233` RobotApp + `119` ClipMaker tests pass).
+- Step 4 DONE: ClipMaker Bridge (`GET /v1/brand-files`, `GET/PUT /v1/brands/:id/brand-file`, `POST /v1/brands` auto-writes & `run_setup` fills folder/profile IDs, `DELETE /v1/brands/:id` removes file; `47/47` `test_bridge.py` + `7/7` `test_brand_files.py`) and Chameleon UI (`NewBrandWizard` device/email + collapsible creators/region/caps, `BrandFileCard` + 3-tab `EditBrandFileDialog` on `BrandDetailPage`; typecheck, build, `5/5` `brand-from-link`, `5/5` `brand-files-ui`) pushed.
+- Next: Step 5 — run full test suites across all 3 repos + one live vtubers check proving file-driven niche works.
 
 ## Decisions
 - Shared loader `brand_files.py` is zero-dependency and byte-for-byte identical in `RobotApp/robotapp/warmup/brand_files.py` and `ClipMaker/brand_files.py`, enforced by `tools/sync_brand_files.py --check`.
