@@ -208,3 +208,51 @@ def test_tiktok_like_never_picks_share_with_same_ggb_id(monkeypatch) -> None:
     assert raw.tapped[0].bounds == like_el.bounds
     assert maybe_follow_inline_niche_creator(worker, [], author_handle="hololive_official") is True
     assert raw.tapped[1].bounds == follow_el.bounds
+
+
+def test_tiktok_post_watch_rail_shift_refreshes_live_bounds_before_follow() -> None:
+    """Reproduce fx_c10_tt_2: Search bar shifts right rail up 108px so stale Follow bounds land inside Like."""
+    events: list[dict] = []
+    clock = SimClock(start=200.0)
+    phone = FakePhone(guard=fake_warmup_guard())
+    # Pre-watch screen (before TikTok hydrated bottom search bar): Follow at y=1184..1287, Like at y=1287..1467
+    stale_elements = [
+        Element(text="elBilly007", resource_id="com.zhiliaoapp.musically:id/title", bounds=(36, 1895, 281, 1961)),
+        Element(desc="Follow elBilly007", resource_id="com.zhiliaoapp.musically:id/j40", bounds=(899, 1184, 1080, 1287), clickable=True),
+        Element(desc="Like video. 3,109 likes", resource_id="com.zhiliaoapp.musically:id/ggb", bounds=(888, 1287, 1080, 1467), clickable=True),
+    ]
+    # Live post-watch screen (shifted up 108px): Follow at y=1076..1179, Like now occupies stale Follow's y=1179..1359!
+    live_follow = Element(desc="Follow elBilly007", resource_id="com.zhiliaoapp.musically:id/j40", bounds=(899, 1076, 1080, 1179), clickable=True)
+    live_like = Element(desc="Like video. 3,109 likes", resource_id="com.zhiliaoapp.musically:id/ggb", bounds=(888, 1179, 1080, 1359), clickable=True)
+    live_title = Element(text="elBilly007", resource_id="com.zhiliaoapp.musically:id/title", bounds=(36, 1793, 281, 1859))
+    raw = _WriteScreen([live_title, live_follow, live_like])
+    guarded = bench.GuardedScreen(raw, lambda: None, lambda *_a, **_k: None, allow_writes=True)
+    spec = build_vtubers_spec("tiktok", watch_time_s=600)
+    spec.targets["likes"] = 10
+    spec.targets["follows"] = 3
+    driver = bench.ProbeDriver(
+        spec, phone, guarded, events.append,
+        verify=lambda: None, allow_writes=True, clock=clock.now, sleep=clock.sleep,
+    )
+    guarded.permit_write = driver.can_write
+
+    class _TtLiveWorker:
+        def __init__(self) -> None:
+            self.driver = driver
+            self.screen = guarded
+            self.spec = spec
+
+        def _extract_meta(self, els: list[Element]) -> tuple[str, str]:
+            title = next((e.text for e in els if e.resource_id.endswith(":id/title")), "")
+            return title, "#hololive"
+
+    worker = _TtLiveWorker()
+    driver.begin_item("niche", est_len_s=22.0, len_src="typical")
+    driver.item["watched_s"] = 22.0
+    driver.watch_s = 22.0
+    # Pass STALE pre-watch elements; live refresh must tap live Like and live Follow with zero write_guard!
+    assert maybe_like_current_niche_item(worker, stale_elements, target_id="ti:elbilly007:1", author_handle="elBilly007", caption="#hololive") is True
+    assert maybe_follow_inline_niche_creator(worker, stale_elements, author_handle="elBilly007") is True
+    assert len(raw.tapped) == 2
+    assert raw.tapped[0].bounds == live_like.bounds
+    assert raw.tapped[1].bounds == live_follow.bounds

@@ -2,9 +2,104 @@
 
 from __future__ import annotations
 
+import logging
+from difflib import SequenceMatcher
+
 from ..ui import Element, find_exact
 from .base import SessionCutoff, filter_app_elements, is_already_liked
 from .plan import is_own_account, norm_handle
+
+log = logging.getLogger(__name__)
+
+_YT_SHORTS_PLAYER_IDS = (
+    ":id/reel_watch_fragment_root",
+    ":id/reel_watch_player",
+    ":id/reel_player_page_container",
+)
+
+
+def _needs_youtube_shorts_ocr(elements: list[Element]) -> bool:
+    """Return True when a YouTube Litho Shorts player has no accessibility creator/action text."""
+    has_player = any(e.resource_id.endswith(_YT_SHORTS_PLAYER_IDS) for e in elements)
+    if not has_player:
+        return False
+    for e in elements:
+        txt = (e.text or "").strip()
+        desc = (e.desc or "").strip()
+        low = f"{txt} {desc}".lower()
+        if txt.startswith("@") or e.says("Like") or e.says("Liked") or e.says("Unlike"):
+            return False
+        if e.says("Subscribe") or e.says("Subscribed") or desc.lower().startswith("subscribe to "):
+            return False
+        if "like this video" in low:
+            return False
+    return True
+
+
+def _read_live_write_elements(worker, fallback_elements: list[Element], platform: str) -> tuple[list[Element], bool]:
+    """Read current live elements (with YouTube Litho Shorts OCR when needed) before a write tap."""
+    driver = worker.driver
+    screen = getattr(worker, "screen", None)
+    if screen is not None and callable(getattr(screen, "elements", None)):
+        raw = filter_app_elements(screen.elements())
+        driver.check_environment(raw)
+        if getattr(driver, "recovered_focus", False):
+            raw = filter_app_elements(screen.elements())
+        if platform == "youtube" and _needs_youtube_shorts_ocr(raw):
+            try:
+                ocr_raw = screen.elements(force_ocr=True)
+            except TypeError:
+                ocr_raw = None
+            if ocr_raw:
+                raw = filter_app_elements(ocr_raw)
+                driver.check_environment(raw)
+                if getattr(driver, "recovered_focus", False):
+                    try:
+                        retry_ocr = screen.elements(force_ocr=True)
+                    except TypeError:
+                        retry_ocr = None
+                    if retry_ocr:
+                        raw = filter_app_elements(retry_ocr)
+        if raw:
+            return raw, True
+    cur = filter_app_elements(fallback_elements) if fallback_elements else []
+    driver.check_environment(cur if cur else None)
+    return cur, False
+
+
+def _extract_live_author(worker, elements: list[Element], platform: str) -> str:
+    """Extract the currently visible creator handle from fresh player elements."""
+    creator = ""
+    if platform == "youtube":
+        if callable(getattr(worker, "_extract_shorts_meta", None)):
+            creator, _ = worker._extract_shorts_meta(elements)
+        else:
+            for e in elements:
+                txt = (e.text or "").strip()
+                if txt.startswith("@") and len(txt) > 1 and not e.says("Subscribe"):
+                    creator = txt
+                    break
+    elif platform == "tiktok":
+        if callable(getattr(worker, "_extract_meta", None)):
+            creator, _ = worker._extract_meta(elements)
+    elif platform == "instagram":
+        from .instagram import reel_metadata
+
+        creator, _ = reel_metadata(elements)
+    return norm_handle(creator)
+
+
+def _author_matches(expected: str, live: str) -> bool:
+    """Return False only when a live creator handle is visible and disagrees with the watched creator."""
+    want = norm_handle(expected)
+    got = norm_handle(live)
+    if not want or not got:
+        return True
+    if want == got:
+        return True
+    if len(want) >= 6 and len(got) >= 6 and SequenceMatcher(None, want, got).ratio() >= 0.88:
+        return True
+    return False
 
 
 def _find_like_control(worker, elements: list[Element], platform: str, width: int) -> tuple[Element | None, bool]:
@@ -118,14 +213,19 @@ def maybe_like_current_niche_item(
 
     width, _ = worker.screen.size()
     platform = worker.spec.platform
-    cur = filter_app_elements(elements) if elements else []
-    btn, already = _find_like_control(worker, cur, platform, width) if cur else (None, False)
-    if btn is None:
-        cur = filter_app_elements(worker.screen.elements())
-        driver.check_environment(cur)
-        btn, already = _find_like_control(worker, cur, platform, width)
-    else:
-        driver.check_environment()
+    cur, _is_live = _read_live_write_elements(worker, elements, platform)
+    if not cur:
+        return False
+    live_author = _extract_live_author(worker, cur, platform)
+    if not _author_matches(author_handle, live_author):
+        log.warning(
+            "niche_writes: skipping like on %s because active creator %r != expected %r",
+            platform,
+            live_author,
+            author_handle,
+        )
+        return False
+    btn, already = _find_like_control(worker, cur, platform, width)
     if btn is None:
         return False
     clean_author = norm_handle(author_handle)
@@ -172,14 +272,25 @@ def maybe_follow_inline_niche_creator(
         return False
 
     width, height = worker.screen.size()
-    cur = filter_app_elements(elements) if elements else []
-    btn = _find_inline_follow_control(cur, platform, width, height) if cur else None
-    if btn is None and not elements:
-        cur = filter_app_elements(worker.screen.elements())
-        driver.check_environment(cur)
-        btn = _find_inline_follow_control(cur, platform, width, height)
-    elif btn is not None:
-        driver.check_environment()
+    cur, _is_live = _read_live_write_elements(worker, elements, platform)
+    if not cur:
+        return False
+    live_author = _extract_live_author(worker, cur, platform)
+    if not _author_matches(author_handle, live_author):
+        log.warning(
+            "niche_writes: skipping %s on %s because active creator %r != expected %r",
+            action,
+            platform,
+            live_author,
+            author_handle,
+        )
+        return False
+    if platform == "youtube" and find_exact(cur, "Subscribed") is not None:
+        driver.emit_engagement(
+            "subscribe", target_id, target_kind="channel", author_handle=handle_key, backfill=True
+        )
+        return False
+    btn = _find_inline_follow_control(cur, platform, width, height)
     if btn is None or not driver.safe_tap(btn):
         return False
     driver.sleep(1.0)
