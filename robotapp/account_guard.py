@@ -19,16 +19,6 @@ from typing import Any, Callable
 from . import adb as adb_mod
 from .errors import AbortPost, NeedsHuman, NonRecoverableStop
 from .ui import Element, ScreenTimeout
-from .warmup import brand_files
-from .warmup.base import filter_app_elements
-from .warmup.probe_device import (
-    _call_back_to_feed,
-    _call_handle,
-    _read_instagram_identity_only,
-    _read_tiktok_identity_only,
-    _read_youtube_identity_only,
-)
-from .warmup.seed_steer import norm_handle_strict
 
 log = logging.getLogger("robotapp")
 
@@ -73,6 +63,9 @@ def resolve_expected_account(
     check_slot_user: bool = True,
 ) -> ExpectedAccount:
     """Resolve the authoritative expected handle for ``(brand, platform, user)``. Fails closed."""
+    from .warmup import brand_files
+    from .warmup.seed_steer import norm_handle_strict
+
     clean_plat = brand_files.normalize_platform(platform)
     raw_ref = (brand_id or "").strip() or (brand or "").strip()
     if brand_files.is_off_limits_ref(brand_id) or brand_files.is_off_limits_ref(brand):
@@ -252,6 +245,13 @@ def _read_on_screen_identity(
     allow_yt_restart: bool = True,
 ) -> tuple[str | None, str | None, list[Element] | None, bool]:
     """Read ``(handle, channel_name, elements, used_identity_only)`` without touching the feed."""
+    from .warmup.probe_device import (
+        _call_handle,
+        _read_instagram_identity_only,
+        _read_tiktok_identity_only,
+        _read_youtube_identity_only,
+    )
+
     poster = getattr(worker, "poster", None)
     driver = getattr(worker, "driver", None)
     screen = getattr(worker, "screen", None) or getattr(driver, "screen", None)
@@ -301,6 +301,9 @@ def _return_after_verified_guard(
     identity_els: list[Element] | None,
     used_identity_only: bool,
 ) -> None:
+    from .warmup.base import filter_app_elements
+    from .warmup.probe_device import _call_back_to_feed
+
     if not used_identity_only:
         if platform == "tiktok" and hasattr(worker, "_return_to_foryou"):
             worker._return_to_foryou()
@@ -476,6 +479,8 @@ def verify_warmup_account(
         _emit_guard_event(emit, res, job_id=job_id)
         raise
 
+    from .warmup.seed_steer import norm_handle_strict
+
     norm_actual = norm_handle_strict(actual or "")
     if not norm_actual:
         detail = (
@@ -596,7 +601,20 @@ def _open_for_identity_check(
     deadline = time.monotonic() + 45.0
     home_sig = TT_HOME if platform == "tiktok" else (IG_HOME if platform == "instagram" else YT_HOME)
     while time.monotonic() < deadline:
+        fore_pkg = ""
+        try:
+            fore_pkg = str((phone.fore_app() or ("", 0))[0] or "")
+        except Exception:  # noqa: BLE001
+            fore_pkg = ""
         els = list(screen.elements())
+        if fore_pkg and fore_pkg != package and not (platform == "tiktok" and hasattr(poster, "_handle_play_sheet") and poster._handle_play_sheet(els)):
+            if hasattr(poster, "_clear_dialog"):
+                try:
+                    poster._clear_dialog(els)
+                except Exception:  # noqa: BLE001
+                    pass
+            sleep(1.0)
+            continue
         if platform == "tiktok":
             if (TT_LANDING.matches(els) or TT_WELCOME_BACK.matches(els)) and not TT_HOME.matches(els):
                 return False
@@ -645,6 +663,7 @@ def read_app_handle_readonly(
     from .post.instagram import INSTAGRAM, InstagramPoster
     from .post.tiktok import TikTokPoster, tiktok_package
     from .post.youtube import YOUTUBE, YouTubePoster
+    from .warmup import brand_files
 
     clean_plat = brand_files.normalize_platform(platform)
     pkg = package or (
