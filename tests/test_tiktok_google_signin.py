@@ -1015,3 +1015,51 @@ def test_cli_parser_accepts_method_google_on_account_and_login_commands() -> Non
     assert a3.method == "google"
     a4 = p.parse_args(["login", "tiktok", "--user", "11", "--profile-id", "p1", "--email", "u@gmail.com", "--method", "google"])
     assert a4.method == "google"
+
+
+def test_status_bar_notification_never_matches_tiktok_home_and_launcher_restarts(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """2026-12-16 live User 11 regression: CapCut 'A stunning template for you' in SystemUI must not match HOME."""
+    from robotapp.login.tiktok import HOME
+    from robotapp.ui import parse_hierarchy_xml
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    launcher_xml = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node text="Play Store" resource-id="" package="com.transsion.XOSLauncher" content-desc="Play Store" enabled="true" clickable="true" bounds="[786,1074][1032,1368]" />
+      <node text="" resource-id="" package="com.android.systemui" content-desc="CapCut notification: A stunning template for you" enabled="true" clickable="false" bounds="[396,30][444,78]" />
+    </hierarchy>"""
+    launcher_els = parse_hierarchy_xml(launcher_xml)
+    assert HOME.matches(launcher_els) is False
+
+    # Self-healing launch: starts on XOSLauncher with CapCut notification, relaunches TikTok, reaches chooser dry-run
+    phone = GoogleTestPhone(fore="com.transsion.XOSLauncher", accounts_by_user={11: ["une.clips@gmail.com"]})
+    polls = {"launcher_left": 5}
+
+    def dynamic_screen(scr: GoogleReplayScreen) -> list[Element]:
+        if polls["launcher_left"] > 0:
+            polls["launcher_left"] -= 1
+            phone._fore = "com.transsion.XOSLauncher"
+            return launcher_els
+        phone._fore = TIKTOK_PKG
+        return load_xml_fixture(FIXTURES / "tiktok_signup_choice.xml")
+
+    states = {
+        "launch": dynamic_screen,
+        "chooser": "tiktok_gms_chooser_one_account.xml",
+    }
+    scr = GoogleReplayScreen("launch", states, phone)
+    scr.set_transitions(
+        on_tap=lambda lbl, _e, s: (setattr(s, "state", "chooser"), setattr(phone, "_fore", GMS_PACKAGE))
+        if s.state == "launch" and "google" in lbl.lower()
+        else None
+    )
+    res = TikTokLogin(phone, scr, None, user=11, incidents_dir=tmp_path).signup_account(
+        "une.clips@gmail.com", None, dry_run=True, method="google"
+    )
+    assert res.ok is True
+    assert res.dry_run is True
+    assert res.stopped_on == "tiktok_google_chooser:select_account"
+    assert len(phone.started) >= 2  # initial launch + launcher self-heal relaunch

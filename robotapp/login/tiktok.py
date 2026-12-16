@@ -475,6 +475,21 @@ class TikTokLogin:
         handle = self._read_handle()
         return LoginResult(handle=handle, logged_in=handle is not None)
 
+    def _is_wrong_foreground(self, elements: list[Element], package: str) -> bool:
+        """True when the screen clearly shows the home launcher or another unrelated app instead of ``package``."""
+        if any("launcher" in (e.package or "").lower() for e in non_system_elements(elements)):
+            return True
+        try:
+            raw_fore = self.phone.fore_app()
+            fore = (raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")).lower()
+        except Exception:  # noqa: BLE001
+            fore = ""
+        if not fore:
+            return False
+        if package.lower() in fore or GMS_PACKAGE in fore:
+            return False
+        return "launcher" in fore or "systemui" in fore
+
     def _nudge_blank_launch(
         self,
         elements: list[Element],
@@ -507,9 +522,16 @@ class TikTokLogin:
                 fore = (raw_fore[0] if isinstance(raw_fore, tuple) else str(raw_fore or "")).lower()
             except Exception:  # noqa: BLE001
                 fore = ""
-            if fore and package.lower() not in fore and (
-                "launcher" in fore
-                or not any(k in fore for k in ("gms", "vending", "permissioncontroller", "hoffnung", "packageinstaller"))
+            if (
+                any("launcher" in (e.package or "").lower() for e in non_system_elements(elements))
+                or (
+                    fore
+                    and package.lower() not in fore
+                    and (
+                        "launcher" in fore
+                        or not any(k in fore for k in ("gms", "vending", "permissioncontroller", "hoffnung", "packageinstaller"))
+                    )
+                )
             ):
                 log.warning("tiktok login: foreground is %r after %.1fs; relaunching %s", fore, elapsed_s, package)
                 try:
@@ -848,6 +870,15 @@ class TikTokLogin:
                     if self._dismiss_google_onetap(elements, package):
                         continue
                     if self._dismiss_keyboard_terms(elements):
+                        continue
+                    if self._is_wrong_foreground(elements, package):
+                        nudged = self._nudge_blank_launch(
+                            elements,
+                            package=package,
+                            elapsed_s=max(8.0, time.monotonic() - launch_start),
+                            nudged=nudged,
+                        )
+                        time.sleep(1.5)
                         continue
                     nudged = self._nudge_blank_launch(
                         elements,
@@ -1269,6 +1300,15 @@ class TikTokLogin:
             if self._dismiss_google_onetap(els, package):
                 continue
             if self._dismiss_keyboard_terms(els):
+                continue
+            if self._is_wrong_foreground(els, package):
+                nudged = self._nudge_blank_launch(
+                    els,
+                    package=package,
+                    elapsed_s=max(8.0, time.monotonic() - launch_start),
+                    nudged=nudged,
+                )
+                time.sleep(1.5)
                 continue
             self._stop_if_blocked(els, step="signup_landing", secrets=sec_strings, job_id=job_id)
             nudged = self._nudge_blank_launch(
@@ -1894,6 +1934,17 @@ class TikTokLogin:
                     continue
                 if self._dismiss_keyboard_terms(els):
                     continue
+                if self._is_wrong_foreground(els, package):
+                    nudged = self._nudge_blank_launch(
+                        els,
+                        package=package,
+                        elapsed_s=max(8.0, time.monotonic() - launch_start),
+                        nudged=nudged,
+                    )
+                    if nudged and time.monotonic() - launch_start >= 16.0:
+                        nudged = False  # allow one retry if launcher persists after first relaunch
+                    time.sleep(1.5)
+                    continue
                 self._stop_if_google_blocked(els, step="google_launch", job_id=job_id, before_submit=True)
                 nudged = self._nudge_blank_launch(
                     els,
@@ -2060,9 +2111,27 @@ class TikTokLogin:
                 )
                 if prof is not None:
                     self.screen.tap(prof)
-                    time.sleep(1.5)
-                    els = self.screen.elements()
-            if find_exact(els, "Profile menu") is not None:
+                    prof_deadline = time.monotonic() + 10.0
+                    for _poll in range(8):
+                        time.sleep(1.5)
+                        self._dismiss_play_sheet(package)
+                        els = self.screen.elements()
+                        if self._dismiss_google_onetap(els, package):
+                            continue
+                        if (
+                            find_exact(els, "Profile menu") is not None
+                            or PROFILE.matches(els)
+                            or _find_continue_with_google(els) is not None
+                            or find_exact(els, "Sign up") is not None
+                            or find_exact(els, "Log in") is not None
+                            or any(e.enabled and "sign up" in (e.text or "").lower() for e in non_system_elements(els))
+                        ):
+                            break
+                        if time.monotonic() >= prof_deadline:
+                            break
+            if find_exact(els, "Profile menu") is not None or (
+                PROFILE.matches(els) and any((e.text or "").startswith("@") for e in non_system_elements(els))
+            ):
                 if action == "signup":
                     err = RobotError("TikTok already has a logged-in account in this space; run logout first before signup")
                     err.before_submit = True  # type: ignore[attr-defined]

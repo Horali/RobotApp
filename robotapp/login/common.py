@@ -16,7 +16,7 @@ from ..config import REPO_ROOT, load_dotenv
 from ..errors import NeedsHuman, RobotError
 from ..log import Secret
 from ..secrets import Chameleon
-from ..ui import Element, Screen, find, find_exact, is_system_nav
+from ..ui import Element, Screen, find, find_exact, is_system_nav, is_system_ui
 from .devloop import DEVLOOP_DOMAIN, DevloopCodeReader, code_reader_for_email, is_devloop_email
 
 _PASSWORD_SCRUB_RE = re.compile(r"\b\d{6}\b")
@@ -841,4 +841,4 @@ class GmailCodeReader:
 
 
 def non_system_elements(elements: list[Element]) -> list[Element]:
-    return [e for e in elements if not e.resource_id.startswith("com.android.systemui:") and not is_system_nav(e)]
+    return [e for e in elements if not is_system_ui(e)]

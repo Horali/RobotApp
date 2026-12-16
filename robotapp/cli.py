@@ -52,7 +52,14 @@ from .media import find_media_uri, push_video, video_length
 from .post.base import FAILED, PostResult, PostSpec, split_caption
 from .post.tiktok import TikTokPoster, tiktok_package
 from .secrets import Chameleon, ChameleonError
-from .spaces import SPACE_PACKAGES, Spaces, restore_stock_ime, silence_bloatware, wake_screen_stealth
+from .spaces import (
+    SPACE_PACKAGES,
+    Spaces,
+    restore_screen_timeout,
+    restore_stock_ime,
+    silence_bloatware,
+    wake_screen_stealth,
+)
 from .ui import U2Screen
 from .vpn import Proxy, always_on, build_config, import_profile, serve_once, vpn_state
 from .window import (
@@ -1643,10 +1650,14 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     before_flow = True
     current_app = target_apps[0]
     current_job_id = ""
+    prev_timeout: str | None = None
     try:
         _wake_screen(phone)
         enter_space(phone, args.user)
-        _wake_screen(phone)
+        try:
+            prev_timeout = wake_screen_stealth(phone, user_id=args.user, extend_timeout_ms=300000)
+        except Exception:  # noqa: BLE001
+            _wake_screen(phone)
         screen = screen_for(phone, settings)
         timezone.to_us(phone)
         _ensure_vpn_up(phone, screen, args.user, emit)
@@ -1877,6 +1888,11 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "error", "job": current_job_id, "app": current_app, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise
     finally:
+        if prev_timeout is not None:
+            try:
+                restore_screen_timeout(phone, args.user, prev_timeout)
+            except Exception:  # noqa: BLE001
+                pass
         _cleanup_space(phone, screen=locals().get("screen"), restore_tz=True, allow_relink_past_limit=True)
 
 
