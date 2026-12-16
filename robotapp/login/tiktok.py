@@ -1007,37 +1007,111 @@ class TikTokLogin:
                 self._stop_if_blocked(elements, step="login_start", secrets=sec_strings, job_id=job_id)
 
                 if WELCOME_BACK.matches(elements):
-                    add_acct = find_exact(elements, "Add another account") or find(elements, "Add another account")
-                    if add_acct is None:
-                        raise stop_with_dump(
-                            "TikTok Welcome back screen missing 'Add another account'",
-                            incidents_dir=self.incidents_dir,
-                            shots_dir=self.shots_dir,
-                            app="tiktok",
-                            step="welcome_back_missing_add",
-                            screen=self.screen,
-                            user=self.user,
+                    # If Welcome back displays the EXACT expected handle (e.g. after logout or re-login of the same
+                    # brand), tapping its one-tap "Log in" button signs straight back in without risking an extra form.
+                    # Never tap "Log in" when expected_handle is empty or shows another account!
+                    clean_exp = (expected_handle or "").strip().lstrip("@").lower()
+                    wb_matches_expected = False
+                    if clean_exp:
+                        for elem in non_system_elements(elements):
+                            for raw_v in (elem.text, elem.desc):
+                                cand = (raw_v or "").strip().lstrip("@").lower()
+                                if cand and cand == clean_exp:
+                                    wb_matches_expected = True
+                                    break
+                            if wb_matches_expected:
+                                break
+                    wb_login_btn = find_exact(elements, "Log in") if wb_matches_expected else None
+                    if wb_matches_expected and wb_login_btn is not None:
+                        if dry_run:
+                            return AccountResult(
+                                ok=True,
+                                action=act_name,
+                                app="tiktok",
+                                user=self.user,
+                                email=email,
+                                logged_in=False,
+                                dry_run=True,
+                                stopped_on="tiktok_welcome_back:Log in",
+                                elapsed_s=time.monotonic() - t0,
+                            )
+                        log.info("tiktok login: Welcome back matches expected @%s; tapping one-tap Log in", clean_exp)
+                        self.screen.tap(wb_login_btn)
+                        wb_login_deadline = time.monotonic() + 25.0
+                        while time.monotonic() < wb_login_deadline:
+                            time.sleep(1.5)
+                            self._dismiss_play_sheet(package)
+                            elements = self.screen.elements()
+                            self._dismiss_google_onetap(elements, package)
+                            self._stop_if_blocked(elements, step="welcome_back_login", secrets=sec_strings, job_id=job_id)
+                            not_now = find_exact(elements, "Not now") or find_exact(elements, "Skip")
+                            if not_now is not None and not HOME.matches(elements):
+                                self.screen.tap(not_now)
+                                continue
+                            if HOME.matches(elements) or PROFILE.matches(elements):
+                                handle = self._read_handle()
+                                if handle:
+                                    return AccountResult(
+                                        ok=True,
+                                        action=act_name,
+                                        app="tiktok",
+                                        user=self.user,
+                                        email=email,
+                                        logged_in=True,
+                                        dry_run=False,
+                                        handle=handle,
+                                        stopped_on="tiktok_welcome_back_logged_in",
+                                        elapsed_s=time.monotonic() - t0,
+                                    )
+                            if (
+                                find(elements, "Enter password") is not None
+                                or find(elements, "Use phone / email / username") is not None
+                                or find(elements, "Log in with email") is not None
+                                or find(elements, "Use phone or email") is not None
+                            ):
+                                break
+                    if WELCOME_BACK.matches(elements):
+                        add_acct = find_exact(elements, "Add another account") or find(elements, "Add another account")
+                        if add_acct is None:
+                            raise stop_with_dump(
+                                "TikTok Welcome back screen missing 'Add another account'",
+                                incidents_dir=self.incidents_dir,
+                                shots_dir=self.shots_dir,
+                                app="tiktok",
+                                step="welcome_back_missing_add",
+                                screen=self.screen,
+                                user=self.user,
+                                secrets=sec_strings,
+                                job_id=job_id,
+                                before_submit=True,
+                            )
+                        self.screen.tap(add_acct)
+                        wb_tap = {"at": time.monotonic(), "retried": False}
+
+                        def _retry_wb_add_email(els: list[Element]) -> None:
+                            if not wb_tap["retried"] and WELCOME_BACK.matches(els) and time.monotonic() - wb_tap["at"] >= 3.5:
+                                btn = find_exact(els, "Add another account") or find(els, "Add another account")
+                                if btn is not None:
+                                    self.screen.tap(btn)
+                                    wb_tap["retried"] = True
+                                    wb_tap["at"] = time.monotonic()
+
+                        elements = self._wait_until(
+                            lambda els: (
+                                find(els, "Use phone / email / username") is not None
+                                or find(els, "Log in with email") is not None
+                                or find(els, "Use phone or email") is not None
+                                or find(els, "Sign up for TikTok") is not None
+                                or find(els, "Already have an account") is not None
+                            ),
+                            timeout_s=20.0,
+                            step="login_choice",
+                            package=package,
                             secrets=sec_strings,
                             job_id=job_id,
                             before_submit=True,
+                            on_poll=_retry_wb_add_email,
                         )
-                    self.screen.tap(add_acct)
-                    last_wb_tap = time.monotonic()
-                    retried_wb = False
-                    elements = self._wait_until(
-                        lambda els: find(els, "Use phone / email / username") is not None or find(els, "Log in with email") is not None,
-                        timeout_s=20.0,
-                        step="login_choice",
-                        package=package,
-                        secrets=sec_strings,
-                        job_id=job_id,
-                        before_submit=True,
-                        on_poll=lambda els: (
-                            (self.screen.tap(find(els, "Add another account")), True)[-1]
-                            if (not retried_wb and WELCOME_BACK.matches(els) and find(els, "Add another account") is not None and time.monotonic() - last_wb_tap >= 3.0)
-                            else False
-                        ),
-                    )
 
                 if LANDING.matches(elements) and not HOME.matches(elements):
                     if find(elements, "Use phone / email / username") is None and (
