@@ -289,11 +289,13 @@ def batch_shell(phone, commands: list[str], timeout: int = 20) -> list[str] | No
     out: list[str] = []
     rest = raw
     for marker in markers:
-        idx = rest.find(marker)
-        if idx < 0:
+        # Match marker only on its own line so a command like `top`/`ps` printing the parent
+        # `sh -c "... echo __RB_BSEP_i__ ..."` command line cannot split output mid-row.
+        match = re.search(rf"(?:^|\r?\n){re.escape(marker)}(?:\r?\n|$)", rest)
+        if match is None:
             return None
-        out.append(rest[:idx].strip())
-        rest = rest[idx + len(marker):]
+        out.append(rest[:match.start()].strip())
+        rest = rest[match.end():]
     return out
 
 

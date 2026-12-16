@@ -167,14 +167,17 @@ def _env_int_tuple(
 class HealthConfig:
     """Single source of truth for all phone health guard thresholds and policies."""
 
-    # Preflight memory and swap thresholds (Infinix X6815D 8 GB RAM / Android 13 baseline).
+    # Preflight memory and swap thresholds (calibrated on real 8 GB Infinix X6815D Android 13:
+    # healthy resting baseline is MemAvailable ~3238 MB / 42.8%, SwapUsed ~1617 MB / 4145 MB = 39%).
     min_mem_available_mb: float = 1536.0
     min_mem_available_pct: float = 20.0
-    max_swap_used_mb: float = 1536.0
+    max_swap_used_mb: float = 2560.0
     max_swap_used_pct: float = 70.0
-    # Preflight CPU / loadavg thresholds (8-core SoC; yt_fx_26 hit load 34, system_server 112%).
-    max_loadavg_1m: float = 10.0
-    max_loadavg_5m: float = 8.0
+    # Preflight CPU / loadavg thresholds (MediaTek vendor D-state threads keep resting loadavg at
+    # ~20-26 while 97% idle; yt_fx_26 hit load 34.1 and system_server 112% CPU).
+    max_loadavg_1m: float = 32.0
+    max_loadavg_5m: float = 30.0
+    max_cpu_busy_pct: float = 85.0
     max_system_server_cpu_pct: float = 75.0
     # Thermal and battery thresholds (matches adb.MAX_TEMP_C = 45.0; advisory warning at 43.0).
     max_temp_c: float = MAX_TEMP_C
@@ -189,8 +192,8 @@ class HealthConfig:
     in_run_check_interval_s: float = 30.0
     in_run_unhealthy_limit: int = 3
     in_run_min_mem_available_mb: float = 1024.0
-    in_run_max_swap_used_mb: float = 1792.0
-    in_run_max_loadavg_1m: float = 16.0
+    in_run_max_swap_used_mb: float = 3072.0
+    in_run_max_loadavg_1m: float = 36.0
     max_system_anrs_per_run: int = 3
     # Reporting and robot-space scope (User 0 and User 999 are NEVER allowed here).
     top_cpu_limit: int = 5
@@ -207,6 +210,7 @@ class HealthConfig:
             max_swap_used_pct=_env_float(get, "ROBOTAPP_HEALTH_MAX_SWAP_USED_PCT", defaults.max_swap_used_pct),
             max_loadavg_1m=_env_float(get, "ROBOTAPP_HEALTH_MAX_LOADAVG_1M", defaults.max_loadavg_1m),
             max_loadavg_5m=_env_float(get, "ROBOTAPP_HEALTH_MAX_LOADAVG_5M", defaults.max_loadavg_5m),
+            max_cpu_busy_pct=_env_float(get, "ROBOTAPP_HEALTH_MAX_CPU_BUSY_PCT", defaults.max_cpu_busy_pct),
             max_system_server_cpu_pct=_env_float(
                 get, "ROBOTAPP_HEALTH_MAX_SYSTEM_SERVER_CPU_PCT", defaults.max_system_server_cpu_pct
             ),
@@ -252,6 +256,7 @@ class HealthConfig:
             "max_swap_used_pct": self.max_swap_used_pct,
             "max_loadavg_1m": self.max_loadavg_1m,
             "max_loadavg_5m": self.max_loadavg_5m,
+            "max_cpu_busy_pct": self.max_cpu_busy_pct,
             "max_system_server_cpu_pct": self.max_system_server_cpu_pct,
             "max_temp_c": self.max_temp_c,
             "warn_temp_c": self.warn_temp_c,
@@ -324,6 +329,7 @@ class HealthSnapshot:
     system_anr_dumpsys: bool = False
     anr_details: list[str] = field(default_factory=list)
     top_cpu: list[ProcessStat] = field(default_factory=list)
+    cpu_busy_pct: float | None = None
     system_server_cpu_pct: float | None = None
     running_users: list[int] = field(default_factory=list)
     probe_errors: list[str] = field(default_factory=list)
@@ -374,6 +380,7 @@ class HealthSnapshot:
             "system_anr_dumpsys": self.system_anr_dumpsys,
             "anr_details": list(self.anr_details),
             "top_cpu": [p.as_dict() for p in self.top_cpu],
+            "cpu_busy_pct": self.cpu_busy_pct,
             "system_server_cpu_pct": self.system_server_cpu_pct,
             "running_users": list(self.running_users),
             "probe_errors": list(self.probe_errors),
@@ -399,7 +406,8 @@ class HealthSnapshot:
         if self.loadavg_1m is not None:
             l5 = f" {self.loadavg_5m:.2f}" if self.loadavg_5m is not None else ""
             l15 = f" {self.loadavg_15m:.2f}" if self.loadavg_15m is not None else ""
-            lines.append(f"loadavg    {self.loadavg_1m:.2f}{l5}{l15}")
+            busy = f" (cpu_busy {self.cpu_busy_pct:.1f}%)" if self.cpu_busy_pct is not None else ""
+            lines.append(f"loadavg    {self.loadavg_1m:.2f}{l5}{l15}{busy}")
         if self.uptime_hours is not None:
             lines.append(f"uptime     {self.uptime_days:.2f} d ({self.uptime_hours:.1f} h)")
         if self.temperature_c is not None or self.battery_level is not None:
@@ -430,7 +438,8 @@ class HealthSnapshot:
                 f"MemAvail>={t.get('min_mem_available_mb')}MB({t.get('min_mem_available_pct')}%), "
                 f"Swap<{t.get('max_swap_used_mb')}MB({t.get('max_swap_used_pct')}%), "
                 f"Load1m<{t.get('max_loadavg_1m')}, Load5m<{t.get('max_loadavg_5m')}, "
-                f"SysSrv<{t.get('max_system_server_cpu_pct')}%, Temp<{t.get('max_temp_c')}C, "
+                f"CpuBusy<{t.get('max_cpu_busy_pct')}%, SysSrv<{t.get('max_system_server_cpu_pct')}%, "
+                f"Temp<{t.get('max_temp_c')}C, "
                 f"WarnTemp>={t.get('warn_temp_c')}C, Bat>={t.get('min_battery_pct')}%, "
                 f"ANRLimit={t.get('max_system_anrs_per_run')}, RebootHint>{t.get('reboot_suggest_uptime_hours')}h"
             )
@@ -601,6 +610,22 @@ def _clean_proc_name(raw_name: str) -> str:
     return first.strip()
 
 
+_TOP_CPU_SUMMARY_RE = re.compile(r"(\d+(?:\.\d+)?)%cpu\b[^\n]*?\b(\d+(?:\.\d+)?)%idle\b", re.I)
+
+
+def parse_top_cpu_busy_pct(raw: str) -> float | None:
+    """Parse Toybox `top` CPU summary line (`800%cpu ... 781%idle`) into 0-100% busy CPU."""
+    cleaned = _ANSI_RE.sub("", (raw or "").replace("\r", ""))
+    m = _TOP_CPU_SUMMARY_RE.search(cleaned)
+    if not m:
+        return None
+    total = float(m.group(1))
+    idle = float(m.group(2))
+    if total <= 0:
+        return None
+    return round(max(0.0, min(100.0, 100.0 * (total - idle) / total)), 1)
+
+
 def parse_top_cpu(raw: str, *, limit: int = 5) -> tuple[list[ProcessStat], float | None]:
     """Parse Android Toybox `top -b -n 1` or `ps -A -o USER,PID,PCPU,RSS,ARGS` output.
 
@@ -765,6 +790,7 @@ def evaluate_health(
     l1, l5, l15 = parse_loadavg(loadavg_raw)
     up_s, up_h, up_d = parse_uptime(uptime_raw)
     top_cpu, sys_srv_cpu = parse_top_cpu(top_cpu_raw, limit=cfg.top_cpu_limit) if top_cpu_raw else ([], None)
+    cpu_busy_pct = parse_top_cpu_busy_pct(top_cpu_raw) if top_cpu_raw else None
     anr_focus = is_system_anr_focus(focused_window)
     anr_hits = parse_dumpsys_activity_anr(dumpsys_activity_raw) if dumpsys_activity_raw else []
     anr_dumpsys = bool(anr_hits)
@@ -803,6 +829,9 @@ def evaluate_health(
         issues.append(f"loadavg 1m high ({l1:.2f} >= {max_load_1m:g})")
     if not in_run and l5 is not None and l5 >= cfg.max_loadavg_5m:
         issues.append(f"loadavg 5m high ({l5:.2f} >= {cfg.max_loadavg_5m:g})")
+
+    if not in_run and cpu_busy_pct is not None and cpu_busy_pct >= cfg.max_cpu_busy_pct:
+        issues.append(f"CPU busy high ({cpu_busy_pct:.1f}% >= {cfg.max_cpu_busy_pct:g}%)")
 
     if not in_run and sys_srv_cpu is not None and sys_srv_cpu >= cfg.max_system_server_cpu_pct:
         issues.append(f"system_server CPU high ({sys_srv_cpu:.1f}% >= {cfg.max_system_server_cpu_pct:g}%)")
@@ -859,6 +888,7 @@ def evaluate_health(
         system_anr_dumpsys=anr_dumpsys,
         anr_details=anr_hits,
         top_cpu=top_cpu,
+        cpu_busy_pct=cpu_busy_pct,
         system_server_cpu_pct=sys_srv_cpu,
         running_users=sorted(set(running_users or [])),
         probe_errors=errs,
@@ -981,20 +1011,29 @@ def read_health_snapshot(
                         raise
                     bat = None
     else:
-        cmds = [_CMD_MEMINFO, _CMD_LOADAVG, _CMD_UPTIME, _CMD_FOCUS, _CMD_DUMPSYS_ANR, _CMD_TOP_CPU, _CMD_USERS]
+        # Keep fast status reads in one batch and run `top` separately so `top`'s display of
+        # shell command lines can never collide with batch output or delay battery/user reads.
+        cmds = [_CMD_MEMINFO, _CMD_LOADAVG, _CMD_UPTIME, _CMD_FOCUS, _CMD_DUMPSYS_ANR, _CMD_USERS]
         if bat is None:
             cmds.append(_CMD_BATTERY)
-        batched = batch_shell(phone, cmds, timeout=25)
+        batched = batch_shell(phone, cmds, timeout=20)
         if batched is not None:
             meminfo_raw = batched[0]
             loadavg_raw = batched[1]
             uptime_raw = batched[2]
             focus_raw = _first_focus_line(batched[3])
             anr_raw = batched[4]
-            top_raw = batched[5]
-            running_users = [u.id for u in parse_users(batched[6]) if u.running]
-            if bat is None and len(batched) > 7:
-                bat = parse_battery_dump(batched[7])
+            running_users = [u.id for u in parse_users(batched[5]) if u.running]
+            if bat is None and len(batched) > 6:
+                bat = parse_battery_dump(batched[6])
+            top_raw = _safe_shell_read(phone, _CMD_TOP_CPU, timeout=15, probe_errors=probe_errors, label="top_cpu")
+            if bat is None and hasattr(phone, "battery"):
+                try:
+                    bat = phone.battery()
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_health_exc(exc):
+                        raise
+                    bat = None
         else:
             meminfo_raw = _safe_shell_read(phone, _CMD_MEMINFO, timeout=10, probe_errors=probe_errors, label="meminfo")
             loadavg_raw = _safe_shell_read(phone, _CMD_LOADAVG, timeout=10, probe_errors=probe_errors, label="loadavg")

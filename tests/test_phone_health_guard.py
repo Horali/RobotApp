@@ -25,6 +25,7 @@ from robotapp.health import (
     parse_loadavg,
     parse_meminfo,
     parse_top_cpu,
+    parse_top_cpu_busy_pct,
     parse_uptime,
     preflight_health_check,
     read_health_snapshot,
@@ -590,8 +591,9 @@ def test_doctor_reports_phone_health_and_thresholds():
     rep = doctor.check(phone, moment=datetime(2026, 11, 18, 9, 0, tzinfo=WIB))
     assert rep.ok is False
     assert rep.health["healthy"] is False
-    assert rep.health["thresholds"]["max_loadavg_1m"] == 10.0
-    assert any("swap high" in p for p in rep.problems)
+    assert rep.health["thresholds"]["max_loadavg_1m"] == 32.0
+    assert any("loadavg 1m high" in p for p in rep.problems)
+    assert any("system_server CPU high" in p for p in rep.problems)
     assert any("needs owner:" in w for w in rep.warnings)
     assert any("reboot" in w.lower() for w in rep.warnings)
     text = doctor.format_report(rep)
@@ -969,4 +971,74 @@ def test_probe_timeout_marks_phone_unhealthy(monkeypatch):
     assert snap.healthy is False
     assert any("dumpsys_activity timeout" in e for e in snap.probe_errors)
     assert any("timed out" in i for i in snap.issues)
+
+
+def test_real_infinix_healthy_baseline_passes_and_cpu_saturation_fails():
+    # Exact resting reading captured from Infinix X6815D on 2026-12-16 19:36 WIB (97.6% idle CPU,
+    # MediaTek D-state loadavg 20.02/25.75, SwapUsed 1617/4145 MB = 39%, MemAvailable 3238/7567 MB).
+    infinix_mem = (
+        "MemTotal:        7748664 kB\n"
+        "MemFree:          487628 kB\n"
+        "MemAvailable:    3316224 kB\n"
+        "SwapTotal:       4244228 kB\n"
+        "SwapFree:        2588316 kB\n"
+    )
+    infinix_top = (
+        "Tasks: 800 total,   1 running, 799 sleeping,   0 stopped,   0 zombie\n"
+        "800%cpu   7%user   0%nice  11%sys 781%idle   0%iow   0%irq   0%sirq   0%host\n"
+        "  PID USER         PR  NI VIRT  RES  SHR S[%CPU] %MEM     TIME+ ARGS\n"
+        " 1346 system       18  -2  21G 502M 150M S  3.7   6.6  55:26.04 system_server\n"
+        " 2654 u0_a272      20   0  18G 324M 248M S  3.7   4.2   0:11.52 us.zoom.videomeetings\n"
+    )
+    snap = evaluate_health(
+        meminfo_raw=infinix_mem,
+        loadavg_raw="20.02 25.75 25.72 1/800 6521\n",
+        uptime_raw="8913.50 61200.00\n",
+        battery=Battery(82, 37.5, "2"),
+        focused_window="mCurrentFocus=Window{42db133 u11 io.nekohasekai.sfa/io.nekohasekai.sfa.compose.MainActivity}",
+        dumpsys_activity_raw=HEALTHY_DUMPSYS_ANR,
+        top_cpu_raw=infinix_top,
+        running_users=[0, 11],
+    )
+    assert snap.healthy is True
+    assert snap.cpu_busy_pct == pytest.approx(2.4, abs=0.1)
+    assert snap.issues == []
+
+    # True CPU saturation (91.2% busy >= 85%) is caught even when loadavg is below 32.
+    saturated_top = (
+        "800%cpu 620%user   0%nice 110%sys  70%idle   0%iow   0%irq   0%sirq   0%host\n"
+        "  PID USER         PR  NI VIRT  RES  SHR S[%CPU] %MEM     TIME+ ARGS\n"
+        " 9101 u0_a241      20   0  14G 380M 120M R  65.0   4.9  22:01.00 com.hoffnung\n"
+    )
+    assert parse_top_cpu_busy_pct(saturated_top) == pytest.approx(91.2, abs=0.1)
+    sat_snap = evaluate_health(
+        meminfo_raw=infinix_mem,
+        loadavg_raw="22.00 21.00 20.00 4/800 9101\n",
+        top_cpu_raw=saturated_top,
+    )
+    assert sat_snap.healthy is False
+    assert any("CPU busy high" in i for i in sat_snap.issues)
+
+
+def test_batch_shell_ignores_inline_markers_inside_process_args():
+    from robotapp.adb import batch_shell
+
+    class _BatchPhone:
+        SUPPORTS_SHELL_BATCH = True
+
+        def shell(self, command: str, timeout: int = 20) -> str:
+            # Simulate a process listing line whose ARGS column contains the full sh command line.
+            return (
+                "1234 shell R 1.0 sh -c 'top ; echo __RB_BSEP_0__ ; dumpsys battery ; echo __RB_BSEP_1__'\n"
+                "__RB_BSEP_0__\n"
+                "level: 85\ntemperature: 375\n"
+                "__RB_BSEP_1__\n"
+            )
+
+    parts = batch_shell(_BatchPhone(), ["top", "dumpsys battery"])
+    assert parts is not None
+    assert "sh -c" in parts[0]
+    assert "level: 85" in parts[1]
+    assert "temperature: 375" in parts[1]
+
 
