@@ -278,3 +278,49 @@ Policy: merge the five NSF2 branches here, resolve conflicts here only, never ed
 
 ### 5. Status note
 - Both `explore/nsf2-fixes` (`11:25 WIB`) and `explore/nsf2-youtube` (`11:24 WIB`) resumed after the morning window and pulled `niche-seed-feed-2` ahead of live probes (`fx_done_tt_2..3`, `yt_fx_14..16`). Expect new code/test commits in Cycle 10.
+
+---
+
+## Cycle 10 — 2026-12-16 12:35–13:26 WIB
+
+### 1. Branch tips merged (`git fetch --all --prune`)
+| Branch | Previous SHA | Cycle 10 Tip SHA | Status in Cycle 10 |
+| --- | --- | --- | --- |
+| `origin/main` (reference) | `8f38cd3` | `3c97aef` | Not merged (reference for diff & landing check) |
+| `origin/explore/niche-seed-feed-2` | `fddd6a7` | `fddd6a7` | Already up to date (Phase 2 done) |
+| `origin/explore/nsf2-fixes` | `d12d75f` | `4d19ce4` | 3-way merge -> `a53fc56` (1 conflict resolved; 3 new commits: `e45af72`, `cd8625e`, `4d19ce4`) |
+| `origin/explore/nsf2-youtube` | `26b9bb1` | `f13c574` | Merged cleanly -> `215d67a` (0 conflicts; `efec4c6`, Recents `safe_filter`, merges of `nsf2-fixes`) |
+| `origin/explore/nsf2-robustness` | `5d0cde9` | `5d0cde9` | Already up to date (live `robust_tt_3` done) |
+| `origin/explore/niche-image-check` | `0fe1784` | `d867885` | 3-way merge -> `becc754` (6 conflict files resolved + `base.py:watch_niche_item` `image_reason` plumbing; 3 new commits: `8bc0106`, `7c86f1a`, `d867885`) |
+
+### 2. Conflicts and resolutions (7 conflict files across 2 merges)
+1. **`robotapp/warmup/nichebench.py:2521-2533` (`run_live` startup `vpn_state` retry, merge of `origin/explore/nsf2-fixes` `4d19ce4` -> `a53fc56`)**
+   - **Cause:** `HEAD` (`nsf2-robustness`) had a 1x retry with `recovery_sleep(1.5)` on `not vpn_ready(status)`, while `4d19ce4` (`nsf2-fixes`) added a 2x retry loop with `guarded_sleep(1.5)` checking `not up`, `sfa_alive is False`, or `not vpn_ready(status)`.
+   - **Resolution:** Kept the 2x retry loop with `guarded_sleep(1.5)` (which runs `verify()` + `guard.check()` and breaks early on first healthy readback).
+2. **`robotapp/ui.py:625-631, 706-729` (merge of `origin/explore/niche-image-check` `d867885` -> `becc754`)**
+   - **Cause:** `8bc0106` added `last_frame`/`_last_frame_ts`/`_last_frame_xml` reset in `_read_elements_once()` and frame caching in `_ocr_elements()`, adjacent to `nsf2-robustness`'s retry loop and `nsf2-youtube`'s `y_range` Shorts crop.
+   - **Resolution:** Reset `last_frame` fields at entry of `_read_elements_once()` (without duplicating `_ensure_attached()`), and cache the full uncropped `frame` (`self.last_frame = frame`, `_last_frame_ts`, `_last_frame_xml = getattr(self, "last_xml", "")`) *before* `if y_range is not None:` so both cropped Shorts OCR and full-frame OCR populate `last_frame`.
+3. **`robotapp/warmup/instagram.py:1560-1578`, `robotapp/warmup/tiktok.py:1459-1478`, `robotapp/warmup/youtube.py:2237-2289`, `robotapp/warmup/search_stream.py:158-163` + `robotapp/warmup/base.py:1163-1198` (merge of `origin/explore/niche-image-check` `d867885` -> `becc754`)**
+   - **Cause:** `7c86f1a` passed `image_reason=img_reason` into `driver.begin_item(...)`, while `HEAD` (`nsf2-fixes`) splits `if matched:` into `driver.watch_niche_item(...)` (70–130% watch) and `else:` into `driver.begin_item(...)`.
+   - **Resolution:** Added optional `image_reason: str = ""` parameter to `WarmupSessionDriver.watch_niche_item()` (forwarding to `self.begin_item("niche", ..., image_reason=image_reason)`), and preserved `HEAD`'s `watch_niche_item` / `begin_item` split across all 4 files with `image_reason=img_reason` passed in both branches.
+4. **`robotapp/warmup/nichebench.py:566-574, 707-712, 2114-2302` (merge of `origin/explore/niche-image-check` `d867885` -> `becc754`)**
+   - **Cause:** `WatchEvidence` (`text_niche_hit` vs `effective_target_s`) and `sample_probe_feed` (`expected_user`/`expected_package` and captionless `image_reason` vs `nsf2-fixes` `watch_niche` + IG comments-sheet back-out).
+   - **Resolution:** Kept both `"effective_target_s"` and `"text_niche_hit"` in `WatchEvidence` (`strict_niche = bool(pend["text_niche_hit"])` + `eff_target`), kept `HEAD`'s `sample_probe_feed` `try:` block, added `expected_user`/`expected_package`, captionless `image_reason` support, and forwarded `image_reason=image_reason` to `watch_niche_item()`.
+
+### 3. Dry-run landing check against `origin/main`
+- Command: `git merge-tree --write-tree origin/main HEAD` (`0433d25` / `3c97aef` vs `becc754`).
+- Result: **0 code conflicts**. One doc conflict in `HANDOFF.md` only. `python -m compileall -q robotapp tools tests` exited `0`.
+
+### 4. Full test suite result
+- Command:
+  ```powershell
+  $env:PYTHONPATH = "C:\Users\child\PROJECTS\RobotApp-integ;C:\Users\child\PROJECTS\RobotApp\.venv\Lib\site-packages"
+  $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+  C:\Users\child\AppData\Local\Programs\Python\Python312\python.exe -B -m pytest -q --tb=short
+  ```
+- Result: **`2131 passed, 18 failed, 0 skipped, 0 errors`** (`2149` total, duration `21m 57s`).
+- **Delta since Cycle 3 (`2116 passed, 18 failed`):** `+15` new tests added across `test_niche_image.py` (`+9`), `test_nsf2_clip_length.py` (`+2`), `test_nsf2_batch_c_resilience.py` (`+2`), and `test_nsf2_yt_shorts_ocr.py` (`+2`) — **all `15/15` new tests pass**, `0` new regressions, exact same `18` pre-existing failures remain:
+  - `explore/nsf2-fixes` (`13`): `test_nsf2_batch_c_resilience.py:132`, `3` TikTok deadline crashes, `2` TikTok `>= 38.0` asserts, `7` `refresh_feed_tab()` regressions (`test_warmup_search_replay.py:169` + all `6` `test_search_stream.py`).
+  - `explore/niche-seed-feed-2` (`3`): `test_nsf2_route_integration.py` (3 tests failing on `importlib.reload(bench)`).
+  - `explore/nsf2-youtube` (`2`): `test_first_post_checks.py:481` (`y_range` kwarg) & `test_nsf2_yt_shorts_ocr.py:916` (missing `.guard`).
+  - `explore/nsf2-robustness` & `explore/niche-image-check`: `0` failures.
