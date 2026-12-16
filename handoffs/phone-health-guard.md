@@ -2,7 +2,7 @@
 
 Status: active
 Needs user: no
-Updated: 2026-12-16 19:10
+Updated: 2026-12-16 19:16
 Agent: T3 Code, Antigravity ULTRA 2 gemini-4-neon xhigh
 
 ## Goal and why
@@ -10,19 +10,19 @@ On 2026-12-16 the Infinix showed "Process system isn't responding" 83 times in o
 
 ## Current state
 - Merged `origin/explore/nsf2-youtube` (`b3dbe8d` + `5e4385d`) into `feat/phone-health-guard` (`e513981`).
-- Built `robotapp/health.py` and wired `HealthConfig` into `robotapp/config.py` (`4f9095b`, pushed to `origin/feat/phone-health-guard`).
-- Next: wire preflight, in-run periodic guard, system ANR Wait-only/count/abort, and reports across all flows (`popups`, `vision_screen`, `adb`, `engage`, `recovery`, `sitting`, `warmup`, `nichebench`, `doctor`, `cli`).
+- Built `robotapp/health.py` and wired `HealthConfig` into `robotapp/config.py` (`4f9095b`).
+- Wired preflight, in-run periodic checks, Wait-only system ANR counting/abort, and `robot health` CLI across `popups`, `vision_screen`, `adb`, `engage`, `recovery`, `sitting`, `warmup/base`, `warmup/nichebench`, `doctor`, and `cli` (`2315043`, pushed to `origin/feat/phone-health-guard`). Targeted 255-test regression check passed.
+- Next: write `tests/test_phone_health_guard.py` with fake ADB outputs and run the full pytest suite.
 
 ## Decisions and lessons
-- Single config place: `HealthConfig` in `robotapp/health.py`, attached as `Settings.health` in `robotapp/config.py` and serialized into every report (`thresholds`).
+- Single config place: `HealthConfig` in `robotapp/health.py` (`Settings.health` in `config.py`), serialized into every report (`thresholds`).
 - Defaults calibrated for 8 GB Infinix X6815D Android 13: `MemAvailable >= 1536 MB` (or `>= 20%`), `SwapUsed < 1536 MB` (or `< 70%`), `loadavg 1m < 10.0` / `5m < 8.0`, `system_server < 75% CPU`, `Temp < 45.0 C` (`warn >= 43.0 C`), `Battery >= 25%`, `max_system_anrs_per_run = 3`, `in_run_check_interval_s = 30s`, `in_run_unhealthy_limit = 3`, `cooldown_attempts = 2` x `15s`, `reboot_suggest_uptime_hours = 48h` (advisory only, never auto-reboots).
-- Strict safety: never touch User 0 or User 999 (Ruang Ganda); allowed self-heal stops only idle robot spaces `(10, 11, 12)` and non-protected apps in the target robot space (never SFA VPN or active uploads).
-- Toybox `top` glues `S[%CPU]`; header parser splits `X[Y]` tokens and strips ANSI escapes.
+- Strict safety: never touch User 0 or User 999 (Ruang Ganda); allowed self-heal stops only idle robot spaces `(10, 11, 12)` and non-protected apps in the target robot space (never SFA VPN or active uploads). System ANR never taps "Close app" (Wait or Back only).
+- `HealthSnapshot.has_telemetry()` prevents spurious `health_preflight` events on bare `FakePhone` legacy tests while always emitting on real phones, unhealthy phones, and health-stubbed tests.
 
 ## Next steps
-1. Wire preflight + in-run guard + Wait-only system ANR counting across all platforms, spaces, and flows (`popups`, `adb`, `engage`, `recovery`, `sitting`, `warmup`, `nichebench`, `doctor`, `cli`).
-2. Add comprehensive offline unit/integration tests with fake ADB outputs and verify full pytest suite green.
-3. Wait for `PhoneLock` free (lowest priority, temp < 43 C, outside 05:30-10:00 WIB), run one live read-only preflight on the Infinix, attach report here, and push.
+1. Add comprehensive offline tests (`tests/test_phone_health_guard.py`) and run the full pytest suite to 100% green.
+2. Wait for `PhoneLock` free (lowest priority, temp < 43 C, outside 05:30-10:00 WIB), run one live read-only preflight on the Infinix, attach report here, and push.
 
 ## Done when
 Preflight + in-run guard + report lines built, tests green, one live preflight report attached in this file, branch pushed.
