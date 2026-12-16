@@ -1146,6 +1146,13 @@ class YouTubeWarmup:
                     break
         cards: list[Element] = []
         for q in candidates:
+            if self.spec.seed_and_steer:
+                allowed, why = live_search_allowed(
+                    self.phone, "youtube", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+                )
+                if not allowed:
+                    log.info("youtube long search deferred by budget (%s)", why)
+                    break
             if not self.driver.take_niche_search():
                 break
             cards = self._run_search_query(q)
@@ -1341,6 +1348,12 @@ class YouTubeWarmup:
         deadline = self._nsf2_seed_deadline(start) if long_session else start + MAX_YT_SEED_PHASE_S
         if not self._seed_watch_left(deadline) or not self.driver.niche_search_left():
             return False
+        allowed, why = live_search_allowed(
+            self.phone, "youtube", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+        )
+        if not allowed:
+            log.info("youtube seed phase deferred by budget (%s)", why)
+            return False
         recent = None
         if self._uses_seed_history():
             try:
@@ -1377,6 +1390,7 @@ class YouTubeWarmup:
         )
         if not allowed:
             log.info("youtube seed search skipped by budget (%s)", why)
+            self.driver.release_niche_search()
             return False
         if long_session:
             self._nsf2_search_used = True

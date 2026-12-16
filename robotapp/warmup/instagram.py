@@ -650,7 +650,15 @@ class InstagramWarmup:
                 return True
         if long_session and self._nsf2_search_used:
             return False
-        if self._seed_watch_left() <= 0 or not self.driver.take_niche_search():
+        if self._seed_watch_left() <= 0 or not self.driver.niche_search_left():
+            return False
+        allowed, why = live_search_allowed(
+            self.phone, "instagram", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+        )
+        if not allowed:
+            log.info("instagram seed phase deferred by budget (%s)", why)
+            return False
+        if not self.driver.take_niche_search():
             return False
         start = self.driver.clock()
         remaining = float(self.spec.targets.get("watch_time_s") or 0) - self.driver.watch_s
@@ -726,6 +734,7 @@ class InstagramWarmup:
         )
         if not allowed:
             log.info("instagram seed search skipped by budget (%s)", why)
+            self.driver.release_niche_search()
             return False
         if long_session:
             self._nsf2_search_used = True
@@ -1392,11 +1401,13 @@ class InstagramWarmup:
     def _search_steer(self, query: str, *, off_niche: bool = False, max_reels: int | None = None) -> None:
         if not off_niche and not self.driver.take_niche_search():
             return
-        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         if self.spec.seed_and_steer:
             allowed, _ = reserve_live_search(self.phone, "instagram", query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock())
             if not allowed:
+                if not off_niche:
+                    self.driver.release_niche_search()
                 return
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         res_els = self._enter_search_and_submit(query)
         if res_els is None:
             self.driver.emit_search(query, ok=False, off_niche=off_niche)

@@ -481,6 +481,12 @@ class TikTokWarmup:
                 return True
         if self._is_long_session() and self._long_session_search_used:
             return False
+        allowed, why = live_search_allowed(
+            self.phone, "tiktok", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+        )
+        if not allowed:
+            log.info("tiktok seed phase deferred by budget (%s)", why)
+            return False
         if not self.driver.take_niche_search():
             return False
         if self._is_long_session():
@@ -1203,11 +1209,13 @@ class TikTokWarmup:
             return
         if not off_niche and not self.driver.take_niche_search():
             return
-        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         if self.spec.seed_and_steer:
             allowed, _ = reserve_live_search(self.phone, "tiktok", query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock())
             if not allowed:
+                if not off_niche:
+                    self.driver.release_niche_search()
                 return
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
         res_els = self._enter_search_and_submit(query)
         if res_els is None:
             self.driver.emit_search(query, ok=False, off_niche=off_niche)
