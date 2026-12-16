@@ -54,6 +54,8 @@ class Settings:
     usb_serial: str = ""  # the robot phone's USB serial, so the cable fallback never touches another phone
     chameleon_url: str = DEFAULT_CHAMELEON
     chameleon_token: str = ""
+    bridge_url: str = ""
+    bridge_token: str = ""
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
     screen_backend: str = "u2"
     adb_persistent_socket: bool = False
@@ -88,6 +90,8 @@ class Settings:
             usb_serial=get("PHONE_USB_SERIAL") or "",
             chameleon_url=(get("CHAMELEON_API_URL") or DEFAULT_CHAMELEON).rstrip("/"),
             chameleon_token=get("CHAMELEON_TOKEN") or "",
+            bridge_url=(get("CLIPMAKER_BRIDGE_URL") or get("BRIDGE_URL") or "").strip().rstrip("/"),
+            bridge_token=(get("CLIPMAKER_BRIDGE_TOKEN") or get("BRIDGE_TOKEN") or "").strip(),
             data_dir=Path(data) if data else REPO_ROOT / "data",
             screen_backend=backend,
             adb_persistent_socket=_env_bool(get("ROBOTAPP_ADB_PERSISTENT_SOCKET"), False),
@@ -111,6 +115,18 @@ class Settings:
     def db_path(self) -> Path:
         return self.data_dir / "robot.db"
 
+    @property
+    def bridge_outbox_path(self) -> Path:
+        return self.data_dir / "bridge_outbox.jsonl"
+
+    @property
+    def query_memory_path(self) -> Path:
+        return self.data_dir / "query_memory.json"
+
+    @property
+    def watched_memory_path(self) -> Path:
+        return self.data_dir / "watched_videos.json"
+
     def ensure_dirs(self) -> None:
         for path in (self.data_dir, self.logs_dir, self.shots_dir):
             path.mkdir(parents=True, exist_ok=True)
@@ -122,6 +138,8 @@ class Settings:
             "serial": self.serial,
             "chameleon_url": self.chameleon_url,
             "chameleon_token": "set" if self.chameleon_token else "missing",
+            "bridge_url": self.bridge_url,
+            "bridge_token": "set" if self.bridge_token else "missing",
             "data_dir": str(self.data_dir),
             "adb_persistent_socket": self.adb_persistent_socket,
             "skip_poster_engage_with_post_stay": self.skip_poster_engage_with_post_stay,
