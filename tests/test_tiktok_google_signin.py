@@ -1144,3 +1144,68 @@ def test_for_you_following_tab_is_not_profile_and_waits_for_real_profile(
         TikTokLogin(phone, stuck_scr, None, user=11, incidents_dir=tmp_path).signup_account(
             "horalixscripts12@gmail.com", None, dry_run=True, method="google"
         )
+
+
+def test_google_login_handles_welcome_back_after_profile_tap_and_read_handle_lag(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """Guest For You -> Profile -> Welcome back must tap Add another account, and _read_handle waits past For You lag."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    phone = GoogleTestPhone(accounts_by_user={11: ["other.clips@gmail.com", "une.clips@gmail.com"]})
+    feed_els = [
+        el("For You", bounds=(500, 120, 680, 180)),
+        el("Following", bounds=(300, 120, 480, 180)),
+        el("", desc="Profile", rid="com.zhiliaoapp.musically:id/ose", bounds=(864, 2193, 1080, 2340), clickable=True),
+    ]
+    profile_els = [
+        el("", desc="Profile menu", bounds=(954, 132, 1056, 240), clickable=True),
+        el("@une_restored", bounds=(120, 500, 600, 580)),
+        el("Edit profile", bounds=(120, 680, 520, 780), clickable=True),
+        el("Followers", bounds=(380, 820, 580, 880)),
+    ]
+    lag = {"post_login_feed": 2}
+
+    def post_login_screen(_scr: GoogleReplayScreen) -> list[Element]:
+        if lag["post_login_feed"] > 0:
+            lag["post_login_feed"] -= 1
+            return feed_els
+        return profile_els
+
+    states = {
+        "guest_feed": feed_els,
+        "welcome_back": "tiktok_welcome_back.xml",
+        "login_choice": "tiktok_login_choice.xml",
+        "chooser_two": "tiktok_gms_chooser_two_accounts.xml",
+        "logged_in_feed": feed_els,
+        "post_profile": post_login_screen,
+    }
+    scr = GoogleReplayScreen("guest_feed", states, phone)
+
+    def on_tap(label: str, _e: Element, s: GoogleReplayScreen) -> None:
+        if s.state == "guest_feed" and label == "Profile":
+            s.state = "welcome_back"
+        elif s.state == "welcome_back":
+            assert label == "Add another account", f"must tap Add another account on Welcome back, got {label!r}"
+            s.state = "login_choice"
+        elif s.state == "login_choice" and "google" in label.lower():
+            s.state = "chooser_two"
+            phone._fore = GMS_PACKAGE
+        elif s.state == "chooser_two":
+            assert label == "une.clips@gmail.com"
+            s.state = "logged_in_feed"
+            phone._fore = TIKTOK_PKG
+        elif s.state == "logged_in_feed" and label == "Profile":
+            s.state = "post_profile"
+
+    scr.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, scr, None, user=11, incidents_dir=tmp_path)
+    res = tt.login_account("une.clips@gmail.com", None, dry_run=False, method="google")
+    assert res.ok is True
+    assert res.logged_in is True
+    assert res.handle == "@une_restored"
+    assert res.stopped_on == "tiktok_profile"
+    assert "Add another account" in scr.taps
+    assert "Log in" not in scr.taps
+    assert "une.clips@gmail.com" in scr.taps
+

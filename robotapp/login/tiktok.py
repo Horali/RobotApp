@@ -1920,6 +1920,150 @@ class TikTokLogin:
             job_id=job_id,
         )
 
+    def _advance_welcome_back_for_google(
+        self,
+        els: list[Element],
+        *,
+        action: str,
+        package: str,
+        job_id: str,
+    ) -> list[Element]:
+        """Leave TikTok's cached Welcome back sheet and reach the auth choice screen with 'Continue with Google'."""
+        if action == "signup":
+            if not self._tap_signup_entry(els):
+                raise stop_with_dump(
+                    "TikTok Welcome back screen missing 'Sign up' control",
+                    incidents_dir=self.incidents_dir,
+                    shots_dir=self.shots_dir,
+                    app="tiktok",
+                    step="google_welcome_missing_signup",
+                    screen=self.screen,
+                    user=self.user,
+                    job_id=job_id,
+                    before_submit=True,
+                )
+            tap_state = {"at": time.monotonic(), "retried": False}
+
+            def _retry_wb_signup(cur: list[Element]) -> None:
+                if (
+                    not tap_state["retried"]
+                    and WELCOME_BACK.matches(cur)
+                    and time.monotonic() - tap_state["at"] >= 4.0
+                    and self._tap_signup_entry(cur)
+                ):
+                    tap_state["retried"] = True
+                    tap_state["at"] = time.monotonic()
+
+            return self._wait_until(
+                lambda cur: _find_continue_with_google(cur) is not None,
+                timeout_s=20.0,
+                step="google_signup_choice",
+                package=package,
+                secrets=(),
+                job_id=job_id,
+                before_submit=True,
+                on_poll=_retry_wb_signup,
+            )
+
+        add_acct = find_exact(els, "Add another account") or find(els, "Add another account")
+        if add_acct is None:
+            raise stop_with_dump(
+                "TikTok Welcome back screen missing 'Add another account'",
+                incidents_dir=self.incidents_dir,
+                shots_dir=self.shots_dir,
+                app="tiktok",
+                step="google_welcome_missing_add",
+                screen=self.screen,
+                user=self.user,
+                job_id=job_id,
+                before_submit=True,
+            )
+        self.screen.tap(add_acct)
+        tap_state = {"at": time.monotonic(), "retried": False}
+
+        def _retry_wb_add(cur: list[Element]) -> None:
+            if not tap_state["retried"] and WELCOME_BACK.matches(cur) and time.monotonic() - tap_state["at"] >= 3.0:
+                btn = find_exact(cur, "Add another account") or find(cur, "Add another account")
+                if btn is not None:
+                    self.screen.tap(btn)
+                    tap_state["retried"] = True
+                    tap_state["at"] = time.monotonic()
+
+        return self._wait_until(
+            lambda cur: _find_continue_with_google(cur) is not None,
+            timeout_s=20.0,
+            step="google_login_choice",
+            package=package,
+            secrets=(),
+            job_id=job_id,
+            before_submit=True,
+            on_poll=_retry_wb_add,
+        )
+
+    def _ensure_google_choice_mode(
+        self,
+        els: list[Element],
+        *,
+        action: str,
+        package: str,
+        job_id: str,
+    ) -> list[Element]:
+        """Ensure TikTok's choice screen matches signup vs login before tapping 'Continue with Google'."""
+        if action == "signup" and find(els, "Sign up for TikTok") is None and (
+            find(els, "Log in to TikTok") is not None
+            or find(els, "Don't have an account") is not None
+            or find(els, "Don’t have an account") is not None
+        ):
+            if self._tap_signup_entry(els):
+                su_tap = {"at": time.monotonic()}
+
+                def _retry_to_signup(cur: list[Element]) -> None:
+                    if time.monotonic() - su_tap["at"] >= 3.0 and self._tap_signup_entry(cur):
+                        su_tap["at"] = time.monotonic()
+
+                return self._wait_until(
+                    lambda cur: (
+                        find(cur, "Sign up for TikTok") is not None
+                        or find(cur, "Use phone or email") is not None
+                        or find(cur, "Already have an account") is not None
+                    )
+                    and _find_continue_with_google(cur) is not None,
+                    timeout_s=20.0,
+                    step="google_login_to_signup_choice",
+                    package=package,
+                    secrets=(),
+                    job_id=job_id,
+                    before_submit=True,
+                    on_poll=_retry_to_signup,
+                )
+        elif action in ("login", "switch") and find(els, "Log in to TikTok") is None and (
+            find(els, "Sign up for TikTok") is not None or find(els, "Already have an account") is not None
+        ):
+            if self._tap_login_entry(els):
+                li_tap = {"at": time.monotonic()}
+
+                def _retry_to_login(cur: list[Element]) -> None:
+                    if time.monotonic() - li_tap["at"] >= 3.0 and self._tap_login_entry(cur):
+                        li_tap["at"] = time.monotonic()
+
+                return self._wait_until(
+                    lambda cur: (
+                        find(cur, "Log in to TikTok") is not None
+                        or find(cur, "Use phone / email / username") is not None
+                        or find(cur, "Don't have an account") is not None
+                        or find(cur, "Don’t have an account") is not None
+                    )
+                    and _find_continue_with_google(cur) is not None,
+                    timeout_s=20.0,
+                    step="google_signup_to_login_choice",
+                    package=package,
+                    secrets=(),
+                    job_id=job_id,
+                    before_submit=True,
+                    on_poll=_retry_to_login,
+                )
+        return els
+
     def _google_auth_account(
         self,
         *,
@@ -2019,131 +2163,10 @@ class TikTokLogin:
                 )
 
             if WELCOME_BACK.matches(els):
-                if action == "signup":
-                    if not self._tap_signup_entry(els):
-                        raise stop_with_dump(
-                            "TikTok Welcome back screen missing 'Sign up' control",
-                            incidents_dir=self.incidents_dir,
-                            shots_dir=self.shots_dir,
-                            app="tiktok",
-                            step="google_welcome_missing_signup",
-                            screen=self.screen,
-                            user=self.user,
-                            job_id=job_id,
-                            before_submit=True,
-                        )
-                    tap_state = {"at": time.monotonic(), "retried": False}
-
-                    def _retry_wb_signup(cur: list[Element]) -> None:
-                        if (
-                            not tap_state["retried"]
-                            and WELCOME_BACK.matches(cur)
-                            and time.monotonic() - tap_state["at"] >= 4.0
-                            and self._tap_signup_entry(cur)
-                        ):
-                            tap_state["retried"] = True
-                            tap_state["at"] = time.monotonic()
-
-                    els = self._wait_until(
-                        lambda cur: _find_continue_with_google(cur) is not None,
-                        timeout_s=20.0,
-                        step="google_signup_choice",
-                        package=package,
-                        secrets=(),
-                        job_id=job_id,
-                        before_submit=True,
-                        on_poll=_retry_wb_signup,
-                    )
-                else:
-                    add_acct = find_exact(els, "Add another account") or find(els, "Add another account")
-                    if add_acct is None:
-                        raise stop_with_dump(
-                            "TikTok Welcome back screen missing 'Add another account'",
-                            incidents_dir=self.incidents_dir,
-                            shots_dir=self.shots_dir,
-                            app="tiktok",
-                            step="google_welcome_missing_add",
-                            screen=self.screen,
-                            user=self.user,
-                            job_id=job_id,
-                            before_submit=True,
-                        )
-                    self.screen.tap(add_acct)
-                    tap_state = {"at": time.monotonic(), "retried": False}
-
-                    def _retry_wb_add(cur: list[Element]) -> None:
-                        if not tap_state["retried"] and WELCOME_BACK.matches(cur) and time.monotonic() - tap_state["at"] >= 3.0:
-                            btn = find_exact(cur, "Add another account") or find(cur, "Add another account")
-                            if btn is not None:
-                                self.screen.tap(btn)
-                                tap_state["retried"] = True
-                                tap_state["at"] = time.monotonic()
-
-                    els = self._wait_until(
-                        lambda cur: _find_continue_with_google(cur) is not None,
-                        timeout_s=20.0,
-                        step="google_login_choice",
-                        package=package,
-                        secrets=(),
-                        job_id=job_id,
-                        before_submit=True,
-                        on_poll=_retry_wb_add,
-                    )
+                els = self._advance_welcome_back_for_google(els, action=action, package=package, job_id=job_id)
 
             if _find_continue_with_google(els) is not None or (LANDING.matches(els) and not HOME.matches(els)):
-                # Ensure we are on the matching choice mode (Sign up vs Log in) when a mode toggle link is shown.
-                if action == "signup" and find(els, "Sign up for TikTok") is None and (
-                    find(els, "Log in to TikTok") is not None or find(els, "Don't have an account") is not None or find(els, "Don’t have an account") is not None
-                ):
-                    if self._tap_signup_entry(els):
-                        su_tap = {"at": time.monotonic()}
-
-                        def _retry_to_signup(cur: list[Element]) -> None:
-                            if time.monotonic() - su_tap["at"] >= 3.0 and self._tap_signup_entry(cur):
-                                su_tap["at"] = time.monotonic()
-
-                        els = self._wait_until(
-                            lambda cur: (
-                                find(cur, "Sign up for TikTok") is not None
-                                or find(cur, "Use phone or email") is not None
-                                or find(cur, "Already have an account") is not None
-                            )
-                            and _find_continue_with_google(cur) is not None,
-                            timeout_s=20.0,
-                            step="google_login_to_signup_choice",
-                            package=package,
-                            secrets=(),
-                            job_id=job_id,
-                            before_submit=True,
-                            on_poll=_retry_to_signup,
-                        )
-                elif action in ("login", "switch") and find(els, "Log in to TikTok") is None and (
-                    find(els, "Sign up for TikTok") is not None or find(els, "Already have an account") is not None
-                ):
-                    if self._tap_login_entry(els):
-                        li_tap = {"at": time.monotonic()}
-
-                        def _retry_to_login(cur: list[Element]) -> None:
-                            if time.monotonic() - li_tap["at"] >= 3.0 and self._tap_login_entry(cur):
-                                li_tap["at"] = time.monotonic()
-
-                        els = self._wait_until(
-                            lambda cur: (
-                                find(cur, "Log in to TikTok") is not None
-                                or find(cur, "Use phone / email / username") is not None
-                                or find(cur, "Don't have an account") is not None
-                                or find(cur, "Don’t have an account") is not None
-                            )
-                            and _find_continue_with_google(cur) is not None,
-                            timeout_s=20.0,
-                            step="google_signup_to_login_choice",
-                            package=package,
-                            secrets=(),
-                            job_id=job_id,
-                            before_submit=True,
-                            on_poll=_retry_to_login,
-                        )
-                choice_els = els
+                choice_els = self._ensure_google_choice_mode(els, action=action, package=package, job_id=job_id)
                 break
 
             # Opened on feed or profile: check whether an account is already signed in.
@@ -2164,6 +2187,7 @@ class TikTokLogin:
                             continue
                         if (
                             _is_profile_screen(els)
+                            or WELCOME_BACK.matches(els)
                             or _find_continue_with_google(els) is not None
                             or find_exact(els, "Sign up") is not None
                             or find_exact(els, "Log in") is not None
@@ -2183,8 +2207,12 @@ class TikTokLogin:
                                 last_prof_tap = time.monotonic()
                         if time.monotonic() >= prof_deadline:
                             break
+            if WELCOME_BACK.matches(els):
+                els = self._advance_welcome_back_for_google(els, action=action, package=package, job_id=job_id)
+                choice_els = self._ensure_google_choice_mode(els, action=action, package=package, job_id=job_id)
+                break
             if _find_continue_with_google(els) is not None:
-                choice_els = els
+                choice_els = self._ensure_google_choice_mode(els, action=action, package=package, job_id=job_id)
                 break
             if find_exact(els, "Profile menu") is not None or (
                 _is_profile_screen(els) and _extract_tiktok_handle(els) is not None
@@ -2920,10 +2948,29 @@ class TikTokLogin:
     def _read_handle(self) -> str | None:
         try:
             self._tap_profile_tab()
-            elements = wait_for(self.screen, PROFILE, 20)
         except ScreenTimeout:
             return None
-        return _extract_tiktok_handle(elements)
+        deadline = time.monotonic() + 20.0
+        last_tap = time.monotonic()
+        taps = 1
+        height = self.screen.size()[1]
+        for _poll in range(16):
+            elements = self.screen.elements()
+            if self._dismiss_play_sheet(elements=elements):
+                time.sleep(1.0)
+                continue
+            if _is_profile_screen(elements):
+                return _extract_tiktok_handle(elements)
+            if find(elements, "For You") is not None and time.monotonic() - last_tap >= 4.0 and taps < 3:
+                prof = _find_profile_tab(elements, height)
+                if prof is not None:
+                    self.screen.tap(prof)
+                    taps += 1
+                    last_tap = time.monotonic()
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(1.2)
+        return None
 
     # -- helpers -----------------------------------------------------------------------------------
     def _tap_profile_tab(self) -> None:
@@ -2933,10 +2980,10 @@ class TikTokLogin:
         the post flow already fixed (2026-11-19, musically: the login opened @spryzen.ae instead).
         """
         height = self.screen.size()[1]
-        for element in self.screen.elements():
-            if element.enabled and element.says("Profile") and element.bounds[1] >= height * 0.85:
-                self.screen.tap(element)
-                return
+        prof = _find_profile_tab(self.screen.elements(), height)
+        if prof is not None:
+            self.screen.tap(prof)
+            return
         raise ScreenTimeout("the Profile tab is not on screen")
 
     def _dismiss_keyboard_terms(self, elements: list[Element]) -> bool:
