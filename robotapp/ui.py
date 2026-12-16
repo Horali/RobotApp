@@ -290,6 +290,9 @@ class U2Screen:
         self.phone = phone
         self.input_driver = input_driver
         self.last_xml = ""   # the last dump, so an incident bundle needs no second read
+        self.last_frame = None
+        self._last_frame_ts = 0.0
+        self._last_frame_xml = ""
         self.human = Humanizer()
         self._attached = True
         self._cached_size: tuple[int, int] | None = None
@@ -420,6 +423,9 @@ class U2Screen:
 
     def _read_elements_once(self) -> list[Element]:
         self.guard.check("read the screen")
+        self.last_frame = None
+        self._last_frame_ts = 0.0
+        self._last_frame_xml = ""
         self._ensure_attached()
         import xml.etree.ElementTree as ET
 
@@ -469,6 +475,9 @@ class U2Screen:
                     frame = cv2.imread(str(shot))
             if frame is None:
                 return []
+            self.last_frame = frame
+            self._last_frame_ts = time.monotonic()
+            self._last_frame_xml = self.last_xml
             ocr_els, _ = ocr_frame(frame, scale=0.75, min_score=0.40)
             return ocr_els
         except Exception as exc:  # noqa: BLE001 - OCR fallback must never crash a session
