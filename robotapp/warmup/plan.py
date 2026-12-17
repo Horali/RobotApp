@@ -92,9 +92,16 @@ SAVE_AFTER_LIKE_S = (2.0, 14.0)
 AVG_FEED_ITEM_S = 35.0
 
 
+def _strip_handle_invisibles(value: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", value or "")
+    return "".join(
+        ch for ch in nfkc if unicodedata.category(ch) != "Cf" and ch != "\ufffc"
+    )
+
+
 def norm_handle(value: str) -> str:
     """Normalize ``@User``, ``/@User?x=1``, or ``handle:@user`` to lowercase ``user``."""
-    v = (value or "").strip().split("?")[0].split("#")[0].rstrip("/")
+    v = _strip_handle_invisibles(value).strip().split("?")[0].split("#")[0].rstrip("/")
     if v.lower().startswith("handle:"):
         v = v[len("handle:") :]
     if "/" in v:

@@ -943,6 +943,8 @@ class ReplayWarmupDriver(WarmupSessionDriver):
     def __init__(self, spec: WarmupSpec, phone: ReplayPhone, screen: XmlReplayScreen, clock: SimClock) -> None:
         self.events: list[dict[str, Any]] = []
         super().__init__(spec, phone, screen, self._record_event, clock=clock.now, sleep=clock.sleep)
+        self.skip_watched_in_feed = False
+        self.watch_variety_deep_scroll = False
         self._replay_screen = screen
         self._seed_phase_s: float | None = None
 

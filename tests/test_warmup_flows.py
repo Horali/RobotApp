@@ -566,6 +566,9 @@ def test_off_niche_streak_five_triggers_mid_session_research() -> None:
 
     assert res.ok is True
     searches = [ev for ev in events if ev.get("t") == "search" and not ev.get("off_niche")]
-    # Initial search ("vtuber clips") + mid-session re-search after 5 off-niche items ("hololive funny moments")
+    # Initial search ("vtuber clips") + mid-session re-search after 5 off-niche items.
+    # Per RT-056 & search-plan-contract.md (>=60% core share on every prefix), search #2 on a
+    # 1-core/1-side plan stays core ("vtuber clips") instead of dropping to 50% core share.
     assert len(searches) >= 2
-    assert searches[1]["query"] == "hololive funny moments"
+    assert searches[0]["query"] == "vtuber clips"
+    assert searches[1]["query"] == "vtuber clips"

@@ -3097,6 +3097,11 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             ensure_vpn=vpn_ok,
             shots_dir=settings.shots_dir,
             search_ledger_path=ledger_path,
+            query_memory_path=spec.query_memory_path or (None if is_fake else settings.query_memory_path),
+            watched_memory_path=spec.watched_memory_path or (None if is_fake else settings.watched_memory_path),
+            bridge_url=spec.bridge_url or ("" if is_fake else settings.bridge_url),
+            bridge_token="" if is_fake else settings.bridge_token,
+            bridge_outbox_path=spec.bridge_outbox_path or (None if is_fake else settings.bridge_outbox_path),
             sleep=(lambda _s: None) if is_fake else time.sleep,
             bridge_sink=bridge_sink,
         )

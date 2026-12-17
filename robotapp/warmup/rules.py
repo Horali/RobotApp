@@ -107,6 +107,22 @@ RULES: dict[str, dict[str, Any]] = {
         "value": 0.35,
         "src": "default (no research): chance to like one comment while reading; counts as a write",
     },
+    # --- Niche end-watch like lift (watch variety, 2026-12-16) --------------------------------
+    "niche_end_like_rate": {
+        "value": {"instagram": 0.25, "tiktok": 0.14, "youtube": 0.12},
+        "src": "IG Recipe:44/305 (20-30% likes on Reels); TT Recipe:85 (10-15% likes on watched clips); "
+        "YT default (no research): 12% floor on niche clips watched to the end inside Day 2-7 targets (Recipe:370-376)",
+    },
+    "niche_end_like_boost": {
+        "value": 1.25,
+        "src": "default (no research): +25% like-chance multiplier on niche clips watched to the end only, "
+        "strictly bounded by target likes, gap_s, day1_max, and max_writes_per_session",
+    },
+    "niche_inline_like_prob": {
+        "value": 0.75,
+        "src": "default (no research): raised from 0.65 to 0.75 on watched-to-end niche profile clips only, "
+        "strictly gated by remaining target likes, gap_s, and max_writes_per_session (Recipe:45/85/311)",
+    },
     # --- Day-1 clamps (TT-WRITE-1, YT-WRITE-1) ------------------------------------------------
     "day1_max": {
         "value": {

@@ -6,6 +6,7 @@ import logging
 from difflib import SequenceMatcher
 
 from ..ui import Element, find_exact
+from . import rules
 from .base import SessionCutoff, filter_app_elements, is_already_liked
 from .plan import is_own_account, norm_handle
 
@@ -240,6 +241,20 @@ def _find_inline_follow_control(elements: list[Element], platform: str, width: i
     return None
 
 
+def _is_own_driver_handle(driver, worker, handle: str) -> bool:
+    if not (handle or "").strip():
+        return False
+    is_own_fn = getattr(driver, "is_own_handle", None)
+    if callable(is_own_fn):
+        return bool(is_own_fn(handle))
+    own = set(worker.spec.own_handles or ())
+    if worker.spec.account_handle:
+        own.add(worker.spec.account_handle)
+    if getattr(driver, "handle", None):
+        own.add(driver.handle)
+    return is_own_account(handle, own)
+
+
 def maybe_like_current_niche_item(
     worker,
     elements: list[Element],
@@ -247,14 +262,15 @@ def maybe_like_current_niche_item(
     target_id: str,
     author_handle: str,
     caption: str = "",
-    prob: float = 0.65,
+    prob: float | None = None,
 ) -> bool:
     """Like the active watched niche item when target, watch-% gate, and gap rules pass."""
     driver = worker.driver
-    own = set(worker.spec.own_handles or ())
-    if worker.spec.account_handle:
-        own.add(worker.spec.account_handle)
-    if author_handle and is_own_account(author_handle, own):
+    if not getattr(driver, "allow_writes", True):
+        return False
+    if not isinstance(driver.item, dict) or driver.item.get("kind") != "niche":
+        return False
+    if _is_own_driver_handle(driver, worker, author_handle):
         return False
     if not target_id or driver.remaining("likes") <= 0 or driver.has_engaged("like", target_id):
         return False
@@ -263,7 +279,8 @@ def maybe_like_current_niche_item(
         return False
     if not driver.can_write("like"):
         return False
-    if not worker.spec.test_mode and (not vtubers_probe or driver.likes > 0) and driver.rng.random() >= prob:
+    eff_prob = float(rules.rule("niche_inline_like_prob")) if prob is None else float(prob)
+    if not worker.spec.test_mode and (not vtubers_probe or driver.likes > 0) and driver.rng.random() >= eff_prob:
         return False
 
     width, _ = worker.screen.size()
@@ -272,7 +289,7 @@ def maybe_like_current_niche_item(
     if not cur or _is_ad_or_live_overlay(worker, cur):
         return False
     live_authors = _extract_live_authors(worker, cur, platform)
-    if any(is_own_account(cand, own) for cand in live_authors):
+    if any(_is_own_driver_handle(driver, worker, cand) for cand in live_authors):
         return False
     if not any(_author_matches(author_handle, cand) for cand in live_authors):
         log.warning(
@@ -310,10 +327,7 @@ def maybe_follow_inline_niche_creator(
     """Follow/Subscribe inline on the active watched niche clip without leaving the player."""
     driver = worker.driver
     handle_key = norm_handle(author_handle)
-    own = set(worker.spec.own_handles or ())
-    if worker.spec.account_handle:
-        own.add(worker.spec.account_handle)
-    if not handle_key or is_own_account(handle_key, own):
+    if not handle_key or _is_own_driver_handle(driver, worker, author_handle):
         return False
 
     platform = worker.spec.platform
@@ -339,7 +353,7 @@ def maybe_follow_inline_niche_creator(
     if not cur or _is_ad_or_live_overlay(worker, cur):
         return False
     live_authors = _extract_live_authors(worker, cur, platform)
-    if any(is_own_account(cand, own) for cand in live_authors):
+    if any(_is_own_driver_handle(driver, worker, cand) for cand in live_authors):
         return False
     if not any(_author_matches(author_handle, cand) for cand in live_authors):
         log.warning(

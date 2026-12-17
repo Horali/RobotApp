@@ -210,7 +210,7 @@ def test_tiktok_like_never_picks_share_with_same_ggb_id(monkeypatch) -> None:
     worker = _TtStubWorker()
     driver.begin_item("niche", est_len_s=20.0, len_src="ui")
     driver.item["watched_s"] = 17.0
-    driver.watch_s = 17.0
+    driver.watch_s = 200.0
     assert maybe_like_current_niche_item(worker, [], target_id="tt:holo:1", author_handle="hololive_official", caption="#vtuber") is True
     assert raw.tapped[0].bounds == like_el.bounds
     assert maybe_follow_inline_niche_creator(worker, [], author_handle="hololive_official") is True
@@ -285,7 +285,7 @@ def test_youtube_post_watch_writes_skip_when_live_creator_drifted(monkeypatch) -
     worker = _YtStubWorker()
     driver.begin_item("niche", est_len_s=37.0, len_src="ui")
     driver.item["watched_s"] = 35.0
-    driver.watch_s = 35.0
+    driver.watch_s = 200.0
     assert maybe_like_current_niche_item(
         worker, stale_suisei, target_id="yo:hoshimachisuisei:1", author_handle="@HoshimachiSuisei", caption="Ever"
     ) is False
@@ -345,7 +345,7 @@ def test_youtube_post_watch_writes_use_fresh_ocr_when_same_creator_visible(monke
     worker = _YtStubWorker()
     driver.begin_item("niche", est_len_s=37.0, len_src="ui")
     driver.item["watched_s"] = 35.0
-    driver.watch_s = 35.0
+    driver.watch_s = 200.0
     assert maybe_like_current_niche_item(
         worker, stale_suisei, target_id="yo:hoshimachisuisei:2", author_handle="@HoshimachiSuisei", caption="Ever"
     ) is True

@@ -151,6 +151,14 @@ class Settings:
     def bridge_outbox_path(self) -> Path:
         return self.data_dir / "bridge_outbox.jsonl"
 
+    @property
+    def query_memory_path(self) -> Path:
+        return self.data_dir / "query_memory.json"
+
+    @property
+    def watched_memory_path(self) -> Path:
+        return self.data_dir / "watched_videos.json"
+
     def ensure_dirs(self) -> None:
         for path in (self.data_dir, self.logs_dir, self.shots_dir):
             path.mkdir(parents=True, exist_ok=True)
