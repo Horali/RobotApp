@@ -174,3 +174,94 @@ def test_first_post_youtube_feed_uses_ocr_fallback_for_litho_shorts(monkeypatch)
     assert len(items) == 2
     assert items[0]["creator"] == "@hololive"
     assert items[1]["creator"] == "@moricalliope"
+
+
+def test_youtube_verify_seed_channel_accepts_ocr_zero_o_homoglyph_only_with_verified_title() -> None:
+    from robotapp.warmup.youtube import YouTubeWarmup
+
+    class _OcrChannelScreen:
+        def __init__(self, title_text: str) -> None:
+            self.title_text = title_text
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def elements(self, force_ocr: bool = False) -> list[Element]:
+            base = [
+                Element(text="Home", bounds=(40, 820, 220, 900)),
+                Element(text="Videos", bounds=(240, 820, 440, 900)),
+                Element(text="Shorts", bounds=(460, 820, 660, 900)),
+            ]
+            if force_ocr:
+                return base + [
+                    Element(text=self.title_text, bounds=(40, 320, 780, 400)),
+                    Element(text="@fuwam0c0ch", bounds=(40, 420, 440, 480)),
+                ]
+            return base
+
+    spec = WarmupSpec(
+        job_id="yt-bug19-ocr-0o",
+        brand="vtubers",
+        brand_id=VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="p1",
+        profile_id="prof-yt",
+        platform="youtube",
+        day_index=4,
+        targets={"watch_time_s": 360},
+        account_handle="vtubersclips90",
+    )
+    phone = FakePhone(guard=fake_warmup_guard())
+
+    # Verified title matches -> OCR-only 0/o homoglyph accepted.
+    d1 = WarmupSessionDriver(spec, phone, _OcrChannelScreen("FUWAMOCO Ch. hololive-EN"), lambda _e: None, clock=lambda: 100.0, sleep=lambda _s: None)
+    assert YouTubeWarmup(d1)._verify_seed_channel("fuwamococh", "FUWAMOCO Ch. hololive-EN") == "fuwamococh"
+
+    # Unrelated title -> MUST NOT equate @fuwam0c0ch to fuwamococh!
+    d2 = WarmupSessionDriver(spec, phone, _OcrChannelScreen("Impostor Channel"), lambda _e: None, clock=lambda: 100.0, sleep=lambda _s: None)
+    assert YouTubeWarmup(d2)._verify_seed_channel("fuwamococh", "FUWAMOCO Ch. hololive-EN") == "fuwam0c0ch"
+
+
+def test_youtube_profile_setup_matches_add_a_description_and_unchanged_bio() -> None:
+    bio = "lurking in chat since the first stream, mostly here for the chaos and the snacks"
+
+    class _AddDescScreen(_AlreadyOnChannelScreen):
+        def tap(self, el: Element) -> None:
+            if self.state == "channel" and el.says("Edit channel"):
+                self.state = "edit_channel"
+            elif self.state == "edit_channel" and "description" in f"{el.text} {el.desc}".lower():
+                self.state = "desc_editor"
+
+        def elements(self, force_ocr: bool = False) -> list[Element]:
+            del force_ocr
+            if self.state == "edit_channel":
+                return [
+                    Element(text="Edit channel", bounds=(160, 120, 600, 200)),
+                    Element(text="Add a description", bounds=(40, 760, 1040, 860), clickable=True),
+                ]
+            if self.state == "desc_editor":
+                return [
+                    Element(text=bio, bounds=(40, 360, 1040, 560), clickable=True),
+                    Element(text="Save", bounds=(860, 120, 1040, 220), clickable=True, enabled=False),
+                ]
+            return super().elements()
+
+    events: list[dict] = []
+    spec = WarmupSpec(
+        job_id="yt-bug20-desc",
+        brand="vtubers",
+        brand_id=VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="p1",
+        profile_id="prof-yt",
+        platform="youtube",
+        day_index=4,
+        targets={"watch_time_s": 360},
+        account_handle="vtubersclips90",
+        profile_setup={"enabled": True, "dry_run": False, "fields": ["bio"], "max_fields": 1, "bio": bio},
+    )
+    driver = WarmupSessionDriver(spec, FakePhone(guard=fake_warmup_guard()), _AddDescScreen(), events.append, clock=lambda: 100.0, sleep=lambda _s: None)
+    poster = SimpleNamespace(_open_you=lambda: None, _back_to_feed=lambda: None)
+    assert setup_youtube_profile(driver, poster) is True
+    ev = [e for e in events if e.get("t") == "profile_setup"][-1]
+    assert ev["ok"] is True and ev["verified"].get("bio") is True

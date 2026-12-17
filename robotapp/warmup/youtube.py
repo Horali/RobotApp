@@ -1880,7 +1880,10 @@ class YouTubeWarmup:
                 and title
                 and found != expected
                 and len(found) == len(expected)
-                and all(a == b or {a, b} <= {"i", "l"} for a, b in zip(found, expected))
+                and all(
+                    a == b or {a, b} <= {"i", "l"} or {a, b} <= {"o", "0"}
+                    for a, b in zip(found, expected)
+                )
                 and any(
                     self._matches_verified_channel_name(strip_bidi(v).casefold(), title)
                     for e in (*page, *els)

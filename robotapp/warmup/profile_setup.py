@@ -914,12 +914,36 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
             _back_until(driver, _on_edit_channel, max_steps=3)
 
         if "bio" in fields and bio:
-            desc_btn = find(filter_app_elements(driver.screen.elements()), "Edit description")
-            if _safe_tap(driver, desc_btn):
+            cur_eels = filter_app_elements(driver.screen.elements())
+            desc_btn = (
+                find(cur_eels, "Edit description")
+                or find(cur_eels, "Edit channel description")
+                or find(cur_eels, "Add a description")
+                or next(
+                    (
+                        e
+                        for e in cur_eels
+                        if e.enabled
+                        and e.clickable
+                        and ("description" in f"{e.text} {e.desc}".lower())
+                        and height * 0.15 <= e.bounds[1] <= height * 0.85
+                    ),
+                    None,
+                )
+                or find(cur_eels, "Description")
+            )
+            if desc_btn is None:
+                log.info(
+                    "profile_setup youtube description button missing; eels=%s",
+                    [(e.resource_id.rsplit("/", 1)[-1], e.clickable, e.desc[:30], e.text[:30], e.bounds) for e in cur_eels if e.desc or e.text or e.clickable][:16],
+                )
+            elif _safe_tap(driver, desc_btn):
                 driver.sleep(1.5)
                 sub = filter_app_elements(driver.screen.elements())
-                field = _find_form_field(sub, height * 0.115, height * 0.85)
-                if field is not None and (field.text or "").strip() == bio[:200]:
+                field = _find_form_field(sub, height * 0.10, height * 0.85)
+                if (field is not None and (field.text or "").strip() == bio[:200]) or any(
+                    (e.text or "").strip() == bio[:200] for e in sub
+                ):
                     verified["bio"] = True
                     driver.screen.press_back()
                 elif field is not None:
@@ -927,13 +951,25 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     driver.sleep(0.5)
                     _replace_text(driver, bio[:200])
                     driver.sleep(0.8)
-                    save = find_exact(filter_app_elements(driver.screen.elements()), "Save")
+                    after_sub = filter_app_elements(driver.screen.elements())
+                    save = find_exact(after_sub, "Save") or _find_save_button(after_sub)
                     if save is not None and save.enabled and _safe_tap(driver, save):
                         verified["bio"] = True
                         driver.sleep(1.5)
+                    elif any((e.text or "").strip() == bio[:200] for e in after_sub):
+                        verified["bio"] = True
+                        driver.screen.press_back()
                     else:
+                        log.info(
+                            "profile_setup youtube bio save missing; after=%s",
+                            [(e.resource_id.rsplit("/", 1)[-1], e.enabled, e.desc[:28], e.text[:28], e.bounds) for e in after_sub if e.desc or e.text or e.clickable][:14],
+                        )
                         driver.screen.press_back()
                 else:
+                    log.info(
+                        "profile_setup youtube bio field missing; sub=%s",
+                        [(e.resource_id.rsplit("/", 1)[-1], e.clickable, e.desc[:28], e.text[:28], e.bounds) for e in sub if e.desc or e.text or e.clickable][:14],
+                    )
                     driver.screen.press_back()
                 _back_until(driver, _on_edit_channel, max_steps=3)
 
