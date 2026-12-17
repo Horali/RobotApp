@@ -17,7 +17,6 @@
       "vtuber",
       "vtubers",
       "hololive",
-      "holo",
       "nijisanji",
       "vtuber debut",
       "vtuber clips",
@@ -423,7 +422,6 @@
       "niminightmare",
       "dooby3d",
       "mintfantome",
-      "vallure",
       "v4mirai",
       "pipkinpippa",
       "rinpenrose",
@@ -435,10 +433,12 @@
       "irysholoen"
     ],
     "fan_handle_patterns": [
-      "(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|flowglow|devis|earth|tori|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+      "(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|flowglow|devis|earth|tori|daily|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+      "(?<![a-z0-9])holocuts?(?![a-z])",
       "(?<![a-z0-9])hologra(?![a-z])",
       "holo(?:en|jp|id|pro|prod|x|ch|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
-      "(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+      "(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+      "(?<![a-z0-9])nijicuts?(?![a-z])",
       "niji(?:en|jp|id|tl)(?:clips?|fans?|official|vt)?[0-9]*$"
     ],
     "cooccur_groups": [
