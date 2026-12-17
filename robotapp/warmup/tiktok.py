@@ -227,29 +227,71 @@ class TikTokWarmup:
                     break
                 self.driver.sleep(1.0)
             if on_profile:
-                p_els = filter_app_elements(self.screen.elements())
-                liked_tab = (
-                    next(
-                        (
-                            e for e in p_els
-                            if e.enabled
-                            and any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "liked", "likes tab"))
-                        ),
-                        None,
+                def _find_liked_tab(els: list[Element]) -> Element | None:
+                    return (
+                        next(
+                            (
+                                e for e in els
+                                if e.enabled
+                                and any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "liked posts", "likes tab", "liked"))
+                            ),
+                            None,
+                        )
+                        or find(els, "Liked")
                     )
-                    or find(p_els, "Liked")
-                )
-                if liked_tab is not None and self.driver.safe_tap(liked_tab):
-                    entered_liked_tab = True
-                    self.driver.sleep(1.8)
-                tab_els = filter_app_elements(self.screen.elements())
+
+                def _liked_tab_is_active(els: list[Element]) -> tuple[bool, bool]:
+                    texts = [f"{e.text} {e.desc}".strip() for e in els if (e.text or e.desc)]
+                    low = " ".join(texts).lower()
+                    empty_now = any(m in low for m in ("no liked videos", "videos you like will appear here"))
+                    if empty_now:
+                        return True, True
+                    if any(
+                        e.selected
+                        and any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "liked posts", "likes tab"))
+                        for e in els
+                    ):
+                        return True, False
+                    if any(
+                        e.resource_id.endswith(":id/nfa") and "liked videos" in (e.text or "").lower()
+                        for e in els
+                    ):
+                        return True, False
+                    other_tab_selected = any(
+                        e.selected
+                        and e.bounds[1] >= int(height * 0.25)
+                        and e.bounds[3] <= int(height * 0.60)
+                        and any(k in f"{e.text} {e.desc}".lower() for k in ("videos", "posts", "private videos", "favorites", "ai theater"))
+                        for e in els
+                    )
+                    return (not other_tab_selected), False
+
+                p_els = filter_app_elements(self.screen.elements())
+                tab_els = p_els
+                is_empty_tab = False
+                for tap_try in range(3):
+                    liked_tab = _find_liked_tab(tab_els)
+                    if liked_tab is None or not self.driver.safe_tap(liked_tab):
+                        break
+                    self.driver.sleep(2.2)
+                    tab_els = filter_app_elements(self.screen.elements())
+                    active_now, is_empty_tab = _liked_tab_is_active(tab_els)
+                    if active_now:
+                        entered_liked_tab = True
+                        break
+                    log.info("tiktok like_stick_check: Liked tab not selected yet after tap %d/3; retrying", tap_try + 1)
+
                 liked_texts = [f"{e.text} {e.desc}".strip() for e in tab_els if (e.text or e.desc)]
-                tab_low = " ".join(liked_texts).lower()
-                is_empty_tab = any(m in tab_low for m in ("no liked videos", "videos you like will appear here"))
                 if entered_liked_tab and not is_empty_tab and not evaluate_like_stick(hints, liked_texts).get("ok"):
                     # TikTok's Liked tab renders a 3-column thumbnail grid with view counts only (no creator/caption);
                     # open up to 5 tiles to verify actual liked creator/caption metadata strictly against hints.
                     tiles = self._profile_tiles(tab_els, width, height)
+                    if not tiles:
+                        self.driver.sleep(1.5)
+                        tab_els = filter_app_elements(self.screen.elements())
+                        liked_texts.extend(f"{e.text} {e.desc}".strip() for e in tab_els if (e.text or e.desc))
+                        tiles = self._profile_tiles(tab_els, width, height)
+                    opened_meta: list[tuple[str, str]] = []
                     seen_bounds: set[tuple[int, int, int, int]] = set()
                     for tile in tiles[:5]:
                         if tile.bounds in seen_bounds:
@@ -257,9 +299,10 @@ class TikTokWarmup:
                         seen_bounds.add(tile.bounds)
                         if not self.driver.safe_tap(tile):
                             continue
-                        self.driver.sleep(1.5)
+                        self.driver.sleep(2.0)
                         v_els = filter_app_elements(self.screen.elements())
                         creator, caption = self._extract_meta(v_els)
+                        opened_meta.append((creator[:32], caption[:48]))
                         if creator or caption:
                             liked_texts.append(f"{creator} {caption}".strip())
                         for ve in v_els:
@@ -269,10 +312,22 @@ class TikTokWarmup:
                         self.driver.sleep(1.1)
                         if evaluate_like_stick(hints, liked_texts).get("ok"):
                             break
+                    if not evaluate_like_stick(hints, liked_texts).get("ok"):
+                        below_sample = [
+                            (e.resource_id.rsplit("/", 1)[-1], e.clickable, (e.desc or "")[:28], (e.text or "")[:28], e.bounds)
+                            for e in tab_els
+                            if e.bounds[1] >= int(height * 0.43) and (e.desc or e.text or e.clickable)
+                        ][:10]
+                        log.info(
+                            "tiktok like_stick_check diag: empty=%s tiles=%d opened=%s below=%s",
+                            is_empty_tab, len(tiles), opened_meta, below_sample,
+                        )
+                elif entered_liked_tab and is_empty_tab:
+                    log.info("tiktok like_stick_check diag: Liked tab explicitly empty; texts=%s", liked_texts[:12])
                 if not entered_liked_tab:
                     log.warning(
-                        "tiktok like_stick_check: could not find Liked tab on Profile; p_els=%s",
-                        [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28]) for e in p_els if e.desc or e.text][:14],
+                        "tiktok like_stick_check: could not select Liked tab on Profile; p_els=%s",
+                        [(e.resource_id.rsplit("/", 1)[-1], e.selected, e.desc[:28], e.text[:28]) for e in tab_els if e.desc or e.text][:14],
                     )
             else:
                 log.warning("tiktok like_stick_check: could not open Profile tab after 3 attempts")
@@ -947,12 +1002,28 @@ class TikTokWarmup:
     @staticmethod
     def _profile_tiles(els: list[Element], width: int, height: int, *, scrolled: bool = False) -> list[Element]:
         min_y = height * (0.16 if scrolled else 0.40)
+        draft_boxes = [
+            e.bounds
+            for e in els
+            if e.area > 0
+            and (
+                e.resource_id.endswith(":id/tv_draft")
+                or e.says("Drafts")
+                or (e.text or "").strip().lower().startswith("drafts")
+            )
+        ]
+
+        def _is_draft_tile(e: Element) -> bool:
+            x1, y1, x2, y2 = e.bounds
+            return any(x1 < d[2] and x2 > d[0] and y1 < d[3] and y2 > d[1] for d in draft_boxes)
+
         return sorted(
             [
                 e for e in els
                 if e.enabled and e.clickable and e.bounds[1] > min_y
                 and e.area >= (width * height) * 0.03
                 and (e.resource_id.endswith((":id/f_g", ":id/cover")) or e.desc.lower().startswith("video"))
+                and not _is_draft_tile(e)
             ],
             key=lambda e: (e.bounds[1], e.bounds[0]),
         )
@@ -1990,6 +2061,30 @@ class TikTokWarmup:
                     and self.driver.can_write("like")
                     and self.driver.safe_tap(like_btn)
                 ):
+                    if isinstance(self.phone, AdbPhone) and not self.spec.test_mode:
+                        self.driver.sleep(0.6)
+                        chk_els = filter_app_elements(self.screen.elements())
+                        chk_btn = self._find_rail_button(chk_els, width, ("liked", "unlike", "remove like", "like video", "like"))
+                        liked_now = chk_btn is not None and is_already_liked(chk_btn)
+                        if not liked_now and chk_btn is not None:
+                            chk_creator, _ = self._extract_meta(chk_els)
+                            if not chk_creator or norm_handle(chk_creator) == norm_handle(creator):
+                                heart_icon = next(
+                                    (e for e in chk_els if e.enabled and e.resource_id.endswith(":id/gfv") and e.bounds[0] >= width * 0.72),
+                                    None,
+                                )
+                                self.driver.safe_tap(heart_icon or chk_btn)
+                                self.driver.sleep(0.6)
+                                chk_els = filter_app_elements(self.screen.elements())
+                                chk_btn = self._find_rail_button(chk_els, width, ("liked", "unlike", "remove like", "like video", "like"))
+                                liked_now = chk_btn is not None and is_already_liked(chk_btn)
+                        log.info(
+                            "tiktok like verify: creator=%r liked_now=%s desc=%r",
+                            creator[:32],
+                            liked_now,
+                            (chk_btn.desc if chk_btn is not None else "")[:40],
+                        )
+                        state["els"] = chk_els
                     self.driver.emit_engagement("like", tid, author_handle=norm_handle(creator), niche=caption[:80])
                     state["liked_here"] = True
                     state["did_action"] = True

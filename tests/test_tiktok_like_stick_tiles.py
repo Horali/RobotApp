@@ -132,3 +132,76 @@ def test_tiktok_like_stick_nav_miss_does_not_false_trigger_action_blocked(tmp_pa
     assert gate["ok"] is False
     assert "nav_miss" in str(gate.get("reason") or "")
     assert not any(e.get("t") == "needs" and e.get("kind") == "action_blocked" for e in events)
+
+
+def test_profile_tiles_excludes_drafts_tile_and_keeps_video_tiles() -> None:
+    els = [
+        Element(resource_id="com.zhiliaoapp.musically:id/cover", bounds=(0, 1073, 358, 1550), clickable=True),
+        Element(text="Drafts: 4", resource_id="com.zhiliaoapp.musically:id/tv_draft", bounds=(18, 1091, 340, 1139), clickable=False),
+        Element(desc="Drafts", bounds=(12, 1490, 60, 1538), clickable=False),
+        Element(resource_id="com.zhiliaoapp.musically:id/f_g", bounds=(361, 1073, 719, 1550), clickable=True),
+    ]
+    tiles = TikTokWarmup._profile_tiles(els, 1080, 2460)
+    assert len(tiles) == 1
+    assert tiles[0].resource_id.endswith(":id/f_g")
+
+
+class _TwoTapLikedScreen(_LikedGridScreen):
+    """Simulates real TikTok where tap 1 on Liked videos stays on Posts (Drafts) and tap 2 selects Liked videos."""
+
+    def __init__(self, *, sticky_posts: bool = False) -> None:
+        super().__init__(liked_creator="poofypossum", empty=False)
+        self.liked_taps = 0
+        self.sticky_posts = sticky_posts
+
+    def tap(self, el: Element) -> None:
+        if el.says("Liked videos"):
+            self.liked_taps += 1
+            if not self.sticky_posts and self.liked_taps >= 2:
+                self.state = "liked_grid"
+            return
+        if self.state == "liked_grid" and el.resource_id.endswith(":id/f_g"):
+            self.opened_tiles += 1
+            self.state = "liked_video"
+
+    def elements(self, force_ocr: bool = False) -> list[Element]:
+        del force_ocr
+        if self.state == "profile":
+            return [
+                Element(text="@vtubersclips70", resource_id="com.zhiliaoapp.musically:id/ta5", bounds=(36, 406, 332, 451)),
+                Element(desc="Videos", bounds=(48, 840, 244, 960), clickable=True, selected=True),
+                Element(desc="Liked videos", bounds=(835, 840, 1032, 960), clickable=True, selected=False),
+                Element(resource_id="com.zhiliaoapp.musically:id/cover", bounds=(0, 1073, 358, 1550), clickable=True),
+                Element(text="Drafts: 4", resource_id="com.zhiliaoapp.musically:id/tv_draft", bounds=(18, 1091, 340, 1139)),
+            ]
+        if self.state == "liked_grid":
+            return [
+                Element(desc="Videos", bounds=(48, 840, 244, 960), clickable=True, selected=False),
+                Element(desc="Liked videos", bounds=(835, 840, 1032, 960), clickable=True, selected=True),
+                Element(text="You can make liked videos public in Privacy", resource_id="com.zhiliaoapp.musically:id/nfa", bounds=(48, 998, 960, 1094)),
+                Element(resource_id="com.zhiliaoapp.musically:id/f_g", bounds=(0, 1133, 358, 1610), clickable=True),
+            ]
+        return super().elements()
+
+
+def test_tiktok_like_stick_retries_liked_tab_selection_and_verifies_fg_tile(tmp_path: Path) -> None:
+    screen = _TwoTapLikedScreen()
+    worker, events = _make_worker(tmp_path, screen)
+
+    assert worker._check_like_stick() is True
+    assert screen.liked_taps == 2
+    assert screen.opened_tiles == 1
+    gate = [e for e in events if e.get("t") == "gate" and e.get("name") == "like_stick_check"][-1]
+    assert gate["ok"] is True and gate["stuck"] == 1
+
+
+def test_tiktok_like_stick_returns_nav_miss_if_posts_tab_stays_selected(tmp_path: Path) -> None:
+    screen = _TwoTapLikedScreen(sticky_posts=True)
+    worker, events = _make_worker(tmp_path, screen)
+
+    assert worker._check_like_stick() is False
+    assert screen.liked_taps == 3
+    assert screen.opened_tiles == 0
+    gate = [e for e in events if e.get("t") == "gate" and e.get("name") == "like_stick_check"][-1]
+    assert gate["ok"] is False and "nav_miss" in str(gate.get("reason") or "")
+    assert not any(e.get("t") == "needs" and e.get("kind") == "action_blocked" for e in events)

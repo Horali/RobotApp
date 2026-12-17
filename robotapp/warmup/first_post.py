@@ -364,16 +364,48 @@ class PhoneGateReader:
             return {}
 
         elements = self.read()
+        if self.platform == "tiktok":
+            _, height = self.screen.size()
+            for _ in range(2):
+                if any(e.says(text) for e in elements for text in EMPTY_LIKES[self.platform]):
+                    break
+                liked_selected = any(
+                    e.selected and any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "liked posts", "likes tab"))
+                    for e in elements
+                )
+                other_selected = any(
+                    e.selected
+                    and e.bounds[1] >= int(height * 0.25)
+                    and e.bounds[3] <= int(height * 0.60)
+                    and any(k in f"{e.text} {e.desc}".lower() for k in ("videos", "posts", "private videos", "favorites", "ai theater"))
+                    for e in elements
+                )
+                if liked_selected or not other_selected:
+                    break
+                if not self.tap("Liked videos", "Liked", "Likes tab"):
+                    break
+                elements = self.read()
         if any(e.says(text) for e in elements for text in EMPTY_LIKES[self.platform]):
             return {"empty": True}
         # Inspect only clearly identified video tiles. Missing metadata or deeper tiles need a person.
+        use_profile_tiles = False
         tiles = sorted({e.bounds for e in elements if e.enabled and e.clickable and e.area > 0
                         and any(VIDEO_TILE.search(value.strip()) for value in (e.text, e.desc))},
                        key=lambda b: (b[1], b[0]))
+        if not tiles and self.platform == "tiktok" and callable(getattr(self.worker, "_profile_tiles", None)):
+            width, height = self.screen.size()
+            ptiles = self.worker._profile_tiles(elements, width, height)
+            tiles = sorted({e.bounds for e in ptiles}, key=lambda b: (b[1], b[0]))
+            use_profile_tiles = bool(tiles)
         found = set()
         for bounds in tiles[:8]:
-            tile = next((e for e in self.read() if e.bounds == bounds and e.clickable
-                         and any(VIDEO_TILE.search(value.strip()) for value in (e.text, e.desc))), None)
+            cur_grid = self.read()
+            if use_profile_tiles and callable(getattr(self.worker, "_profile_tiles", None)):
+                width, height = self.screen.size()
+                tile = next((e for e in self.worker._profile_tiles(cur_grid, width, height) if e.bounds == bounds), None)
+            else:
+                tile = next((e for e in cur_grid if e.bounds == bounds and e.clickable
+                             and any(VIDEO_TILE.search(value.strip()) for value in (e.text, e.desc))), None)
             if tile is None or not self.driver.safe_tap(tile):
                 break
             self.driver.pause(1.2)

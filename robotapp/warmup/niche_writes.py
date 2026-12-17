@@ -309,6 +309,29 @@ def maybe_like_current_niche_item(
     if not driver.safe_tap(btn):
         return False
     driver.sleep(0.8)
+    if platform == "tiktok" and not worker.spec.test_mode:
+        from ..adb import AdbPhone
+
+        if isinstance(getattr(worker, "phone", None), AdbPhone):
+            chk_els = filter_app_elements(worker.screen.elements())
+            chk_btn, liked_now = _find_like_control(worker, chk_els, platform, width)
+            if not liked_now and chk_btn is not None:
+                live_after = _extract_live_authors(worker, chk_els, platform)
+                if not live_after or any(_author_matches(author_handle, c) for c in live_after):
+                    heart_icon = next(
+                        (e for e in chk_els if e.enabled and e.resource_id.endswith(":id/gfv") and e.bounds[0] >= width * 0.72),
+                        None,
+                    )
+                    driver.safe_tap(heart_icon or chk_btn)
+                    driver.sleep(0.6)
+                    chk_els = filter_app_elements(worker.screen.elements())
+                    chk_btn, liked_now = _find_like_control(worker, chk_els, platform, width)
+            log.info(
+                "tiktok inline like verify: creator=%r liked_now=%s desc=%r",
+                clean_author[:32],
+                liked_now,
+                (chk_btn.desc if chk_btn is not None else "")[:40],
+            )
     if platform == "instagram" and callable(getattr(worker, "_action_blocked", None)):
         after = filter_app_elements(worker.screen.elements())
         if worker._action_blocked(after):
