@@ -730,15 +730,21 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     driver.screen.press_back()
                 else:
                     field = _find_form_field(sub, height * 0.12, height * 0.40)
-                    if field is not None:
-                        driver.screen.tap(field)
-                        driver.sleep(0.5)
-                    _replace_text(driver, display_name[:30])
-                    driver.sleep(0.8)
-                    save = _find_save_button(filter_app_elements(driver.screen.elements()))
-                    if _safe_tap(driver, save):
-                        driver.sleep(1.5)
+                    if (field is not None and (field.text or "").strip() == display_name[:30]) or any(
+                        (e.text or "").strip() == display_name[:30] for e in sub
+                    ):
                         verified_live["name"] = display_name[:30]
+                        driver.screen.press_back()
+                    else:
+                        if field is not None:
+                            driver.screen.tap(field)
+                            driver.sleep(0.5)
+                        _replace_text(driver, display_name[:30])
+                        driver.sleep(0.8)
+                        save = _find_save_button(filter_app_elements(driver.screen.elements()))
+                        if _safe_tap(driver, save):
+                            driver.sleep(1.5)
+                            verified_live["name"] = display_name[:30]
                 _back_until(driver, _on_step_screen, max_steps=3)
 
         if "bio" in fields and bio:
@@ -759,16 +765,38 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 driver.sleep(1.5)
                 sub = filter_app_elements(driver.screen.elements())
                 field = _find_form_field(sub, height * 0.12, height * 0.45)
-                if field is not None:
-                    driver.screen.tap(field)
-                    driver.sleep(0.5)
-                _replace_text(driver, bio[:80])
-                driver.sleep(0.8)
-                save = _find_save_button(filter_app_elements(driver.screen.elements()))
-                if _safe_tap(driver, save):
-                    driver.sleep(1.5)
+                if (field is not None and (field.text or "").strip() == bio[:80]) or any(
+                    (e.text or "").strip() == bio[:80] for e in sub
+                ):
                     verified_live["bio"] = True
+                    driver.screen.press_back()
+                else:
+                    if field is not None:
+                        driver.screen.tap(field)
+                        driver.sleep(0.5)
+                    _replace_text(driver, bio[:80])
+                    driver.sleep(0.8)
+                    after_bio = filter_app_elements(driver.screen.elements())
+                    save = _find_save_button(after_bio)
+                    if _safe_tap(driver, save):
+                        driver.sleep(1.5)
+                        verified_live["bio"] = True
+                    elif any((e.text or "").strip() == bio[:80] for e in after_bio):
+                        verified_live["bio"] = True
+                        driver.screen.press_back()
+                    else:
+                        log.info(
+                            "profile_setup tiktok bio save missing (in_edit=%s); after=%s",
+                            in_edit_screen,
+                            [(e.resource_id.rsplit("/", 1)[-1], e.enabled, e.desc[:28], e.text[:28]) for e in after_bio if e.desc or e.text or e.clickable][:14],
+                        )
                 _back_until(driver, _on_step_screen, max_steps=3)
+            else:
+                log.info(
+                    "profile_setup tiktok bio target missing (in_edit=%s); cur=%s",
+                    in_edit_screen,
+                    [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28]) for e in cur if e.desc or e.text][:14],
+                )
     finally:
         _back_until(driver, _on_profile_root, max_steps=3)
         poster._tap_nav("Home")

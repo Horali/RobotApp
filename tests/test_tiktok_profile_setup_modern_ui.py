@@ -132,3 +132,66 @@ def test_tiktok_profile_setup_modern_inline_bio_recognizes_tb5(tmp_path: Path) -
     assert screen.backs == 0
     ev = [e for e in events if e.get("t") == "profile_setup"][-1]
     assert ev["ok"] is True and ev["verified"].get("bio") is True
+
+
+def test_tiktok_profile_setup_edit_screen_bio_already_matches_with_disabled_save() -> None:
+    bio = "lurking in chat since the first stream, mostly here for the chaos and the snacks"
+
+    class _EditScreenUnchangedBio:
+        def __init__(self) -> None:
+            self.state = "profile"
+
+        def size(self) -> tuple[int, int]:
+            return (1080, 2460)
+
+        def tap(self, el: Element) -> None:
+            if self.state == "profile" and el.says("Edit"):
+                self.state = "edit_screen"
+            elif self.state == "edit_screen" and el.says("Bio"):
+                self.state = "bio_editor"
+
+        def press_back(self) -> None:
+            if self.state == "bio_editor":
+                self.state = "edit_screen"
+            elif self.state == "edit_screen":
+                self.state = "profile"
+
+        def elements(self, force_ocr: bool = False) -> list[Element]:
+            del force_ocr
+            if self.state == "profile":
+                return [
+                    Element(text="Edit", bounds=(36, 132, 160, 210), clickable=True),
+                    Element(text="@vtubersclips70", resource_id="com.zhiliaoapp.musically:id/ta5", bounds=(36, 406, 332, 451)),
+                    Element(text="Follower", bounds=(233, 573, 376, 618)),
+                ]
+            if self.state == "edit_screen":
+                return [
+                    Element(text="Edit profile", bounds=(300, 120, 780, 200)),
+                    Element(text="Bio", bounds=(40, 700, 400, 780), clickable=True),
+                ]
+            return [
+                Element(text=bio, bounds=(40, 340, 1040, 560), clickable=True),
+                Element(text="Save", bounds=(860, 120, 1040, 220), clickable=True, enabled=False),
+            ]
+
+    events: list[dict] = []
+    spec = WarmupSpec(
+        job_id="tt-bug18-bio-unchanged",
+        brand="vtubers",
+        brand_id=VTUBERS_BRAND_ID,
+        user=11,
+        proxy_id="p1",
+        profile_id="prof-tt",
+        platform="tiktok",
+        day_index=3,
+        targets={"watch_time_s": 300},
+        account_handle="vtubersclips70",
+        profile_setup={"enabled": True, "dry_run": False, "fields": ["bio"], "max_fields": 1, "bio": bio},
+    )
+    screen = _EditScreenUnchangedBio()
+    driver = WarmupSessionDriver(spec, FakePhone(guard=fake_warmup_guard()), screen, events.append, clock=lambda: 100.0, sleep=lambda _s: None)
+    poster = SimpleNamespace(_tap_nav=lambda _tab: True)
+
+    assert setup_tiktok_profile(driver, poster) is True
+    ev = [e for e in events if e.get("t") == "profile_setup"][-1]
+    assert ev["ok"] is True and ev["verified"].get("bio") is True
