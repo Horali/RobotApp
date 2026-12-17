@@ -160,12 +160,127 @@ def _find_form_field(elements: list[Element], y_min: float, y_max: float) -> Ele
     cands = [
         e
         for e in elements
-        if e.enabled and e.clickable and y_min <= e.bounds[1] <= y_max and e.bounds[2] > 450 and e.area >= 20000
+        if e.enabled
+        and e.clickable
+        and y_min <= e.bounds[1] <= y_max
+        and e.bounds[2] > 450
+        and e.area >= 20000
+        and not e.resource_id.endswith(":id/form_field_second_right_add_on_button_card")
+        and "change font" not in f"{e.text} {e.desc}".lower()
     ]
     if not cands:
         return None
     cands.sort(key=lambda e: e.area)
     return cands[0]
+
+
+def _instagram_inner_row_target(els: list[Element], row: Element) -> Element:
+    """For Instagram Prism form rows (:id/bio, :id/full_name), prefer the inner clickable EditText."""
+    rx1, ry1, rx2, ry2 = row.bounds
+    inners = [
+        e
+        for e in els
+        if e.enabled
+        and e.clickable
+        and e.bounds != row.bounds
+        and e.area < row.area
+        and e.bounds[0] >= rx1
+        and e.bounds[1] > ry1
+        and e.bounds[2] <= rx2
+        and e.bounds[3] <= ry2
+        and not e.resource_id.endswith((":id/prism_form_field_container", ":id/form_field_second_right_add_on_button_card"))
+        and "change font" not in f"{e.text} {e.desc}".lower()
+    ]
+    if not inners:
+        return row
+    inners.sort(key=lambda e: (-e.bounds[1], e.area))
+    return inners[0]
+
+
+def _instagram_on_edit_profile_root(els: list[Element]) -> bool:
+    """True when Instagram is still on the root Edit profile screen rather than Bio/Name editor."""
+    if any(e.resource_id.endswith(":id/action_bar_title") and e.says("Edit profile") for e in els):
+        return True
+    has_avatar = any(
+        e.resource_id.endswith((":id/change_avatar_button", ":id/profile_pic_imageview"))
+        or e.says("Edit picture or avatar")
+        or e.says("Edit profile picture")
+        for e in els
+    )
+    has_fields = any(e.resource_id.endswith((":id/bio", ":id/full_name")) for e in els)
+    return has_avatar and has_fields
+
+
+def _instagram_open_prism_subscreen(driver: WarmupSessionDriver, eels: list[Element], row: Element) -> list[Element] | None:
+    """Tap an Instagram Edit profile row (preferring its Prism inner EditText) and confirm it opened."""
+    target = _instagram_inner_row_target(eels, row)
+    if not _safe_tap(driver, target):
+        return None
+    driver.sleep(1.5)
+    sub = filter_app_elements(driver.screen.elements())
+    if not _instagram_on_edit_profile_root(sub):
+        return sub
+    # Retry tapping the lower half of the row (where Prism places the clickable EditText below the label).
+    rx1, ry1, rx2, ry2 = row.bounds
+    tap_xy = getattr(driver.screen, "tap_xy", None)
+    if callable(tap_xy) and ry2 > ry1:
+        tap_xy((rx1 + rx2) // 2, ry1 + int((ry2 - ry1) * 0.78))
+    else:
+        _safe_tap(driver, row)
+    driver.sleep(1.5)
+    sub = filter_app_elements(driver.screen.elements())
+    if _instagram_on_edit_profile_root(sub):
+        return None
+    return sub
+
+
+def _instagram_find_sub_field(
+    sub: list[Element],
+    height: int,
+    *,
+    ids: tuple[str, ...],
+    y_max_ratio: float,
+) -> Element | None:
+    """Locate the editable field inside Instagram's Bio/Name sub-screen, avoiding Change font overlays."""
+    prism = next((e for e in sub if e.enabled and e.resource_id.endswith(":id/prism_form_field_container")), None)
+    if prism is not None:
+        inner = _instagram_inner_row_target(sub, prism)
+        if inner is not prism:
+            return inner
+        return prism
+    by_id = next((e for e in sub if e.enabled and e.resource_id.endswith(ids)), None)
+    if by_id is not None:
+        return by_id
+    return _find_form_field(sub, height * 0.10, height * y_max_ratio)
+
+
+def _tap_instagram_field_safely(driver: WarmupSessionDriver, sub: list[Element], field: Element) -> None:
+    """Tap the text input without hitting overlapping add-on cards such as Bio's 'Change font' button."""
+    fx1, fy1, fx2, fy2 = field.bounds
+    add_on = next(
+        (
+            e
+            for e in sub
+            if e.enabled
+            and (
+                e.resource_id.endswith(":id/form_field_second_right_add_on_button_card")
+                or "change font" in f"{e.text} {e.desc}".lower()
+            )
+            and e.bounds[0] < fx2
+            and e.bounds[2] > fx1
+            and e.bounds[1] < fy2
+            and e.bounds[3] > fy1
+        ),
+        None,
+    )
+    tap_xy = getattr(driver.screen, "tap_xy", None)
+    if add_on is not None and callable(tap_xy) and fx2 > fx1 and fy2 > fy1:
+        safe_x = min(fx2 - 40, fx1 + max(40, int((fx2 - fx1) * 0.25)))
+        safe_y = min(add_on.bounds[1] - 24, fy1 + max(30, int((fy2 - fy1) * 0.25)))
+        if safe_y > fy1:
+            tap_xy(safe_x, safe_y)
+            return
+    driver.screen.tap(field)
 
 
 def _extract_setup(driver: WarmupSessionDriver) -> tuple[bool, str, str, str, str, set[str]]:
@@ -331,18 +446,19 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 or find_exact(eels, "Name")
                 or find(eels, "Name")
             )
-            if _safe_tap(driver, nr):
-                driver.sleep(1.5)
-                sub = filter_app_elements(driver.screen.elements())
-                field = (
-                    next((e for e in sub if e.enabled and e.resource_id.endswith((":id/full_name", ":id/caption_edit_text", ":id/edit_text"))), None)
-                    or _find_form_field(sub, height * 0.10, height * 0.40)
+            sub = _instagram_open_prism_subscreen(driver, eels, nr) if nr is not None else None
+            if sub is not None:
+                field = _instagram_find_sub_field(
+                    sub,
+                    height,
+                    ids=(":id/full_name", ":id/caption_edit_text", ":id/edit_text"),
+                    y_max_ratio=0.40,
                 )
                 if field is not None and (field.text or "").strip() == display_name[:30]:
                     verified["name"] = display_name[:30]
                     driver.screen.press_back()
                 elif field is not None:
-                    driver.screen.tap(field)
+                    _tap_instagram_field_safely(driver, sub, field)
                     driver.sleep(0.5)
                     _replace_text(driver, display_name[:30])
                     driver.sleep(0.8)
@@ -369,6 +485,8 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     )
                     driver.screen.press_back()
                 _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
+            elif nr is not None:
+                log.info("profile_setup instagram name row tap stayed on Edit profile; nr=%s", nr.bounds)
 
         if "bio" in fields and bio:
             eels = filter_app_elements(driver.screen.elements())
@@ -378,18 +496,19 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                 or find(eels, "Add bio")
                 or find(eels, "Bio")
             )
-            if _safe_tap(driver, br):
-                driver.sleep(1.5)
-                sub = filter_app_elements(driver.screen.elements())
-                field = (
-                    next((e for e in sub if e.enabled and e.resource_id.endswith((":id/caption_edit_text", ":id/bio_edit_text", ":id/edit_text", ":id/bio"))), None)
-                    or _find_form_field(sub, height * 0.10, height * 0.45)
+            sub = _instagram_open_prism_subscreen(driver, eels, br) if br is not None else None
+            if sub is not None:
+                field = _instagram_find_sub_field(
+                    sub,
+                    height,
+                    ids=(":id/caption_edit_text", ":id/bio_edit_text", ":id/edit_text"),
+                    y_max_ratio=0.45,
                 )
                 if field is not None and (field.text or "").strip() == bio[:150]:
                     verified["bio"] = True
                     driver.screen.press_back()
                 elif field is not None:
-                    driver.screen.tap(field)
+                    _tap_instagram_field_safely(driver, sub, field)
                     driver.sleep(0.5)
                     _replace_text(driver, bio[:150])
                     driver.sleep(0.8)
@@ -419,6 +538,8 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     )
                     driver.screen.press_back()
                 _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
+            elif br is not None:
+                log.info("profile_setup instagram bio row tap stayed on Edit profile; br=%s", br.bounds)
             else:
                 log.info(
                     "profile_setup instagram bio row missing; eels=%s",
