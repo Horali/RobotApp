@@ -27,6 +27,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from ml.screen_guard.colab.public_datasets import generate_synthetic_visual_augmentations
+from ml.screen_guard.synth import (
+    DEFAULT_M2A_TARGETS_TRAIN,
+    DEFAULT_M2A_TARGETS_VAL,
+    generate_m2a_programmatic_split,
+)
 from robotapp import popups, recovery
 from robotapp.nfp import classes as nfp_classes
 from robotapp.screen_guard_ml import (
@@ -41,10 +47,12 @@ from robotapp.screen_guard_ml import (
     scrub_pii_text,
     serialize_dom,
     serialize_elements,
+    serialize_ui_screen,
 )
 from robotapp.ui import Element, parse_hierarchy_xml
 
 DEFAULT_ROBOTAPP_DATA = Path(r"C:\Users\child\PROJECTS\RobotApp\data")
+DEFAULT_ROBOTAPP_STACK_DATA = Path(r"C:\Users\child\PROJECTS\RobotApp-stack\data")
 DEFAULT_CLIPMAKER_DATA = Path(r"C:\Users\child\PROJECTS\ClipMaker\data")
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "data" / "ml" / "screen_guard"
 
@@ -207,7 +215,15 @@ def _label_xml_sample(
     reason = str(meta.get("reason") or "").lower()
     has_modal = recovery._has_modal_dialog_container(elems)
     active_player = recovery._has_active_short_video_player(elems)
-    sys_anr = popups.is_system_anr_screen(elems)
+    _is_sys_anr_fn = getattr(popups, "is_system_anr_screen", None)
+    sys_anr = (
+        bool(_is_sys_anr_fn(elems))
+        if callable(_is_sys_anr_fn)
+        else (
+            any("aerr_" in (e.resource_id or "").lower() for e in elems)
+            or any(tok in words for tok in ("isn't responding", "not responding", "keeps stopping", "has stopped"))
+        )
+    )
     pkgs = {(e.package or "").lower() for e in elems if e.package}
 
     # 0. Blank / empty hierarchy
@@ -1137,19 +1153,68 @@ def _write_sha256_manifest(base_dir: Path, files: Sequence[Path], manifest_path:
     manifest_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _text_sha256(text: str) -> str:
+    norm = " ".join((text or "").strip().lower().split())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def _dhash_hamming(a_hex: str, b_hex: str) -> int:
+    try:
+        return (int(a_hex, 16) ^ int(b_hex, 16)).bit_count()
+    except ValueError:
+        return 64
+
+
+def _file_mtime_date(path: Path) -> str:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
+    except OSError:
+        return ""
+
+
+def _load_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _elements_from_compact_list(raw_elements: Sequence[Mapping[str, Any]]) -> list[Element]:
+    out: list[Element] = []
+    for item in raw_elements:
+        b = item.get("bounds") or [0, 0, 0, 0]
+        bounds = (int(b[0]), int(b[1]), int(b[2]), int(b[3])) if len(b) == 4 else (0, 0, 0, 0)
+        out.append(
+            Element(
+                text=str(item.get("text") or ""),
+                desc=str(item.get("desc") or ""),
+                resource_id=str(item.get("resource_id") or ""),
+                bounds=bounds,
+                enabled=bool(item.get("enabled", True)),
+                clickable=bool(item.get("clickable", False)),
+                package=str(item.get("package") or ""),
+            )
+        )
+    return out
+
+
 def harvest_screen_guard_datasets(
     *,
     robotapp_data_dir: Path = DEFAULT_ROBOTAPP_DATA,
+    robotapp_stack_data_dir: Path = DEFAULT_ROBOTAPP_STACK_DATA,
     clipmaker_data_dir: Path = DEFAULT_CLIPMAKER_DATA,
     fixtures_dir: Path = REPO_ROOT / "tests" / "fixtures",
     popups_path: Path = REPO_ROOT / "robotapp" / "popups.json",
     output_dir: Path = DEFAULT_OUTPUT_DIR,
+    locked_frozen_test_dir: Path | None = None,
     val_start_date: str = DEFAULT_VAL_START_DATE,
     holdout_start_date: str = DEFAULT_HOLDOUT_START_DATE,
-    image_size: int = 256,
+    image_size: int = 224,
+    m2b_min_per_class_train: int = 620,
+    m2b_min_per_class_val: int = 120,
+    enable_r2_synth: bool = True,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Harvest real local XMLs + PNGs + hard negatives/positives into leak-free splits."""
+    """Harvest real local XMLs + PNGs (`<= 2026-12-12`) + Round-2 programmatic M2a/M2b into leak-free splits."""
     rng = random.Random(seed)
     out = Path(output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -1158,14 +1223,80 @@ def harvest_screen_guard_datasets(
     images_dir = out / "images_train_val"
     images_dir.mkdir(parents=True, exist_ok=True)
 
+    # Detect or use locked Round-1 frozen holdout (NEVER overwrite locked holdout!)
+    src_locked = Path(locked_frozen_test_dir).resolve() if locked_frozen_test_dir is not None else frozen_dir
+    use_locked_holdout = (
+        (src_locked / "m2a_frozen_test.jsonl").is_file()
+        and (src_locked / "hard_negatives_frozen_test.jsonl").is_file()
+        and (src_locked / "m2b_frozen_test.jsonl").is_file()
+    )
+
     m2a_rows: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "frozen_test": []}
     m2b_rows: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "frozen_test": []}
+    raw_normal_pngs: dict[str, list[Path]] = {"train": [], "val": []}
     hard_neg_frozen: list[dict[str, Any]] = []
 
     seen_xml_sha: set[str] = set()
     group_split_map: dict[str, str] = {}
     seen_img_sha: set[str] = set()
     dhash_split_map: dict[str, str] = {}
+
+    locked_m2a_ids: set[str] = set()
+    locked_m2a_groups: set[str] = set()
+    locked_m2a_text_shas: set[str] = set()
+    locked_m2a_phrases: set[str] = set()
+    locked_m2b_dhashes: set[str] = set()
+    locked_m2b_shas: set[str] = set()
+    locked_frozen_sha256: dict[str, str] = {}
+
+    if use_locked_holdout:
+        if src_locked != frozen_dir:
+            import shutil
+
+            for fname in ("m2a_frozen_test.jsonl", "hard_negatives_frozen_test.jsonl", "m2b_frozen_test.jsonl"):
+                shutil.copy2(src_locked / fname, frozen_dir / fname)
+
+        for fname in ("m2a_frozen_test.jsonl", "hard_negatives_frozen_test.jsonl", "m2b_frozen_test.jsonl"):
+            locked_frozen_sha256[fname] = _sha256_file(frozen_dir / fname)
+
+        m2a_rows["frozen_test"] = _load_jsonl_rows(frozen_dir / "m2a_frozen_test.jsonl")
+        hard_neg_frozen = _load_jsonl_rows(frozen_dir / "hard_negatives_frozen_test.jsonl")
+        m2b_rows["frozen_test"] = _load_jsonl_rows(frozen_dir / "m2b_frozen_test.jsonl")
+
+        for r in [*m2a_rows["frozen_test"], *hard_neg_frozen]:
+            rid = str(r.get("id") or "")
+            if rid:
+                locked_m2a_ids.add(rid)
+            if r.get("group_id"):
+                g = str(r["group_id"])
+                locked_m2a_groups.add(g)
+                group_split_map[g] = "frozen_test"
+            if r.get("text"):
+                locked_m2a_text_shas.add(_text_sha256(str(r["text"])))
+            if r.get("injected_phrase"):
+                locked_m2a_phrases.add(str(r["injected_phrase"]).strip().lower())
+            plat_r = str(r.get("platform") or "")
+            if isinstance(r.get("elements"), list):
+                els_r = _elements_from_compact_list(r["elements"])
+                g2 = _structure_group_key(els_r, plat_r)
+                locked_m2a_groups.add(g2)
+                group_split_map[g2] = "frozen_test"
+                reserialized, _ = serialize_elements(els_r, platform=plat_r, scrub_pii=True)
+                locked_m2a_text_shas.add(_text_sha256(reserialized))
+            elif isinstance(r.get("dom"), Mapping):
+                reserialized_d, _ = serialize_dom(r["dom"], platform=plat_r, scrub_pii=True)
+                locked_m2a_text_shas.add(_text_sha256(reserialized_d))
+
+        for r in m2b_rows["frozen_test"]:
+            dh = str(r.get("dhash") or "").strip().lower()
+            if dh:
+                locked_m2b_dhashes.add(dh)
+                dhash_split_map[dh] = "frozen_test"
+            img_p = Path(str(r.get("image_path") or ""))
+            if img_p.is_file():
+                fsha = _sha256_file(img_p)
+                locked_m2b_shas.add(fsha)
+                seen_img_sha.add(fsha)
 
     source_counts = Counter()
     skipped_counts = Counter()
@@ -1177,8 +1308,17 @@ def harvest_screen_guard_datasets(
         preferred_split: str | None,
         incident_meta: Mapping[str, Any] | None = None,
         date_str: str = "",
+        enforce_cutoff: bool = True,
     ) -> tuple[str | None, str | None, str | None]:
         """Parse, scrub, deduplicate, label, and assign split. Returns `(split, guard0, screen_state)`."""
+        if enforce_cutoff:
+            eff_date = date_str or _file_mtime_date(xml_path)
+            if eff_date and eff_date >= holdout_start_date:
+                if use_locked_holdout:
+                    skipped_counts["xml_after_cutoff_blocked"] += 1
+                    return None, None, None
+                preferred_split = "frozen_test"
+
         try:
             raw_bytes = xml_path.read_bytes()
         except OSError:
@@ -1202,13 +1342,27 @@ def harvest_screen_guard_datasets(
         meta = incident_meta or {}
         plat = _infer_platform(str(xml_path), els, str(meta.get("platform") or ""))
         grp = _structure_group_key(els, plat)
+        summary, feats = serialize_elements(els, platform=plat, scrub_pii=True)
+        tsha = _text_sha256(summary)
+
+        # Strict anti-leakage against locked frozen_test
+        if use_locked_holdout:
+            row_id_cand = f"{source}_{raw_sha[:12]}"
+            if row_id_cand in locked_m2a_ids or grp in locked_m2a_groups or tsha in locked_m2a_text_shas:
+                skipped_counts["xml_locked_holdout_leak_blocked"] += 1
+                return None, None, None
+            if preferred_split == "frozen_test":
+                skipped_counts["xml_after_cutoff_blocked"] += 1
+                return None, None, None
 
         # Enforce strict anti-leakage across groups: frozen_test > val > train
         if grp in group_split_map:
             assigned_split = group_split_map[grp]
             if preferred_split is not None and preferred_split != assigned_split:
-                # Never duplicate the same screen structure into another split
                 skipped_counts["xml_cross_split_group_dup"] += 1
+                return None, None, None
+            if use_locked_holdout and assigned_split == "frozen_test":
+                skipped_counts["xml_locked_holdout_leak_blocked"] += 1
                 return None, None, None
             split = assigned_split
         else:
@@ -1216,7 +1370,10 @@ def harvest_screen_guard_datasets(
                 split = preferred_split
             else:
                 b = _stable_bucket(grp, seed=seed)
-                split = "frozen_test" if b >= 0.85 else ("val" if b >= 0.70 else "train")
+                if use_locked_holdout:
+                    split = "val" if b >= 0.80 else "train"
+                else:
+                    split = "frozen_test" if b >= 0.85 else ("val" if b >= 0.70 else "train")
             group_split_map[grp] = split
 
         seen_xml_sha.add(raw_sha)
@@ -1226,13 +1383,13 @@ def harvest_screen_guard_datasets(
             source_name=xml_path.name,
             incident_meta=meta,
         )
-        summary, feats = serialize_elements(els, platform=plat, scrub_pii=True)
         row: dict[str, Any] = {
             "id": f"{source}_{raw_sha[:12]}",
             "source": source,
-            "date": date_str,
+            "date": date_str or _file_mtime_date(xml_path),
             "split": split,
             "group_id": grp,
+            "text_sha256": tsha,
             "platform": plat,
             "text": summary,
             "guard0_safety": g0,
@@ -1261,7 +1418,16 @@ def harvest_screen_guard_datasets(
         paired_guard0: str | None = None,
         paired_screen_state: str | None = None,
         date_str: str = "",
+        enforce_cutoff: bool = True,
     ) -> None:
+        if enforce_cutoff:
+            eff_date = date_str or _file_mtime_date(png_path)
+            if eff_date and eff_date >= holdout_start_date:
+                if use_locked_holdout:
+                    skipped_counts["png_after_cutoff_blocked"] += 1
+                    return
+                preferred_split = "frozen_test"
+
         try:
             sz = png_path.stat().st_size
         except OSError:
@@ -1271,7 +1437,7 @@ def harvest_screen_guard_datasets(
             skipped_counts["png_too_small_stub"] += 1
             return
         fsha = _sha256_file(png_path)
-        if fsha in seen_img_sha:
+        if fsha in seen_img_sha or (use_locked_holdout and fsha in locked_m2b_shas):
             skipped_counts["png_exact_dup"] += 1
             return
         try:
@@ -1282,6 +1448,16 @@ def harvest_screen_guard_datasets(
                     skipped_counts["png_dim_too_small"] += 1
                     return
                 dhash = _compute_pil_dhash(im)
+
+                # Perceptual dHash near-duplicate guard (Hamming <= 2) against locked frozen_test!
+                if use_locked_holdout:
+                    if dhash in locked_m2b_dhashes or any(_dhash_hamming(dhash, fd) <= 2 for fd in locked_m2b_dhashes):
+                        skipped_counts["png_locked_holdout_dhash_blocked"] += 1
+                        return
+                    if preferred_split == "frozen_test":
+                        skipped_counts["png_after_cutoff_blocked"] += 1
+                        return
+
                 vis_lbl, vis_why = _label_image_sample(
                     im,
                     path_hint=str(png_path),
@@ -1293,19 +1469,24 @@ def harvest_screen_guard_datasets(
                     if preferred_split is not None and preferred_split != assigned_split:
                         skipped_counts["png_cross_split_dhash_dup"] += 1
                         return
+                    if use_locked_holdout and assigned_split == "frozen_test":
+                        skipped_counts["png_locked_holdout_dhash_blocked"] += 1
+                        return
                     split = assigned_split
                 else:
                     if preferred_split is not None:
                         split = preferred_split
                     else:
                         b = _stable_bucket(dhash, seed=seed)
-                        split = "frozen_test" if b >= 0.85 else ("val" if b >= 0.70 else "train")
+                        if use_locked_holdout:
+                            split = "val" if b >= 0.80 else "train"
+                        else:
+                            split = "frozen_test" if b >= 0.85 else ("val" if b >= 0.70 else "train")
                     dhash_split_map[dhash] = split
 
                 seen_img_sha.add(fsha)
                 rel_img = ""
                 if split in ("train", "val"):
-                    # Save compact resized RGB JPEG inside train/val bundle directory (NEVER frozen_test!)
                     sub = images_dir / split / vis_lbl
                     sub.mkdir(parents=True, exist_ok=True)
                     dest = sub / f"{source}_{fsha[:12]}.jpg"
@@ -1316,16 +1497,16 @@ def harvest_screen_guard_datasets(
                         rgb.save(dest, format="JPEG", quality=90, optimize=True)
                     rel_img = dest.relative_to(out).as_posix()
                 else:
-                    # Frozen test stores local read-only reference only (blocked from Colab bundles)
                     rel_img = str(png_path)
 
                 m2b_rows[split].append(
                     {
                         "id": f"img_{source}_{fsha[:12]}",
                         "source": source,
-                        "date": date_str,
+                        "date": date_str or _file_mtime_date(png_path),
                         "split": split,
                         "dhash": dhash,
+                        "image_sha256": fsha,
                         "image_path": rel_img,
                         "orig_size": [w, h],
                         "visual_state": vis_lbl,
@@ -1333,12 +1514,14 @@ def harvest_screen_guard_datasets(
                         "label_reason": vis_why,
                     }
                 )
+                if split in ("train", "val") and vis_lbl == "normal_app_ui":
+                    raw_normal_pngs[split].append(png_path)
                 source_counts[f"png:{source}:{split}"] += 1
         except Exception:
             skipped_counts["png_decode_error"] += 1
 
     # ------------------------------------------------------------------
-    # 1. Real RobotApp/data/incidents (PROCESS NEWEST FIRST so frozen_test wins any dedup!)
+    # 1. Real RobotApp/data/incidents (STRICT temporal split: train <= 2026-12-07, val = 2026-12-10..12)
     # ------------------------------------------------------------------
     inc_dir = robotapp_data_dir / "incidents"
     if inc_dir.is_dir():
@@ -1346,6 +1529,9 @@ def harvest_screen_guard_datasets(
         for day_dir in date_dirs:
             day = day_dir.name
             if day >= holdout_start_date:
+                if use_locked_holdout:
+                    skipped_counts["incident_day_after_cutoff"] += 1
+                    continue
                 day_split = "frozen_test"
             elif day >= val_start_date:
                 day_split = "val"
@@ -1370,6 +1556,7 @@ def harvest_screen_guard_datasets(
                         preferred_split=day_split,
                         incident_meta=meta,
                         date_str=day,
+                        enforce_cutoff=True,
                     )
                 if pf.is_file():
                     _register_png(
@@ -1379,15 +1566,22 @@ def harvest_screen_guard_datasets(
                         paired_guard0=paired_g0,
                         paired_screen_state=paired_st,
                         date_str=day,
+                        enforce_cutoff=True,
                     )
 
     # ------------------------------------------------------------------
-    # 2. RobotApp/data/nfp (probe-fail real XML + PNG pairs)
+    # 2. Additional historical XML/PNG dumps strictly dated <= 2026-12-12
+    #    (RobotApp/data top-level XML/PNG, nfp, nfp-tmp, sst-tmp, RobotApp-stack/data)
     # ------------------------------------------------------------------
+    for top_xml in sorted(robotapp_data_dir.glob("*.xml")) if robotapp_data_dir.is_dir() else []:
+        _register_xml(xml_path=top_xml, source="robotapp_root_xml", preferred_split=None, enforce_cutoff=True)
+    for top_png in sorted(robotapp_data_dir.glob("*.png")) if robotapp_data_dir.is_dir() else []:
+        _register_png(png_path=top_png, source="robotapp_root_png", preferred_split=None, enforce_cutoff=True)
+
     nfp_dir = robotapp_data_dir / "nfp"
     if nfp_dir.is_dir():
         for xf in sorted(nfp_dir.rglob("*.xml")):
-            split, pg0, pst = _register_xml(xml_path=xf, source="nfp", preferred_split=None)
+            split, pg0, pst = _register_xml(xml_path=xf, source="nfp", preferred_split=None, enforce_cutoff=True)
             pf = xf.with_suffix(".png")
             if pf.is_file():
                 _register_png(
@@ -1396,59 +1590,73 @@ def harvest_screen_guard_datasets(
                     preferred_split=split,
                     paired_guard0=pg0,
                     paired_screen_state=pst,
+                    enforce_cutoff=True,
                 )
 
-    # ------------------------------------------------------------------
-    # 3. tests/fixtures XMLs (high-value gold labeled screens across accounts/incidents/warmup_search)
-    # ------------------------------------------------------------------
-    if fixtures_dir.is_dir():
-        for xf in sorted(fixtures_dir.rglob("*.xml")):
-            _register_xml(xml_path=xf, source="tests_fixtures", preferred_split=None)
-
-    # ------------------------------------------------------------------
-    # 4. RobotApp/data/sst-tmp and RobotApp/data/nfp-tmp XMLs (deduplicated)
-    # ------------------------------------------------------------------
     for folder_name in ("sst-tmp", "nfp-tmp"):
         fdir = robotapp_data_dir / folder_name
         if not fdir.is_dir():
             continue
         for xf in sorted(fdir.rglob("*.xml")):
-            # Skip tiny broken pytest XML fragments (< 120 bytes)
             try:
                 if xf.stat().st_size < 120:
                     skipped_counts[f"{folder_name}_tiny_xml"] += 1
                     continue
             except OSError:
                 continue
-            _register_xml(xml_path=xf, source=folder_name.replace("-", "_"), preferred_split=None)
+            _register_xml(xml_path=xf, source=folder_name.replace("-", "_"), preferred_split=None, enforce_cutoff=True)
+
+    # Mine RobotApp-stack/data strictly dated <= 2026-12-12 (never >= 2026-12-13!)
+    if robotapp_stack_data_dir.is_dir():
+        for xf in sorted(robotapp_stack_data_dir.rglob("*.xml")):
+            _register_xml(xml_path=xf, source="robotapp_stack", preferred_split=None, enforce_cutoff=True)
 
     # ------------------------------------------------------------------
-    # 5. Real PNG screenshots: RobotApp/data/shots + ClipMaker/data/*.png
+    # 3. tests/fixtures XMLs (static repo fixtures, strictly deduped against locked frozen_test)
+    # ------------------------------------------------------------------
+    if fixtures_dir.is_dir():
+        for xf in sorted(fixtures_dir.rglob("*.xml")):
+            _register_xml(xml_path=xf, source="tests_fixtures", preferred_split=None, enforce_cutoff=False)
+
+    # ------------------------------------------------------------------
+    # 4. Real PNG screenshots strictly dated <= 2026-12-12: RobotApp/data/shots + ClipMaker/data/*.png
     # ------------------------------------------------------------------
     shots_dir = robotapp_data_dir / "shots"
     if shots_dir.is_dir():
         for pf in sorted(shots_dir.rglob("*.png")):
-            _register_png(png_path=pf, source="shots", preferred_split=None)
+            mt = _file_mtime_date(pf)
+            pref = "val" if (mt and val_start_date <= mt < holdout_start_date) else ("train" if mt and mt < val_start_date else None)
+            _register_png(png_path=pf, source="shots", preferred_split=pref, date_str=mt, enforce_cutoff=True)
 
     if clipmaker_data_dir.is_dir():
         for pf in sorted(clipmaker_data_dir.glob("*.png")):
-            _register_png(png_path=pf, source="clipmaker_png", preferred_split=None)
+            _register_png(png_path=pf, source="clipmaker_png", preferred_split=None, enforce_cutoff=True)
 
     # ------------------------------------------------------------------
-    # 6. Structured Hard Negatives (Caption/Bio/Comment with Guard-0 words!)
-    #    Disjoint phrase banks across train / val / frozen_test -> ZERO LEAK!
+    # 5. Structured Hard Negatives & Hard Positives (only emit train/val when holdout is locked!)
     # ------------------------------------------------------------------
-    for split, phrases in _CAPTION_HARD_NEG_PHRASES.items():
+    target_splits = ("train", "val") if use_locked_holdout else ("train", "val", "frozen_test")
+
+    for split in target_splits:
+        phrases = _CAPTION_HARD_NEG_PHRASES[split]
         for p_idx, phrase in enumerate(phrases):
+            if use_locked_holdout and phrase.strip().lower() in locked_m2a_phrases:
+                continue
             for plat in ("tiktok", "instagram", "youtube"):
                 for surface in ("feed", "profile", "ocr_feed" if plat == "tiktok" else "search"):
                     els = _make_caption_hard_negative_elements(plat, phrase, surface)
                     summary, feats = serialize_elements(els, platform=plat, scrub_pii=True)
+                    tsha = _text_sha256(summary)
+                    grp = _structure_group_key(els, plat)
+                    if use_locked_holdout and (tsha in locked_m2a_text_shas or grp in locked_m2a_groups):
+                        continue
                     st = "feed_home" if "feed" in surface else ("profile_channel" if surface == "profile" else "search_explore")
                     rec = {
                         "id": f"hardneg_android_{split}_{plat}_{surface}_{p_idx}",
                         "source": "hard_negative_android",
                         "split": split,
+                        "group_id": grp,
+                        "text_sha256": tsha,
                         "platform": plat,
                         "surface": surface,
                         "injected_phrase": phrase,
@@ -1470,15 +1678,18 @@ def harvest_screen_guard_datasets(
                     m2a_rows[split].append(rec)
                     source_counts[f"hardneg_android:{split}"] += 1
 
-                # Browser DOM hard negative (Chameleon laptop worker!)
                 dom_surface = "feed" if p_idx % 2 == 0 else "profile"
                 dom = _make_caption_hard_negative_dom(plat, phrase, dom_surface)
                 summary_d, feats_d = serialize_dom(dom, platform=plat, scrub_pii=True)
+                tsha_d = _text_sha256(summary_d)
+                if use_locked_holdout and tsha_d in locked_m2a_text_shas:
+                    continue
                 st_d = "feed_home" if dom_surface == "feed" else "profile_channel"
                 rec_d = {
                     "id": f"hardneg_dom_{split}_{plat}_{dom_surface}_{p_idx}",
                     "source": "hard_negative_dom",
                     "split": split,
+                    "text_sha256": tsha_d,
                     "platform": plat,
                     "surface": f"dom_{dom_surface}",
                     "injected_phrase": phrase,
@@ -1500,20 +1711,22 @@ def harvest_screen_guard_datasets(
                 m2a_rows[split].append(rec_d)
                 source_counts[f"hardneg_dom:{split}"] += 1
 
-    # ------------------------------------------------------------------
-    # 7. Hard Positive Guard-0 Hazards (Paraphrased CAPTCHAs, Modal-over-Player,
-    #    Checkpoints, Password, 2FA, Logged-out — Android + Browser DOM)
-    # ------------------------------------------------------------------
-    for split, pairs in _HARD_POS_CAPTCHA_PHRASES.items():
-        for idx, (title, body) in enumerate(pairs):
+    for split in target_splits:
+        for idx, (title, body) in enumerate(_HARD_POS_CAPTCHA_PHRASES[split]):
             for plat in ("tiktok", "instagram", "youtube"):
                 for over_player in (False, True):
                     els = _make_hard_positive_elements(plat, "captcha", title, body, over_active_player=over_player)
                     summary, feats = serialize_elements(els, platform=plat)
+                    tsha = _text_sha256(summary)
+                    grp = _structure_group_key(els, plat)
+                    if use_locked_holdout and (tsha in locked_m2a_text_shas or grp in locked_m2a_groups):
+                        continue
                     rec = {
                         "id": f"hardpos_captcha_{split}_{plat}_{int(over_player)}_{idx}",
                         "source": "hard_positive_android",
                         "split": split,
+                        "group_id": grp,
+                        "text_sha256": tsha,
                         "platform": plat,
                         "text": summary,
                         "guard0_safety": "captcha",
@@ -1533,10 +1746,14 @@ def harvest_screen_guard_datasets(
 
                 dom = _make_hard_positive_dom(plat, "captcha", title, body)
                 summary_d, feats_d = serialize_dom(dom, platform=plat)
+                tsha_d = _text_sha256(summary_d)
+                if use_locked_holdout and tsha_d in locked_m2a_text_shas:
+                    continue
                 rec_d = {
                     "id": f"hardpos_dom_captcha_{split}_{plat}_{idx}",
                     "source": "hard_positive_dom",
                     "split": split,
+                    "text_sha256": tsha_d,
                     "platform": plat,
                     "text": summary_d,
                     "guard0_safety": "captcha",
@@ -1554,15 +1771,20 @@ def harvest_screen_guard_datasets(
                 m2a_rows[split].append(rec_d)
                 source_counts[f"hardpos_dom:{split}"] += 1
 
-    for split, pairs in _HARD_POS_CHECKPOINT_PHRASES.items():
-        for idx, (title, body) in enumerate(pairs):
+        for idx, (title, body) in enumerate(_HARD_POS_CHECKPOINT_PHRASES[split]):
             for plat in ("tiktok", "instagram", "youtube"):
                 els = _make_hard_positive_elements(plat, "checkpoint", title, body)
                 summary, feats = serialize_elements(els, platform=plat)
+                tsha = _text_sha256(summary)
+                grp = _structure_group_key(els, plat)
+                if use_locked_holdout and (tsha in locked_m2a_text_shas or grp in locked_m2a_groups):
+                    continue
                 rec = {
                     "id": f"hardpos_chk_{split}_{plat}_{idx}",
                     "source": "hard_positive_android",
                     "split": split,
+                    "group_id": grp,
+                    "text_sha256": tsha,
                     "platform": plat,
                     "text": summary,
                     "guard0_safety": "checkpoint",
@@ -1580,15 +1802,20 @@ def harvest_screen_guard_datasets(
                 m2a_rows[split].append(rec)
                 source_counts[f"hardpos_android:{split}"] += 1
 
-    for split, triples in _HARD_POS_PASSWORD_2FA_LOGOUT.items():
-        for idx, (g0, title, body) in enumerate(triples):
+        for idx, (g0, title, body) in enumerate(_HARD_POS_PASSWORD_2FA_LOGOUT[split]):
             for plat in ("tiktok", "instagram", "youtube"):
                 els = _make_hard_positive_elements(plat, g0, title, body)
                 summary, feats = serialize_elements(els, platform=plat)
+                tsha = _text_sha256(summary)
+                grp = _structure_group_key(els, plat)
+                if use_locked_holdout and (tsha in locked_m2a_text_shas or grp in locked_m2a_groups):
+                    continue
                 rec = {
                     "id": f"hardpos_{g0}_{split}_{plat}_{idx}",
                     "source": "hard_positive_android",
                     "split": split,
+                    "group_id": grp,
+                    "text_sha256": tsha,
                     "platform": plat,
                     "text": summary,
                     "guard0_safety": g0,
@@ -1608,10 +1835,14 @@ def harvest_screen_guard_datasets(
 
                 dom = _make_hard_positive_dom(plat, g0, title, body)
                 summary_d, feats_d = serialize_dom(dom, platform=plat)
+                tsha_d = _text_sha256(summary_d)
+                if use_locked_holdout and tsha_d in locked_m2a_text_shas:
+                    continue
                 rec_d = {
                     "id": f"hardpos_dom_{g0}_{split}_{plat}_{idx}",
                     "source": "hard_positive_dom",
                     "split": split,
+                    "text_sha256": tsha_d,
                     "platform": plat,
                     "text": summary_d,
                     "guard0_safety": g0,
@@ -1630,15 +1861,92 @@ def harvest_screen_guard_datasets(
                 source_counts[f"hardpos_dom:{split}"] += 1
 
     # ------------------------------------------------------------------
-    # 8. Popup Rules & Safety Boundary Scenarios (`popups.json`)
+    # 6. Popup Rules & Safety Boundary Scenarios (`popups.json`)
     # ------------------------------------------------------------------
     if popups_path.is_file():
         for rec in _generate_popup_rule_samples(popups_path):
             sp = rec["split"]
+            if use_locked_holdout and sp == "frozen_test":
+                continue
+            tsha = _text_sha256(str(rec.get("text") or ""))
+            rec["text_sha256"] = tsha
+            if use_locked_holdout and (rec["id"] in locked_m2a_ids or tsha in locked_m2a_text_shas):
+                continue
             if sp != "frozen_test":
                 rec.pop("elements", None)
             m2a_rows[sp].append(rec)
             source_counts[f"popups_synth:{sp}"] += 1
+
+    # ------------------------------------------------------------------
+    # 7. Round-2 Programmatic M2a UI-Tree & Browser DOM Expansion (train & val ONLY!)
+    #    Guarantees >= 200 diverse trees per screen_state and >= 400 per popup_action in train.
+    # ------------------------------------------------------------------
+    if enable_r2_synth:
+        train_synth = generate_m2a_programmatic_split(
+            split="train",
+            popups_path=popups_path,
+            targets=DEFAULT_M2A_TARGETS_TRAIN,
+            blocked_groups=set(locked_m2a_groups),
+            blocked_text_shas=set(locked_m2a_text_shas),
+            blocked_phrases=set(locked_m2a_phrases),
+            seed=seed + 2026,
+        )
+        m2a_rows["train"].extend(train_synth)
+        source_counts["r2_synth_m2a:train"] += len(train_synth)
+
+        train_used_groups = set(locked_m2a_groups) | {str(r["group_id"]) for r in m2a_rows["train"] if r.get("group_id")}
+        train_used_shas = set(locked_m2a_text_shas) | {str(r.get("text_sha256") or _text_sha256(str(r.get("text") or ""))) for r in m2a_rows["train"]}
+        val_synth = generate_m2a_programmatic_split(
+            split="val",
+            popups_path=popups_path,
+            targets=DEFAULT_M2A_TARGETS_VAL,
+            blocked_groups=train_used_groups,
+            blocked_text_shas=train_used_shas,
+            blocked_phrases=set(locked_m2a_phrases),
+            seed=seed + 4052,
+        )
+        m2a_rows["val"].extend(val_synth)
+        source_counts["r2_synth_m2a:val"] += len(val_synth)
+
+    # ------------------------------------------------------------------
+    # 8. Round-2 M2b Visual CAPTCHA, Checkpoint, Shade & Blank Expansion (train & val ONLY!)
+    #    Guarantees >= 550 realistic images per class in train (`>= 3,000` total train images).
+    # ------------------------------------------------------------------
+    if enable_r2_synth and m2b_min_per_class_train > 0:
+        import shutil
+
+        synth_vis_dir = images_dir / "synth"
+        shutil.rmtree(synth_vis_dir, ignore_errors=True)
+        for sp, min_target, sp_seed in (
+            ("train", m2b_min_per_class_train, seed + 700),
+            ("val", m2b_min_per_class_val, seed + 1700),
+        ):
+            if min_target <= 0:
+                continue
+            cur_counts = Counter(str(r["visual_state"]) for r in m2b_rows[sp])
+            needed = {cls: max(0, min_target - cur_counts.get(cls, 0)) for cls in VISUAL_STATE_LABELS}
+            # Always add caption hard-negative & UI variations to normal_app_ui
+            if sp == "train" and needed.get("normal_app_ui", 0) < 160:
+                needed["normal_app_ui"] = 160
+            elif sp == "val" and needed.get("normal_app_ui", 0) < 30:
+                needed["normal_app_ui"] = 30
+            base_for_synth = (
+                [{"image_path": str(p), "visual_state": "normal_app_ui"} for p in raw_normal_pngs[sp]]
+                if raw_normal_pngs[sp]
+                else m2b_rows[sp]
+            )
+            gen_vis = generate_synthetic_visual_augmentations(
+                base_for_synth,
+                dataset_root=out,
+                output_dir=synth_vis_dir,
+                split=sp,
+                per_class_targets=needed,
+                image_size=image_size,
+                seed=sp_seed,
+                relative_to=out,
+            )
+            m2b_rows[sp].extend(gen_vis)
+            source_counts[f"r2_synth_m2b:{sp}"] += len(gen_vis)
 
     # Deterministic shuffle of train/val rows
     rng.shuffle(m2a_rows["train"])
@@ -1646,16 +1954,34 @@ def harvest_screen_guard_datasets(
     rng.shuffle(m2b_rows["train"])
     rng.shuffle(m2b_rows["val"])
 
-    # Verify ZERO group_id / dhash overlap between train+val and frozen_test!
-    tv_groups = {r["group_id"] for sp in ("train", "val") for r in m2a_rows[sp] if "group_id" in r}
-    ft_groups = {r["group_id"] for r in m2a_rows["frozen_test"] if "group_id" in r}
-    assert tv_groups.isdisjoint(ft_groups), f"LEAKAGE DETECTED in XML groups: {tv_groups & ft_groups}"
+    # ------------------------------------------------------------------
+    # 9. Hard Zero-Leakage Audit (SHA-256 + Structural Fingerprint + Perceptual dHash)
+    # ------------------------------------------------------------------
+    tv_ids = {str(r.get("id") or "") for sp in ("train", "val") for r in m2a_rows[sp] if r.get("id")}
+    ft_ids = {str(r.get("id") or "") for r in [*m2a_rows["frozen_test"], *hard_neg_frozen] if r.get("id")}
+    id_overlap = tv_ids & ft_ids
+    assert not id_overlap, f"LEAKAGE DETECTED in M2a IDs: {list(id_overlap)[:5]}"
 
-    tv_dhash = {r["dhash"] for sp in ("train", "val") for r in m2b_rows[sp] if "dhash" in r}
-    ft_dhash = {r["dhash"] for r in m2b_rows["frozen_test"] if "dhash" in r}
-    assert tv_dhash.isdisjoint(ft_dhash), f"LEAKAGE DETECTED in PNG dHashes: {tv_dhash & ft_dhash}"
+    tv_groups = {str(r["group_id"]) for sp in ("train", "val") for r in m2a_rows[sp] if r.get("group_id")}
+    ft_groups = set(locked_m2a_groups) | {str(r["group_id"]) for r in m2a_rows["frozen_test"] if r.get("group_id")}
+    group_overlap = tv_groups & ft_groups
+    assert not group_overlap, f"LEAKAGE DETECTED in XML groups: {list(group_overlap)[:5]}"
 
-    # Write uploadable train/val JSONLs to `out` and STRICTLY SEPARATE frozen_test to `out/frozen_test/`
+    tv_text_shas = {str(r.get("text_sha256") or _text_sha256(str(r.get("text") or ""))) for sp in ("train", "val") for r in m2a_rows[sp]}
+    ft_text_shas = set(locked_m2a_text_shas) | {_text_sha256(str(r.get("text") or "")) for r in [*m2a_rows["frozen_test"], *hard_neg_frozen]}
+    text_sha_overlap = tv_text_shas & ft_text_shas
+    assert not text_sha_overlap, f"LEAKAGE DETECTED in M2a serialized text SHA-256: {len(text_sha_overlap)} overlaps"
+
+    tv_dhash = {str(r["dhash"]) for sp in ("train", "val") for r in m2b_rows[sp] if r.get("dhash")}
+    ft_dhash = set(locked_m2b_dhashes) | {str(r["dhash"]) for r in m2b_rows["frozen_test"] if r.get("dhash")}
+    dhash_overlap = tv_dhash & ft_dhash
+    assert not dhash_overlap, f"LEAKAGE DETECTED in PNG dHashes: {list(dhash_overlap)[:5]}"
+
+    tv_img_shas = {str(r["image_sha256"]) for sp in ("train", "val") for r in m2b_rows[sp] if r.get("image_sha256")}
+    img_sha_overlap = tv_img_shas & locked_m2b_shas
+    assert not img_sha_overlap, f"LEAKAGE DETECTED in PNG SHA-256: {list(img_sha_overlap)[:5]}"
+
+    # Write uploadable train/val JSONLs to `out` (NEVER overwrite locked frozen_test!)
     train_m2a_p = out / "m2a_train.jsonl"
     val_m2a_p = out / "m2a_val.jsonl"
     train_m2b_p = out / "m2b_train.jsonl"
@@ -1666,21 +1992,34 @@ def harvest_screen_guard_datasets(
     _write_jsonl(train_m2b_p, m2b_rows["train"])
     _write_jsonl(val_m2b_p, m2b_rows["val"])
 
-    frozen_m2a_p = frozen_dir / "m2a_frozen_test.jsonl"
-    frozen_m2b_p = frozen_dir / "m2b_frozen_test.jsonl"
-    frozen_hn_p = frozen_dir / "hard_negatives_frozen_test.jsonl"
-    _write_jsonl(frozen_m2a_p, m2a_rows["frozen_test"])
-    _write_jsonl(frozen_m2b_p, m2b_rows["frozen_test"])
-    _write_jsonl(frozen_hn_p, hard_neg_frozen)
+    if not use_locked_holdout:
+        frozen_m2a_p = frozen_dir / "m2a_frozen_test.jsonl"
+        frozen_m2b_p = frozen_dir / "m2b_frozen_test.jsonl"
+        frozen_hn_p = frozen_dir / "hard_negatives_frozen_test.jsonl"
+        _write_jsonl(frozen_m2a_p, m2a_rows["frozen_test"])
+        _write_jsonl(frozen_m2b_p, m2b_rows["frozen_test"])
+        _write_jsonl(frozen_hn_p, hard_neg_frozen)
+        for fname in ("m2a_frozen_test.jsonl", "hard_negatives_frozen_test.jsonl", "m2b_frozen_test.jsonl"):
+            locked_frozen_sha256[fname] = _sha256_file(frozen_dir / fname)
 
     def _dist(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, int]:
         return dict(sorted(Counter(str(r.get(key, "")) for r in rows).items()))
 
     summary: dict[str, Any] = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "round": "r2",
         "val_start_date": val_start_date,
         "holdout_start_date": holdout_start_date,
+        "locked_frozen_holdout": use_locked_holdout,
+        "locked_frozen_test_sha256": locked_frozen_sha256,
         "zero_leakage_verified": True,
+        "zero_leakage_proof": {
+            "m2a_id_overlap": len(id_overlap),
+            "m2a_group_fingerprint_overlap": len(group_overlap),
+            "m2a_text_sha256_overlap": len(text_sha_overlap),
+            "m2b_dhash_exact_overlap": len(dhash_overlap),
+            "m2b_image_sha256_overlap": len(img_sha_overlap),
+        },
         "m2a_counts": {sp: len(rows) for sp, rows in m2a_rows.items()},
         "m2b_counts": {sp: len(rows) for sp, rows in m2b_rows.items()},
         "hard_negatives_frozen_count": len(hard_neg_frozen),
@@ -1701,21 +2040,26 @@ def harvest_screen_guard_datasets(
         out,
         uploadable_files,
         out / "dataset_manifest.json",
-        meta={"specialist": "m2_screen_guard", "holdout_start_date": holdout_start_date},
+        meta={"specialist": "m2_screen_guard", "round": "r2", "holdout_start_date": holdout_start_date},
     )
     return summary
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Harvest local RobotApp/ClipMaker datasets for Specialist M2.")
+    ap = argparse.ArgumentParser(description="Harvest local RobotApp/ClipMaker datasets for Specialist M2 (Round-2).")
     ap.add_argument("--robotapp-data", type=Path, default=DEFAULT_ROBOTAPP_DATA)
+    ap.add_argument("--robotapp-stack-data", type=Path, default=DEFAULT_ROBOTAPP_STACK_DATA)
     ap.add_argument("--clipmaker-data", type=Path, default=DEFAULT_CLIPMAKER_DATA)
     ap.add_argument("--fixtures-dir", type=Path, default=REPO_ROOT / "tests" / "fixtures")
     ap.add_argument("--popups-path", type=Path, default=REPO_ROOT / "robotapp" / "popups.json")
     ap.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    ap.add_argument("--locked-frozen-test-dir", type=Path, default=None)
     ap.add_argument("--val-start-date", default=DEFAULT_VAL_START_DATE)
     ap.add_argument("--holdout-start-date", default=DEFAULT_HOLDOUT_START_DATE)
-    ap.add_argument("--image-size", type=int, default=256)
+    ap.add_argument("--image-size", type=int, default=224)
+    ap.add_argument("--m2b-min-per-class-train", type=int, default=620)
+    ap.add_argument("--m2b-min-per-class-val", type=int, default=120)
+    ap.add_argument("--no-r2-synth", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
     return ap
 
@@ -1724,13 +2068,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_cli_parser().parse_args(argv)
     summary = harvest_screen_guard_datasets(
         robotapp_data_dir=args.robotapp_data,
+        robotapp_stack_data_dir=args.robotapp_stack_data,
         clipmaker_data_dir=args.clipmaker_data,
         fixtures_dir=args.fixtures_dir,
         popups_path=args.popups_path,
         output_dir=args.output_dir,
+        locked_frozen_test_dir=args.locked_frozen_test_dir,
         val_start_date=args.val_start_date,
         holdout_start_date=args.holdout_start_date,
         image_size=args.image_size,
+        m2b_min_per_class_train=args.m2b_min_per_class_train,
+        m2b_min_per_class_val=args.m2b_min_per_class_val,
+        enable_r2_synth=not args.no_r2_synth,
         seed=args.seed,
     )
     print(json.dumps(summary, indent=2))
