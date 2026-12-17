@@ -20,6 +20,8 @@ from PIL import Image
 from ml.niche_specialist import (
     DRIVE_ROOT_SUBPATH,
     FORBIDDEN_DRIVE_TOKENS,
+    M1A_DEFAULT_BACKBONE,
+    M1A_DEFAULT_MAX_LENGTH,
     PROMOTION_GATES,
     SHORT_CROP_BOX,
     VISUAL_CLASSES,
@@ -46,17 +48,37 @@ from ml.niche_specialist.colab.package_bundle import (
     verify_bundle,
 )
 from ml.niche_specialist.colab.train_niche_text import (
+    augment_brand_summary,
+    build_arg_parser as build_m1a_arg_parser,
+    compute_sample_niche_weight,
     export_onnx_legacy_safe,
     fit_per_head_temperatures,
     select_precision_first_threshold,
+    strip_topic_segment,
     validate_student_backbone,
 )
 from ml.niche_specialist.colab.train_niche_vision import (
     apply_short_crop_box,
+    build_arg_parser as build_m1b_arg_parser,
+    calibrate_vision_thresholds,
+    compute_effective_class_weights,
+    compute_sampler_weights,
+    compute_vision_multiclass_metrics,
     fit_multiclass_temperature,
 )
-from ml.niche_specialist.eval import check_promotion_gates, compute_binary_metrics
-from ml.niche_specialist.harvest import build_text_and_vision_datasets, load_brand_profiles
+from ml.niche_specialist.eval import (
+    check_promotion_gates,
+    compute_binary_metrics,
+    compute_multiclass_metrics,
+    evaluate_ml_candidate,
+    select_balanced_local_vision_rows,
+)
+from ml.niche_specialist.harvest import (
+    build_text_and_vision_datasets,
+    enhance_r2_train_val_splits,
+    load_brand_profiles,
+    write_harvest_outputs,
+)
 from ml.niche_specialist.schema import audit_zero_leakage
 from robotapp.errors import NonRecoverableStop
 from robotapp.ui import Element
@@ -135,7 +157,7 @@ def _onnx_attr_int(name: str, val: int) -> bytes:
 
 
 def _onnx_attr_ints(name: str, vals: Sequence[int]) -> bytes:
-    return _pb_str(1, name) + b"".join(_pb_int(7, int(v)) for v in vals) + _pb_int(20, 7)  # INTS=7
+    return _pb_str(1, name) + b"".join(_pb_int(8, int(v)) for v in vals) + _pb_int(20, 7)  # ints field=8, INTS=7
 
 
 def _onnx_node(op_type: str, inputs: Sequence[str], outputs: Sequence[str], attrs: Sequence[bytes] = ()) -> bytes:
@@ -738,3 +760,210 @@ def test_notebook_validation_and_bundle_pack_verify_unpack_roundtrip(tmp_path: P
     assert unpack_res.manifest_verified is True
     assert set(unpack_res.onnx_verified) == {"m1a_text_int8.onnx", "m1b_vision_int8.onnx"}
     assert (tmp_path / "models" / "MODELS_MANIFEST.json").is_file()
+
+
+# ---------------------------------------------------------------------------
+# 6. Round-2 Upgrades: minilm-l6 Defaults, Asymmetric Weights, Brand-Grouped
+#    Calibration, Balanced 12-Class Vision Eval, Batch Runtime & R2 Dataset
+# ---------------------------------------------------------------------------
+
+def test_r2_m1a_defaults_weights_topic_strip_and_precision_calibration() -> None:
+    assert M1A_DEFAULT_BACKBONE == "minilm-l6"
+    assert M1A_DEFAULT_MAX_LENGTH == 160
+    assert validate_student_backbone("")["hf_id"] == "sentence-transformers/all-MiniLM-L6-v2"
+
+    args = build_m1a_arg_parser().parse_args(["--train-file", "t.jsonl", "--val-file", "v.jsonl", "--output-dir", "out"])
+    assert args.backbone == "minilm-l6"
+    assert args.max_length == 160
+    assert args.veto_fp_weight == 4.0
+    assert args.cross_brand_fp_weight == 2.5
+    assert args.focal_gamma == 1.5
+    assert args.hnm_epochs == 2
+    assert args.min_threshold == 0.55
+    assert args.target_veto_fpr == 0.002
+    assert args.max_cross_brand_fpr == 0.04
+
+    stripped = strip_topic_segment("platform: tiktok | author: @a | caption: hi | topic: VALORANT | ocr: 1v4")
+    assert "| topic:" not in stripped and "ocr: 1v4" in stripped
+
+    rng = __import__("random").Random(11)
+    aug = augment_brand_summary(
+        "brand: Timmy Clips | topic: FPS | gaming: yes | creators: Timmy, Jynxzi | keywords: valorant, tarkov, siege, apex, cs2",
+        rng,
+        prob=1.0,
+    )
+    assert "keywords:" in aug and "topic: FPS" in aug
+
+    assert compute_sample_niche_weight({"niche_label": 1, "bucket": "positive_standard"}) == 1.0
+    assert compute_sample_niche_weight({"niche_label": 0, "bucket": "negative_ad"}) == 4.0
+    assert compute_sample_niche_weight({"niche_label": 0, "bucket": "negative_cosplay"}) == 4.0
+    assert compute_sample_niche_weight({"niche_label": 0, "bucket": "negative_off_niche"}) == 4.0
+    assert compute_sample_niche_weight({"niche_label": 0, "bucket": "negative_cross_brand"}) == 2.5
+
+    # Brand-grouped precision-first calibration:
+    # Known val looks easy at 0.55, but brand-holdout has a veto FP at 0.62 and cross-brand FPs up to 0.72 -> must pick >= 0.75!
+    val_recs = (
+        [{"niche_label": 1, "bucket": "positive_standard"} for _ in range(50)]
+        + [{"niche_label": 0, "bucket": "negative_off_niche"} for _ in range(50)]
+        + [{"niche_label": 0, "bucket": "negative_cross_brand"} for _ in range(50)]
+    )
+    val_np = np.array([0.90] * 50 + [0.10] * 50 + [0.15] * 50)
+    val_ad = np.zeros(150)
+
+    bh_recs = (
+        [{"niche_label": 1, "bucket": "positive_standard", "is_brand_holdout": True} for _ in range(40)]
+        + [{"niche_label": 0, "bucket": "negative_cosplay", "is_brand_holdout": True} for _ in range(40)]
+        + [{"niche_label": 0, "bucket": "negative_cross_brand", "is_brand_holdout": True} for _ in range(40)]
+    )
+    bh_np = np.array([0.88] * 40 + [0.62] + [0.10] * 39 + [0.72] * 5 + [0.20] * 35)
+    bh_ad = np.zeros(120)
+
+    thr = select_precision_first_threshold(
+        val_np,
+        val_ad,
+        val_recs,
+        min_threshold=0.35,  # Must still be clamped to >= 0.55!
+        max_veto_fp_rate=0.002,
+        max_cross_brand_fp_rate=0.04,
+        brand_holdout_probs=(bh_np, bh_ad),
+        brand_holdout_records=bh_recs,
+    )
+    assert thr["niche_threshold"] >= 0.73
+    assert thr["effective_veto_fpr"] == 0.0
+    assert thr["effective_cross_brand_fpr"] <= 0.04
+    assert thr["meets_all_calibration_gates"] is True
+    sweep_thrs = [r["threshold"] for r in thr["threshold_sweep"]]
+    assert sweep_thrs[0] == 0.55 and sweep_thrs[-1] == 0.92
+    assert all("brand_holdout_veto_fpr" in r for r in thr["threshold_sweep"])
+
+
+def test_r2_m1b_vision_helpers_and_balanced_12class_eval(tmp_path: Path) -> None:
+    vargs = build_m1b_arg_parser().parse_args(
+        ["--train-file", "t.jsonl", "--val-file", "v.jsonl", "--cache-dir", "c", "--output-dir", "o"]
+    )
+    assert vargs.epochs == 20 and vargs.class_balanced_sampler is True
+
+    cw = compute_effective_class_weights([0] * 100 + [1] * 10 + [2] * 1, num_classes=4)
+    assert len(cw) == 4 and cw[2] > cw[0]
+    sw = compute_sampler_weights([0] * 100 + [1] * 4)
+    assert sw[-1] > sw[0]
+
+    mc = compute_vision_multiclass_metrics([0, 0, 1, 2], [0, 1, 1, 2])
+    assert mc["accuracy"] == 0.75 and mc["present_classes"] == 3
+
+    probs = np.zeros((4, len(VISUAL_CLASSES)), dtype=np.float64)
+    probs[0, 0] = 0.92  # vtuber_avatar -> positive for a3fbbea9
+    probs[1, 1] = 0.90  # fps_shooter_gameplay -> positive for 42637bcb
+    probs[2, 8] = 0.85  # cosplay_live_action -> veto
+    probs[3, 9] = 0.88  # tiktok_shop_product_ad -> veto
+    vrows_cal = [
+        {"brand_key": "a3fbbea9", "niche_label": 1, "is_veto": False},
+        {"brand_key": "42637bcb", "niche_label": 1, "is_veto": False},
+        {"brand_key": "a3fbbea9", "niche_label": 0, "is_veto": True},
+        {"brand_key": "42637bcb", "niche_label": 0, "is_veto": True},
+    ]
+    vcal = calibrate_vision_thresholds(probs, vrows_cal)
+    assert vcal["val_veto_fpr"] == 0.0 and vcal["val_binary_f1"] == 1.0
+
+    # Regression test for Round-1 80/80 negative local eval bug!
+    # Put 50 negatives FIRST, then 15 positives (across 2 brands/classes) AFTER.
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    neg_img = img_dir / "neg.png"
+    pos_img = img_dir / "pos.png"
+    Image.new("RGB", (224, 224), (5, 5, 5)).save(neg_img)
+    _rich_image((320, 320)).save(pos_img)
+
+    vision_rows = (
+        [{"sample_id": f"n{i}", "local_path": str(neg_img), "brand_key": "a3fbbea9", "visual_class": "blank_text_screen_or_ui", "niche_label": 0, "already_cropped": True} for i in range(50)]
+        + [{"sample_id": f"p{i}", "local_path": str(pos_img), "brand_key": "42637bcb", "visual_class": "fps_shooter_gameplay", "niche_label": 1, "already_cropped": True} for i in range(12)]
+        + [{"sample_id": f"s{i}", "local_path": str(pos_img), "brand_key": "f3a1aa5a", "visual_class": "sports_debate_highlights", "niche_label": 1, "already_cropped": True} for i in range(3)]
+    )
+    balanced = select_balanced_local_vision_rows(vision_rows, max_local_frames=20)
+    assert len(balanced) == 20
+    assert sum(1 for r in balanced if r["niche_label"] == 1) == 10
+    assert sum(1 for r in balanced if r["niche_label"] == 0) == 10
+    assert any(r["brand_key"] == "f3a1aa5a" for r in balanced)
+
+    # Full evaluate_ml_candidate returns balanced local pos/neg + 12-class metrics + text bucket breakdown
+    fps_bias = [-3.0] * len(VISUAL_CLASSES)
+    fps_bias[1] = 5.0
+    mdir = _setup_synthetic_model_dir(tmp_path / "eval_m1", text_bias=(4.0, -4.0, 3.0), vision_bias=fps_bias)
+    text_rows = [
+        {"brand_key": "42637bcb", "brand_summary": "brand: Timmy", "platform": "tiktok", "author": "a", "display_name": "", "caption": "clutch", "audio": "", "ocr_text": "", "niche_label": 1, "bucket": "positive_sparse", "is_caption_sparse": True, "is_unseen_brand": False},
+        {"brand_key": "a3fbbea9", "brand_summary": "brand: vtubers", "platform": "tiktok", "author": "b", "display_name": "", "caption": "valorant clip", "audio": "", "ocr_text": "", "niche_label": 0, "bucket": "negative_cross_brand", "is_caption_sparse": False, "is_unseen_brand": False},
+        {"brand_key": "a3fbbea9", "brand_summary": "brand: vtubers", "platform": "tiktok", "author": "c", "display_name": "", "caption": "cosplay wig", "audio": "", "ocr_text": "", "niche_label": 0, "bucket": "negative_cosplay", "is_caption_sparse": False, "is_unseen_brand": False},
+    ]
+    cand = evaluate_ml_candidate(text_rows, vision_rows, model_dir=mdir, max_local_frames=20)
+    assert cand is not None and cand["text"] is not None and cand["vision"] is not None
+    assert "negative_cross_brand" in cand["text"]["by_bucket"]
+    assert "cross_brand_fp_rate" in cand["text"]
+    assert cand["vision"]["local_pos_count"] == 10 and cand["vision"]["local_neg_count"] == 10
+    assert cand["vision"]["multiclass_12"]["total_classes"] == len(VISUAL_CLASSES)
+    assert len(cand["vision"]["multiclass_12"]["per_class"]) == len(VISUAL_CLASSES)
+    mc12 = compute_multiclass_metrics(["vtuber_avatar", "cosplay_live_action"], ["vtuber_avatar", "cosplay_live_action"])
+    assert mc12["accuracy"] == 1.0 and mc12["total_classes"] == len(VISUAL_CLASSES)
+
+
+def test_r2_dynamic_batch_inference_and_safety_invariants(tmp_path: Path) -> None:
+    mdir = _setup_synthetic_model_dir(tmp_path / "batch_m1", text_bias=(4.0, -4.0, 3.0))
+    clf = LocalNicheMLClassifier(model_dir=mdir)
+    try:
+        batch_res = clf.score_text_batch(
+            [
+                {"brand": "vtubers", "author": "@clipper1", "caption": "she forgot to mute"},
+                {"brand": "GTA 6 Clips", "author": "@gtaleak", "caption": "gta 6 trailer"},
+                {"brand": "vtubers", "author": "@myownbrand", "caption": "hololive clip"},
+                {"brand": "42637bcb", "author": "@fpsfan", "caption": "crazy 1v5 valorant extraction clutch with pistol only"},
+            ],
+            own_handles={"myownbrand"},
+        )
+        assert len(batch_res) == 4
+        assert batch_res[0].available is True and batch_res[0].matched is True and batch_res[0].allow_learn_creator is False
+        assert batch_res[1].matched is False and batch_res[1].blocked == "off_limits_brand"
+        assert batch_res[2].matched is False and batch_res[2].blocked == "own_account"
+        assert batch_res[3].available is True and batch_res[3].matched is True
+    finally:
+        clf.close()
+
+
+def test_r2_dataset_enhancement_zero_leakage_and_immutable_frozen_test(tmp_path: Path) -> None:
+    profiles = load_brand_profiles()
+    raw_text = (
+        [{"platform": "tiktok", "author": f"vt_{i}", "display_name": "", "caption": f"hololive live2d stream clip {i} #vtuber", "audio": "", "search_topic": "VTubers", "ocr_text": "", "brand_keys": ("a3fbbea9",), "role": "niche", "source": "unit", "clip_id": f"vt_{i}"} for i in range(25)]
+        + [{"platform": "tiktok", "author": f"fps_{i}", "display_name": "", "caption": f"valorant ace 1v4 ranked clutch {i} #valorant", "audio": "", "search_topic": "VALORANT", "ocr_text": "", "brand_keys": ("42637bcb",), "role": "niche", "source": "unit", "clip_id": f"fps_{i}"} for i in range(25)]
+        + [{"platform": "tiktok", "author": f"moba_{i}", "display_name": "", "caption": f"mobile legends savage mythic rank {i} #mlbb", "audio": "", "search_topic": "Mobile Legends", "ocr_text": "", "brand_keys": ("mobile_moba",), "role": "niche", "source": "unit", "clip_id": f"moba_{i}"} for i in range(25)]
+        + [{"platform": "youtube", "author": f"mcoc_{i}", "display_name": "", "caption": f"mcoc battlegrounds fight {i} #mcoc", "audio": "", "search_topic": "MCOC", "ocr_text": "", "brand_keys": ("unseen_mcoc_fighting",), "role": "niche", "source": "unit", "clip_id": f"mcoc_{i}"} for i in range(12)]
+        + [{"platform": "instagram", "author": f"food_{i}", "display_name": "", "caption": f"garlic salmon recipe cooking dinner {i} #cooking", "audio": "", "search_topic": "Food & Drink", "ocr_text": "", "brand_keys": (), "role": "off_niche", "source": "unit", "clip_id": f"food_{i}"} for i in range(15)]
+    )
+    raw_vis = [
+        {"image_url": f"https://example.com/v_{i}.jpg", "local_path": "", "brand_key": "a3fbbea9", "visual_class": "vtuber_avatar", "niche_label": 1, "is_veto": False, "source": "unit", "author": f"vt_{i}", "caption_hint": f"vt {i}", "platform": "tiktok", "already_cropped": True}
+        for i in range(25)
+    ]
+    t_splits, v_splits, stats = build_text_and_vision_datasets(
+        raw_text, raw_vis, profiles, seed=99, target_min_text_pairs=120, target_min_vision_samples=20
+    )
+    ds_dir = tmp_path / "ds_r2"
+    write_harvest_outputs(ds_dir, t_splits, v_splits, stats)
+    frozen_before = (ds_dir / "frozen_test" / "frozen_test_text.jsonl").read_bytes()
+
+    r2_stats = enhance_r2_train_val_splits(
+        data_dir=ds_dir,
+        seed=20261218,
+        holdout_brands=("mobile_moba", "open_world_sandbox"),
+        ad_count=40,
+        cosplay_count=30,
+        off_niche_count=40,
+    )
+    assert (ds_dir / "frozen_test" / "frozen_test_text.jsonl").read_bytes() == frozen_before
+    assert r2_stats["text_leakage_audit"]["passed"] is True
+    assert r2_stats["brand_holdout_leakage_audit"]["passed"] is True
+    assert (ds_dir / "val_brand_holdout_text.jsonl").is_file()
+
+    tr_r2 = [json.loads(l) for l in (ds_dir / "train_text.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    bh_r2 = [json.loads(l) for l in (ds_dir / "val_brand_holdout_text.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert all(r["brand_key"] not in ("mobile_moba", "open_world_sandbox") for r in tr_r2)
+    assert all("| topic:" not in r["item_text"].lower() for r in tr_r2)
+    assert any(r["bucket"] == "negative_cross_brand" and r["is_caption_sparse"] for r in tr_r2)
+    assert any(r["brand_key"] == "mobile_moba" and r["niche_label"] == 1 for r in bh_r2)
+    assert any(r["bucket"] == "negative_cross_brand" for r in bh_r2)

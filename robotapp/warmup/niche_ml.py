@@ -418,19 +418,25 @@ def preprocess_vision_frame(image: Image.Image, *, size: int = 224) -> np.ndarra
 class _WordPieceTokenizerAdapter:
     """Loads HuggingFace ``tokenizer.json`` via Rust ``tokenizers`` when installed, else pure-Python WordPiece."""
 
-    def __init__(self, tokenizer_json: Path, *, max_length: int = 192) -> None:
+    def __init__(self, tokenizer_json: Path, *, max_length: int = 160) -> None:
         self.path = Path(tokenizer_json)
         self.max_length = int(max_length)
         self._rust_tok: Any = None
         self.backend: str = "python_wordpiece"
+        self.pad_id: int = 0
 
-        # Prefer native Rust tokenizers when available (ClipMaker / Colab)
+        # Prefer native Rust tokenizers when available (ClipMaker / Colab) with dynamic unpadded length
         if importlib.util.find_spec("tokenizers") is not None:
             try:
                 from tokenizers import Tokenizer  # type: ignore[import-not-found]
 
                 tok = Tokenizer.from_file(str(self.path))
                 tok.enable_truncation(max_length=self.max_length)
+                if hasattr(tok, "no_padding"):
+                    tok.no_padding()
+                pid = tok.token_to_id("[PAD]")
+                if pid is not None:
+                    self.pad_id = int(pid)
                 self._rust_tok = tok
                 self.backend = "rust_tokenizers"
                 return
@@ -509,6 +515,27 @@ class _WordPieceTokenizerAdapter:
             "attention_mask": np.asarray([mask], dtype=np.int64),
             "token_type_ids": np.asarray([tti], dtype=np.int64),
         }
+
+    def encode_pairs_batch(self, pairs: Sequence[tuple[str, str]]) -> dict[str, np.ndarray]:
+        """Encode a batch of ``(text_a, text_b)`` pairs with dynamic padding to the longest item (<= max_length)."""
+        if not pairs:
+            empty = np.zeros((0, 0), dtype=np.int64)
+            return {"input_ids": empty, "attention_mask": empty, "token_type_ids": empty}
+        if len(pairs) == 1:
+            return self.encode_pair(pairs[0][0], pairs[0][1])
+
+        encoded = [self.encode_pair(a, b) for a, b in pairs]
+        max_seq = min(self.max_length, max(int(e["input_ids"].shape[1]) for e in encoded))
+        bs = len(encoded)
+        ids_mat = np.full((bs, max_seq), self.pad_id, dtype=np.int64)
+        mask_mat = np.zeros((bs, max_seq), dtype=np.int64)
+        tti_mat = np.zeros((bs, max_seq), dtype=np.int64)
+        for i, e in enumerate(encoded):
+            L = min(max_seq, int(e["input_ids"].shape[1]))
+            ids_mat[i, :L] = e["input_ids"][0, :L]
+            mask_mat[i, :L] = e["attention_mask"][0, :L]
+            tti_mat[i, :L] = e["token_type_ids"][0, :L]
+        return {"input_ids": ids_mat, "attention_mask": mask_mat, "token_type_ids": tti_mat}
 
 
 # ---------------------------------------------------------------------------
@@ -670,11 +697,13 @@ class LocalNicheMLClassifier:
                 meta: dict[str, Any] = {}
                 if paths["meta"].is_file():
                     meta = json.loads(paths["meta"].read_text(encoding="utf-8"))
-                max_len = int(meta.get("max_length") or 192)
+                max_len = int(meta.get("max_length") or 160)
                 tok = _WordPieceTokenizerAdapter(paths["tokenizer"], max_length=max_len)
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = self.text_threads
                 opts.inter_op_num_threads = 1
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
                 sess = ort.InferenceSession(str(paths["onnx"]), sess_options=opts, providers=["CPUExecutionProvider"])
                 self._text_meta = meta
                 self._text_tok = tok
@@ -713,6 +742,8 @@ class LocalNicheMLClassifier:
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = self.vision_threads
                 opts.inter_op_num_threads = 1
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
                 sess = ort.InferenceSession(str(paths["onnx"]), sess_options=opts, providers=["CPUExecutionProvider"])
                 self._vis_meta = meta
                 self._vis_prototypes = protos
@@ -779,7 +810,7 @@ class LocalNicheMLClassifier:
             ad_p = _sigmoid(float(logits[1]), t_a) if logits.size >= 2 else 0.0
             qual_p = _sigmoid(float(logits[2]), t_q) if logits.size >= 3 else 1.0
 
-            niche_thr = float(self._text_meta.get("niche_threshold", 0.65))
+            niche_thr = float(self._text_meta.get("niche_threshold", 0.70))
             ad_thr = float(self._text_meta.get("ad_veto_threshold", 0.50))
             qual_thr = float(self._text_meta.get("quality_min_threshold", 0.25))
 
@@ -825,6 +856,96 @@ class LocalNicheMLClassifier:
         except Exception as exc:  # noqa: BLE001 - fail open safely
             log.warning("niche_ml: M1a text inference error (%s: %s); failing open.", type(exc).__name__, exc)
             return M1TextResult(available=False, matched=False, latency_ms=round((time.perf_counter() - t0) * 1000.0, 2))
+
+    def score_text_batch(
+        self,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        own_handles: Sequence[str] | set[str] | frozenset[str] = (),
+    ) -> list[M1TextResult]:
+        """Batch-score feed items with dynamic padding while enforcing every hard safety guard."""
+        if not items:
+            return []
+        results: list[M1TextResult | None] = [None] * len(items)
+        active_idx: list[int] = []
+        pairs: list[tuple[str, str]] = []
+
+        for i, item in enumerate(items):
+            brand = str(item.get("brand") or item.get("brand_key") or "")
+            author = str(item.get("author") or "")
+            if is_off_limits_brand(brand):
+                results[i] = M1TextResult(available=False, matched=False, blocked="off_limits_brand", allow_learn_creator=False)
+                continue
+            if is_own_account(author, own_handles):
+                results[i] = M1TextResult(available=False, matched=False, blocked="own_account", allow_learn_creator=False)
+                continue
+            if not self._ensure_text():
+                results[i] = M1TextResult(available=False, matched=False, allow_learn_creator=False)
+                continue
+            raw_summary = str(item.get("brand_summary") or "").strip()
+            summary = raw_summary if raw_summary else build_brand_summary(brand, keywords=item.get("extra_keywords") or ())
+            item_txt = format_feed_item_text(
+                platform=str(item.get("platform") or ""),
+                author=author,
+                display_name=str(item.get("display_name") or ""),
+                caption=str(item.get("caption") or ""),
+                hashtags=item.get("hashtags") or (),
+                audio=str(item.get("audio") or ""),
+                search_topic=str(item.get("search_topic") or ""),
+                ocr_text=str(item.get("ocr_text") or ""),
+            )
+            active_idx.append(i)
+            pairs.append((summary, item_txt))
+
+        if not active_idx:
+            return [r if r is not None else M1TextResult(available=False, matched=False) for r in results]
+
+        t0 = time.perf_counter()
+        try:
+            assert self._text_tok is not None and self._text_sess is not None
+            enc = self._text_tok.encode_pairs_batch(pairs)
+            feed = {k: v for k, v in enc.items() if k in self._text_in_names}
+            logits_batch = np.asarray(self._text_sess.run(None, feed)[0], dtype=np.float32)
+            per_item_ms = round(((time.perf_counter() - t0) * 1000.0) / float(max(1, len(active_idx))), 2)
+
+            temps = self._text_meta.get("temperatures") or [1.0, 1.0, 1.0]
+            t_n = float(temps[0]) if len(temps) > 0 else 1.0
+            t_a = float(temps[1]) if len(temps) > 1 else 1.0
+            t_q = float(temps[2]) if len(temps) > 2 else 1.0
+            niche_thr = float(self._text_meta.get("niche_threshold", 0.70))
+            ad_thr = float(self._text_meta.get("ad_veto_threshold", 0.50))
+            qual_thr = float(self._text_meta.get("quality_min_threshold", 0.25))
+
+            for row_i, orig_i in enumerate(active_idx):
+                lg = logits_batch[row_i].reshape(-1)
+                niche_p = _sigmoid(float(lg[0]), t_n) if lg.size >= 1 else 0.0
+                ad_p = _sigmoid(float(lg[1]), t_a) if lg.size >= 2 else 0.0
+                qual_p = _sigmoid(float(lg[2]), t_q) if lg.size >= 3 else 1.0
+                if ad_p >= ad_thr:
+                    results[orig_i] = M1TextResult(
+                        available=True, matched=False, is_ad=True,
+                        niche_prob=round(niche_p, 4), ad_sponsor_prob=round(ad_p, 4), quality_prob=round(qual_p, 4),
+                        veto_reason=f"ml_ad:{ad_p:.2f}", latency_ms=per_item_ms, allow_learn_creator=False,
+                    )
+                elif qual_p < qual_thr:
+                    results[orig_i] = M1TextResult(
+                        available=True, matched=False, is_ad=False,
+                        niche_prob=round(niche_p, 4), ad_sponsor_prob=round(ad_p, 4), quality_prob=round(qual_p, 4),
+                        veto_reason=f"ml_low_quality:{qual_p:.2f}", latency_ms=per_item_ms, allow_learn_creator=False,
+                    )
+                else:
+                    matched = niche_p >= niche_thr
+                    results[orig_i] = M1TextResult(
+                        available=True, matched=matched, is_ad=False,
+                        niche_prob=round(niche_p, 4), ad_sponsor_prob=round(ad_p, 4), quality_prob=round(qual_p, 4),
+                        reason=f"ml_text:niche:{niche_p:.2f}" if matched else "",
+                        latency_ms=per_item_ms, allow_learn_creator=False,
+                    )
+        except Exception as exc:  # noqa: BLE001 - fail open safely
+            log.warning("niche_ml: M1a batch inference error (%s: %s); failing open.", type(exc).__name__, exc)
+            for orig_i in active_idx:
+                results[orig_i] = M1TextResult(available=False, matched=False, allow_learn_creator=False)
+        return [r if r is not None else M1TextResult(available=False, matched=False) for r in results]
 
     def score_frame(
         self,
