@@ -1738,6 +1738,13 @@ class InstagramWarmup:
             if getattr(self.driver, "recovered_focus", False):
                 els = self.screen.elements()
             app_els = filter_app_elements(els)
+            if (
+                any(e.says("Edit profile") or e.says("Share profile") or e.says("Grid view") for e in app_els)
+                and not is_real_video_player("instagram", app_els)
+            ):
+                self._open_reels_tab()
+                els = self.screen.elements()
+                app_els = filter_app_elements(els)
             if self._action_blocked(app_els):
                 log.warning("instagram warmup: action blocked notice seen; stopping cleanly")
                 raise SessionCutoff("action_blocked", "Instagram action blocked notice seen")
@@ -1838,7 +1845,7 @@ class InstagramWarmup:
                 item = self.driver.begin_item(
                     kind, texts=[f"{e.text} {e.desc}" for e in app_els], image_reason=img_reason,
                 )
-                quick_skip = self.spec.seed_and_steer and kind == "off"
+                quick_skip = self.spec.seed_and_steer and kind in ("off", "unknown")
                 if quick_skip:
                     item["mode"] = "quick_skip"
                     watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True

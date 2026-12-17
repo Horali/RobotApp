@@ -549,6 +549,10 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         _back_until(driver, lambda cur: bool(find_exact(cur, "Edit profile") or find(cur, "Share profile")), max_steps=3)
         poster._tap_nav("Reels")
         driver.sleep(1.5)
+        after_nav = filter_app_elements(driver.screen.elements())
+        if any(e.says("Edit profile") or e.says("Share profile") for e in after_nav):
+            poster._tap_nav("Reels")
+            driver.sleep(1.5)
 
     ok, err = _evaluate_setup_verified(fields, display_name, bio, avatar_path, verified)
     driver.emit_profile_setup(ok, dry_run=False, verified=verified, error=err)

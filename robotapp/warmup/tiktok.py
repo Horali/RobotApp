@@ -1858,7 +1858,7 @@ class TikTokWarmup:
                 item = self.driver.begin_item(
                     kind, texts=[f"{e.text} {e.desc}" for e in app_els], image_reason=img_reason,
                 )
-                if self.spec.seed_and_steer and kind == "off":
+                if self.spec.seed_and_steer and kind in ("off", "unknown"):
                     item["mode"] = "quick_skip"
                     watch_s, is_skip = self.driver.rng.uniform(1.5, 3.0), True
                 else:
