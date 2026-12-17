@@ -38,8 +38,10 @@ from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import (
+    DevloopCodeReader,
     account_in_space,
     check_account_allowed,
+    is_devloop_email,
     resolve_gmail_secret,
     resolve_secret,
 )
@@ -1204,6 +1206,11 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
             return EXIT_ERROR
         emit({"t": "info", "name": "login name", "email": email})
         args.email = email
+    if args.platform == "youtube" and is_devloop_email(email):
+        journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
+        emit({"t": "error", "reason": "YouTube login requires a Google/Gmail account, not @devloop.store"})
+        journal.set_state(job_id, "failed")
+        return EXIT_ERROR
     if args.platform == "youtube" and not account_id:
         journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
         emit({"t": "error", "reason": "no Gmail account assigned to this YouTube profile in Chameleon"})
@@ -1240,6 +1247,9 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
     enter_space(phone, args.user)
     leave = True
     try:
+        if is_devloop_email(email):
+            DevloopCodeReader.snapshot_existing(phone, app=args.platform, email=email)
+
         def code_provider() -> str:
             if args.code:
                 return args.code
@@ -1261,7 +1271,17 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
                     time.sleep(5.0)
                 print("the code file never appeared; giving up", file=sys.stderr, flush=True)
                 return ""
-            if not sys.stdin.isatty():
+            if is_devloop_email(email):
+                return DevloopCodeReader.poll_fresh_code(
+                    phone,
+                    user=args.user,
+                    email=email,
+                    app=args.platform,
+                    existing=set(),
+                    wait_s=75.0,
+                    emit=emit,
+                )
+            elif not sys.stdin.isatty():
                 return _poll_gmail_notification_code(phone, emit)
             emit({"t": "needs", "kind": "email_code", "platform": args.platform})
             print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
@@ -1350,9 +1370,80 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
 _BLOCKED_PROFILE_ID = "a71775cde9e44208b00c71b2be00fdce"
 
 
+def _cmd_account_make_alias(args: argparse.Namespace, settings: Settings) -> int:
+    """Create a random unrelated @devloop.store alias, save it, and link it to a brand."""
+    from .devloop_alias import create_and_link_alias
+    from .registry import Registry
+    from .warmup.plan import OFF_LIMITS_BRANDS
+
+    platform_arg = str(getattr(args, "platform", "") or "").strip().lower()
+    platforms = ("tiktok", "instagram") if platform_arg == "both" else (platform_arg,)
+    brand_id = (getattr(args, "brand_id", "") or "").strip()
+    brand_name = (getattr(args, "brand_name", "") or "").strip()
+    no_chameleon = bool(getattr(args, "no_chameleon", False))
+    single_pid = (getattr(args, "profile_id", "") or "").strip()
+    tt_pid = (getattr(args, "tiktok_profile_id", "") or "").strip()
+    ig_pid = (getattr(args, "instagram_profile_id", "") or "").strip()
+
+    try:
+        if brand_id:
+            bid_low = brand_id.lower()
+            if bid_low in OFF_LIMITS_BRANDS or any(bid_low == b[:8] for b in OFF_LIMITS_BRANDS):
+                raise RobotError(f"refusing protected GTA 6 Clips brand {brand_id}")
+            check_account_allowed(profile_id=brand_id)
+        for pid in (single_pid, tt_pid, ig_pid):
+            if pid:
+                check_account_allowed(profile_id=pid)
+    except RobotError as exc:
+        emit({"t": "error", "reason": str(exc)})
+        return EXIT_ERROR
+
+    profile_ids: dict[str, str] = {}
+    if single_pid and len(platforms) > 1:
+        emit({"t": "error", "reason": "use --tiktok-profile-id and/or --instagram-profile-id with --platform both (not --profile-id)"})
+        return EXIT_ERROR
+    if single_pid and len(platforms) == 1:
+        profile_ids[platforms[0]] = single_pid
+    if tt_pid:
+        profile_ids["tiktok"] = tt_pid
+    if ig_pid:
+        profile_ids["instagram"] = ig_pid
+
+    if not no_chameleon and not settings.chameleon_token:
+        emit({"t": "error", "reason": "CHAMELEON_TOKEN is not set in environment or .env (or pass --no-chameleon)"})
+        return EXIT_ERROR
+
+    chameleon = None if no_chameleon else Chameleon(settings.chameleon_url, settings.chameleon_token)
+    registry = Registry(settings.db_path)
+    try:
+        if brand_id and registry.brand(brand_id) is None:
+            emit({"t": "error", "reason": f"brand {brand_id} not found in RobotApp registry"})
+            return EXIT_ERROR
+        try:
+            result = create_and_link_alias(
+                chameleon=chameleon,
+                registry=registry,
+                brand_id=brand_id,
+                brand_name=brand_name,
+                platforms=platforms,
+                profile_ids=profile_ids,
+                handle=(getattr(args, "handle", "") or "").strip(),
+                notes=(getattr(args, "notes", "") or "").strip(),
+            )
+        except RobotError as exc:
+            emit({"t": "error", "reason": str(exc)})
+            return EXIT_ERROR
+        emit({"t": "alias", "ok": True, "registry_linked": bool(brand_id), **result})
+        return EXIT_OK
+    finally:
+        registry.close()
+
+
 def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     """Manage Google / YouTube / TikTok / Instagram accounts inside a secondary space."""
     action = args.account_action
+    if action == "make-alias":
+        return _cmd_account_make_alias(args, settings)
     app_arg = "google" if action == "google-add" else args.app
     profile_id = getattr(args, "profile_id", "") or ""
     email = (getattr(args, "email", "") or "").strip()
@@ -1397,6 +1488,9 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
             check_account_allowed(profile_id=t_pid, email=t_email)
         except RobotError as exc:
             emit({"t": "error", "reason": str(exc)})
+            return EXIT_ERROR
+        if t_app in ("youtube", "google") and is_devloop_email(t_email):
+            emit({"t": "error", "reason": f"{t_app} requires a Google/Gmail account, not @devloop.store"})
             return EXIT_ERROR
         if action in ("login", "signup", "switch") and not dry_run:
             tries = journal.account_tries_today(t_app, args.user)
@@ -1474,7 +1568,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
 
             for _, t_email, t_acct_id, _, _ in resolved_plan:
                 lower_em = t_email.lower()
-                if not lower_em.endswith("@gmail.com") or lower_em in ensured_gmails:
+                if is_devloop_email(lower_em) or not lower_em.endswith("@gmail.com") or lower_em in ensured_gmails:
                     continue
                 ensured_gmails.add(lower_em)
                 if not account_in_space(phone, args.user, t_email):
@@ -2903,6 +2997,18 @@ def parser() -> argparse.ArgumentParser:
     ac_ga.add_argument("--job", default="")
     ac_ga.set_defaults(func=cmd_account)
 
+    ac_ma = ac_sub.add_parser("make-alias", help="generate a random @devloop.store alias, save it, and link to a brand")
+    ac_ma.add_argument("--platform", choices=("tiktok", "instagram", "both"), required=True)
+    ac_ma.add_argument("--brand-id", default="")
+    ac_ma.add_argument("--brand-name", default="")
+    ac_ma.add_argument("--profile-id", default="", help="platform profile id when --platform is tiktok or instagram")
+    ac_ma.add_argument("--tiktok-profile-id", default="")
+    ac_ma.add_argument("--instagram-profile-id", default="")
+    ac_ma.add_argument("--handle", default="")
+    ac_ma.add_argument("--notes", default="")
+    ac_ma.add_argument("--no-chameleon", action="store_true", help="skip Chameleon HTTP API and link in local registry only")
+    ac_ma.set_defaults(func=cmd_account)
+
     po = sub.add_parser("post", help="post one clip")
     po.add_argument("platform", choices=("tiktok", "instagram", "youtube"))
     po.add_argument("--user", type=int, required=True)
@@ -3003,7 +3109,8 @@ def main(argv: list[str] | None = None) -> int:
     settings.ensure_dirs()
     setup(settings.logs_dir)
 
-    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "keyboard-calibrate", "clean-traces"):
+    skip_account_guard = args.command == "account" and getattr(args, "account_action", "") == "make-alias"
+    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "keyboard-calibrate", "clean-traces") and not skip_account_guard:
         if args.command == "warmup" or getattr(args, "warmup", False):
             window_mode = "warmup"
         elif args.command in ("account", "keyboard-calibrate", "clean-traces"):
@@ -3021,7 +3128,7 @@ def main(argv: list[str] | None = None) -> int:
     needs_lock = args.command in (
         "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
         "setup-next", "release", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
-    )
+    ) and not skip_account_guard
     if args.command == "screen" and (
         getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")
     ):

@@ -62,6 +62,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 - Watch variety (task in ClipMaker): `../ClipMaker/handoffs/watch-variety.md`, branch `feat/watch-variety`.
 - Phone slot swap + account guard (task in ClipMaker): `../ClipMaker/handoffs/phone-slot-swap.md`, branch `feat/phone-slot-swap`.
 - Brand files, no code edit per brand (Status: `waiting` on PM merge, ULTRA 2 Neon, worktree `RobotApp-brandfiles`, branch `feat/brand-files` pushed in 3 repos; touches ClipMaker, CustomBrowser): `handoffs/brand-files.md`.
+- Devloop `@devloop.store` email codes & alias integration (branch `feat/devloop-email-codes`, Status: `waiting` on `wrangler login` deploy; touches Devloop, ClipMaker, CustomBrowser): `handoffs/devloop-email-codes.md`.
 - TikTok Continue with Google (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-ttgoogle`): `handoffs/tiktok-google-signin.md`.
 - Phone health guard, low RAM and system ANR (Status: `active`, ULTRA 2 Neon, worktree `RobotApp-phonehealth`): `handoffs/phone-health-guard.md`.
 - Proxy research for 6 new brands (Status: `active`, ULTRA 2 Neon, docs only): `handoffs/proxy-research.md`.

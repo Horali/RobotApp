@@ -26,8 +26,11 @@ from ..secrets import Chameleon
 from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
 from .common import (
     AccountResult,
+    DevloopCodeReader,
     GmailCodeReader,
+    code_reader_for_email,
     derive_signup_identity,
+    is_devloop_email,
     non_system_elements,
     resolve_fallback_phone,
     sanitize_hierarchy_xml,
@@ -144,6 +147,9 @@ class TikTokLogin:
 
     def login(self, profile_id: str, email: str, package: str, platform: str = "tiktok") -> LoginResult:
         from ..post.permissions import grant_all
+
+        if is_devloop_email(email):
+            DevloopCodeReader.snapshot_existing(self.phone, app=platform, email=email)
 
         grant_all(self.phone, package, self.user)
         self.phone.force_stop(package, self.user)
@@ -571,7 +577,7 @@ class TikTokLogin:
         t0 = time.monotonic()
         act_name = "switch" if switch else "login"
         sec_strings = (secret.reveal(),) if secret is not None else ()
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="tiktok")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="tiktok", email=email)
 
         try:
             for _attempt in range(2 if switch else 1):
@@ -855,6 +861,18 @@ class TikTokLogin:
                 )
         elif CODE_FORM.matches(post_els) and not PASSWORD_FORM.matches(post_els):
             if dry_run:
+                if is_devloop_email(email):
+                    DevloopCodeReader.poll_fresh_code(
+                        self.phone,
+                        user=self.user,
+                        email=email,
+                        app="tiktok",
+                        existing=existing_codes,
+                        dry_run=True,
+                        wait_s=3.0,
+                        emit=self.emit,
+                        code_provider=self.code_provider,
+                    )
                 self.phone.force_stop(package, self.user)
                 return AccountResult(
                     ok=True,
@@ -965,7 +983,7 @@ class TikTokLogin:
             fb_country, fb_prefix, fb_secret = resolve_fallback_phone()
         sec_items = [s for s in (secret.reveal() if secret is not None else "", fb_secret.reveal() if fb_secret is not None else "") if s]
         sec_strings = tuple(sec_items)
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="tiktok")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="tiktok", email=email)
 
         self._clean_launch(package)
         self._birthday()
@@ -1239,6 +1257,18 @@ class TikTokLogin:
                 if capture_dir is not None:
                     self._save_clean_fixture(capture_dir / "tiktok_signup_code_form.xml", sec_strings)
                 if dry_run:
+                    if is_devloop_email(email):
+                        DevloopCodeReader.poll_fresh_code(
+                            self.phone,
+                            user=self.user,
+                            email=email,
+                            app="tiktok",
+                            existing=existing_codes,
+                            dry_run=True,
+                            wait_s=3.0,
+                            emit=self.emit,
+                            code_provider=self.code_provider,
+                        )
                     self.phone.force_stop(package, self.user)
                     return AccountResult(
                         ok=True,
@@ -2304,9 +2334,9 @@ class TikTokLogin:
         raw_override = ""
         if cp is not None:
             raw_override = (cp() or "").strip()
-        digits = re.sub(r"\D", "", raw_override)
+        digits = raw_override if re.fullmatch(r"\d{6}", raw_override) else ""
         if len(digits) != 6:
-            digits = GmailCodeReader.poll_fresh_code(
+            digits = code_reader_for_email(email).poll_fresh_code(
                 self.phone,
                 user=self.user,
                 email=email,
@@ -2322,7 +2352,7 @@ class TikTokLogin:
             raise NeedsCode("tiktok")
         els = self.screen.elements()
         if not CODE_FORM.matches(els):
-            raise RuntimeError("TikTok verification code screen was lost while reading Gmail")
+            raise RuntimeError("TikTok verification code screen was lost while reading verification code")
         code_box = next(
             (
                 e

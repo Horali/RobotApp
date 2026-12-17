@@ -20,11 +20,12 @@ from pathlib import Path
 from typing import Callable
 
 from ..adb import Phone
-from ..errors import NeedsCode, NeedsHuman
+from ..errors import NeedsCode, NeedsHuman, RobotError
 from ..log import Secret
 from ..secrets import Chameleon
 from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
 from .common import AccountResult, stop_with_dump, sync_gmail_inbox
+from .devloop import is_devloop_email
 
 log = logging.getLogger("robotapp")
 
@@ -95,6 +96,8 @@ class GoogleLogin:
     def login(self, email: str, email_account_id: str, user: int) -> LoginResult:
         """Add the brand's Google account to a space, for YouTube. Never types the Gmail password
         anywhere but Google's own password field."""
+        if is_devloop_email(email):
+            raise RobotError(f"Google login requires a Google/Gmail account, not @devloop.store ({email})")
         if not self._account_present(user, email):
             self.phone.force_stop(GMS, user)
             self.phone.force_stop("com.android.settings", user)
@@ -118,6 +121,8 @@ class GoogleLogin:
         job_id: str = "",
     ) -> AccountResult:
         """Add `email` to Android's AccountManager in `user`, and prime Gmail notifications."""
+        if is_devloop_email(email):
+            raise RobotError(f"Google account add requires a Google/Gmail account, not @devloop.store ({email})")
         t0 = time.monotonic()
         if self._account_present(user, email):
             if not dry_run:
@@ -755,6 +760,8 @@ class GoogleLogin:
 
 def ensure_gmail_ready(phone: Phone, screen: Screen, user: int, email: str = "", emit=None) -> None:
     """Ensure Gmail is enabled, allowed to notify in background, and synced on `email` in `user`."""
+    if is_devloop_email(email):
+        raise RobotError(f"Gmail cannot be used with @devloop.store alias ({email})")
     cmds = (
         f"pm enable --user {user} {GMAIL}",
         f"pm grant --user {user} {GMAIL} android.permission.POST_NOTIFICATIONS",

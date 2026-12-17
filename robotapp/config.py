@@ -77,6 +77,8 @@ class Settings:
     usb_serial: str = ""  # the robot phone's USB serial, so the cable fallback never touches another phone
     chameleon_url: str = DEFAULT_CHAMELEON
     chameleon_token: str = ""
+    devloop_url: str = ""
+    devloop_token: str = ""
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
     screen_backend: str = "u2"
     adb_persistent_socket: bool = False
@@ -111,6 +113,8 @@ class Settings:
             usb_serial=get("PHONE_USB_SERIAL") or "",
             chameleon_url=(get("CHAMELEON_API_URL") or DEFAULT_CHAMELEON).rstrip("/"),
             chameleon_token=get("CHAMELEON_TOKEN") or "",
+            devloop_url=(get("DEVLOOP_API_URL") or "").strip().rstrip("/"),
+            devloop_token=(get("DEVLOOP_API_TOKEN") or "").strip(),
             data_dir=Path(data) if data else REPO_ROOT / "data",
             screen_backend=backend,
             adb_persistent_socket=_env_bool(get("ROBOTAPP_ADB_PERSISTENT_SOCKET"), False),
@@ -145,6 +149,8 @@ class Settings:
             "serial": self.serial,
             "chameleon_url": self.chameleon_url,
             "chameleon_token": "set" if self.chameleon_token else "missing",
+            "devloop_url": self.devloop_url,
+            "devloop_token": "set" if self.devloop_token else "missing",
             "data_dir": str(self.data_dir),
             "adb_persistent_socket": self.adb_persistent_socket,
             "skip_poster_engage_with_post_stay": self.skip_poster_engage_with_post_stay,
