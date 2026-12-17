@@ -112,14 +112,21 @@
 
 ## 3. Hard Promotion Gates & Current Verdict
 
-**Gate Status:** `PENDING_COLAB_TRAINING`
+**Gate Status:** `FAIL` (**Verdict: `HOLD` — stays DEFAULT OFF behind `ROBOTAPP_ML_NICHE=1`**)
 
-| Gate | Requirement | Baseline | Status |
-|---|---|---:|---|
-| Sparse + Unseen Macro-F1 Uplift | `>= +0.10` over `niche_core.py` | `0.5279` | `PENDING_COLAB_TRAINING` |
-| Off-Niche / Cosplay / Ad FP Rate | `<= 0.50%` | `0.78%` | `PENDING_COLAB_TRAINING` |
-| `M1a` Text CPU Latency | `< 10.0 ms` p50 | `12.218 ms` (rules) | `PENDING_COLAB_TRAINING` |
-| `M1b` Vision CPU Latency | `< 40.0 ms` p50 (`< 35 ms` target) | `2690.8 ms` (WD) | `PENDING_COLAB_TRAINING` |
+Trained on Colab Blackwell `G4` (`4.5 min`, export `m1_niche_export_20261217_163450.zip`, `63.69 MB`: `M1a` `bge-small` INT8 `66.4 MB` + `M1b` `MobileNetV3-Large` INT8 `11.6 MB`), unpacked to `models/m1_niche/`, and evaluated strictly on all `13,633` frozen holdout text pairs (incl. 3 unseen brands) and `80` local frozen frames.
+
+| Gate | Requirement | Baseline (`niche_core` / `niche_image`) | Trained M1 ONNX | Status |
+|---|---|---:|---:|---|
+| **Sparse + Unseen Macro-F1 Uplift** | `>= +0.10` over baseline | `0.5279` (`18.0%` recall) | **`0.8757` (`+0.3478`, `96.7%` recall)** | **`PASS`** |
+| **Off-Niche / Cosplay / Ad FP Rate** | `<= 0.50%` | `0.78%` | `4.48%` (`niche_threshold=0.35` too loose) | **`FAIL`** |
+| **`M1a` Text CPU Latency** | `< 10.0 ms` p50 | `5.67 ms` (rules) | `10.92 ms` solo (`88.12 ms` under 6-way load) | **`FAIL`** |
+| **`M1b` Vision CPU Latency** | `< 40.0 ms` p50 (`< 35 ms` target) | `1762.2 ms` (WD) | **`0.74 ms` solo** (`40.50 ms` under 6-way load) | **`PASS` (solo)** |
+
+### Root Cause Diagnosis & Round-2 Fix Plan
+1. **Huge semantic generalization gain:** `M1a` jumped Sparse + Unseen Macro-F1 by **`+0.3478`** (`0.5279 -> 0.8757`) and overall Macro-F1 from `0.5716 -> 0.7644`, while `M1b` runs in **`0.74 ms` solo** (`2,380x` faster than WD-Tagger!).
+2. **Threshold miscalibration on unseen brands (`niche_threshold=0.35`):** Colab selected `0.35` on `val` (`0.31%` val veto FPR), which over-fired on unseen holdout brands (`4.48%` off-niche/ad/cosplay FP rate vs `<= 0.50%` gate).
+3. **Round-2 fix:** Calibrate `niche_threshold` on a brand-grouped validation split (targeting `0.75–0.88` to lock off-niche/ad/cosplay FP `<= 0.50%`), add more cross-brand hard negatives, and distill `M1a` from 12-layer `bge-small` (`10.9 ms` solo) to 6-layer `MiniLM-L6` (`< 6 ms` solo) so all 4 gates pass cleanly.
 
 ---
 

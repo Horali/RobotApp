@@ -224,6 +224,40 @@ def load_brand_profiles(presets_dir: Path | None = None) -> dict[str, BrandProfi
                 unseen_holdout_brand=False,
             )
 
+    # Fallback to robotapp.warmup.creators.BRANDS when presets/brands/*.json are absent (e.g. on main)
+    try:
+        from robotapp.warmup import creators as _creators
+
+        for bkey, entry in _creators.BRANDS.items():
+            key_low = str(bkey).strip().lower()
+            if key_low in profiles or is_off_limits_brand_ref(key_low):
+                continue
+            names = tuple(entry.get("names") or ())
+            display = str(names[0]) if names else key_low
+            if is_off_limits_brand_ref(display):
+                continue
+            kws = tuple(str(k).strip() for k in (entry.get("keywords") or ()) if str(k).strip())
+            c_names: list[str] = []
+            for c in (entry.get("main"), *(entry.get("fan_pages") or ()), *(entry.get("related") or ())):
+                if isinstance(c, dict) and c.get("name"):
+                    c_names.append(str(c["name"]))
+            pos_vis, veto_vis = infer_visual_classes_for_brand(key_low, gaming=bool(entry.get("gaming")), keywords=kws)
+            profiles[key_low] = BrandProfile(
+                brand_key=key_low,
+                brand_id=key_low,
+                name=display,
+                topic=display,
+                gaming=bool(entry.get("gaming")),
+                keywords=kws,
+                creators=tuple(dict.fromkeys(c_names)),
+                search_queries=(),
+                visual_positive_classes=pos_vis,
+                visual_veto_classes=veto_vis,
+                unseen_holdout_brand=False,
+            )
+    except Exception:  # noqa: BLE001 - optional fallback only
+        pass
+
     for extra in EXTRA_MULTI_NICHE_BRANDS:
         profiles.setdefault(extra.brand_key, extra)
     return profiles

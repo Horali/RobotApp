@@ -383,7 +383,7 @@ def supports_brand(brand: str) -> bool:
     raw = (brand or "").strip().lower()
     if not raw:
         return False
-    if any(off in raw for off in OFF_LIMITS_BRANDS):
+    if any(off in raw for off in OFF_LIMITS_BRANDS) or niche_ml.is_off_limits_brand(raw):
         return False
     if raw.startswith(_VTUBERS_BRAND_KEY) or raw in {"vtubers", "vtubers clips"}:
         return True
