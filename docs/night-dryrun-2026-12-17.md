@@ -11,7 +11,7 @@
 | --- | --- | --- | --- |
 | Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
 | Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche) |
-| Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | RUNNING | PENDING |
+| Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | **PASS** (`d2-instagram`, 241s, `avatar` ok, 1L/0F/0S/0C, 84.8% niche) | RUNNING |
 | Day 3 | PENDING | PENDING | PENDING |
 | Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
 | Day 5 | PENDING | PENDING | PENDING (+ first-post dry-run) |
@@ -98,3 +98,9 @@
 - **Expected (`tiktok_lean_5day` D2):** `niche_seeding_and_profile`, `profile_setup=["avatar"]`, L<=5, F<=2, S<=1, C=0, search<=2, off_niche=2, `@vtubersclips70`.
 - **Attempt 1 (`d2-tiktok`):** **FAIL** — `profile_setup` failed (`missing: avatar`) and `_on_profile_root` pressed Back 3x breaking Search (`search button not found`); `306/300s`, `2L/0F/0S/0C` (Bugs #4 & #5). Evidence: `data/night-dryrun-2026-12-17/d2-tiktok.jsonl`.
 - **Attempt 2 (`d2-tiktok-2`, post-`64ee686`):** **PASS** — `exit=0`, `outcome=done`, `handle=@vtubersclips70`, `watch_s=300/300`, `videos_seen=17`, `likes=2`, `follows=1` (`@oll13k`), `saves=0`, `comments=0`, `searches=1`, `off_niche=4`, `niche_watch_share=71.52%`. `profile_setup` **`ok=true` (`verified={'avatar': True}`)**; `search` (`hololive`) **`ok=true`** -> 2 verified seed profiles (`@sakamatachloe_hololive`, `@oll13k`) + 6 seed videos (`148.6s`). `PRE 42.6 C (75%) -> POST 42.9 C (75%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/d2-tiktok-2.jsonl`.
+
+### Day 2 — Instagram (`d2-instagram`, `2026-12-17 07:33–07:41 WIB`) — **PASS**
+- **Expected (`instagram_mvp_6day` D2):** `light_seed_avatar`, `profile_setup=["avatar"]`, `MODE_NEW` L<=2, S=0, F=0, C=0, search<=1, off_niche=2, `@horalixscripts8`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=horalixscripts8`, `watch_s=241/240`, `videos_seen=6`, `likes=1` (`rayon_vt`), `follows=0`, `saves=0`, `comments=0`, `comments_read=1`, `searches=1`, `off_niche=0`, `niche_watch_share=84.82%`. `profile_setup` **`ok=true` (`verified={'avatar': True}`)**; `search` (`hololive`) **`ok=true`** -> `hololiveproduction_en` + 3 seed Reels (`149.0s`).
+- **Phone:** `PRE 42.6 C (75%) -> POST 43.3 C (75%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d2-instagram.jsonl`.
