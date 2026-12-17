@@ -316,7 +316,13 @@ class TikTokWarmup:
                 if attempt < 2:
                     self.driver.sleep(0.6)
             if search_btn is None:
-                log.info("tiktok warmup: search button not found; skipping search")
+                cur_dbg = filter_app_elements(self.screen.elements())
+                sample = [
+                    (e.resource_id.rsplit("/", 1)[-1], (e.desc or "")[:28], (e.text or "")[:28], e.bounds)
+                    for e in cur_dbg
+                    if (e.desc or e.text or e.clickable) and (e.bounds[1] < height * 0.25 or e.bounds[1] > height * 0.85)
+                ][:12]
+                log.info("tiktok warmup: search button not found; skipping search; top_bot=%s", sample)
                 self.driver.emit({"t": "search_btn_missing", "app": "tiktok", "query": query})
                 return None
             if not self.driver.safe_tap(search_btn):

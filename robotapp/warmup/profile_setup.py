@@ -297,17 +297,32 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
     verified: dict[str, Any] = {}
     _, height = driver.screen.size()
     try:
-        if "avatar" in fields and avatar_path and pic_btn is not None and _apply_avatar(driver, avatar_path, suffix="ig") == "pushed":
-            if _safe_tap(driver, pic_btn):
-                driver.sleep(1.5)
-                sels = filter_app_elements(driver.screen.elements())
-                lib = find(sels, "Choose from library") or find(sels, "New profile picture")
-                if _safe_tap(driver, lib):
+        if "avatar" in fields and avatar_path:
+            if pic_btn is None:
+                log.info(
+                    "profile_setup instagram avatar button missing; eels=%s",
+                    [(e.resource_id.rsplit("/", 1)[-1], e.desc[:30], e.text[:30]) for e in eels if e.desc or e.text or "pic" in e.resource_id or "avatar" in e.resource_id][:14],
+                )
+            elif _apply_avatar(driver, avatar_path, suffix="ig") == "pushed":
+                if _safe_tap(driver, pic_btn):
                     driver.sleep(1.5)
-                    verified["avatar"] = _pick_recent_photo_and_confirm(driver)
-                else:
-                    driver.screen.press_back()
-                _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
+                    sels = filter_app_elements(driver.screen.elements())
+                    lib = (
+                        find(sels, "Choose from library")
+                        or find(sels, "Choose from gallery")
+                        or find(sels, "New profile picture")
+                        or find(sels, "Select from library")
+                    )
+                    if _safe_tap(driver, lib):
+                        driver.sleep(1.5)
+                        verified["avatar"] = _pick_recent_photo_and_confirm(driver)
+                    else:
+                        log.info(
+                            "profile_setup instagram photo sheet missing library option; sels=%s",
+                            [(e.desc[:30], e.text[:30]) for e in sels if e.desc or e.text][:12],
+                        )
+                        driver.screen.press_back()
+                    _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
 
         if "name" in fields and display_name:
             eels = filter_app_elements(driver.screen.elements())
@@ -401,11 +416,43 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         driver.sleep(0.8)
         pels = filter_app_elements(driver.screen.elements())
 
-    ep_btn = find_exact(pels, "Edit profile") or find(pels, "Edit profile")
-    name_inline = next((e for e in pels if e.enabled and e.resource_id.endswith(":id/teq")), None)
-    bio_inline = next((e for e in pels if e.enabled and e.resource_id.endswith((":id/tax", ":id/tbw"))), None)
+    width, height = driver.screen.size()
+    ep_btn = (
+        find_exact(pels, "Edit profile")
+        or find(pels, "Edit profile")
+        or next(
+            (
+                e
+                for e in pels
+                if e.enabled and e.says("Edit") and e.bounds[1] < height * 0.16 and e.bounds[0] < width * 0.25
+            ),
+            None,
+        )
+    )
+    name_inline = next((e for e in pels if e.enabled and e.resource_id.endswith((":id/teq", ":id/tdz"))), None)
+    bio_inline = next(
+        (
+            e
+            for e in pels
+            if e.enabled
+            and (
+                e.resource_id.endswith((":id/tb5", ":id/tbw"))
+                or (e.clickable and e.resource_id.endswith(":id/tax"))
+                or e.says("Add bio")
+            )
+        ),
+        None,
+    )
     photo_inline = next(
-        (e for e in pels if e.enabled and (e.resource_id.endswith((":id/tbm", ":id/bw8")) or e.says("Profile photo"))),
+        (
+            e
+            for e in pels
+            if e.enabled
+            and (
+                e.resource_id.endswith((":id/by_", ":id/tbm", ":id/bw8"))
+                or (e.says("Profile photo") and e.bounds[2] - e.bounds[0] >= 120)
+            )
+        ),
         None,
     )
 
@@ -429,14 +476,23 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
         return ok
 
     verified_live: dict[str, Any] = {}
-    _, height = driver.screen.size()
     in_edit_screen = False
     if ep_btn is not None and _safe_tap(driver, ep_btn):
         driver.sleep(1.5)
-        in_edit_screen = True
+        after_ep = filter_app_elements(driver.screen.elements())
+        in_edit_screen = any(e.says("Edit profile") for e in after_ep) or (
+            any(e.says("Change photo") or e.says("Edit photo") or e.says("Bio") for e in after_ep)
+            and not any(e.says("Following") or e.says("Follower") or e.says("Followers") for e in after_ep)
+        )
 
     def _on_profile_root(cur: list[Element]) -> bool:
-        return any(e.says("Followers") or e.resource_id.endswith((":id/teq", ":id/taw")) for e in cur)
+        return any(
+            e.says("Followers")
+            or e.says("Follower")
+            or e.says("Following")
+            or e.resource_id.endswith((":id/teq", ":id/taw", ":id/ta5", ":id/tdz", ":id/tb5", ":id/by_"))
+            for e in cur
+        )
 
     def _on_step_screen(cur: list[Element]) -> bool:
         if in_edit_screen:
@@ -448,32 +504,53 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
     try:
         if "avatar" in fields and avatar_path and _apply_avatar(driver, avatar_path, suffix="tt") == "pushed":
             cur = filter_app_elements(driver.screen.elements())
-            p_target = (
-                (find(cur, "Change photo") or find(cur, "photo") or find(cur, "avatar"))
-                if in_edit_screen
-                else next((e for e in cur if e.enabled and e.resource_id.endswith((":id/tbm", ":id/bw8"))), None)
-            )
+            if in_edit_screen:
+                p_target = (
+                    find(cur, "Change photo")
+                    or find(cur, "Edit photo")
+                    or find(cur, "Add photo")
+                    or find(cur, "Profile photo")
+                    or find(cur, "photo")
+                    or find(cur, "avatar")
+                    or next((e for e in cur if e.enabled and e.resource_id.endswith((":id/by_", ":id/tbm", ":id/bw8"))), None)
+                )
+            else:
+                p_target = (
+                    next((e for e in cur if e.enabled and e.clickable and e.resource_id.endswith((":id/by_", ":id/tbm", ":id/bw8"))), None)
+                    or next((e for e in cur if e.enabled and e.says("Profile photo") and e.bounds[2] - e.bounds[0] >= 120), None)
+                    or find(cur, "Change photo")
+                    or find(cur, "Profile photo")
+                )
             if p_target is not None and _safe_tap(driver, p_target):
                 driver.sleep(1.5)
                 sels = filter_app_elements(driver.screen.elements())
                 up = (
                     find(sels, "Select from gallery")
+                    or find(sels, "Choose from gallery")
                     or find(sels, "Upload photo")
+                    or find(sels, "Select photo")
                     or find(sels, "Change photo")
                     or find(sels, "Edit photo")
+                    or find(sels, "Add photo")
                 )
                 if up is not None:
                     _safe_tap(driver, up)
                     driver.sleep(1.5)
                 verified_live["avatar"] = _pick_recent_photo_and_confirm(driver)
                 _back_until(driver, _on_step_screen, max_steps=3)
+            else:
+                log.info(
+                    "profile_setup tiktok avatar target missing (in_edit=%s); cur=%s",
+                    in_edit_screen,
+                    [(e.resource_id.rsplit("/", 1)[-1], e.desc[:30], e.text[:30]) for e in cur if e.desc or e.text][:14],
+                )
 
         if "name" in fields and display_name:
             cur = filter_app_elements(driver.screen.elements())
             n_target = (
                 (find_exact(cur, "Name") or find(cur, "Name"))
                 if in_edit_screen
-                else next((e for e in cur if e.enabled and e.resource_id.endswith(":id/teq")), None)
+                else next((e for e in cur if e.enabled and e.resource_id.endswith((":id/teq", ":id/tdz"))), None)
             )
             if n_target is not None and (n_target.text or "").strip() == display_name[:30]:
                 verified_live["name"] = display_name[:30]
@@ -502,7 +579,12 @@ def setup_tiktok_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
             b_target = (
                 (find_exact(cur, "Bio") or find(cur, "Bio"))
                 if in_edit_screen
-                else next((e for e in cur if e.enabled and e.resource_id.endswith((":id/tax", ":id/tbw"))), None)
+                else (
+                    next((e for e in cur if e.enabled and e.resource_id.endswith((":id/tb5", ":id/tbw"))), None)
+                    or next((e for e in cur if e.enabled and e.clickable and e.resource_id.endswith(":id/tax")), None)
+                    or find(cur, "Add bio")
+                    or find_exact(cur, "Bio")
+                )
             )
             if b_target is not None and (b_target.text or "").strip() == bio[:80]:
                 verified_live["bio"] = True
