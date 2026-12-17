@@ -32,13 +32,20 @@ from ml.screen_guard.colab.package_bundle import (
     unpack_trained_artifacts,
     verify_bundle,
 )
-from ml.screen_guard.colab.public_datasets import generate_synthetic_visual_augmentations
+from ml.screen_guard.colab.public_datasets import (
+    apply_visual_domain_randomization,
+    generate_synthetic_visual_augmentations,
+    render_rotation_captcha_overlay,
+    render_webview_captcha_overlay,
+)
 from ml.screen_guard.colab.train_tree_guard import (
     compute_effective_class_weights,
     fit_temperature_scaling,
     validate_student_backbone,
 )
+from ml.screen_guard.colab.train_vision_guard import compute_balanced_sample_weights
 from ml.screen_guard.eval import compute_multiclass_metrics
+from ml.screen_guard.synth import generate_m2a_programmatic_split
 from robotapp import popups, recovery, screen_guard_ml
 from robotapp.adb import Battery
 from robotapp.fake import FakePhone, FakeScreen, fake_guard
@@ -764,3 +771,93 @@ def test_eval_multiclass_metrics_sanity() -> None:
     assert m["accuracy"] == 0.75
     assert m["present_classes"] == 3
     assert 0.7 < m["macro_f1"] < 0.85
+
+
+# ---------------------------------------------------------------------------
+# 5. Round-2 Upgrades: Status-Bar Filter, Programmatic Synthesizer, Vision & Sampler
+# ---------------------------------------------------------------------------
+
+
+def test_serializer_strips_ambient_systemui_status_bar_but_preserves_full_shade_and_app_tabs() -> None:
+    fg_tree = [
+        Element(text="6:14 AM", resource_id="com.android.systemui:id/clock", package="com.android.systemui", bounds=(24, 18, 180, 68)),
+        Element(desc="Android System notification: Wireless debugging connected", package="com.android.systemui", bounds=(200, 18, 250, 68)),
+        Element(desc="VPN on.", package="com.android.systemui", bounds=(780, 18, 830, 68)),
+        Element(desc="Back", package="com.android.systemui", bounds=(160, 2290, 320, 2420), clickable=True),
+        Element(desc="Home", resource_id="com.instagram.android:id/feed_tab", package="com.instagram.android", bounds=(0, 2220, 216, 2340), clickable=True),
+        Element(text="Your story", resource_id="com.instagram.android:id/avatar", package="com.instagram.android", bounds=(30, 220, 220, 410), clickable=True),
+    ]
+    summary, feats = serialize_elements(fg_tree, platform="instagram")
+    assert "Wireless debugging" not in summary
+    assert "VPN on" not in summary
+    assert "[SYS]" not in summary
+    assert "Home" in feats.button_text
+    assert "Your story" in feats.button_text
+
+    shade_tree = [
+        Element(text="Wi-Fi", resource_id="com.android.systemui:id/qs_tile_0", package="com.android.systemui", bounds=(40, 180, 480, 310), clickable=True),
+        Element(text="Notifications", resource_id="com.android.systemui:id/notif_header", package="com.android.systemui", bounds=(40, 840, 480, 920)),
+        Element(text="Clear all", resource_id="com.android.systemui:id/dismiss_text", package="com.android.systemui", bounds=(780, 1980, 1020, 2060), clickable=True),
+    ]
+    shade_summary, shade_feats = serialize_elements(shade_tree, platform="android")
+    assert "[SYS]" in shade_summary
+    assert "Wi-Fi" in shade_feats.system_text
+    assert "Notifications" in shade_feats.system_text
+
+
+def test_r2_programmatic_m2a_synthesizer_covers_all_classes_and_enforces_zero_leakage() -> None:
+    small_targets = {lbl: 24 for lbl in SCREEN_STATE_LABELS}
+    blocked_phrase = "hololive mystery puzzle box review"
+    popups_json = Path(__file__).resolve().parents[1] / "robotapp" / "popups.json"
+
+    train_rows = generate_m2a_programmatic_split(
+        split="train",
+        popups_path=popups_json,
+        targets=small_targets,
+        blocked_phrases={blocked_phrase},
+        seed=101,
+    )
+    train_groups = {r["group_id"] for r in train_rows}
+    train_shas = {r["text_sha256"] for r in train_rows}
+    val_rows = generate_m2a_programmatic_split(
+        split="val",
+        popups_path=popups_json,
+        targets={lbl: 12 for lbl in SCREEN_STATE_LABELS},
+        blocked_groups=train_groups,
+        blocked_text_shas=train_shas,
+        blocked_phrases={blocked_phrase},
+        seed=202,
+    )
+
+    assert {r["screen_state"] for r in train_rows} == set(SCREEN_STATE_LABELS)
+    assert {r["popup_action"] for r in train_rows} == set(POPUP_ACTION_LABELS)
+    assert {r["guard0_safety"] for r in train_rows} == set(GUARD0_LABELS)
+    assert {r["screen_state"] for r in val_rows} == set(SCREEN_STATE_LABELS)
+    assert train_groups.isdisjoint({r["group_id"] for r in val_rows})
+    assert train_shas.isdisjoint({r["text_sha256"] for r in val_rows})
+    assert all(blocked_phrase not in r["text"].lower() for r in train_rows + val_rows)
+
+    with pytest.raises(ValueError, match="REFUSED"):
+        generate_m2a_programmatic_split(split="frozen_test", targets={"feed_home": 2})
+
+
+def test_r2_vision_overlays_clamped_weights_and_balanced_sampler() -> None:
+    import random
+
+    rng = random.Random(7)
+    base = Image.new("RGB", (360, 820), (35, 50, 75))
+    rot = render_rotation_captcha_overlay(base, rng, split="train")
+    web = render_webview_captcha_overlay(base, rng, split="val")
+    aug = apply_visual_domain_randomization(rot.resize((224, 224)), rng)
+    assert rot.mode == "RGB" and rot.size[0] >= 360
+    assert web.mode == "RGB" and web.size[0] >= 360
+    assert aug.mode == "RGB" and aug.size == (224, 224)
+
+    clamped = compute_effective_class_weights([0] * 100 + [1] * 1, num_classes=2, max_weight_ratio=4.0)
+    assert clamped[1] / clamped[0] <= 4.01
+
+    sw = compute_balanced_sample_weights([0, 0, 0, 0, 1])
+    assert abs(sum(sw[:4]) - sw[4]) < 1e-4
+
+    nb_raw = (Path(__file__).resolve().parents[1] / "ml" / "screen_guard" / "colab" / NOTEBOOK_FILENAME).read_text(encoding="utf-8")
+    assert "m2_screen_guard_bundle_r2_" in nb_raw
