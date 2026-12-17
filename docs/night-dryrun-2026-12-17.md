@@ -12,8 +12,8 @@
 | **Neg Account Guard** | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
 | **Day 1** | **PASS** (`d1-tiktok`, 482/480s, 3L/1S/0F/0C, 67.0% niche) | **PASS** (`d1-instagram`, 420/420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche, 6 seed Shorts) |
 | **Day 2** | **PASS** (`d2-tiktok-2`, 300/300s, `avatar` ok, 6 seed videos, 2L/1F/0S/0C, 71.5% niche) | **PASS** (`d2-instagram`, 241/240s, `avatar` ok, 3 seed Reels, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240/240s, 0L/1Sub/0C, 80.9% niche) |
-| **Day 3** | **IN PROGRESS** (`d3-tiktok-6` proved true-positive `action_blocked` on 0/8 dropped 12-17 likes; running `d3-tiktok-7` with real `engagement_ledger` stuck like `shoto` next) | **PASS** (`d3-instagram-6`, 300/300s, `bio` ok, 3 seed Reels `@kobokanaeru`, 1C `@admiraltrina`, 0F, 88.4% niche, 0 health warnings) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
-| **Day 4** | **PENDING** — warmup + `first_post_checks` (`like_stick`, `fyp_niche_min_60pct`, `account_check_clean`) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **RUNNING** (`d4-youtube`, `-WatchS 480 -ForceFirstPost`: `bio` + `feed_niche_min_70pct` + long-form `seed_watch`) |
+| **Day 3** | **RUNNING** (`d3-tiktok-9` after Bugs #18 & #21; `d3-tiktok-6` already proved true-positive `action_blocked` on 0/8 dropped 12-17 likes, `d3-tiktok-7` proved positive `stuck=1` on `shoto`) | **PASS** (`d3-instagram-6`, 300/300s, `bio` ok, 3 seed Reels `@kobokanaeru`, 1C `@admiraltrina`, 0F, 88.4% niche, 0 health warnings) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
+| **Day 4** | **PENDING** — warmup + `first_post_checks` (`like_stick`, `fyp_niche_min_60pct`, `account_check_clean`) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **PASS** (`d4-youtube-3`, 357/360s, `bio` ok, `@fuwamococh` Bug #19 + 1Sub + `kind="long"` 197.6s + 3 Shorts, 90.1% niche, `first_post` feed ok; `d4-youtube` also logged `kind="long"` x2 199s/121s) |
 | **Day 5** | **PENDING** — `post_launch_maintenance` | **PENDING** — `deep_warm` | **PENDING** — warmup + `first_post_checks` |
 | **Day 6** | N/A (5-day plan) | **PENDING** — warmup + `first_post_checks` | N/A (5-day plan) |
 | **First-Post `--dry-run`** | **PASS** (`fp-tiktok-2`, `outcome=dry_run`, 0 published, stopped before `Post`) | **PENDING** (`fp-instagram-3`, stop before `Share`) | **PENDING** (`fp-youtube-3`, stop before `Upload Short`) |
@@ -119,7 +119,31 @@
 15. **Bug #15 (`44cf4bb`) — MediaTek D-state cold-start `load1m` decay (`44.7 -> 38.9`) tripped `in_run_health` 3/3 even when real CPU was ~17% and `system_server` was idle:**
     - **Root cause:** `InRunHealthGuard.check_periodic()` read only `/proc/loadavg` (`light=True`); after `am switch-user 11` + TikTok cold start, MediaTek's 1m EWMA stayed `> 36` for ~100 s even while real CPU busy was `17.2%` and `system_server` was `6.8%`.
     - **Fix:** Before aborting a streak composed solely of `loadavg 1m` / benign zRAM warnings, verify against the full snapshot (`cpu_busy_pct < 85%`, `system_server < 75%`, `MemAvail >= 1536 MB`, swap `< +512 MB` / `< 88%`, `0` ANRs, `< 45 C`, `>= 25%` battery), still failing closed on any real overload or missing telemetry.
-    - **Test:** `tests/test_phone_health_guard.py` + `tests/test_redteam_phone_health_guard.py` (`64/64` passed) + **live proof on `d1-tiktok-likeprobe-3` (`in_run_health_confirmed_calm`: `cpu_busy=17.2%`, `sys_srv=6.8%`)**.
+    - **Test:** `tests/test_phone_health_guard.py` + `tests/test_redteam_phone_health_guard.py` (`64/64` passed) + **live proof on `d1-tiktok-likeprobe-3` (`cpu_busy=17.2%`, `sys_srv=6.8%`) & `d4-youtube` (`cpu_busy=12.9%`)**.
+16. **Bug #16 (`e6fe4ea`) — YouTube `setup_youtube_profile()` failed with `View channel button not found` when `You` tab restored the Channel back-stack directly:**
+    - **Root cause:** After `check channel` pushed Channel onto `You` tab's back-stack, tapping `You` again landed directly on the Channel page (`Edit channel` already visible, no `View channel` button).
+    - **Fix:** Detect `Edit channel` immediately inside `setup_youtube_profile()` and skip tapping `View channel`; retry `_back_to_feed() + _open_you()` once if neither button appears.
+    - **Test:** `tests/test_youtube_profile_and_first_post.py` + **live proof on `d4-youtube-3`**.
+17. **Bug #17 (`e6fe4ea`) — `PhoneGateReader.feed()` returned `0/0` on Android YouTube Litho Shorts:**
+    - **Root cause:** `PhoneGateReader.feed()` called a11y-only `_extract_shorts_meta()` and returned `None` on empty `raw_creator` before calling OCR fallback, terminating `feed_sample` at item 0.
+    - **Fix:** On live YouTube (`AdbPhone`), fall back to `_extract_shorts_meta_with_ocr()` when a11y creator/caption is empty, allow already-in-Shorts-player entry, and enable `feed_sample` retry tolerance.
+    - **Test:** `tests/test_youtube_profile_and_first_post.py` (`27/27` passed) + **live proof on `d4-youtube-2` (`3/5`) & `d4-youtube-3`**.
+18. **Bug #18 (`55b0b45`) — TikTok `Edit profile` Bio/Name editor returned `missing: bio` when text already matched and `Save` stayed disabled:**
+    - **Root cause:** When `in_edit_screen=True`, `setup_tiktok_profile` only compared `b_target.text` (`"Bio"`) before opening the editor, never checking `field.text == bio[:80]` inside the editor where TikTok disables `Save` for unchanged text.
+    - **Fix:** Verify matching `bio[:80]` / `display_name[:30]` inside TikTok's Bio/Name editor before and after typing, matching Instagram and YouTube behavior.
+    - **Test:** `tests/test_tiktok_profile_setup_modern_ui.py` (`8/8` passed).
+19. **Bug #19 (`67bd179`) — YouTube `_verify_seed_channel()` rejected `@FUWAMOCOch` due to RapidOCR `0`/`o` homoglyph (`@fuwam0c0ch`):**
+    - **Root cause:** RapidOCR read uppercase `O` in `@FUWAMOCOch` as digit `0` (`fuwam0c0ch`), rejecting a verified allowlisted channel whose exact title (`FUWAMOCO Ch. hololive-EN`) matched on the same header.
+    - **Fix:** Allow OCR-only (`used_ocr=True`, never a11y) same-length `0`/`o` homoglyph match ONLY when the verified channel title also matches on the same channel header.
+    - **Test:** `tests/test_youtube_profile_and_first_post.py` + **live proof on `d4-youtube-3` (`seed_profile fuwamococh ok=true` + 4 seed watches + `subscribe`)**.
+20. **Bug #20 (`67bd179`) — YouTube `setup_youtube_profile()` `bio` missed `"Add a description"` / `"Description"` rows and disabled `Save` on unchanged text:**
+    - **Root cause:** `setup_youtube_profile()` only matched `"Edit description"` and exact `"Save"`, without checking unchanged bio or fallback description labels.
+    - **Fix:** Match `"Edit description"`, `"Edit channel description"`, `"Add a description"`, and `"Description"`, recognize unchanged bio inside the editor, fall back to `_find_save_button()`, and log diagnostics on miss.
+    - **Test:** `tests/test_youtube_profile_and_first_post.py` (`9/9` passed) + **live proof on `d4-youtube-3` (`verified={'bio': True}`)**.
+21. **Bug #21 (`fe3b0f4`) — Swallowed cold-start tap on TikTok `Liked videos` tile (`opened=[('', '')]`) triggered false 36 h `action_blocked`:**
+    - **Root cause:** When cold-start load swallowed the first tap on `:id/f_g`, `_check_like_stick()` read empty `('', '')` without retrying and passed it into `evaluate_like_stick()`.
+    - **Fix:** Retry a swallowed Liked-tab tile tap once if still on the grid/empty metadata, avoid pressing Back when already on the grid, and emit `nav_miss` only if zero tiles ever loaded video metadata (still failing closed on empty tabs or any non-matching video player).
+    - **Test:** `tests/test_tiktok_like_stick_tiles.py` (`7/7` passed).
 
 ## Session Log
 
@@ -188,6 +212,12 @@
 - **Actual:** `exit=0`, `outcome=done`, `handle=horalixscripts8`, `watch_s=300/300`, `videos_seen=14`, `likes=2` (`@enochvt`, `@kirithiavt`), `follows=0`, `saves=0`, `comments=1` (real comment on `@kirithiavt`), `comments_read=1`, `searches=1` (`moonahoshinova`), `off_niche=5`, `niche_watch_share=84.97%` (`niche=7`, `unknown=0`), `profile_setup` **`ok=true` (`verified={'name': 'Marcus'}` — all 3 IG setup fields live PASS!)**.
 - **Phone:** `PRE 42.7 C (68%) -> POST 42.2 C (67%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d4-instagram.jsonl`.
+
+### Day 4 — YouTube (`2026-12-17 11:19–12:36 WIB`) — **PASS** (after Bugs #16, #17, #19, #20; live long-form `kind="long"` confirmed x3!)
+- **Expected (`youtube_aged_5day` D4):** `description_and_verify`, `profile_setup=["bio"]`, gate `feed_niche_min_70pct`, L<=3, Sub<=1, C<=1, search<=1, `@vtubersclips90`.
+- **Attempt 1 (`d4-youtube`, `-WatchS 480 -ForceFirstPost`):** `480/480s`, `93.1%` niche, `subscribe @moricalliope`, **live long-form `seed_watch` `kind="long"` x2 (`199.39s` + `120.52s`, `ui`) + 3 Shorts**, `in_run_health_confirmed_calm` (`cpu_busy=12.9%`); surfaced Bugs #16 (`View channel` back-stack) & #17 (Litho Shorts OCR `0/0` in `PhoneGateReader.feed()`).
+- **Attempt 2 (`d4-youtube-2`, post-`e6fe4ea`):** `359/360s`, `80.7%` niche, `subscribe @hakuikoyori`, **Bug #17 live PASS (`feed_niche: 3/5 = 60.0%`)**; surfaced Bugs #19 (`@fuwam0c0ch` OCR `0`/`o`) & #20 (YT description setup).
+- **Attempt 3 (`d4-youtube-3`, `12:22–12:36 WIB`, post-`67bd179`):** **PASS** — `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=357/360`, `videos_seen=15`, `subscribes=1` (`@fuwamococh`), `searches=1`, `off_niche=7`, `niche_watch_share=90.14%` (`len_from_ui=14`), `profile_setup` **`ok=true` (`verified={'bio': True}`)**, `seed_profile` **`fuwamococh` (`ok=true`, Bug #19 live PASS!)** + **3 Shorts (`32.9s`/`10.3s`/`39.4s`) + 1 long-form (`kind="long"`, `197.6s` `ui`)**, `first_post_evidence` `feed` collected (`0` health stops). `PRE 42.7 C (66%) -> POST 41.1 C (66%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/d4-youtube-3.jsonl`.
 
 ### First-Post `--dry-run` Checks (`2026-12-17 08:46–08:57 WIB`, stopped before `09:00 WIB` cutoff)
 - **Attempt 1 (`fp-tiktok`, `fp-instagram`, `fp-youtube`):** **FAIL** before touching phone (`exit=1`, `0` published) — PowerShell 5.1 wrote UTF-8 BOM on sitting JSON and `cli.py` used `encoding="utf-8"` (Bug #10, fixed in `e1acad9` + script switched to BOM-free UTF-8).
