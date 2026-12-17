@@ -184,9 +184,11 @@ class TikTokWarmup:
 
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "like_stick_check", "hints": len(hints)})
         liked_texts: list[str] = []
+        width, height = self.screen.size()
         try:
             if self.poster._tap_nav("Profile"):
                 self.driver.sleep(1.5)
+                self._dismiss_play_sheet()
                 p_els = filter_app_elements(self.screen.elements())
                 liked_tab = (
                     next(
@@ -201,9 +203,34 @@ class TikTokWarmup:
                 )
                 if liked_tab is not None:
                     self.driver.safe_tap(liked_tab)
-                    self.driver.sleep(1.5)
+                    self.driver.sleep(1.8)
                 tab_els = filter_app_elements(self.screen.elements())
                 liked_texts = [f"{e.text} {e.desc}".strip() for e in tab_els if (e.text or e.desc)]
+                tab_low = " ".join(liked_texts).lower()
+                is_empty_tab = any(m in tab_low for m in ("no liked videos", "videos you like will appear here"))
+                if not is_empty_tab and not evaluate_like_stick(hints, liked_texts).get("ok"):
+                    # TikTok's Liked tab renders a 3-column thumbnail grid with view counts only (no creator/caption);
+                    # open up to 5 tiles to verify actual liked creator/caption metadata strictly against hints.
+                    tiles = self._profile_tiles(tab_els, width, height)
+                    seen_bounds: set[tuple[int, int, int, int]] = set()
+                    for tile in tiles[:5]:
+                        if tile.bounds in seen_bounds:
+                            continue
+                        seen_bounds.add(tile.bounds)
+                        if not self.driver.safe_tap(tile):
+                            continue
+                        self.driver.sleep(1.5)
+                        v_els = filter_app_elements(self.screen.elements())
+                        creator, caption = self._extract_meta(v_els)
+                        if creator or caption:
+                            liked_texts.append(f"{creator} {caption}".strip())
+                        for ve in v_els:
+                            if ve.text or ve.desc:
+                                liked_texts.append(f"{ve.text} {ve.desc}".strip())
+                        self.screen.press_back()
+                        self.driver.sleep(1.1)
+                        if evaluate_like_stick(hints, liked_texts).get("ok"):
+                            break
         finally:
             self._return_to_foryou()
 
