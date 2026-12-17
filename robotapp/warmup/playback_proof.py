@@ -85,7 +85,7 @@ _TIME_PAIR_RE = re.compile(
 )
 _TIME_SINGLE_RE = re.compile(r"^\s*(?:(\d+):)?(\d{1,2}):(\d{2})\s*$")
 _TIME_WORDS_RE = re.compile(
-    r"(?:(\d+)\s+hours?\s*)?(?:(\d+)\s+minutes?\s*)?(?:(\d+)\s+seconds?)\s+of\s+",
+    r"(?:(\d+)\s+hours?\s*,?\s*)?(?:(\d+)\s+minutes?\s*,?\s*)?(?:(\d+)\s+seconds?)\s+of\s+(?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+",
     re.IGNORECASE,
 )
 _TIME_ID_HINTS: tuple[str, ...] = (
@@ -269,7 +269,7 @@ def extract_player_time_s(elements: list[Element]) -> float | None:
             if m_pair:
                 return _hms_to_seconds(m_pair.group(1), m_pair.group(2), m_pair.group(3))
             m_words = _TIME_WORDS_RE.search(text)
-            if m_words and is_time_control:
+            if m_words and (is_time_control or (not rid and (el.bounds[2] - el.bounds[0]) >= 500)):
                 return float(
                     int(m_words.group(1) or 0) * 3600
                     + int(m_words.group(2) or 0) * 60
@@ -833,7 +833,12 @@ def evaluate_playback_proof(
 
     time_advanced: bool | None = None
     if start_time_s is not None and end_time_s is not None:
-        time_advanced = bool(end_time_s > start_time_s)
+        if long_form:
+            time_advanced = bool(end_time_s > start_time_s)
+        else:
+            # Short looping clips (YT Shorts / IG Reels / TikTok) can wrap end_time_s < start_time_s;
+            # identical timestamps still veto as player_time_stalled, and visual motion checks still gate below.
+            time_advanced = bool(end_time_s != start_time_s)
 
     def fail(reason: str, pairs: list[dict[str, Any]] | None = None) -> PlaybackProofVerdict:
         return PlaybackProofVerdict(

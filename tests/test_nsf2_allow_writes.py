@@ -98,11 +98,17 @@ def test_guarded_like_and_inline_follow_instagram_with_allow_writes(monkeypatch)
     events: list[dict] = []
     clock = SimClock(start=100.0)
     phone = _make_vtubers_phone()
+    reel_root = Element(
+        desc="Reel by hololiveproduction_en. Double tap to play or pause.",
+        resource_id="com.instagram.android:id/clips_media_component",
+        bounds=(0, 0, 1080, 2460),
+    )
+    author_el = Element(text="hololiveproduction_en", resource_id="com.instagram.android:id/clips_author_username", bounds=(40, 1890, 520, 1960))
     like_el = Element(desc="Like", resource_id="com.instagram.android:id/like_button", bounds=(924, 940, 1056, 1072), clickable=True)
     follow_el = Element(text="Follow", desc="Follow hololive (English)", resource_id="com.instagram.android:id/inline_follow_button", bounds=(665, 1901, 868, 1987), clickable=True)
     liked_el = Element(desc="Liked", resource_id="com.instagram.android:id/like_button", bounds=(924, 940, 1056, 1072), clickable=True, selected=True)
     following_el = Element(text="Following", desc="Following hololive (English)", resource_id="com.instagram.android:id/inline_follow_button", bounds=(665, 1901, 868, 1987), clickable=True)
-    raw = _WriteScreen([like_el, follow_el], [liked_el, following_el])
+    raw = _WriteScreen([like_el, follow_el, author_el, reel_root], [liked_el, following_el, author_el, reel_root])
     guarded = bench.GuardedScreen(raw, lambda: None, lambda *_a, **_k: None, allow_writes=True)
 
     spec = build_vtubers_spec("instagram", watch_time_s=600)
@@ -174,10 +180,11 @@ def test_tiktok_like_never_picks_share_with_same_ggb_id(monkeypatch) -> None:
     events: list[dict] = []
     clock = SimClock(start=200.0)
     phone = _make_vtubers_phone("tiktok", "vtubersclips70")
+    title_el = Element(text="hololive_official", resource_id="com.zhiliaoapp.musically:id/title", bounds=(36, 1793, 380, 1859))
     share_el = Element(desc="Share video. 1,195 shares", resource_id="com.zhiliaoapp.musically:id/ggb", bounds=(888, 1719, 1080, 1899), clickable=True)
     like_el = Element(desc="Like video. 4,845 likes", resource_id="com.zhiliaoapp.musically:id/ggb", bounds=(888, 1179, 1080, 1359), clickable=True)
     follow_el = Element(desc="Follow hololive", resource_id="com.zhiliaoapp.musically:id/j40", bounds=(899, 1076, 1080, 1179), clickable=True)
-    raw = _WriteScreen([share_el, like_el, follow_el])
+    raw = _WriteScreen([title_el, share_el, like_el, follow_el])
     guarded = bench.GuardedScreen(raw, lambda: None, lambda *_a, **_k: None, allow_writes=True)
     spec = build_vtubers_spec("tiktok", watch_time_s=600)
     spec.targets["likes"] = 10

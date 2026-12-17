@@ -3051,6 +3051,10 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", exc)
         emit({"t": "error", "reason_code": "outside_window", "reason": str(exc)})
         return EXIT_OUTSIDE
+    except LockHeld as exc:
+        log.error("%s", exc)
+        emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
+        return EXIT_LOCKED
     except Exception as exc:  # noqa: BLE001 - the CLI is the top level: report, never traceback at the user
         log.exception("unexpected error")
         emit({"t": "error", "reason": f"{type(exc).__name__}: {exc}"})

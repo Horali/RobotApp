@@ -84,7 +84,7 @@ BRANDS: dict[str, dict[str, Any]] = {
         ],
         "keywords": (
             # Original baseline terms
-            "vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips",
+            "vtuber", "vtubers", "hololive", "nijisanji", "vtuber debut", "vtuber clips",
             # EN/ID/JP unambiguous VTuber terms (never bare '切り抜き')
             "vtubing", "envtuber", "jpvtuber", "idvtuber",
             "holostars", "holomem", "holomems", "holomyth", "holoadvent", "holojustice",
@@ -174,14 +174,16 @@ BRANDS: dict[str, dict[str, Any]] = {
             "juufuuteiraden", "kikiraravivi", "isakiriona", "koganeiniko", "mizumiyasu",
             "ichijouririka", "todorokihajime", "momenzuvt", "pebblesonaa", "simpostingch",
             "hiodoshiao", "tsukumosana", "samekosaba", "niminightmare", "dooby3d",
-            "mintfantome", "vallure", "v4mirai", "pipkinpippa", "rinpenrose",
+            "mintfantome", "v4mirai", "pipkinpippa", "rinpenrose",
             "shigureui", "kizunaai", "vedal987", "holoflowglow", "holodevis", "irysholoen",
         ),
         "fan_handle_patterns": (
-            r"(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|flowglow|devis|earth|tori|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|flowglow|devis|earth|tori|daily|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"(?<![a-z0-9])holocuts?(?![a-z])",
             r"(?<![a-z0-9])hologra(?![a-z])",
             r"holo(?:en|jp|id|pro|prod|x|ch|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
-            r"(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|cuts?|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+            r"(?<![a-z0-9])nijicuts?(?![a-z])",
             r"niji(?:en|jp|id|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
         ),
         "cooccur_groups": (
@@ -454,6 +456,32 @@ def _levenshtein_le_one(a: str, b: str) -> bool:
     return True
 
 
+_OCR_THIN_DROP_CHARS = frozenset({"l", "i", "t", "r"})
+
+
+def _ocr_thin_char_drop(glued: str, root: str) -> bool:
+    """True only when ``glued`` equals ``root`` minus one dropped thin OCR glyph (l/i/t/r).
+
+    Avoids arbitrary 1-char substitutions (e.g. sololive/halolive -> hololive, ironhouse -> ironmouse).
+    """
+    if len(glued) != len(root) - 1:
+        return False
+    i = j = 0
+    dropped = ""
+    while i < len(glued) and j < len(root):
+        if glued[i] == root[j]:
+            i += 1
+            j += 1
+        elif not dropped:
+            dropped = root[j]
+            j += 1
+        else:
+            return False
+    if not dropped:
+        dropped = root[-1]
+    return dropped in _OCR_THIN_DROP_CHARS
+
+
 def _ocr_skeleton(token: str) -> str:
     """Collapse sans-serif OCR lookalikes (I/l/1/| -> i, 0 -> o, $ -> s) for >=8-char root checks."""
     return (
@@ -515,11 +543,11 @@ def _ocr_fuzzy_hit(ocr_text: str, entry: dict[str, Any]) -> str:
             for lv in lig_variants:
                 lv_skel = _ocr_skeleton(lv)
                 for root, rskel in long_skeletons:
-                    if lv == root or lv_skel == rskel or (len(root) >= 8 and rskel in lv_skel):
+                    if lv == root or lv_skel == rskel:
                         return f"fuzzy:{root}"
-        # 4. Single-character edit tolerance (e.g. #holoive -> hololive) strictly on exact >=8-char roots.
+        # 4. Single dropped thin OCR glyph (e.g. #holoive -> hololive) strictly on >=8-char roots.
         for root in long_roots:
-            if _levenshtein_le_one(glued, root):
+            if _ocr_thin_char_drop(glued, root):
                 return f"fuzzy:{root}"
     return ""
 
@@ -638,6 +666,9 @@ def _fan_page_hit(text: str, entry: dict[str, Any]) -> bool:
     return bool(_fan_page_hit_reason(text, entry))
 
 
+_COOCCUR_GENERIC_ONLY = frozenset({"ina", "fauna", "gigi", "ollie", "zeta", "miko", "mio", "nene"})
+
+
 def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
     groups = entry.get("cooccur_groups") or ()
     if not groups:
@@ -647,7 +678,7 @@ def _cooccur_hit(text: str, entry: dict[str, Any]) -> str:
         return ""
     for group in groups:
         hits = sorted(words & set(group))
-        if len(hits) >= 2:
+        if len(hits) >= 2 and any(h not in _COOCCUR_GENERIC_ONLY for h in hits):
             return f"cooccur:{'+'.join(hits[:3])}"
     return ""
 

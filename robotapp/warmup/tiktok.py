@@ -1555,7 +1555,7 @@ class TikTokWarmup:
                 screen_size=self.screen.size(),
             )
             f_sig = merge_niche_signals(sig, raw_f_sig) if same_creator else raw_f_sig
-            caption = f_sig.caption or f_caption or caption
+            caption = f_sig.caption or f_caption or (caption if same_creator else "")
             combined = f"{creator} {caption}".strip()
             f_niche_text = f_sig.text or combined
             f_niche_creator = f_sig.primary_handle or creator
@@ -1734,7 +1734,7 @@ class TikTokWarmup:
                     f_owed, est_left, self.spec.test_mode
                 ) and self.driver.can_write("follow"):
                     cur = _refresh()
-                    if self._follow_creator(cur, width):
+                    if self._follow_creator(cur, width, expected_creator=creator):
                         self.driver.emit_engagement(
                             "follow",
                             f"handle:@{handle_key}",
@@ -1845,31 +1845,100 @@ class TikTokWarmup:
         self._return_to_foryou()
         return posted
 
-    def _follow_creator(self, els: list[Element], width: int) -> bool:
+    @staticmethod
+    def _find_profile_follow_state_btn(els: list[Element], labels: tuple[str, ...]) -> Element | None:
+        """Find a real clickable profile Follow/Following/Message action button (never stat counters like :id/tf5)."""
+        wanted = {lbl.casefold() for lbl in labels}
+        for e in els:
+            if not e.enabled or not e.clickable:
+                continue
+            if (e.resource_id or "").lower().endswith((":id/tf5", ":id/tf6")):
+                continue
+            for raw in (e.text, e.desc):
+                val = (raw or "").strip().casefold()
+                if val in wanted:
+                    return e
+        return None
+
+    def _profile_matches_expected_creator(self, p_els: list[Element], expected_creator: str) -> bool:
+        """Fail-closed check that an opened TikTok profile belongs to ``expected_creator`` (and not own account)."""
+        want = norm_handle(expected_creator)
+        if not want:
+            return True
+        own = set(self.spec.own_handles or ())
+        if self.spec.account_handle:
+            own.add(self.spec.account_handle)
+        if getattr(self.driver, "handle", None):
+            own.add(self.driver.handle)
+        if is_own_account(want, own):
+            return False
+        _, height = self.screen.size()
+        header_els = [e for e in p_els if e.bounds[1] < height * 0.55]
+        header_handles: set[str] = set()
+        for e in header_els:
+            for raw in (e.text, e.desc):
+                txt = (raw or "").strip()
+                if not txt:
+                    continue
+                if txt.startswith("@") or (e.resource_id or "").lower().endswith((":id/user_id", ":id/title")):
+                    nh = norm_handle(txt)
+                    if nh:
+                        header_handles.add(nh)
+        if any(is_own_account(h, own) for h in header_handles):
+            return False
+        if header_handles:
+            return any(handles_equal(h, want) for h in header_handles)
+        # Fallback: match exact normalized display name in top header if @handle not exposed.
+        want_cf = expected_creator.strip().lstrip("@").casefold()
+        return any(
+            (e.text or e.desc or "").strip().lstrip("@").casefold() == want_cf
+            for e in header_els
+            if (e.text or e.desc)
+        )
+
+    def _follow_creator(self, els: list[Element], width: int, *, expected_creator: str = "") -> bool:
         avatar = next(
             (e for e in els if e.enabled and e.bounds[0] >= width * 0.72 and " profile" in (e.desc or "").lower()),
             None,
         )
         if avatar is None or not self.driver.safe_tap(avatar):
             return False
+        fatal_stop = False
         try:
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline:
-                p_els = filter_app_elements(self.screen.elements())
-                if PROFILE.matches(p_els) or find_exact(p_els, "Follow") is not None:
+            clock = self.driver.clock
+            deadline = clock() + 10.0
+            while clock() < deadline:
+                rem = self.driver._remaining_window_s()
+                if rem is not None and rem <= 0.0:
+                    raise SessionCutoff("window_cutoff", "warmup deadline reached while opening profile to follow")
+                raw_p = self.screen.elements()
+                self.driver.check_environment(raw_p)
+                p_els = filter_app_elements(raw_p)
+                if PROFILE.matches(p_els) or self._find_profile_follow_state_btn(p_els, ("Follow", "Follow back")) is not None:
                     break
                 self.driver.sleep(1.0)
-            p_els = filter_app_elements(self.screen.elements())
-            if find_exact(p_els, "Following") or find_exact(p_els, "Friends") or find_exact(p_els, "Requested"):
+            raw_p = self.screen.elements()
+            self.driver.check_environment(raw_p)
+            p_els = filter_app_elements(raw_p)
+            if expected_creator and not self._profile_matches_expected_creator(p_els, expected_creator):
                 return False
-            btn = find_exact(p_els, "Follow") or find_exact(p_els, "Follow back")
+            if self._find_profile_follow_state_btn(p_els, ("Following", "Friends", "Requested")):
+                return False
+            btn = self._find_profile_follow_state_btn(p_els, ("Follow", "Follow back"))
             if btn is None or not self.driver.safe_tap(btn):
                 return False
             self.driver.sleep(1.5)
-            after = filter_app_elements(self.screen.elements())
-            return bool(find_exact(after, "Following") or find_exact(after, "Friends") or find_exact(after, "Message"))
+            raw_after = self.screen.elements()
+            self.driver.check_environment(raw_after)
+            after = filter_app_elements(raw_after)
+            return bool(self._find_profile_follow_state_btn(after, ("Following", "Friends", "Requested", "Message")))
+        except BaseException as exc:
+            if _is_fatal_stop(exc):
+                fatal_stop = True
+            raise
         finally:
-            self._return_to_foryou()
+            if not fatal_stop:
+                self._return_to_foryou()
 
     _META_NON_CAPTION_IDS = (
         ":id/title",

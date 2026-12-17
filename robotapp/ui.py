@@ -935,15 +935,17 @@ class U2Screen:
                 if right > left and bottom > top:
                     self.tap_xy((left + right) // 2, (top + bottom) // 2, target_w=float(right - left))
                     return True
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
         click_fn = getattr(field, "click", None)
         if callable(click_fn):
             try:
                 _within(ACTION_TIMEOUT, click_fn, "focus text field")
                 return True
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         return False
 
     def _recover_text_focus(self, index: int = 0):
@@ -1061,19 +1063,14 @@ class U2Screen:
             _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), f"send {label} keys")
         except TimeoutError:
             # A late system ANR popup can block FastInputIME/send_keys; dismiss popups and retry one atomic set_text.
-            from .adb import AdbLinkLostError
-            from .errors import NeedsHuman, NonRecoverableStop
-            from .window import LockHeld, OutsideWindow
-
             recovered_after = self._recover_text_focus(index)
             if recovered_after is not None:
                 try:
                     _within(ACTION_TIMEOUT, lambda tf=recovered_after: tf.set_text(text), f"set {label}")
                     return
-                except (OutsideWindow, LockHeld, NeedsHuman, NonRecoverableStop, AdbLinkLostError):
-                    raise
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
             raise
         except Exception as exc:  # noqa: BLE001
             if _is_focus_error(exc):

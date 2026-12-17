@@ -1238,7 +1238,11 @@ class YouTubeWarmup:
     def _back_to_channel(self, expected_handle: str) -> None:
         _, height = self.screen.size()
         for attempt in range(4):
-            els = filter_app_elements(self.screen.elements())
+            raw = self.screen.elements()
+            self.driver.check_environment(raw)
+            if getattr(self.driver, "recovered_focus", False):
+                raw = self.screen.elements()
+            els = filter_app_elements(raw)
             has_channel_tabs = any(
                 height * 0.08 <= e.bounds[1] <= height * 0.72 and (e.says("Videos") or e.says("Shorts"))
                 for e in els
@@ -2685,7 +2689,7 @@ class YouTubeWarmup:
                     screen_size=self.screen.size(),
                 )
                 fresh_sig = merge_niche_signals(sig, raw_fresh_sig) if same_creator else raw_fresh_sig
-                title = fresh_sig.caption or f_title or title
+                title = fresh_sig.caption or f_title or (title if same_creator else "")
             combined = f"{creator} {title}".strip()
             feed_key = f"{norm_handle(creator)}|{' '.join(title.lower().split())}"
             if combined and feed_key not in seen_shorts_keys:
@@ -3408,13 +3412,16 @@ class YouTubeWarmup:
                     m = _YT_SHORTS_HANDLE_RE.search(raw_val)
                     if m:
                         handle_tok = m.group(1).rstrip(".,;:!?…·")
-                        if len(handle_tok) > 1 and any(ch.isalnum() for ch in handle_tok[1:]):
+                        if (
+                            len(handle_tok) >= 4
+                            and any(ch.isalnum() for ch in handle_tok[1:])
+                            and not _YT_CTA_WATERMARK_RE.search(raw_val)
+                        ):
                             if not creator and e.bounds[0] < width * 0.85 and e.bounds[1] >= height * 0.60:
                                 creator = handle_tok
                                 creator_y2 = e.bounds[3]
                             elif (
                                 not fallback_creator
-                                and not _YT_CTA_WATERMARK_RE.search(raw_val)
                                 and (
                                     e.resource_id != "vision:ocr"
                                     or (e.bounds[0] < width * 0.78 and e.bounds[1] >= height * 0.55)
@@ -3445,6 +3452,8 @@ class YouTubeWarmup:
                 and val != creator
                 and low not in YouTubeWarmup._SHORTS_META_IGNORE
                 and not low.startswith(("go to channel ", "subscribe to "))
+                and not _YT_CTA_WATERMARK_RE.search(val)
+                and not re.fullmatch(r"@\S{1,2}", val)
                 and not re.match(r"^search\s*[\"']", low)
                 and not re.match(r"^\d+\s+minutes?\s+\d+\s+seconds?\s+of\s+\d+\s+minutes?", low)
                 and not val.endswith(", ,")

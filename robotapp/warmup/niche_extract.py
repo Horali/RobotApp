@@ -10,7 +10,11 @@ from .base import filter_app_elements
 from .seed_steer import strip_bidi
 
 _FOLLOW_PREFIX_RE = re.compile(r"^follow\s+", re.I)
-_IG_NOISE_AUDIO_RE = re.compile(r"^(?:template from\b|original audio$|meta ai$)", re.I)
+_IG_NOISE_AUDIO_RE = re.compile(
+    r"^(?:template from\b|original audio$|meta ai$|followed by\b|liked by\b|reposted by\b|"
+    r"saved by\b|suggested for you\b|because you\b|sponsored\b|paid partnership\b)",
+    re.I,
+)
 _IG_FOLLOWED_BY_RE = re.compile(r"^followed by\s+(.+)$", re.I)
 _IG_TOPIC_IGNORE_RE = re.compile(
     r"^(?:made with edits|use template|watch full feature|not interested|interested|"
@@ -133,7 +137,7 @@ def _tt_sound_owned_by_creator(sound_owner: str, title_display: str, sound_handl
     """True when a TikTok ``original sound - <handle> by <owner>`` belongs to the video's creator."""
     raw_title = (title_display or "").strip()
     if not raw_title:
-        return True
+        return False
     title_key = _loose_name_key(raw_title)
     if not title_key:
         # Fail closed for symbol/emoji-only display names (e.g. ".." or "....") so stranger sounds never hijack handles.
@@ -145,7 +149,7 @@ def _tt_sound_owned_by_creator(sound_owner: str, title_display: str, sound_handl
             continue
         if cand == title_key:
             return True
-        if len(cand) >= 3 and len(title_key) >= 3 and (
+        if len(cand) >= 6 and len(title_key) >= 6 and (
             title_key.startswith(cand) or cand.startswith(title_key)
         ):
             return True
@@ -461,6 +465,15 @@ def _extract_tiktok_signals(
             psc_owned = _tt_sound_owned_by_creator("", display_name, sound_handle)
             if psc_owned:
                 handle_candidates.append(sound_handle)
+        elif "original sound" in psc_raw.casefold():
+            psc_is_original = True
+            cleaned_orig = _TT_SOUND_PREFIX_RE.sub("", psc_raw).strip()
+            parts = [p.strip() for p in cleaned_orig.split(" - ") if p.strip()]
+            sound_handle = parts[0] if parts else ""
+            sound_owner = parts[-1] if parts else ""
+            psc_owned = _tt_sound_owned_by_creator(sound_owner, display_name, sound_handle)
+            if psc_owned and sound_handle and re.fullmatch(r"[a-z0-9_.]{2,32}", sound_handle, re.I):
+                handle_candidates.append(sound_handle)
     if (
         clean_creator
         and any(ch.isalnum() for ch in clean_creator)
@@ -474,13 +487,13 @@ def _extract_tiktok_signals(
         if cleaned_psc and cleaned_psc.casefold() not in _TT_NOISE_AUDIO:
             audio_parts.append(cleaned_psc)
     if ptm_raw:
-        ptm_is_original = ptm_raw.casefold().startswith("original sound")
+        ptm_is_original = "original sound" in ptm_raw.casefold()
         ptm_allowed = True
         if ptm_is_original:
             if psc_is_original:
                 ptm_allowed = psc_owned
             else:
-                ptm_owner = _TT_PTM_PREFIX_RE.sub("", ptm_raw).strip()
+                ptm_owner = re.sub(r"^(?:contains:\s*)?original sound\s*(?:-\s*|by\s+)?", "", ptm_raw, flags=re.I).strip()
                 ptm_parts = [p.strip() for p in ptm_owner.split(" - ") if p.strip()]
                 ptm_handle = ptm_parts[0] if ptm_parts else ""
                 ptm_disp = ptm_parts[-1] if ptm_parts else ""
@@ -536,7 +549,7 @@ def _extract_youtube_signals(
     display_name = ""
 
     for e in app_els:
-        if e.resource_id.endswith(":id/reel_playback_loading_spinner"):
+        if e.resource_id == "vision:ocr" or e.resource_id.endswith(":id/reel_playback_loading_spinner"):
             continue
         val = _clean(e.text or e.desc)
         if not val:

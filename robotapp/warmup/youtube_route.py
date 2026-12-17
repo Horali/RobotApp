@@ -227,15 +227,20 @@ def is_blank_litho_shorts_grid(
     res_box = _results_container(app_els, width, height)
     if res_box is None:
         return False
-    if _has_results_ad(app_els, res_box.bounds):
-        return False
     rx1, ry1, rx2, ry2 = res_box.bounds
 
-    # If any clickable labeled card already exists inside :id/results, it is not a blank Litho grid.
+    # If any real clickable non-ad video/channel card already exists inside :id/results,
+    # it is not a blank Litho grid (ignore tiny filter chips and ad/Sponsored banners).
     for e in app_els:
-        if not e.area or not e.enabled:
+        if not e.area or not e.enabled or not e.clickable:
             continue
-        if e.bounds[1] >= ry1 and e.bounds[3] <= ry2 and e.clickable and (e.text or e.desc):
+        if not (e.bounds[1] >= ry1 and e.bounds[3] <= ry2):
+            continue
+        lbl = _norm(f"{e.text} {e.desc}")
+        if not lbl or _LITHO_AD_RE.search(lbl):
+            continue
+        cw, ch = e.bounds[2] - e.bounds[0], e.bounds[3] - e.bounds[1]
+        if cw >= width * 0.25 and ch >= 120:
             return False
 
     seen: set[tuple[int, int, int, int]] = set()
@@ -308,6 +313,11 @@ def _match_authorized_shorts_shelf_handle(
     if handles:
         matched = [h for h in identities if h in handles]
         return matched[0] if len(matched) == 1 and len(handles) == 1 else None
+    # First check full bounded verified titles (preserving hyphenated titles like "hololive ホロライブ - VTuber Group").
+    for handle, title in identities.items():
+        for vt in YouTubeWarmup._verified_title_variants(title):
+            if vt and re.search(rf"(?:^|[\s\-•·|,]){re.escape(vt)}(?:$|\s*[-•·|,])", low):
+                return handle
     segments = [seg.strip() for seg in re.split(r"\s*[-•·|]\s*", low) if seg.strip()]
     for handle, title in identities.items():
         vt = _norm(title)
@@ -464,15 +474,42 @@ def _verify_exact_channel_handle(worker: YouTubeWarmup, expected_handle: str, ti
         return None
     header_bottom = min(e.bounds[1] for e in profile_tabs)
 
-    def read_handles(els: list[Element]) -> set[str] | None:
+    def read_handles(els: list[Element]) -> list[tuple[int, str]] | None:
         header = [e for e in (*page, *els) if e.bounds[1] < header_bottom]
-        return {norm_handle_strict(h) for h in _youtube_header_handles(header, height)} or None
+        found: list[tuple[int, str]] = []
+        seen_h: set[str] = set()
+        for e in sorted(header, key=lambda x: (x.bounds[1], x.bounds[0])):
+            for h in _youtube_header_handles([e], height):
+                nh = norm_handle_strict(h)
+                if nh and nh not in seen_h:
+                    seen_h.add(nh)
+                    found.append((e.bounds[1], nh))
+        return found or None
 
-    handles, _, _ = worker._with_optional_ocr(read_handles)
-    if not handles or len(handles) != 1:
+    found_handles, _, _ = worker._with_optional_ocr(read_handles)
+    if not found_handles:
         return None
-    only = next(iter(handles))
-    return only if handles_equal(only, expected_handle) else None
+    # Primary channel @handle is the top-most header handle (allowing bio/sister @mentions below it,
+    # while still failing closed if the primary handle belongs to a different channel).
+    primary = found_handles[0][1]
+    return primary if handles_equal(primary, expected_handle) else None
+
+
+def _in_youtube_user(worker: YouTubeWarmup) -> bool:
+    """True only when foreground package is YouTube AND (if int user is reported) matches spec.user."""
+    fore = worker.phone.fore_app()
+    if not fore or fore[0] != YOUTUBE:
+        return False
+    expected_user = getattr(getattr(worker, "spec", None), "user", None)
+    if (
+        len(fore) >= 2
+        and isinstance(fore[1], int)
+        and not isinstance(fore[1], bool)
+        and expected_user is not None
+        and fore[1] != int(expected_user)
+    ):
+        return False
+    return True
 
 
 def _verify_shorts_player_post_state(
@@ -510,7 +547,7 @@ def recover_from_blank_shorts_grid(
     Never taps blank coordinates, never spends an extra search, and never grants
     identity, player, or search credit without verified post-state.
     """
-    if worker.phone.fore_app()[0] != YOUTUBE:
+    if not _in_youtube_user(worker):
         return GuardedRecoveryResult(ok=False, reason="unrelated_app", provenance=provenance)
 
     width, height = worker.screen.size()
@@ -533,11 +570,12 @@ def recover_from_blank_shorts_grid(
 
     # Step 1: Back out of the blank filtered grid without tapping blank coordinates.
     backed_out = False
+    raw_retained = raw
     retained_els = app_els
     for _ in range(max(1, max_back_steps)):
         worker.screen.press_back()
         worker.driver.sleep(1.0)
-        if worker.phone.fore_app()[0] != YOUTUBE:
+        if not _in_youtube_user(worker):
             return GuardedRecoveryResult(ok=False, reason="unrelated_app", backed_out=False, provenance=provenance)
         raw_retained = worker.screen.elements()
         worker.driver.check_environment(raw_retained)
@@ -575,8 +613,8 @@ def recover_from_blank_shorts_grid(
             stale_fingerprints=stale_fingerprints,
         )
     if target is None and allow_channel_refilter and reason == "no_authorized_target":
-        if worker._open_channel_filter(retained_els, height, label="Channels"):
-            if worker.phone.fore_app()[0] != YOUTUBE:
+        if worker._open_channel_filter(raw_retained, height, label="Channels"):
+            if not _in_youtube_user(worker):
                 return GuardedRecoveryResult(ok=False, reason="unrelated_app", backed_out=True, provenance=provenance)
             raw_retained = worker.screen.elements()
             worker.driver.check_environment(raw_retained)
@@ -599,7 +637,7 @@ def recover_from_blank_shorts_grid(
     if not worker.driver.safe_tap(target.element):
         return GuardedRecoveryResult(ok=False, reason="tap_failed", backed_out=True, provenance=provenance)
     worker.driver.sleep(1.5)
-    if worker.phone.fore_app()[0] != YOUTUBE:
+    if not _in_youtube_user(worker):
         return GuardedRecoveryResult(
             ok=False, reason="unrelated_app", backed_out=True, target_tapped=True, provenance=provenance
         )
@@ -661,6 +699,13 @@ def recover_from_blank_shorts_grid(
             provenance=provenance,
         )
 
+    # Refresh post_page after identity verification so tab lookup never acts on stale pre-OCR elements.
+    raw_post = worker.screen.elements()
+    worker.driver.check_environment(raw_post)
+    if getattr(worker.driver, "recovered_focus", False):
+        raw_post = worker.screen.elements()
+    post_page = filter_app_elements(raw_post)
+
     shorts_tab = next(
         (
             e
@@ -695,7 +740,7 @@ def recover_from_blank_shorts_grid(
                 provenance=provenance,
             )
         worker.driver.sleep(1.2)
-        if worker.phone.fore_app()[0] != YOUTUBE:
+        if not _in_youtube_user(worker):
             return GuardedRecoveryResult(
                 ok=False,
                 reason="unrelated_app",

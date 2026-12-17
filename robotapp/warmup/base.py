@@ -926,7 +926,11 @@ class WarmupSessionDriver:
             (rid := e.resource_id or "").startswith(
                 ("com.android.settings:", "com.android.systemui:", "com.transsion.", "android:id/")
             )
-            and rid != "android:id/content"
+            and rid not in (
+                "android:id/content",
+                "android:id/statusBarBackground",
+                "android:id/navigationBarBackground",
+            )
             for e in elements
         )
         has_sfa_id = any((e.resource_id or "").startswith("io.nekohasekai.sfa:") for e in elements)
@@ -1023,7 +1027,10 @@ class WarmupSessionDriver:
             self._last_focus_check = now
             try:
                 if hasattr(self.phone, "focused_window"):
-                    focus = self.phone.focused_window() or ""
+                    try:
+                        focus = self.phone.focused_window(timeout=5.0) or ""
+                    except TypeError:
+                        focus = self.phone.focused_window() or ""
                 else:
                     focus = self.phone.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=3.0)
             except Exception as exc:  # noqa: BLE001
@@ -1115,6 +1122,14 @@ class WarmupSessionDriver:
                         except Exception as exc:  # noqa: BLE001
                             if _is_fatal_stop(exc):
                                 raise
+                    try:
+                        after_second = self.screen.elements()
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_fatal_stop(exc):
+                            raise
+                        after_second = []
+                    if any((e.resource_id or "").startswith("com.google.android.gms:id/gh_") for e in after_second):
+                        return False
         elif trigger == "notification_shade":
             win_rem = self._remaining_window_s()
             if win_rem is not None and win_rem <= 0.0:
@@ -1156,8 +1171,15 @@ class WarmupSessionDriver:
                 if _is_fatal_stop(exc):
                     raise
             if isinstance(self.phone, AdbPhone):
+                win_rem_kg = self._remaining_window_s()
+                if win_rem_kg is not None and win_rem_kg <= 0.0:
+                    raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached before keyguard recheck")
+                kg_timeout = min(10.0, win_rem_kg) if win_rem_kg is not None else 10.0
                 try:
-                    still_locked = _keyguard_showing(self.phone)
+                    try:
+                        still_locked = _keyguard_showing(self.phone, timeout=kg_timeout)
+                    except TypeError:
+                        still_locked = _keyguard_showing(self.phone)
                 except Exception as exc:  # noqa: BLE001
                     if _is_fatal_stop(exc):
                         raise
@@ -1588,7 +1610,11 @@ class WarmupSessionDriver:
         image_reason: str = "",
     ) -> tuple[float, bool]:
         """Watch one niche short clip for 70-130% of its UI or live-measured length."""
-        texts = [f"{e.text} {e.desc}" for e in elements]
+        texts = [
+            f"{e.text} {e.desc}"
+            for e in elements
+            if not (e.resource_id or "").lower().endswith((":id/desc", ":id/clips_caption_text", ":id/title"))
+        ]
         est_len_s, len_src = estimate_clip_len_s(texts, self.spec.platform, test_mode=self.spec.test_mode)
         if (
             self.spec.platform == "tiktok"

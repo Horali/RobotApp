@@ -2096,6 +2096,7 @@ def _is_ig_comments_sheet(elements: list[Element]) -> bool:
             ":id/row_comment_textview",
             ":id/comment_composer_parent",
             ":id/layout_comment_thread_edittext",
+            ":id/layout_comment_thread_edittext_multiline",
         ))
         for e in elements
     ):
@@ -2134,24 +2135,6 @@ def sample_probe_feed(
         result.checkpoints["feed_positions_read"] = 0
         return
     gate = PhoneGateReader(worker)
-    gate.driver.check_environment()
-    refreshed = False
-    if refresh_feed:
-        refreshed = refresh_feed_tab(worker)
-        result.checkpoints["feed_refreshed"] = refreshed
-    if not refreshed:
-        worker.poster._back_to_feed()
-        height = gate.screen.size()[1]
-
-        def tab_band(element):
-            y = element.center[1]
-            return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
-
-        if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
-            if require_organic_surface:
-                result.checkpoints["organic_feed_confirmed"] = False
-            return
-
     items = []
     positions_read = 0
     feed_niche_watched = 0
@@ -2160,6 +2143,24 @@ def sample_probe_feed(
     watched_feed_ids: set[str] = set()
     min_loop_s = 18.0 if gate.platform == "youtube" else 8.0
     try:
+        gate.driver.check_environment()
+        refreshed = False
+        if refresh_feed:
+            refreshed = refresh_feed_tab(worker)
+            result.checkpoints["feed_refreshed"] = refreshed
+        if not refreshed:
+            worker.poster._back_to_feed()
+            height = gate.screen.size()[1]
+
+            def tab_band(element):
+                y = element.center[1]
+                return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
+
+            if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
+                if require_organic_surface:
+                    result.checkpoints["organic_feed_confirmed"] = False
+                return
+
         for index in range(limit):
             if deadline is not None and (deadline - now()).total_seconds() < min_loop_s:
                 break
@@ -2380,7 +2381,7 @@ def sample_probe_feed(
                             if full:
                                 from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
 
-                                write_author = creator or creator_ref
+                                write_author = creator_ref or creator
                                 maybe_like_current_niche_item(
                                     worker,
                                     elements,
@@ -2462,7 +2463,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
     result = CaseResult(f"live_{label}", app, "feed" if is_feed_only else ("search_stream" if search_stream else "seed"))
-    out = _mkdir_with_retry(out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
+    out: Path | None = None
     lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
     screen = driver = worker = watch = phone = None
     switched = zone_changed = locked = ledger_snapshotted = False
@@ -2498,6 +2499,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         guard = ProbeWindow(now, on_check=lambda _action: check_main_status_idle())
         guard.deadline = initial_deadline
         guard.check("start probe")
+        out = _mkdir_with_retry(out_dir / f"{start:%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
         data_root = WORKTREE_DATA if is_build_probe else SHARED_DATA
         ledger = default_ledger_path(data_root)
         ledger_path_used = ledger
@@ -2885,6 +2887,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             )
     if cleanup_failed:
         result.reason += "; cleanup error"
+    if out is None:
+        out = _mkdir_with_retry(out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
     report = {
         "mode": "live", "vtubers_build_probe": is_build_probe,
         "frozen_niche_sha256": digest, "output_dir": str(out),
