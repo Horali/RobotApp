@@ -1109,6 +1109,7 @@ class VisionScreen:
         self._ocr_cache_dhash: int | None = None
         self._ocr_cache_ts: float = 0.0
         self.last_stall: StallStatus = StallStatus(False, "", 0, 0)
+        self.last_ml_assessment: object | None = None
         self._cached_size: tuple[int, int] | None = None
         self._last_typed: str = ""
         self._keyboard_layout: KeyboardLayout | None = keyboard_layout
@@ -1269,11 +1270,32 @@ class VisionScreen:
             combined.extend(anchors)
         self.last_elements = combined
         self.last_xml = _elements_to_xml(combined, w, h)
+        self.last_ml_assessment = None
+        from . import screen_guard_ml
+
+        if screen_guard_ml.is_enabled():
+            try:
+                guard = screen_guard_ml.get_screen_guard()
+                if guard is not None and guard.available:
+                    self.last_ml_assessment = guard.assess(
+                        combined,
+                        frame=frame,
+                        bgr=True,
+                        platform=self.platform,
+                    )
+            except Exception as exc:  # noqa: BLE001 - deterministic fail-open fallback
+                log.debug("vision: screen_guard_ml assess skipped (%s)", exc)
         return combined
 
     def elements(self, *, force_ocr: bool = False) -> list[Element]:
         combined = self._read_elements_once(force_ocr=force_ocr)
-        if combined and not self._in_anr_heal:
+        ml_ass = self.last_ml_assessment
+        ml_blocks_auto_heal = bool(
+            ml_ass is not None
+            and getattr(ml_ass, "available", False)
+            and getattr(ml_ass, "guard0_hazard_kind", None) is not None
+        )
+        if combined and not self._in_anr_heal and not ml_blocks_auto_heal:
             from . import popups
             from .ui import _force_stop_xos_launcher
 

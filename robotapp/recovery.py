@@ -128,9 +128,26 @@ def _has_active_short_video_player(seen: list[Element]) -> bool:
     return not _has_modal_dialog_container(seen)
 
 
+_CONTENT_OR_BIO_IDS = _USER_CONTENT_IDS + (
+    ":id/bio",
+    ":id/profile_bio",
+    ":id/user_bio",
+    ":id/profile_header_bio_text",
+    ":id/comment_text",
+    ":id/comment_content",
+    ":id/video_title",
+    ":id/reel_player_title",
+)
+
+
 def _is_player_caption_node(e: Element) -> bool:
     rid = e.resource_id or ""
     return rid == "vision:ocr" or rid.endswith(_USER_CONTENT_IDS) or rid in _TIKTOK_CAPTION_IDS
+
+
+def _is_caption_or_bio_node(e: Element) -> bool:
+    rid = e.resource_id or ""
+    return rid == "vision:ocr" or rid.endswith(_CONTENT_OR_BIO_IDS) or rid in _TIKTOK_CAPTION_IDS
 
 
 def screen_words(seen: list[Element]) -> str:
@@ -150,6 +167,7 @@ def detect_non_recoverable(
     max_temp_c: float = MAX_TEMP_C,
     battery: Battery | None = None,
     check_screen: bool = True,
+    frame: Any = None,
 ) -> tuple[str, str, str] | None:
     """(scope, kind, why) for a state recovery must not touch, or None. Link-loss, battery and heat first.
 
@@ -219,23 +237,66 @@ def detect_non_recoverable(
     if "challengeactivity" in focus_low or "checkpoint" in focus_low:
         return "brand", "captcha", "app challenge/checkpoint screen is in front"
     all_words = screen_words(seen)
+    is_posting = _has(all_words, POSTING_WORDS)
+    det_hit: tuple[str, str, str] | None = None
     if _has_active_short_video_player(seen):
         # Only bare "puzzle" in active player captions/OCR is exempted (and never when a modal dialog is up).
         # Password, 2FA, logged-out, and all other CAPTCHA phrases remain checked across every node.
         ui_words = screen_words([e for e in seen if not _is_player_caption_node(e)])
         caption_words = screen_words([e for e in seen if _is_player_caption_node(e)])
         if _has(ui_words, CAPTCHA_WORDS) or _has(caption_words, _OCR_VIDEO_CAPTCHA_WORDS):
-            return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"
+            det_hit = ("brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen")
     else:
         if _has(all_words, CAPTCHA_WORDS):
-            return "brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen"
-    if _has(all_words, PASSWORD_WORDS):
-        return "brand", "password", "a password prompt is on screen"
-    if _has(all_words, CODE_WORDS):
-        return "brand", "2fa", "a verification code is asked for"
-    if _has(all_words, LOGGED_OUT_WORDS) and not _has(all_words, POSTING_WORDS):
-        return "brand", "logged_out", "the account is logged out"
-    return None
+            det_hit = ("brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen")
+    if det_hit is None and _has(all_words, PASSWORD_WORDS):
+        det_hit = ("brand", "password", "a password prompt is on screen")
+    if det_hit is None and _has(all_words, CODE_WORDS):
+        det_hit = ("brand", "2fa", "a verification code is asked for")
+    if det_hit is None and _has(all_words, LOGGED_OUT_WORDS) and not is_posting:
+        det_hit = ("brand", "logged_out", "the account is logged out")
+
+    # Optional Specialist M2 (default OFF behind ROBOTAPP_ML_SCREEN_GUARD=1, 100% deterministic fallback).
+    from . import screen_guard_ml
+
+    if not screen_guard_ml.is_enabled():
+        return det_hit
+
+    try:
+        guard = screen_guard_ml.get_screen_guard()
+        if guard is None or not guard.available:
+            return det_hit
+        det_caption_only = False
+        if det_hit is not None and not _has_modal_dialog_container(seen):
+            non_caption_words = screen_words([e for e in seen if not _is_caption_or_bio_node(e)])
+            has_non_caption_hazard = (
+                _has(non_caption_words, CAPTCHA_WORDS)
+                or _has(non_caption_words, PASSWORD_WORDS)
+                or _has(non_caption_words, CODE_WORDS)
+                or (_has(non_caption_words, LOGGED_OUT_WORDS) and not is_posting)
+            )
+            det_caption_only = not has_non_caption_hazard
+        assessment = guard.assess(
+            seen,
+            frame=frame,
+            bgr=True,
+            platform=platform or "",
+            focused_window=focus_low,
+            deterministic_hit=det_hit,
+            deterministic_caption_only=det_caption_only,
+            is_posting_screen=is_posting,
+        )
+        if not assessment.available:
+            return det_hit
+        if assessment.guard0_hazard_kind is not None:
+            return ("brand", assessment.guard0_hazard_kind, assessment.guard0_reason)
+        if assessment.caption_false_positive_cleared:
+            return None
+    except Exception as exc:  # noqa: BLE001 - deterministic fail-open fallback on ML runtime error
+        if _is_fatal_guard_error(exc):
+            raise
+        log.debug("screen_guard_ml fallback to deterministic Guard 0 (%s)", exc)
+    return det_hit
 
 
 @dataclass
@@ -331,8 +392,10 @@ class RecoveryEngine:
                     raise
 
     def _guard0(self, seen: list[Element]) -> None:
+        last_frame = getattr(self.ctx.screen, "last_frame", None)
         found = detect_non_recoverable(self.ctx.phone, seen, self.ctx.platform,
-                                       min_battery=self.ctx.min_battery, max_temp_c=self.ctx.max_temp_c)
+                                       min_battery=self.ctx.min_battery, max_temp_c=self.ctx.max_temp_c,
+                                       frame=last_frame)
         if found is None:
             return
         scope, kind, why = found
@@ -463,6 +526,24 @@ class RecoveryEngine:
     def stage_2b(self, step: Step, seen: list[Element]) -> bool:
         if not step.allow_unknown_dismiss:
             return False
+        from . import screen_guard_ml
+
+        if screen_guard_ml.is_enabled():
+            try:
+                guard = screen_guard_ml.get_screen_guard()
+                if guard is not None and guard.available:
+                    ass = guard.assess(
+                        seen,
+                        frame=getattr(self.ctx.screen, "last_frame", None),
+                        bgr=True,
+                        platform=self.ctx.platform,
+                    )
+                    if ass.available and screen_guard_ml.safe_popup_recommendation(ass) == "stop_needs_human":
+                        self._note("2b", "ml_guard0_refuse_dismiss", False, reason=ass.guard0_reason or ass.popup_action)
+                        return False
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         decision = popups.classify_unknown(seen, keep_labels=step.keep_labels)
         if decision is None:
             return False
