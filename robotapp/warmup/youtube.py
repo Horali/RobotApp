@@ -279,7 +279,10 @@ class YouTubeWarmup:
             if (spec.profile_setup or {}).get("enabled") and not self.driver.recovery_writes_blocked():
                 pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
                 if total_watch_s > 0:
-                    self.driver.watch_slice_loop(min(pre_s, total_watch_s))
+                    cap_pre = min(pre_s, max(3.0, total_watch_s * 0.05)) if spec.seed_and_steer else pre_s
+                    self.driver.begin_item("unknown", mode="quick_skip" if spec.seed_and_steer else "watch")
+                    self.driver.watch_slice_loop(min(cap_pre, total_watch_s))
+                    self.driver.end_item()
                     self.driver.videos_seen += 1
                 setup_youtube_profile(self.driver, self.poster)
 
