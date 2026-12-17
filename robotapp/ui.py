@@ -33,6 +33,7 @@ class Element:
     clickable: bool = False
     selected: bool = False
     checked: bool = False
+    package: str = ""
 
     @property
     def center(self) -> tuple[int, int]:
