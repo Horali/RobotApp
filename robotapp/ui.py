@@ -209,17 +209,20 @@ def _close_popups_adb(serial: str, *, guard: WindowGuard | None = None, phone=No
                 configured_serial=settings.serial,
             )
         phone.close_system_dialogs()
-    except Exception:  # noqa: BLE001 - best effort; the next attach tells whether it helped
-        pass
+    except Exception as exc:  # noqa: BLE001 - best effort; the next attach tells whether it helped
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
 
 
 def _force_stop_xos_launcher(serial: str, *, guard: WindowGuard | None = None, phone=None) -> None:
-    """Best-effort force-stop of Infinix XOS Launcher in the active user so ANR dialogs stop looping."""
+    """Best-effort force-stop of Infinix XOS Launcher in a secondary robot space (never User 0 or 999)."""
     try:
         if phone is None:
             if not serial or serial.startswith("fake"):
                 return
-            from .adb import AdbPhone, XOS_LAUNCHER_PACKAGE
+            from .adb import AdbPhone, XOS_LAUNCHER_PACKAGE, _read_active_user
             from .config import Settings
 
             settings = Settings.load()
@@ -231,11 +234,16 @@ def _force_stop_xos_launcher(serial: str, *, guard: WindowGuard | None = None, p
                 configured_serial=settings.serial,
             )
         else:
-            from .adb import XOS_LAUNCHER_PACKAGE
-        cur_user = phone.current_user()
+            from .adb import XOS_LAUNCHER_PACKAGE, _read_active_user
+        cur_user = _read_active_user(phone)
+        if cur_user is None or cur_user <= 0 or cur_user == 999:
+            return
         phone.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=10)
-    except Exception:  # noqa: BLE001 - best effort only
-        pass
+    except Exception as exc:  # noqa: BLE001 - best effort only
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
 
 
 _BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")

@@ -135,7 +135,11 @@ def safe_elements(screen, reconnect=None):
     """Read `screen.elements()`, calling `reconnect()` once if a transient u2 disconnect occurs."""
     try:
         return list(screen.elements())
-    except Exception:  # noqa: BLE001 - transient uiautomator2 server drop
+    except Exception as exc:  # noqa: BLE001 - transient uiautomator2 server drop
+        from ..adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         if callable(reconnect):
             fresh = reconnect()
             if fresh is not None:

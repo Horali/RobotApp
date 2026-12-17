@@ -6,6 +6,13 @@
       "platforms": ["*"],
       "match_all": ["xos launcher"],
       "match_any": ["isn't responding", "not responding", "keeps stopping", "has stopped"],
+      "exclude_match_line": [
+        "process system",
+        "system ui",
+        "systemui",
+        "android system",
+        "system_server"
+      ],
       "action": "tap_label",
       "labels": ["Close app", "Wait", "OK"],
       "fallback_back": true,
@@ -32,7 +39,9 @@
         "sfa",
         "system ui",
         "systemui",
-        "process system"
+        "process system",
+        "android system",
+        "system_server"
       ],
       "action": "tap_label",
       "labels": ["Close app", "Wait", "OK"],

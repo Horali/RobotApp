@@ -2157,6 +2157,24 @@ def test_m_c10_5_first_post_collect_and_low_notes(monkeypatch: pytest.MonkeyPatc
         encoding="utf-8",
     )
     fake_adb_phone = object.__new__(AdbPhone)
+    fake_adb_phone.serial = "fake-adb"
+
+    def _healthy_shell(cmd: str, timeout: float = 20) -> str:
+        if "/proc/meminfo" in cmd:
+            return "MemTotal: 7938048 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+        if "/proc/loadavg" in cmd:
+            return "1.20 1.10 1.00 1/500 1234\n"
+        if "dumpsys battery" in cmd:
+            return "level: 85\ntemperature: 350\nstatus: 2\n"
+        return ""
+
+    from robotapp.adb import Battery
+
+    monkeypatch.setattr(fake_adb_phone, "shell", _healthy_shell)
+    monkeypatch.setattr(fake_adb_phone, "battery", lambda: Battery(85, 35.0, "2"))
+    monkeypatch.setattr(fake_adb_phone, "focused_window", lambda: "")
+    monkeypatch.setattr(fake_adb_phone, "users", lambda: [])
+    monkeypatch.setattr("robotapp.health.batch_shell", lambda *_a, **_kw: None)
 
     class _DoneWorker:
         package = YT_PKG

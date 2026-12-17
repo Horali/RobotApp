@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .window import WIB
@@ -261,6 +261,119 @@ class Journal:
             if self.has(job_id, event, upload_id):
                 return event
         return None
+
+    def active_upload_protection(
+        self,
+        *,
+        exclude_job_id: str = "",
+        max_age_hours: float = 12.0,
+    ) -> tuple[set[str], set[int]]:
+        """Return `(protected_packages, protected_users)` for active or `unsure_after_post` uploads."""
+        platform_pkgs: dict[str, tuple[str, ...]] = {
+            "tiktok": ("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+            "instagram": ("com.instagram.android",),
+            "youtube": ("com.google.android.youtube",),
+        }
+        all_social: tuple[str, ...] = (
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.instagram.android",
+            "com.google.android.youtube",
+        )
+        cutoff = (datetime.now(WIB) - timedelta(hours=max(0.0, float(max_age_hours)))).isoformat(timespec="seconds")
+        pkgs: set[str] = set()
+        users: set[int] = set()
+
+        def _add_platform_pkgs(platform_val: object, pkg_val: object = None) -> None:
+            added = False
+            if isinstance(pkg_val, str) and pkg_val.strip():
+                pkgs.add(pkg_val.strip())
+                added = True
+            plat = str(platform_val or "").strip().lower()
+            if plat in platform_pkgs:
+                pkgs.update(platform_pkgs[plat])
+                added = True
+            if not added:
+                pkgs.update(all_social)
+
+        def _add_job_user(job_id_val: str) -> None:
+            row = self.db.execute("SELECT payload FROM jobs WHERE id = ?", (job_id_val,)).fetchone()
+            if row is None:
+                return
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except ValueError:
+                return
+            u = payload.get("user")
+            if isinstance(u, int) and not isinstance(u, bool):
+                users.add(u)
+            if isinstance(payload.get("package"), str) and payload["package"].strip():
+                pkgs.add(payload["package"].strip())
+
+        # 1. Recent `unsure_after_post` entries without a subsequent `posted` for the same upload.
+        unsure_rows = self.db.execute(
+            """
+            SELECT j.job_id, j.upload_id, j.platform, j.detail
+            FROM journal j
+            WHERE j.event = ?
+              AND j.at >= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM journal p
+                  WHERE p.event = ?
+                    AND j.upload_id IS NOT NULL
+                    AND p.upload_id = j.upload_id
+                    AND p.id > j.id
+              )
+            """,
+            (UNSURE, cutoff, POSTED),
+        ).fetchall()
+        for row in unsure_rows:
+            _add_platform_pkgs(row["platform"])
+            _add_job_user(str(row["job_id"]))
+
+        # 2. Recent `post_pressed` entries without a terminal `posted` or `failed_before_post` for that job+upload.
+        pressed_rows = self.db.execute(
+            """
+            SELECT j.job_id, j.upload_id, j.platform
+            FROM journal j
+            WHERE j.event = ?
+              AND j.at >= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM journal t
+                  WHERE t.job_id = j.job_id
+                    AND t.upload_id IS j.upload_id
+                    AND t.event IN (?, ?)
+              )
+            """,
+            (PRESSED, cutoff, POSTED, FAILED),
+        ).fetchall()
+        for row in pressed_rows:
+            _add_platform_pkgs(row["platform"])
+            _add_job_user(str(row["job_id"]))
+
+        # 3. Other recent active/unsure `post` or `sitting` jobs.
+        job_rows = self.db.execute(
+            """
+            SELECT id, kind, state, payload
+            FROM jobs
+            WHERE id != ?
+              AND kind IN ('post', 'sitting')
+              AND state IN ('running', ?)
+              AND updated_at >= ?
+            """,
+            (exclude_job_id or "", UNSURE, cutoff),
+        ).fetchall()
+        for row in job_rows:
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except ValueError:
+                payload = {}
+            u = payload.get("user")
+            if isinstance(u, int) and not isinstance(u, bool):
+                users.add(u)
+            _add_platform_pkgs(payload.get("platform"), payload.get("package"))
+
+        return pkgs, users
 
 
 def write_status(path: Path, status: dict) -> None:

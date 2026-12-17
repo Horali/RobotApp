@@ -142,6 +142,13 @@ class FakePinnedPhoneState:
             return _ok(f"{self.zone}\n")
         if shell_cmd == "dumpsys battery":
             return _ok("  level: 88\n  temperature: 360\n  status: 2\n")
+        if "__RB_BSEP_" not in shell_cmd and "/proc/meminfo" in shell_cmd:
+            return _ok(
+                "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\n"
+                "SwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+            )
+        if "__RB_BSEP_" not in shell_cmd and "/proc/loadavg" in shell_cmd:
+            return _ok("1.85 1.42 1.18 2/1120 14820\n")
         return _ok("")
 
 
