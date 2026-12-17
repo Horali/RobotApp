@@ -11,8 +11,8 @@
 | --- | --- | --- | --- |
 | Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
 | Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche) |
-| Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | **PASS** (`d2-instagram`, 241s, `avatar` ok, 1L/0F/0S/0C, 84.8% niche) | RUNNING |
-| Day 3 | PENDING | PENDING | PENDING |
+| Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | **PASS** (`d2-instagram`, 241s, `avatar` ok, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240s, 0L/1Sub/0C, 80.9% niche) |
+| Day 3 | RUNNING | PENDING | PENDING |
 | Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
 | Day 5 | PENDING | PENDING | PENDING (+ first-post dry-run) |
 | Day 6 | N/A (5-day plan) | PENDING (+ first-post dry-run) | N/A (5-day plan) |
@@ -104,3 +104,9 @@
 - **Actual:** `exit=0`, `outcome=done`, `handle=horalixscripts8`, `watch_s=241/240`, `videos_seen=6`, `likes=1` (`rayon_vt`), `follows=0`, `saves=0`, `comments=0`, `comments_read=1`, `searches=1`, `off_niche=0`, `niche_watch_share=84.82%`. `profile_setup` **`ok=true` (`verified={'avatar': True}`)**; `search` (`hololive`) **`ok=true`** -> `hololiveproduction_en` + 3 seed Reels (`149.0s`).
 - **Phone:** `PRE 42.6 C (75%) -> POST 43.3 C (75%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d2-instagram.jsonl`.
+
+### Day 2 — YouTube (`d2-youtube`, `2026-12-17 07:45–08:01 WIB`) — **PASS**
+- **Expected (`youtube_aged_5day` D2):** `longform_and_shorts_seed`, L<=2, Sub<=1, C=0, search<=1, no profile setup, `@vtubersclips90`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=240/240`, `videos_seen=53`, `likes=0`, `subscribes=1` (`@kikiraravivi`), `comments=0`, `searches=0`, `off_niche=36`, `niche_watch_share=80.91%`. Note: RapidOCR read capital `I` in `@hololiveIndonesia` as `l` (`hololivelndonesia`), so strict handle check backed out cleanly (will evaluate OCR `I`/`l` handling offline after 09:00 while keeping handle guard strict).
+- **Phone:** `PRE 42.9 C (75%) -> POST 42.8 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d2-youtube.jsonl`.
