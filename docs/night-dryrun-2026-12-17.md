@@ -13,8 +13,8 @@
 | **Day 1** | **PASS** (`d1-tiktok`, 482/480s, 3L/1S/0F/0C, 67.0% niche) | **PASS** (`d1-instagram`, 420/420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche, 6 seed Shorts) |
 | **Day 2** | **PASS** (`d2-tiktok-2`, 300/300s, `avatar` ok, 6 seed videos, 2L/1F/0S/0C, 71.5% niche) | **PASS** (`d2-instagram`, 241/240s, `avatar` ok, 3 seed Reels, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240/240s, 0L/1Sub/0C, 80.9% niche) |
 | **Day 3** | **PASS** (`d3-tiktok-10`, 287/280s, `like_stick` `stuck=1` on `shoto`, `bio` ok, 2L, `unknown=0`, 0 health stops; `d3-tiktok-6` also proved true-positive `action_blocked` on 0/8 dropped 12-17 likes) | **PASS** (`d3-instagram-6`, 300/300s, `bio` ok, 3 seed Reels `@kobokanaeru`, 1C `@admiraltrina`, 0F, 88.4% niche, 0 health warnings) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
-| **Day 4** | **PENDING** — warmup + `first_post_checks` (`like_stick`, `fyp_niche_min_60pct`, `account_check_clean`) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **PASS** (`d4-youtube-3`, 357/360s, `bio` ok, `@fuwamococh` Bug #19 + 1Sub + `kind="long"` 197.6s + 3 Shorts, 90.1% niche, `first_post` feed ok; `d4-youtube` also logged `kind="long"` x2 199s/121s) |
-| **Day 5** | **PENDING** — `post_launch_maintenance` | **PENDING** — `deep_warm` | **PENDING** — warmup + `first_post_checks` |
+| **Day 4** | **RUNNING** (`d4-tiktok`, `-WatchS 280 -S11GateRepairs`: `first_post_checks` Studio Account Check + `like_stick` + `fyp_niche_min_60pct`) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **PASS** (`d4-youtube-3`, 357/360s, `bio` ok, `@fuwamococh` Bug #19 + 1Sub + `kind="long"` 197.6s + 3 Shorts, 90.1% niche, `first_post` feed ok; `d4-youtube` also logged `kind="long"` x2 199s/121s) |
+| **Day 5** | **PENDING** — `post_launch_maintenance` | **PASS** (`d5-instagram`, 300/300s, `deep_warm`, 3 seed Reels `@moonahoshinova`, 1L `@laelunai`, 1C `@enochvt`, 0F, 91.6% niche, `unknown=0`) | **PASS** (`d5-youtube`, 306/360s, `@nerissaravencroft` 3 Shorts + `kind="long"` 201.3s, 100.0% niche, `first_post_evidence` collected, 0 health stops) |
 | **Day 6** | N/A (5-day plan) | **PENDING** — warmup + `first_post_checks` | N/A (5-day plan) |
 | **First-Post `--dry-run`** | **PASS** (`fp-tiktok-2`, `outcome=dry_run`, 0 published, stopped before `Post`) | **PENDING** (`fp-instagram-3`, stop before `Share`) | **PENDING** (`fp-youtube-3`, stop before `Upload Short`) |
 
@@ -219,6 +219,18 @@
 - **Attempt 1 (`d4-youtube`, `-WatchS 480 -ForceFirstPost`):** `480/480s`, `93.1%` niche, `subscribe @moricalliope`, **live long-form `seed_watch` `kind="long"` x2 (`199.39s` + `120.52s`, `ui`) + 3 Shorts**, `in_run_health_confirmed_calm` (`cpu_busy=12.9%`); surfaced Bugs #16 (`View channel` back-stack) & #17 (Litho Shorts OCR `0/0` in `PhoneGateReader.feed()`).
 - **Attempt 2 (`d4-youtube-2`, post-`e6fe4ea`):** `359/360s`, `80.7%` niche, `subscribe @hakuikoyori`, **Bug #17 live PASS (`feed_niche: 3/5 = 60.0%`)**; surfaced Bugs #19 (`@fuwam0c0ch` OCR `0`/`o`) & #20 (YT description setup).
 - **Attempt 3 (`d4-youtube-3`, `12:22–12:36 WIB`, post-`67bd179`):** **PASS** — `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=357/360`, `videos_seen=15`, `subscribes=1` (`@fuwamococh`), `searches=1`, `off_niche=7`, `niche_watch_share=90.14%` (`len_from_ui=14`), `profile_setup` **`ok=true` (`verified={'bio': True}`)**, `seed_profile` **`fuwamococh` (`ok=true`, Bug #19 live PASS!)** + **3 Shorts (`32.9s`/`10.3s`/`39.4s`) + 1 long-form (`kind="long"`, `197.6s` `ui`)**, `first_post_evidence` `feed` collected (`0` health stops). `PRE 42.7 C (66%) -> POST 41.1 C (66%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/d4-youtube-3.jsonl`.
+
+### Day 5 — Instagram (`d5-instagram`, `2026-12-17 13:09–13:18 WIB`) — **PASS**
+- **Expected (`instagram_mvp_6day` D5):** `deep_warm`, L<=8, S<=2, F=0, C<=1, search<=1, off_niche=1, no profile setup, `@horalixscripts8`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=horalixscripts8`, `watch_s=300/300`, `videos_seen=9`, `likes=1` (`@laelunai`), `follows=0`, `saves=0`, `comments=1` (real comment on `@enochvt`), `searches=1` (`moonahoshinova` + 3 seed Reels `48.8s`/`12.8s`/`14.8s`), `off_niche=1`, `niche_watch_share=91.63%` (`niche=8`, `unknown=0`), `in_run_health_confirmed_calm` (`0` stops).
+- **Phone:** `PRE 42.2 C (65%) -> POST 43.0 C (64%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d5-instagram.jsonl`.
+
+### Day 5 — YouTube (`d5-youtube`, `2026-12-17 13:24–13:33 WIB`) — **PASS** (all 5/5 YouTube warmup days PASS!)
+- **Expected (`youtube_aged_5day` D5):** `first_short_mobile_app`, L<=3, Sub<=1, C<=1, search<=1, no profile setup, `first_post_checks`, `@vtubersclips90`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=306/360` (`85%`), `videos_seen=4`, `likes=0`, `subscribes=0`, `comments=0`, `searches=1`, `off_niche=0`, `niche_watch_share=100.0%` (`len_from_ui=4`), `seed_profile` **`nerissaravencroft`** + **3 Shorts (`50.8s`/`24.3s`/`29.6s`) + 1 long-form (`kind="long"`, `201.3s` `ui`)**, `first_post_evidence` keys `['feed']`, `0` health stops.
+- **Phone:** `PRE 41.6 C (64%) -> POST 41.9 C (64%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d5-youtube.jsonl`.
 
 ### First-Post `--dry-run` Checks (`2026-12-17 08:46–08:57 WIB`, stopped before `09:00 WIB` cutoff)
 - **Attempt 1 (`fp-tiktok`, `fp-instagram`, `fp-youtube`):** **FAIL** before touching phone (`exit=1`, `0` published) — PowerShell 5.1 wrote UTF-8 BOM on sitting JSON and `cli.py` used `encoding="utf-8"` (Bug #10, fixed in `e1acad9` + script switched to BOM-free UTF-8).
