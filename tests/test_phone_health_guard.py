@@ -1125,5 +1125,56 @@ def test_in_run_zram_compression_with_healthy_ram_and_calm_load_warns_only_but_p
     assert any("loadavg 1m high" in i for i in snap_thrash.issues)
 
 
+def test_in_run_load_streak_confirms_calm_via_full_cpu_check_and_still_aborts_when_busy():
+    benign_mem = (
+        "MemTotal:        7748710 kB\n"
+        "MemFree:          160000 kB\n"
+        "MemAvailable:    2487603 kB\n"
+        "SwapTotal:       4244228 kB\n"
+        "SwapFree:         810500 kB\n"
+    )
+    calm_top = (
+        "Tasks: 412 total,   1 running, 411 sleeping,   0 stopped,   0 zombie\n"
+        "800%cpu  90%user   4%nice  70%sys 636%idle   0%iow   0%irq   0%sirq   0%host\n"
+        "  PID USER         PR  NI VIRT  RES  SHR S[%CPU] %MEM     TIME+ ARGS\n"
+        " 5102 u11_a201     20   0  15G 700M 110M S  39.3   9.0   1:02.11 com.zhiliaoapp.musically\n"
+    )
+    now_t = [0.0]
+    events: list[dict] = []
+    phone = FakePhone(guard=fake_guard())
+    phone.current = 11
+    phone.user_rows = ["Users:", "\tUserInfo{0:Owner:13} running", "\tUserInfo{11:vtubers:10} running"]
+    _configure_fake_phone(
+        phone,
+        meminfo=benign_mem,
+        loadavg="38.92 33.79 30.10 2/900 1234\n",
+        top=calm_top,
+    )
+    cfg = HealthConfig(in_run_check_interval_s=30.0, in_run_unhealthy_limit=3)
+    hg = InRunHealthGuard(phone, target_user=11, config=cfg, emit=events.append, clock=lambda: now_t[0], sleep=lambda _s: None)
+    for t in (30.0, 60.0, 90.0):
+        now_t[0] = t
+        hg.check_periodic()
+    assert hg.consecutive_unhealthy == 0
+    assert any(e.get("name") == "in_run_health_confirmed_calm" for e in events)
+
+    # Real CPU / system_server saturation MUST still abort immediately on strike 3.
+    _configure_fake_phone(
+        phone,
+        meminfo=benign_mem,
+        loadavg="38.92 33.79 30.10 4/900 1234\n",
+        top=YT_FX_26_TOP,
+    )
+    now_t[0] = 120.0
+    hg.check_periodic()
+    now_t[0] = 150.0
+    hg.check_periodic()
+    now_t[0] = 180.0
+    with pytest.raises(NonRecoverableStop) as exc:
+        hg.check_periodic()
+    assert exc.value.kind == "phone_unhealthy"
+
+
+
 
 

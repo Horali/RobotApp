@@ -1571,16 +1571,65 @@ class InRunHealthGuard:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _diagnostic_tail(self) -> tuple[str, str]:
-        """Best-effort full snapshot when aborting, so Queen Hora gets top CPU apps & reboot note."""
+    def _diagnostic_full(self) -> HealthSnapshot | None:
+        """Best-effort full snapshot (includes real CPU busy & system_server CPU & dumpsys ANR)."""
         try:
             full = read_health_snapshot(self.phone, config=self.config, light=False)
             self.last_snapshot = full
-            return full.needs_owner, full.reboot_note
+            return full
         except Exception as exc:  # noqa: BLE001
             if _is_fatal_health_exc(exc):
                 raise
+            return None
+
+    def _diagnostic_tail(self) -> tuple[str, str]:
+        """Best-effort full snapshot when aborting, so Queen Hora gets top CPU apps & reboot note."""
+        full = self._diagnostic_full()
+        if full is None:
             return "", ""
+        return full.needs_owner, full.reboot_note
+
+    def _full_snapshot_confirms_mediatek_calm(
+        self,
+        snap: HealthSnapshot,
+        non_anr_issues: list[str],
+        full: HealthSnapshot | None,
+    ) -> bool:
+        """True only when a light load1m/swap streak is a MediaTek D-state artifact and real CPU/RAM/ANR are calm.
+
+        Fails closed whenever full telemetry is unavailable, any non-load/swap issue is present
+        (thermal, battery, MemAvailable low, probe error, ANR), CPU busy >= max_cpu_busy_pct,
+        system_server CPU >= max_system_server_cpu_pct, or zRAM is near-full (>= +512 MB or >= 88%).
+        """
+        if full is None or snap.system_anr_focus or snap.system_anr_dumpsys:
+            return False
+        if not non_anr_issues or not all(
+            i.startswith(("loadavg 1m high", "swap high")) for i in non_anr_issues
+        ):
+            return False
+        cfg = self.config
+        if full.system_anr_focus or full.system_anr_dumpsys or full.probe_errors:
+            return False
+        if full.cpu_busy_pct is None or full.cpu_busy_pct >= cfg.max_cpu_busy_pct:
+            return False
+        if full.system_server_cpu_pct is not None and full.system_server_cpu_pct >= cfg.max_system_server_cpu_pct:
+            return False
+        if full.mem_available_mb is None or full.mem_available_mb < cfg.min_mem_available_mb:
+            return False
+        if full.temperature_c is not None and full.temperature_c >= cfg.max_temp_c:
+            return False
+        if full.battery_level is not None and full.battery_level < cfg.min_battery_pct:
+            return False
+        if full.swap_used_mb is not None and full.swap_used_mb >= cfg.in_run_max_swap_used_mb:
+            if (
+                full.swap_used_mb >= (cfg.in_run_max_swap_used_mb + 512.0)
+                or full.swap_total_mb is None
+                or full.swap_total_mb < 512.0
+                or full.swap_used_pct is None
+                or full.swap_used_pct >= 88.0
+            ):
+                return False
+        return True
 
     def record_system_anr(self, source: str, detail: str = "") -> int:
         """Count one system ANR dialog; abort cleanly with `NonRecoverableStop` once limit is reached."""
@@ -1676,7 +1725,34 @@ class InRunHealthGuard:
                         }
                     )
                 if self.consecutive_unhealthy >= self.config.in_run_unhealthy_limit:
-                    needs_owner, reboot_note = self._diagnostic_tail()
+                    full = self._diagnostic_full()
+                    if self._full_snapshot_confirms_mediatek_calm(snap, non_anr_issues, full):
+                        assert full is not None
+                        self.consecutive_unhealthy = 0
+                        log.info(
+                            "phone health: in-run load/swap streak confirmed calm by full CPU check "
+                            "(cpu_busy=%.1f%%, sys_srv=%s%%, MemAvail=%.0f MB, Swap=%.0f MB, load1m=%s)",
+                            full.cpu_busy_pct,
+                            full.system_server_cpu_pct,
+                            full.mem_available_mb,
+                            full.swap_used_mb or 0.0,
+                            full.loadavg_1m,
+                        )
+                        if self.emit is not None:
+                            self.emit(
+                                {
+                                    "t": "info",
+                                    "name": "in_run_health_confirmed_calm",
+                                    "cpu_busy_pct": full.cpu_busy_pct,
+                                    "system_server_cpu_pct": full.system_server_cpu_pct,
+                                    "mem_available_mb": full.mem_available_mb,
+                                    "swap_used_mb": full.swap_used_mb,
+                                    "loadavg_1m": full.loadavg_1m,
+                                }
+                            )
+                        return full
+                    needs_owner = full.needs_owner if full is not None else ""
+                    reboot_note = full.reboot_note if full is not None else ""
                     parts = [
                         f"in-run phone health failed {self.consecutive_unhealthy} checks in a row: "
                         f"{'; '.join(non_anr_issues)}"
