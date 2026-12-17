@@ -35,7 +35,7 @@ from .apk import ApkRejected, install as install_apk, install_bundle, verify as 
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
 from .fake import FakePhone, fake_account_guard, fake_guard, fake_swap_guard, fake_warmup_guard
-from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, preflight_health_check
+from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, preflight_health_check, reclaim_space_idle_bloat
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import (
@@ -2721,6 +2721,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 log.warning("sitting: could not set timezone %s: %s", target_tz, exc)
         if sitting.user is not None:
             enter_space(phone, sitting.user)
+            if not is_fake and not isinstance(phone, FakePhone) and sitting.user > 0:
+                reclaim_space_idle_bloat(phone, sitting.user, config=getattr(settings, "health", None))
             log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)
         def reattach():
             nonlocal screen
@@ -3056,6 +3058,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         _wake_screen(phone)
         enter_space(phone, spec.user)
         if not is_fake:
+            if spec.user > 0:
+                reclaim_space_idle_bloat(phone, spec.user, config=getattr(settings, "health", None))
             restore_stock_ime(phone, spec.user)
         if spec.user == 0:
             if not is_fake and vpn_state(phone, 0).get("up"):

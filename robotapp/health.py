@@ -106,11 +106,21 @@ _UPTIME_TEXT_RE = re.compile(
 )
 _PKG_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+$")
 
+# Non-social background bloat in a robot secondary space that wakes on user switch (Gmail, Google
+# Search, Play Store, Chrome, Android Auto, Messenger) and wastes ~1.5 GB of RAM/zRAM swap.
+# SFA VPN (`io.nekohasekai.sfa`) and User 0 / User 999 are NEVER in this list.
+ROBOT_SPACE_IDLE_BLOAT_PACKAGES: tuple[str, ...] = (
+    "com.android.chrome",
+    "com.android.vending",
+    "com.google.android.gm",
+    "com.google.android.googlequicksearchbox",
+    "com.google.android.projection.gearhead",
+    "com.facebook.orca",
+)
 # Packages in a robot secondary space that are safe to force-stop during preflight RAM reclaim.
 # SFA VPN (`io.nekohasekai.sfa`) is NEVER in this list.
 ROBOT_SPACE_RECLAIM_PACKAGES: tuple[str, ...] = (
-    "com.android.chrome",
-    "com.android.vending",
+    *ROBOT_SPACE_IDLE_BLOAT_PACKAGES,
     "com.zhiliaoapp.musically",
     "com.instagram.android",
     "com.google.android.youtube",
@@ -1346,6 +1356,42 @@ def heal_robot_spaces(
                 if _is_fatal_health_exc(exc):
                     raise
 
+    return actions
+
+
+def reclaim_space_idle_bloat(
+    phone: Any,
+    user: int | None,
+    *,
+    config: HealthConfig | None = None,
+    protected_packages: Iterable[str] = (),
+) -> list[str]:
+    """Best-effort force-stop of non-social background bloat inside a robot secondary space only.
+
+    Strictly refuses User 0, User 999, any user outside ``allowed_robot_users()``, SFA VPN,
+    system/media packages, and ``protected_packages``. Never touches social apps or uploads.
+    """
+    cfg = config or DEFAULT_HEALTH_CONFIG
+    if (
+        user is None
+        or isinstance(user, bool)
+        or user <= 0
+        or user == 999
+        or user not in set(cfg.allowed_robot_users())
+        or not hasattr(phone, "force_stop")
+    ):
+        return []
+    protected = set(NEVER_FORCE_STOP_PACKAGES) | {p for p in protected_packages if p}
+    actions: list[str] = []
+    for pkg in ROBOT_SPACE_IDLE_BLOAT_PACKAGES:
+        if pkg in protected:
+            continue
+        try:
+            phone.force_stop(pkg, user)
+            actions.append(f"force_stop:u{user}:{pkg}")
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_health_exc(exc):
+                raise
     return actions
 
 

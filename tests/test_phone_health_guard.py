@@ -1042,3 +1042,24 @@ def test_batch_shell_ignores_inline_markers_inside_process_args():
     assert "temperature: 375" in parts[1]
 
 
+def test_reclaim_space_idle_bloat_stops_secondary_bloat_only_never_user0_or_social():
+    from robotapp.health import reclaim_space_idle_bloat
+
+    phone = FakePhone(guard=fake_guard())
+    # Refuses User 0, User 999, and non-robot users
+    assert reclaim_space_idle_bloat(phone, 0) == []
+    assert reclaim_space_idle_bloat(phone, 999) == []
+    assert reclaim_space_idle_bloat(phone, 15) == []
+    assert not phone.commands
+
+    actions = reclaim_space_idle_bloat(phone, 11, protected_packages=("com.android.chrome",))
+    assert "force_stop:u11:com.google.android.gm" in actions
+    assert "force_stop:u11:com.google.android.googlequicksearchbox" in actions
+    assert "force_stop:u11:com.android.vending" in actions
+    assert "force_stop:u11:com.android.chrome" not in actions
+    assert not any("io.nekohasekai.sfa" in a for a in actions)
+    assert not any(s in a for a in actions for s in ("musically", "instagram", "youtube"))
+    assert not any("--user 0" in c for c in phone.commands)
+
+
+
