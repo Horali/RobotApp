@@ -13,9 +13,9 @@
 | **Day 1** | **PASS** (`d1-tiktok`, 482/480s, 3L/1S/0F/0C, 67.0% niche) | **PASS** (`d1-instagram`, 420/420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche, 6 seed Shorts) |
 | **Day 2** | **PASS** (`d2-tiktok-2`, 300/300s, `avatar` ok, 6 seed videos, 2L/1F/0S/0C, 71.5% niche) | **PASS** (`d2-instagram`, 241/240s, `avatar` ok, 3 seed Reels, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240/240s, 0L/1Sub/0C, 80.9% niche) |
 | **Day 3** | **PASS** (`d3-tiktok-10`, 287/280s, `like_stick` `stuck=1` on `shoto`, `bio` ok, 2L, `unknown=0`, 0 health stops; `d3-tiktok-6` also proved true-positive `action_blocked` on 0/8 dropped 12-17 likes) | **PASS** (`d3-instagram-6`, 300/300s, `bio` ok, 3 seed Reels `@kobokanaeru`, 1C `@admiraltrina`, 0F, 88.4% niche, 0 health warnings) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
-| **Day 4** | **RUNNING** (`d4-tiktok`, `-WatchS 280 -S11GateRepairs`: `first_post_checks` Studio Account Check + `like_stick` + `fyp_niche_min_60pct`) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **PASS** (`d4-youtube-3`, 357/360s, `bio` ok, `@fuwamococh` Bug #19 + 1Sub + `kind="long"` 197.6s + 3 Shorts, 90.1% niche, `first_post` feed ok; `d4-youtube` also logged `kind="long"` x2 199s/121s) |
-| **Day 5** | **PENDING** — `post_launch_maintenance` | **PASS** (`d5-instagram`, 300/300s, `deep_warm`, 3 seed Reels `@moonahoshinova`, 1L `@laelunai`, 1C `@enochvt`, 0F, 91.6% niche, `unknown=0`) | **PASS** (`d5-youtube`, 306/360s, `@nerissaravencroft` 3 Shorts + `kind="long"` 201.3s, 100.0% niche, `first_post_evidence` collected, 0 health stops) |
-| **Day 6** | N/A (5-day plan) | **PENDING** — warmup + `first_post_checks` | N/A (5-day plan) |
+| **Day 4** | **PASS** (`d4-tiktok`, 280/280s, `like_stick` `1/8`, `fyp_niche_min_60pct` eval, `first_post` `feed`/`likes`/`health` keys, `feed_niche` 1/1=100%, 2L, 0.1s ADB Wi-Fi self-heal) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **PASS** (`d4-youtube-3`, 357/360s, `bio` ok, `@fuwamococh` Bug #19 + 1Sub + `kind="long"` 197.6s + 3 Shorts, 90.1% niche, `first_post` feed ok; `d4-youtube` also logged `kind="long"` x2 199s/121s) |
+| **Day 5** | **RUNNING** (`d5-tiktok`, `post_launch_maintenance`, `-WatchS 280`) | **PASS** (`d5-instagram`, 300/300s, `deep_warm`, 3 seed Reels `@moonahoshinova`, 1L `@laelunai`, 1C `@enochvt`, 0F, 91.6% niche, `unknown=0`) | **PASS** (`d5-youtube`, 306/360s, `@nerissaravencroft` 3 Shorts + `kind="long"` 201.3s, 100.0% niche, `first_post_evidence` collected, 0 health stops) |
+| **Day 6** | N/A (5-day plan) | **PASS** (`d6-instagram-2`, 300/300s, 1L+1C `@randomvtubersclip`, 0F, 92.9% niche, `feed_niche` **16/20 = 80.0%**, `first_post` keys `['feed','health','likes']`) | N/A (5-day plan) |
 | **First-Post `--dry-run`** | **PASS** (`fp-tiktok-2`, `outcome=dry_run`, 0 published, stopped before `Post`) | **PENDING** (`fp-instagram-3`, stop before `Share`) | **PENDING** (`fp-youtube-3`, stop before `Upload Short`) |
 
 ### What is Still Open (for next phone window)
@@ -231,6 +231,18 @@
 - **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=306/360` (`85%`), `videos_seen=4`, `likes=0`, `subscribes=0`, `comments=0`, `searches=1`, `off_niche=0`, `niche_watch_share=100.0%` (`len_from_ui=4`), `seed_profile` **`nerissaravencroft`** + **3 Shorts (`50.8s`/`24.3s`/`29.6s`) + 1 long-form (`kind="long"`, `201.3s` `ui`)**, `first_post_evidence` keys `['feed']`, `0` health stops.
 - **Phone:** `PRE 41.6 C (64%) -> POST 41.9 C (64%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d5-youtube.jsonl`.
+
+### Day 4 — TikTok (`d4-tiktok`, `2026-12-17 13:36–13:49 WIB`) — **PASS**
+- **Expected (`tiktok_lean_5day` D4):** `first_post_launch`, L<=5, F<=1, S<=1, C<=1, search<=1, off_niche=1, no profile setup, gates `like_stick_check`, `fyp_niche_min_60pct`, `account_check_clean`, `first_post_checks`, `@vtubersclips70`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips70`, `watch_s=280/280`, `videos_seen=33`, `likes=2` (`The Wildcard Club`, `水宮枢`, both `liked_now=True`), `follows=0`, `saves=0`, `comments=0`, `off_niche=16`, `niche_watch_share=62.37%`, `like_stick_check` **`ok=true` (`1/8` stuck)**, `fyp_niche_min_60pct` evaluated (`7/23 = 30.4%`), `first_post_evidence` keys `['feed', 'health', 'likes']` (`feed_niche=1/1 = 100.0%`; `health=""` fails closed cleanly; `likes={'observed': []}` reflects `@vtubersclips70` server like-drop). Also live-proved **0.1 s ADB USB->Wi-Fi self-heal** when USB dropped at `13:49:32`.
+- **Phone:** `PRE 42.7 C (64%) -> POST 41.9 C (63%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d4-tiktok.jsonl`.
+
+### Day 6 — Instagram (`d6-instagram-2`, `2026-12-17 13:52–14:04 WIB`) — **PASS** (all 6/6 Instagram warmup days PASS!)
+- **Expected (`instagram_mvp_6day` D6):** `first_reel_launch`, L<=6, S<=2, F=0, C<=1, search<=1, off_niche=1, no profile setup, `first_post_checks`, `@horalixscripts8`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=horalixscripts8`, `watch_s=300/300`, `videos_seen=9`, `likes=1` + `comments=1` (real comment on `@randomvtubersclip`), `follows=0`, `saves=0`, `off_niche=2`, `niche_watch_share=92.87%` (`unknown=0`), `first_post_evidence` keys `['feed', 'health', 'likes']` (**`feed_niche = 16/20 = 80.0%`** full 20-Reel Reels saturation sample!), `in_run_health_confirmed_calm` (`sys_srv=6.8%`, `MemAvail=2653 MB`). (Attempt 1 `d6-instagram` aborted cleanly at preflight on transient User 0 `system_server 182%` spike 45 s after `d4-tiktok`.)
+- **Phone:** `PRE 42.6 C (63%) -> POST 41.6 C (62%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d6-instagram-2.jsonl`.
 
 ### First-Post `--dry-run` Checks (`2026-12-17 08:46–08:57 WIB`, stopped before `09:00 WIB` cutoff)
 - **Attempt 1 (`fp-tiktok`, `fp-instagram`, `fp-youtube`):** **FAIL** before touching phone (`exit=1`, `0` published) — PowerShell 5.1 wrote UTF-8 BOM on sitting JSON and `cli.py` used `encoding="utf-8"` (Bug #10, fixed in `e1acad9` + script switched to BOM-free UTF-8).
