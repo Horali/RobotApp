@@ -22,6 +22,7 @@ import random
 import statistics
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -34,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ml.screen_guard.colab.public_datasets import (
+    apply_visual_domain_randomization,
     fetch_public_hf_visual_subsets,
     generate_synthetic_visual_augmentations,
 )
@@ -68,17 +70,20 @@ def _resolve_img_path(raw: str, dataset_root: Path) -> Path:
 def _pil_to_chw_tensor(img: Image.Image, image_size: int, *, augment: bool = False) -> np.ndarray:
     rgb = img.convert("RGB")
     if augment:
-        # Mild brightness / contrast jitter matching real phone display variations
-        arr = np.asarray(rgb, dtype=np.float32)
-        alpha = random.uniform(0.88, 1.12)
-        beta = random.uniform(-10.0, 10.0)
-        arr = np.clip(arr * alpha + beta, 0.0, 255.0).astype(np.uint8)
-        rgb = Image.fromarray(arr, mode="RGB")
+        rgb = apply_visual_domain_randomization(rgb, random.Random(random.randrange(1 << 30)))
     if rgb.size != (image_size, image_size):
         rgb = rgb.resize((image_size, image_size), getattr(Image, "Resampling", Image).BILINEAR)
     x = np.asarray(rgb, dtype=np.float32) / 255.0
     chw = np.transpose(x, (2, 0, 1))
     return ((chw - _IMAGENET_MEAN) / _IMAGENET_STD).astype(np.float32)
+
+
+def compute_balanced_sample_weights(label_ids: Sequence[int]) -> list[float]:
+    """Compute per-sample inverse-frequency weights for balanced batch sampling (testable without torch)."""
+    cnt = Counter(int(y) for y in label_ids)
+    total = float(max(1, len(label_ids)))
+    n_cls = float(max(1, len(cnt)))
+    return [round(total / (n_cls * float(max(1, cnt[int(y)]))), 6) for y in label_ids]
 
 
 def _build_vision_backbone(backbone: str, num_classes: int) -> Any:
@@ -106,7 +111,7 @@ def train_and_export_vision_guard(args: argparse.Namespace) -> dict[str, Any]:
     import torch  # type: ignore[import-not-found]
     import torch.nn.functional as F  # type: ignore[import-not-found]
     from onnxruntime.quantization import QuantType, quantize_dynamic  # type: ignore[import-not-found]
-    from torch.utils.data import DataLoader, Dataset  # type: ignore[import-not-found]
+    from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler  # type: ignore[import-not-found]
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -184,16 +189,20 @@ def train_and_export_vision_guard(args: argparse.Namespace) -> dict[str, Any]:
     model = _build_vision_backbone(args.backbone, len(VISUAL_STATE_LABELS)).to(device)
 
     haz_boost = {VISUAL_STATE_LABEL_TO_ID[lbl]: float(args.hazard_weight) for lbl in VISUAL_HAZARD_LABELS}
+    train_y_ids = [int(r.get("visual_state_id", VISUAL_STATE_LABEL_TO_ID[r["visual_state"]])) for r in train_rows]
     cls_w = torch.tensor(
-        compute_effective_class_weights([int(r["visual_state_id"]) for r in train_rows], len(VISUAL_STATE_LABELS), boost_indices=haz_boost),
+        compute_effective_class_weights(train_y_ids, len(VISUAL_STATE_LABELS), boost_indices=haz_boost, max_weight_ratio=4.0),
         dtype=torch.float32,
         device=device,
     )
 
+    sample_weights = torch.tensor(compute_balanced_sample_weights(train_y_ids), dtype=torch.double)
+    sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(train_y_ids), replacement=True)
+
     train_loader = DataLoader(
         _VisionDataset(train_rows, augment=True),
         batch_size=args.batch_size,
-        shuffle=True,
+        sampler=sampler,
         num_workers=args.num_workers,
         pin_memory=torch.cuda.is_available(),
     )
@@ -206,7 +215,20 @@ def train_and_export_vision_guard(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
+    warmup_epochs = min(2, max(1, args.epochs // 6))
+
+    def _lr_lambda(ep_idx: int) -> float:
+        if ep_idx < warmup_epochs:
+            return float(ep_idx + 1) / float(max(1, warmup_epochs))
+        prog = float(ep_idx - warmup_epochs) / float(max(1, args.epochs - warmup_epochs))
+        return max(0.05, 0.5 * (1.0 + float(np.cos(np.pi * prog))))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
+
+    def _focal_ce(logits: torch.Tensor, target: torch.Tensor, gamma: float = 1.5) -> torch.Tensor:
+        ce = F.cross_entropy(logits, target, weight=cls_w, reduction="none", label_smoothing=0.04)
+        pt = torch.exp(-F.cross_entropy(logits, target, reduction="none"))
+        return (((1.0 - pt) ** gamma) * ce).mean()
 
     best_score = -1.0
     best_state: dict[str, torch.Tensor] | None = None
@@ -215,6 +237,7 @@ def train_and_export_vision_guard(args: argparse.Namespace) -> dict[str, Any]:
     history: list[dict[str, Any]] = []
 
     haz_ids = {VISUAL_STATE_LABEL_TO_ID[lbl] for lbl in VISUAL_HAZARD_LABELS}
+    real_val_indices = [i for i, r in enumerate(val_rows) if str(r.get("source") or "") != "synthetic_overlay"]
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -225,7 +248,7 @@ def train_and_export_vision_guard(args: argparse.Namespace) -> dict[str, Any]:
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=torch.cuda.is_available()):
                 logits = model(x)
-                loss = F.cross_entropy(logits, y, weight=cls_w, label_smoothing=0.03)
+                loss = _focal_ce(logits, y, gamma=args.focal_gamma)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -245,12 +268,18 @@ def train_and_export_vision_guard(args: argparse.Namespace) -> dict[str, Any]:
         haz_tp = sum(1 for a, b in zip(all_y, preds) if a in haz_ids and b in haz_ids)
         haz_fn = sum(1 for a, b in zip(all_y, preds) if a in haz_ids and b not in haz_ids)
         haz_rec = haz_tp / float(max(1, haz_tp + haz_fn))
-        score = 0.55 * haz_rec + 0.45 * macro_f1
+        real_f1 = (
+            compute_macro_f1_ids([all_y[i] for i in real_val_indices], [preds[i] for i in real_val_indices], len(VISUAL_STATE_LABELS))
+            if real_val_indices
+            else macro_f1
+        )
+        score = 0.40 * haz_rec + 0.35 * macro_f1 + 0.25 * real_f1
         ep = {
             "epoch": epoch,
             "train_loss": round(run_loss / max(1, len(train_loader)), 4),
             "val_visual_hazard_recall": round(haz_rec, 4),
             "val_macro_f1": macro_f1,
+            "val_real_macro_f1": real_f1,
             "score": round(score, 4),
         }
         history.append(ep)
@@ -267,8 +296,8 @@ def train_and_export_vision_guard(args: argparse.Namespace) -> dict[str, Any]:
 
     out_dir = Path(args.output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    y_val = [int(r["visual_state_id"]) for r in val_rows]
-    cal = fit_temperature_scaling(best_val_logits, y_val)
+    y_val = [int(r.get("visual_state_id", VISUAL_STATE_LABEL_TO_ID[r["visual_state"]])) for r in val_rows]
+    cal = fit_temperature_scaling(best_val_logits, y_val, t_min=0.5, t_max=5.0)
 
     # Export FP32 ONNX with MANDATORY dynamo=False + TypeError fallback
     fp32_path = out_dir / "m2b_vision_fp32.onnx"
@@ -360,14 +389,15 @@ def build_cli_parser() -> argparse.ArgumentParser:
     ap.add_argument("--work-dir", type=Path, default=Path("/content/m2_work_aug"))
     ap.add_argument("--backbone", default="mobilenet_v3_small", choices=list(VISION_BACKBONES))
     ap.add_argument("--image-size", type=int, default=224)
-    ap.add_argument("--epochs", type=int, default=12)
+    ap.add_argument("--epochs", type=int, default=18)
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--eval-batch-size", type=int, default=128)
-    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lr", type=float, default=4e-4)
     ap.add_argument("--weight-decay", type=float, default=1e-4)
-    ap.add_argument("--hazard-weight", type=float, default=2.5)
-    ap.add_argument("--synth-per-class-train", type=int, default=320)
-    ap.add_argument("--synth-per-class-val", type=int, default=64)
+    ap.add_argument("--focal-gamma", type=float, default=1.5)
+    ap.add_argument("--hazard-weight", type=float, default=2.0)
+    ap.add_argument("--synth-per-class-train", type=int, default=180)
+    ap.add_argument("--synth-per-class-val", type=int, default=0)
     ap.add_argument("--fetch-public-hf", action="store_true")
     ap.add_argument("--public-max-per-source", type=int, default=800)
     ap.add_argument("--num-workers", type=int, default=2)
