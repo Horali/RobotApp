@@ -30,6 +30,12 @@ from .clip_length import LiveClipLengthTracker, find_seekbar_info
 from .creators import is_niche as brand_is_niche
 from .creators import known_brand, niche_reason, niche_terms
 from .learned_creators import DEFAULT_LEARNED_CREATORS_PATH, load_learned_handles, observe_matched_clip
+from .niche_core import (
+    GAMING_WORDS,
+    brand_entry,
+    is_off_limits_brand,
+    own_keywords,
+)
 from .plan import (
     G2G_BRAND_ID,
     OFF_LIMITS_BRANDS,
@@ -216,6 +222,8 @@ class WarmupSpec:
         brand_name = str(body.get("brand") or "").strip()
         if (
             brand_id in OFF_LIMITS_BRANDS
+            or is_off_limits_brand(brand_id)
+            or is_off_limits_brand(brand_name)
             or brand_files.is_off_limits_ref(brand_id)
             or brand_files.is_off_limits_ref(brand_name)
         ):
@@ -268,10 +276,13 @@ class WarmupSpec:
         if not queries and brand_doc is not None:
             queries = list(brand_doc["niche"].get("search_queries") or [])
         persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
-        kw = niche_keywords(queries, persona_kw or None)
-        brand_ref = brand_id if known_brand(brand_id) else str(body.get("brand") or "")
-        if known_brand(brand_ref):
+        kw = set(own_keywords(persona_kw, queries))
+        brand_ref = brand_id if known_brand(brand_id) else brand_name
+        entry = brand_entry(brand_ref)
+        if entry is not None:
             # S2: the brand's creator list joins the persona words; generic gaming words only for gaming brands.
+            if entry.get("gaming"):
+                kw |= set(GAMING_WORDS)
             kw = niche_terms(brand_ref, kw)
         own = {norm_handle(str(h)) for h in (body.get("own_handles") or []) if norm_handle(str(h))}
         engaged: dict[str, set[str]] = {}

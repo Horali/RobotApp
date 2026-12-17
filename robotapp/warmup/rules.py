@@ -29,6 +29,14 @@ RULES: dict[str, dict[str, Any]] = {
         "value": (1.0, 1.08),
         "src": "Recipe:79 (100% full watch); +0-8% overshoot = default (no research): a human swipes a beat late",
     },
+    "niche_watch_factor": {
+        "value": (0.70, 1.30),
+        "src": "default (no research): NSF2 phone niche watch rule (random 70-130% of real clip length)",
+    },
+    "niche_watch_factor_test": {
+        "value": (0.85, 1.15),
+        "src": "default (no research): NSF2 test-mode niche watch factor",
+    },
     "niche_partial_watch_factor": {
         "value": (0.45, 0.95),
         "src": "default (no research): the 30-40% niche items that are not full watches",
@@ -38,6 +46,10 @@ RULES: dict[str, dict[str, Any]] = {
         "src": "Recipe:79 (quick-skip on 30-40% of off-niche clips) -> middle 0.35",
     },
     "off_niche_quick_skip_s": {"value": (1.5, 4.5), "src": "Recipe:79; Recipe:133/213 JSON off_niche_quick_skip_sec"},
+    "feed_off_niche_skip_s": {
+        "value": (1.5, 3.0),
+        "src": "default (no research): NSF2 fast skip on off-niche feed items during niche steering",
+    },
     "off_niche_watch_factor": {
         "value": (0.35, 0.85),
         "src": "default (no research): off-niche items that are not quick-skipped (and owed off-niche items)",

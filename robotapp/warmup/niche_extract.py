@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 
 from ..ui import Element
 from .base import filter_app_elements
-from .seed_steer import strip_bidi
+from .niche_core import (
+    NicheSignals,
+    clean_signal_text as _clean,
+    dedupe_signal_texts as _dedupe,
+    is_audio_owned_by_creator,
+    merge_niche_signals,
+)
 
 _FOLLOW_PREFIX_RE = re.compile(r"^follow\s+", re.I)
 _IG_NOISE_AUDIO_RE = re.compile(
@@ -110,24 +115,6 @@ _YT_CHROME_IGNORE = frozenset(
 )
 
 
-def _clean(value: str | None) -> str:
-    return " ".join(strip_bidi(value or "").replace("\xa0", " ").split()).strip()
-
-
-def _dedupe(items: list[str]) -> tuple[str, ...]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in items:
-        val = _clean(raw)
-        if not val:
-            continue
-        key = val.casefold()
-        if key not in seen:
-            seen.add(key)
-            out.append(val)
-    return tuple(out)
-
-
 def _loose_name_key(value: str) -> str:
     cleaned = _clean(value).rstrip(".…").strip().casefold()
     return re.sub(r"[^a-z0-9\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+", "", cleaned)
@@ -137,6 +124,7 @@ def _tt_sound_owned_by_creator(sound_owner: str, title_display: str, sound_handl
     """True when a TikTok ``original sound - <handle> by <owner>`` belongs to the video's creator."""
     raw_title = (title_display or "").strip()
     if not raw_title:
+        # Fail closed when creator identity is empty so stranger sounds never hijack handles.
         return False
     title_key = _loose_name_key(raw_title)
     if not title_key:
@@ -149,7 +137,7 @@ def _tt_sound_owned_by_creator(sound_owner: str, title_display: str, sound_handl
             continue
         if cand == title_key:
             return True
-        if len(cand) >= 6 and len(title_key) >= 6 and (
+        if min(len(cand), len(title_key)) >= 8 and (
             title_key.startswith(cand) or cand.startswith(title_key)
         ):
             return True
@@ -186,72 +174,6 @@ def _extract_ocr_canvas_text(
             continue
         lines.append(val)
     return " ".join(_dedupe(lines))
-
-
-@dataclass(frozen=True)
-class NicheSignals:
-    """All readable creator, audio, search-pill, caption, and optional OCR signals from one screen."""
-
-    handles: tuple[str, ...] = ()
-    display_name: str = ""
-    audio: str = ""
-    search_topic: str = ""
-    caption: str = ""
-    extra: tuple[str, ...] = ()
-    ocr_text: str = ""
-    hints: tuple[str, ...] = ()
-    landscape: bool = False
-    truncated: bool = False
-
-    @property
-    def primary_handle(self) -> str:
-        return self.handles[0] if self.handles else ""
-
-    @property
-    def text(self) -> str:
-        parts = _dedupe(
-            [
-                *self.handles,
-                self.display_name,
-                self.audio,
-                self.search_topic,
-                self.caption,
-                *self.extra,
-            ]
-        )
-        return " ".join(parts)
-
-
-def merge_niche_signals(base: NicheSignals, newer: NicheSignals) -> NicheSignals:
-    """Merge two reads of the same feed item (preserving audio/handles across caption expand or settle)."""
-    base_cap = _clean(base.caption)
-    new_cap = _clean(newer.caption)
-    if len(new_cap) > len(base_cap):
-        caption = new_cap
-        truncated = newer.truncated
-    elif len(base_cap) > len(new_cap):
-        caption = base_cap
-        truncated = base.truncated and newer.truncated
-    else:
-        caption = new_cap or base_cap
-        truncated = base.truncated and newer.truncated
-
-    display_name = newer.display_name if len(newer.display_name) > len(base.display_name) else (base.display_name or newer.display_name)
-    audio = " ".join(_dedupe([base.audio, newer.audio]))
-    search_topic = " ".join(_dedupe([base.search_topic, newer.search_topic]))
-    ocr_text = " ".join(_dedupe([base.ocr_text, newer.ocr_text]))
-    return NicheSignals(
-        handles=_dedupe([*base.handles, *newer.handles]),
-        display_name=display_name,
-        audio=audio,
-        search_topic=search_topic,
-        caption=caption,
-        extra=_dedupe([*base.extra, *newer.extra]),
-        ocr_text=ocr_text,
-        hints=_dedupe([*base.hints, *newer.hints]),
-        landscape=base.landscape or newer.landscape,
-        truncated=truncated,
-    )
 
 
 def _extract_instagram_signals(
@@ -384,6 +306,9 @@ def _extract_instagram_signals(
         )
     )
     ocr_text = _extract_ocr_canvas_text(app_els, width=width, height=height)
+    audio_owned = is_audio_owned_by_creator(audio, handles, display_name) if audio else False
+    if audio and not audio_owned:
+        hints.append(f"audio:{audio}")
 
     return NicheSignals(
         handles=handles,
@@ -395,6 +320,7 @@ def _extract_instagram_signals(
         hints=_dedupe(hints),
         landscape=landscape,
         truncated=truncated,
+        audio_owned=audio_owned,
     )
 
 
@@ -482,10 +408,18 @@ def _extract_tiktok_signals(
         handle_candidates.append(clean_creator)
 
     audio_parts: list[str] = []
-    if psc_raw and (not psc_is_original or psc_owned):
-        cleaned_psc = _TT_SOUND_PREFIX_RE.sub("", psc_raw).strip()
-        if cleaned_psc and cleaned_psc.casefold() not in _TT_NOISE_AUDIO:
-            audio_parts.append(cleaned_psc)
+    audio_hints: list[str] = []
+    all_audio_owned = True
+    if psc_raw:
+        if not psc_is_original or psc_owned:
+            cleaned_psc = _TT_SOUND_PREFIX_RE.sub("", psc_raw).strip()
+            if cleaned_psc and cleaned_psc.casefold() not in _TT_NOISE_AUDIO:
+                audio_parts.append(cleaned_psc)
+                if not psc_is_original and not is_audio_owned_by_creator(cleaned_psc, handle_candidates, display_name):
+                    all_audio_owned = False
+                    audio_hints.append(f"audio:{cleaned_psc}")
+        else:
+            audio_hints.append(f"audio:{psc_raw}")
     if ptm_raw:
         ptm_is_original = "original sound" in ptm_raw.casefold()
         ptm_allowed = True
@@ -502,6 +436,11 @@ def _extract_tiktok_signals(
             cleaned_ptm = _TT_PTM_PREFIX_RE.sub("", ptm_raw).strip()
             if cleaned_ptm and cleaned_ptm.casefold() not in _TT_NOISE_AUDIO:
                 audio_parts.append(cleaned_ptm)
+                if not ptm_is_original and not is_audio_owned_by_creator(cleaned_ptm, handle_candidates, display_name):
+                    all_audio_owned = False
+                    audio_hints.append(f"audio:{cleaned_ptm}")
+        else:
+            audio_hints.append(f"audio:{ptm_raw}")
 
     search_topic = _TT_SEARCH_PREFIX_RE.sub("", vp6_raw).strip() if vp6_raw else ""
 
@@ -516,17 +455,20 @@ def _extract_tiktok_signals(
         or any(bool(_TT_TRUNCATED_RE.search(raw)) for raw in raw_desc_parts)
     )
     ocr_text = _extract_ocr_canvas_text(app_els, width=width, height=height)
+    audio_str = " ".join(_dedupe(audio_parts))
 
     return NicheSignals(
         handles=_dedupe(handle_candidates),
         display_name=display_name,
-        audio=" ".join(_dedupe(audio_parts)),
+        audio=audio_str,
         search_topic=search_topic,
         caption=resolved_caption,
         extra=_dedupe([*be2_items, *elt_items, *dvc_items]),
         ocr_text=ocr_text,
+        hints=_dedupe(audio_hints),
         landscape=landscape,
         truncated=truncated,
+        audio_owned=bool(audio_str) and all_audio_owned,
     )
 
 

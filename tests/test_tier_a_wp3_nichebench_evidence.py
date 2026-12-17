@@ -421,6 +421,7 @@ def test_c3_watch_evidence_records_structured_niche_signals_for_backed_proof(tmp
         _tt_el("title", text="plainclipper", bounds=(48, 1720, 460, 1775)),
         _tt_el("desc", text="Late night studio jam", bounds=(48, 1790, 780, 1850)),
         _tt_el("ptm", text="SSS - Hololive Idol Project", bounds=(48, 1975, 760, 2020)),
+        _tt_el("vp6", text="Search: hololive idol project", bounds=(48, 2030, 760, 2080)),
     ]
     screen = FakeScreen(elements=els)
     driver = WarmupSessionDriver(
