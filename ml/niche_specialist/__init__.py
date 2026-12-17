@@ -42,6 +42,24 @@ M1A_STUDENT_BACKBONES: Final[dict[str, dict[str, object]]] = {
         "uses_token_type_ids": True,
         "expected_int8_mb": 23.0,
     },
+    "msmarco-minilm-l4": {
+        "hf_id": "cross-encoder/ms-marco-MiniLM-L-4-v2",
+        "max_length": 112,
+        "uses_token_type_ids": True,
+        "expected_int8_mb": 20.0,
+    },
+    "minilm-l3": {
+        "hf_id": "sentence-transformers/paraphrase-MiniLM-L3-v2",
+        "max_length": 128,
+        "uses_token_type_ids": True,
+        "expected_int8_mb": 18.0,
+    },
+    "msmarco-minilm-l2": {
+        "hf_id": "cross-encoder/ms-marco-MiniLM-L-2-v2",
+        "max_length": 128,
+        "uses_token_type_ids": True,
+        "expected_int8_mb": 16.0,
+    },
     "bge-small": {
         "hf_id": "BAAI/bge-small-en-v1.5",
         "max_length": 160,

@@ -888,6 +888,7 @@ class WordPieceTokenizer:
         self.lowercase = lowercase
         self.continuing_prefix = continuing_prefix
         self._hf_tokenizer = hf_tokenizer
+        self._hf_compiled_cache: dict[int, Any] = {}
 
     @classmethod
     def from_file(cls, path: str | Path) -> "WordPieceTokenizer":
@@ -968,8 +969,22 @@ class WordPieceTokenizer:
         max_len = max(8, int(max_length))
         if self._hf_tokenizer is not None:
             try:
-                self._hf_tokenizer.enable_truncation(max_length=max_len)
-                enc = self._hf_tokenizer.encode(text)
+                if hasattr(self._hf_tokenizer, "enable_truncation"):
+                    self._hf_tokenizer.enable_truncation(max_length=max_len)
+                    if hasattr(self._hf_tokenizer, "no_padding"):
+                        self._hf_tokenizer.no_padding()
+                    enc = self._hf_tokenizer.encode(text)
+                else:
+                    ct = self._hf_compiled_cache.get(max_len)
+                    if ct is None:
+                        import tokenizers as _tok_mod  # type: ignore[import-not-found]
+
+                        self._hf_tokenizer.padding = None
+                        if hasattr(_tok_mod, "Truncation"):
+                            self._hf_tokenizer.truncation = _tok_mod.Truncation(max_length=max_len)
+                        ct = self._hf_tokenizer.compile()
+                        self._hf_compiled_cache[max_len] = ct
+                    enc = ct.encode(text)
                 ids = list(enc.ids)[:max_len]
                 mask = list(enc.attention_mask)[:max_len]
                 tti = list(enc.type_ids)[:max_len] if getattr(enc, "type_ids", None) else [0] * len(ids)

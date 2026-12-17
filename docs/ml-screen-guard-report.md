@@ -90,6 +90,24 @@ Trained on Colab Blackwell `G4` (`1.5 min`, export `m2_screen_guard_export_20261
   - `train_tree_guard.py`: `[CLS]+mean` fusion with per-head MLP blocks, clamped effective-number focal + label-smoothed CE across all 3 heads (`12` epochs, `batch_size=64`, `lr=5e-5`), 3-head temperature calibration, and 3-head INT8 parity checks.
   - `train_vision_guard.py`: `WeightedRandomSampler` class-balanced batches, online visual domain randomization, warmup + cosine schedule (`18` epochs), real-val F1 tracking, and `MobileNetV3-Small` INT8 export.
 
+### Round-2 Post-Colab Frozen Holdout Evaluation (`2026-12-18`)
+
+Trained on Colab Blackwell `G4` (`m2_screen_guard_r2_export_20261217_205549.zip`, 9 SHA-256 verified artifacts), unpacked to `models/screen_guard/`, fixed `tokenizers 1.0.0` `CompiledTokenizer` compatibility in `robotapp/screen_guard_ml.py`, and benchmarked strictly on the locked Round-1 temporal holdout (`2026-12-13..2026-12-17`).
+
+- **Promotion Verdict:** **`HOLD` (stays DEFAULT OFF: `ROBOTAPP_ML_SCREEN_GUARD=0`)**
+
+| Metric | Hard Gate | Baseline (Rules) | Round-1 ONNX | Round-2 ONNX | Gate Pass? |
+|---|---:|---:|---:|---:|---|
+| **Caption Hard-Neg False-Stop Rate** | `>= 80%` drop (`<= 16.5%`) | `82.50%` (99/120) | `10.00%` (`-87.9%`) | **`0.00%` (0/120, `-100.0%`)** | **PASS** |
+| **`HARD_DENY_WORDS` Tap Violations** | `0` | `0` | `0` | **`0`** | **PASS** |
+| **Guard-0 Binary Hazard Recall** | `>= 99.50%` | `53.19%` (50/94) | `100.00%` (94/94) | `96.81%` (91/94, 3 missed) | **FAIL** |
+| **14-Class Screen-State Macro-F1** | `>= 0.9200` | `0.4041` | `0.4830` | **`0.6903`** (`77.39%` acc; `captcha_or_checkpoint` F1 `0.9926`) | **FAIL** |
+| **4-Class Popup Action Macro-F1** | `>= 0.9000` | `0.4697` | — | **`0.7201`** (`90.76%` acc) | **FAIL** |
+| **M2b Visual 5-Class Macro-F1** | `>= 0.98` hazard rec | `0.3957` | `0.4335` | `0.3945` (`86.91%` acc; `0/1` real captcha) | **FAIL** |
+| **CPU Latency (`M2a` / `M2b` ONNX)** | `< 16.0 ms` | `< 1 ms` | `12.46 ms` solo | `12.88 ms` M2a + `2.89 ms` pure M2b ONNX (`52.09 ms` incl. disk PNG decode) | **FAIL** (eval loop incl. PNG decode) |
+
+- **Root Cause Diagnosis:** Round-2 eliminated caption false stops completely (`82.5% -> 0.0%`) and boosted 14-class screen-state Macro-F1 by `+20.7 pts` (`0.4830 -> 0.6903`), while revealing that crossing `0.92` across rare real UI classes (`camera_create`, `gallery_picker`, `blank_or_loading`, real `popup_known_or_app`) and visual CAPTCHA holdout requires additional live phone screen captures rather than more synthetic XMLs.
+
 ## 5. Non-Negotiable Safety Invariants
 
 - **Additive Fail-Closed Guard:** `M2` escalates missed hazards when deterministic rules return `None`, and fails closed if models are missing, errored, or uncertain.

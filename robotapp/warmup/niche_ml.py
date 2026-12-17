@@ -425,23 +425,39 @@ class _WordPieceTokenizerAdapter:
         self.backend: str = "python_wordpiece"
         self.pad_id: int = 0
 
-        # Prefer native Rust tokenizers when available (ClipMaker / Colab) with dynamic unpadded length
+        # Prefer native Rust tokenizers when available (supports both tokenizers <1.0 and >=1.0 CompiledTokenizer)
         if importlib.util.find_spec("tokenizers") is not None:
             try:
+                import tokenizers as _tok_mod  # type: ignore[import-not-found]
                 from tokenizers import Tokenizer  # type: ignore[import-not-found]
 
                 tok = Tokenizer.from_file(str(self.path))
-                tok.enable_truncation(max_length=self.max_length)
-                if hasattr(tok, "no_padding"):
-                    tok.no_padding()
-                pid = tok.token_to_id("[PAD]")
+                if hasattr(tok, "enable_truncation"):
+                    if getattr(tok, "post_processor", None) is None:
+                        raise ValueError("tokenizer.json missing post_processor; use pure-Python pair framing")
+                    tok.enable_truncation(max_length=self.max_length)
+                    if hasattr(tok, "no_padding"):
+                        tok.no_padding()
+                    pid = tok.token_to_id("[PAD]")
+                    self._rust_tok = tok
+                    self._rust_is_v1 = False
+                else:
+                    if getattr(tok, "post_processor", None) is None:
+                        raise ValueError("tokenizer.json missing post_processor; use pure-Python pair framing")
+                    tok.padding = None
+                    if hasattr(_tok_mod, "Truncation"):
+                        tok.truncation = _tok_mod.Truncation(max_length=self.max_length)
+                    ct = tok.compile()
+                    pid = ct.token_to_id("[PAD]")
+                    self._rust_tok = ct
+                    self._rust_is_v1 = True
                 if pid is not None:
                     self.pad_id = int(pid)
-                self._rust_tok = tok
                 self.backend = "rust_tokenizers"
                 return
             except Exception:
                 self._rust_tok = None
+                self._rust_is_v1 = False
 
         # Pure-Python WordPiece parser reading the exact same tokenizer.json (zero extra deps!)
         raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -490,7 +506,7 @@ class _WordPieceTokenizerAdapter:
 
     def encode_pair(self, text_a: str, text_b: str) -> dict[str, np.ndarray]:
         if self._rust_tok is not None:
-            enc = self._rust_tok.encode(text_a, text_b)
+            enc = self._rust_tok.encode((text_a, text_b)) if getattr(self, "_rust_is_v1", False) else self._rust_tok.encode(text_a, text_b)
             ids = np.asarray([enc.ids[: self.max_length]], dtype=np.int64)
             mask = np.asarray([enc.attention_mask[: self.max_length]], dtype=np.int64)
             tti = np.asarray([enc.type_ids[: self.max_length]], dtype=np.int64)
