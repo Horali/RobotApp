@@ -12,7 +12,7 @@
 | Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
 | Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche) |
 | Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | **PASS** (`d2-instagram`, 241s, `avatar` ok, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240s, 0L/1Sub/0C, 80.9% niche) |
-| Day 3 | RUNNING | PENDING | PENDING |
+| Day 3 | RUNNING (`d3-tiktok-2`, post-Bug #6) | **FAIL** (`d3-instagram`: 186s, comment ok, Bugs #8-#9 `bio` + `niche_watch_budget`) | PENDING |
 | Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
 | Day 5 | PENDING | PENDING | PENDING (+ first-post dry-run) |
 | Day 6 | N/A (5-day plan) | PENDING (+ first-post dry-run) | N/A (5-day plan) |
@@ -65,6 +65,14 @@
    - **Root cause:** `setup_tiktok_profile()` only matched legacy `:id/tbm`/`:id/bw8`/`:id/teq`/`:id/tax` and plural `"Followers"`; on `@vtubersclips70` (`1 Follower`, `:id/by_`, `:id/ta5`, `:id/tb5`), `p_target` was `None` (`missing: avatar`) and `_on_profile_root()` returned `False`, pressing `Back` 3 times and leaving TikTok's Home/Search bar unreachable (`search button not found`).
    - **Fix:** Added `:id/by_`, `Profile photo`, top-left `Edit`, `:id/tdz`, `:id/tb5`, `Add bio`, and singular `"Follower"` + `:id/ta5`/`:id/tdz`/`:id/tb5`/`:id/by_` to `_on_profile_root()` in `robotapp/warmup/profile_setup.py`, plus diagnostic logs in `profile_setup.py` and `tiktok.py`.
    - **Test:** `tests/test_tiktok_profile_setup_modern_ui.py` replaying `tt_profile_own.xml` (`21/21` tests passed) + live proof on `d2-tiktok-2` (`avatar` verified + `hololive` search succeeded + 2 seed profiles / 6 seed videos).
+5. **Bug #6 (`360be78`) — TikTok `like_stick_check` false-positive `action_blocked` (36 h pause) on real Liked thumbnail grid:**
+   - **Root cause:** `_check_like_stick()` skipped `_dismiss_play_sheet()` and only read the Liked tab's 3-column grid (which shows view counts only, no creator names/captions), so `evaluate_like_stick()` returned `0/7` and halted the brand with `NonRecoverableStop(kind="action_blocked")`.
+   - **Fix:** Dismiss Play sheet on Profile and, when the Liked tab is non-empty and grid text does not yet match, open up to 5 Liked tiles (`_profile_tiles`) to verify real creator/caption text strictly against `like_stick.json` hints (still failing closed on empty/unmatched tabs).
+   - **Test:** `tests/test_tiktok_like_stick_tiles.py` (`2/2` passed).
+6. **Bug #7 (`5ef4210`) — YouTube `_verify_seed_channel` rejected `@hololiveIndonesia` due to RapidOCR `I`/`l` homoglyph (`hololivelndonesia`):**
+   - **Root cause:** RapidOCR rendered capital `I` in `@hololiveIndonesia` as lowercase `l` (`hololivelndonesia`), causing strict string equality to back out of a genuine allowlisted channel.
+   - **Fix:** Allow OCR-only (`used_ocr=True`, never a11y) same-length `i`/`l` homoglyph match ONLY when the verified channel title (`hololive Indonesia`) also matches on the same channel header.
+   - **Test:** `tests/test_youtube_longform_and_shorts_speed.py` (`test_youtube_verify_seed_channel_allows_ocr_i_l_homoglyph_with_verified_title_only`).
 
 ## Session Log
 
@@ -110,3 +118,10 @@
 - **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=240/240`, `videos_seen=53`, `likes=0`, `subscribes=1` (`@kikiraravivi`), `comments=0`, `searches=0`, `off_niche=36`, `niche_watch_share=80.91%`. Note: RapidOCR read capital `I` in `@hololiveIndonesia` as `l` (`hololivelndonesia`), so strict handle check backed out cleanly (will evaluate OCR `I`/`l` handling offline after 09:00 while keeping handle guard strict).
 - **Phone:** `PRE 42.9 C (75%) -> POST 42.8 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d2-youtube.jsonl`.
+
+### Day 3 — Instagram (`d3-instagram`, `2026-12-17 08:05–08:19 WIB`) — **FAIL** (Bugs #8 & #9 logged; comment & seed passed)
+- **Expected (`instagram_mvp_6day` D3):** `niche_seed_bio`, `profile_setup=["bio"]`, L<=6, S<=2, F=0, C<=1, search<=1, off_niche=1, `@horalixscripts8`.
+- **Actual:** `exit=0`, `outcome=partial` (`reason_code=niche_watch_budget`), `watch_s=186/210`, `niche_watch_share=79.89%`, `videos_seen=5`, `likes=1`, `follows=0`, `saves=0`, `comments=1` (real comment posted on `@pandabearlilyy` VTuber reel via `make_comment_wrapper.py`), `searches=1` (`@kureijiollie` + 3 seed Reels `119s`).
+- **Failures:** (1) `profile_setup` `bio` returned `missing: bio` (Bug #8); (2) unclassified `37.4s` pre-setup Reels watch consumed 89% of the 20% non-niche budget, then `_reels_loop` raised `niche_watch_budget` instead of quick-skipping off-niche at `0.0s` (Bug #9).
+- **Phone:** `PRE 42.6 C (74%) -> POST 43.5 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d3-instagram.jsonl`.
