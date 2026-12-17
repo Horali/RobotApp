@@ -12,7 +12,7 @@ from ..adb import AdbLinkLostError
 from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..ui import Element
 from ..window import LockHeld, OutsideWindow
-from . import creators, niche_image
+from . import creators, niche_image, niche_ml
 from .base import SessionCutoff, filter_app_elements
 from .niche_extract import NicheSignals, extract_niche_signals, merge_niche_signals
 from .plan import norm_handle
@@ -761,6 +761,9 @@ def enrich_feed_niche(
     allow_tap_expand: bool = True,
     allow_ocr: bool = True,
     allow_image_check: bool | None = None,
+    allow_ml_niche: bool | None = None,
+    ml_classifier: Any = None,
+    own_handles: set[str] | frozenset[str] = frozenset(),
     image_classifier: Any = None,
     frame_provider: Callable[[], Any] | None = None,
     deadline: datetime | None = None,
@@ -1045,6 +1048,62 @@ def enrich_feed_niche(
             pass
         except Exception:  # noqa: BLE001 - OCR fallback must stay non-fatal; do not trust stale state in Step 4
             screen_drifted = True
+
+    # Step 3.5: Opt-in local CPU ONNX M1a text classifier (default OFF behind ROBOTAPP_ML_NICHE=1, 100% fail-open).
+    ml_enabled = niche_ml.is_ml_niche_enabled() if allow_ml_niche is None else bool(allow_ml_niche)
+    if (
+        not screen_drifted
+        and ml_enabled
+        and not creators.is_off_limits_brand(brand)
+        and not niche_ml.is_off_limits_brand(brand)
+        and bool(app_els)
+        and not _has_ad_or_search(app_els)
+        and not any(str(h).casefold().startswith("ad:") for h in sig.hints)
+        and not (own_handles and niche_ml.is_own_account(cur_creator or sig.primary_handle, own_handles))
+    ):
+        try:
+            ml_clf = ml_classifier if ml_classifier is not None else niche_ml.get_ml_niche_classifier()
+            if ml_clf is not None and ml_clf.is_text_ready():
+                ml_res = ml_clf.score_text(
+                    brand=brand,
+                    platform=plat,
+                    author=cur_creator or sig.primary_handle,
+                    display_name=sig.display_name,
+                    caption=sig.caption or cur_caption,
+                    audio=sig.audio,
+                    search_topic=sig.search_topic,
+                    ocr_text=sig.ocr_text,
+                    extra_keywords=list(extra_keywords or ()),
+                    own_handles=own_handles,
+                )
+                if ml_res.available and ml_res.is_ad:
+                    return EnrichedFeedResult(
+                        elements=app_els,
+                        creator=cur_creator or sig.primary_handle,
+                        caption=sig.caption or cur_caption,
+                        signals=sig,
+                        reason="",
+                        source="none",
+                        caption_expanded=expanded,
+                        ocr_used=ocr_used,
+                        settled=settled,
+                    )
+                if ml_res.available and ml_res.matched and ml_res.reason:
+                    return EnrichedFeedResult(
+                        elements=app_els,
+                        creator=cur_creator or sig.primary_handle,
+                        caption=sig.caption or cur_caption,
+                        signals=sig,
+                        reason=ml_res.reason,
+                        source="ml_text",
+                        caption_expanded=expanded,
+                        ocr_used=ocr_used,
+                        settled=settled,
+                    )
+        except _FATAL_STOP:
+            raise
+        except Exception:  # noqa: BLE001 - M1a text hook must remain 100% fail-open
+            pass
 
     # Step 4: Opt-in free local CPU image check (default OFF behind ROBOTAPP_NICHE_IMAGE_CHECK=1).
     image_enabled = niche_image.is_image_check_enabled() if allow_image_check is None else bool(allow_image_check)

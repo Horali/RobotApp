@@ -48,7 +48,7 @@ from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
 from ..recovery import CAPTCHA_WORDS, CODE_WORDS, LOGGED_OUT_WORDS, PASSWORD_WORDS, POSTING_WORDS, screen_words
 from ..window import WIB, LockHeld, OutsideWindow
-from . import brand_files, creators
+from . import brand_files, creators, niche_ml
 from .base import SessionCutoff, filter_app_elements
 from .plan import OFF_LIMITS_BRANDS
 from .seed_steer import is_real_video_player
@@ -189,8 +189,11 @@ _STAGE_RANK: dict[str, int] = {
     "skipped": 0,
     "blank": 1,
     "stage1_clip_reject": 2,
+    "m1b_vision_veto": 3,
     "stage2_wd_veto": 3,
+    "m1b_vision_reject": 4,
     "stage2_wd_reject": 4,
+    "m1b_vision_hit": 5,
     "stage2_wd_hit": 5,
 }
 
@@ -384,11 +387,19 @@ def supports_brand(brand: str) -> bool:
         return False
     doc = brand_files.find_brand(raw)
     if doc is not None:
-        return bool((doc.get("niche") or {}).get("image_check_enabled"))
+        if bool((doc.get("niche") or {}).get("image_check_enabled")):
+            return True
+        if niche_ml.is_ml_niche_enabled() and niche_ml.get_ml_niche_classifier().is_vision_ready():
+            return True
+        return False
     if raw.startswith(_VTUBERS_BRAND_KEY) or raw in {"vtubers", "vtubers clips"}:
         return True
     entry = creators._brand_entry(brand)
-    return entry is creators.BRANDS.get(_VTUBERS_BRAND_KEY)
+    if entry is creators.BRANDS.get(_VTUBERS_BRAND_KEY):
+        return True
+    if niche_ml.is_ml_niche_enabled() and niche_ml.get_ml_niche_classifier().is_vision_ready():
+        return True
+    return False
 
 
 def _onnxruntime_available() -> bool:
@@ -717,7 +728,9 @@ class LocalImageNicheClassifier:
         }
 
     def is_ready(self) -> bool:
-        """True when all local model files exist, onnxruntime is available, and no prior load failed."""
+        """True when local model files exist, onnxruntime is available, and no prior load failed."""
+        if niche_ml.is_ml_niche_enabled() and niche_ml.get_ml_niche_classifier().is_vision_ready():
+            return True
         if self._load_failed:
             return False
         if not _onnxruntime_available():
@@ -905,6 +918,49 @@ class LocalImageNicheClassifier:
                 frames_checked=1,
             )
         frame_dhash = _compute_pil_dhash(cropped)
+
+        # Opt-in fast multi-niche M1b visual ONNX path (< 35 ms CPU, default OFF behind ROBOTAPP_ML_NICHE=1).
+        if (
+            niche_ml.is_ml_niche_enabled()
+            and type(self)._ensure_stage1 is LocalImageNicheClassifier._ensure_stage1
+            and "_ensure_stage1" not in self.__dict__
+        ):
+            try:
+                ml_clf = niche_ml.get_ml_niche_classifier()
+                if ml_clf.is_vision_ready():
+                    ml_v = ml_clf.score_frame(cropped, brand=brand, already_cropped=True)
+                    if ml_v.available:
+                        if ml_v.veto_reason:
+                            return ImageCheckResult(
+                                matched=False,
+                                stage="m1b_vision_veto",
+                                veto_reason=ml_v.veto_reason,
+                                latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                                frames_checked=1,
+                                frame_dhash=frame_dhash,
+                            )
+                        if ml_v.matched and ml_v.reason:
+                            return ImageCheckResult(
+                                matched=True,
+                                reason=ml_v.reason,
+                                stage="m1b_vision_hit",
+                                wd_score=ml_v.positive_prob,
+                                top_tag=ml_v.top_class,
+                                latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                                frames_checked=1,
+                                frame_dhash=frame_dhash,
+                            )
+                        return ImageCheckResult(
+                            matched=False,
+                            stage="m1b_vision_reject",
+                            wd_score=ml_v.positive_prob,
+                            top_tag=ml_v.top_class,
+                            latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                            frames_checked=1,
+                            frame_dhash=frame_dhash,
+                        )
+            except Exception:  # noqa: BLE001 - fail open to legacy CLIP+WD cascade
+                pass
 
         # Preserve monkeypatchability of _ensure_stage1/_ensure_stage2 while snapshotting state against close().
         if type(self)._ensure_stage1 is not LocalImageNicheClassifier._ensure_stage1 or "_ensure_stage1" in self.__dict__:
