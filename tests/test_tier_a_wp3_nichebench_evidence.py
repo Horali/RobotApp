@@ -261,6 +261,10 @@ def test_c2_run_live_detaches_watch_before_post_seed_sample_probe_feed(
     def _fake_shell(cmd: str, **_k) -> str:
         if "get-current-user" in cmd:
             return "11"
+        if "/proc/meminfo" in cmd or "meminfo" in cmd:
+            return "MemTotal: 8192000 kB\nMemAvailable: 3200000 kB\nSwapTotal: 2048000 kB\nSwapFree: 2048000 kB\n"
+        if "/proc/loadavg" in cmd or "loadavg" in cmd:
+            return "1.20 1.10 1.00 1/200 1234\n"
         if "dumpsys window" in cmd or "dumpsys activity" in cmd:
             return f"mCurrentFocus=Window{{123 u11 {TT_PKG}/com.ss.android.ugc.aweme.main.MainActivity}}"
         return "60000"
@@ -939,13 +943,22 @@ def test_c10_run_live_cleanup_reraises_fatal_stops_and_releases_lock(
         if fail_site == "phone_close":
             raise exc_factory()
 
+    def _c10_shell(cmd: str, **_k) -> str:
+        if "get-current-user" in cmd:
+            return "11"
+        if "/proc/meminfo" in cmd or "meminfo" in cmd:
+            return "MemTotal: 8192000 kB\nMemAvailable: 3200000 kB\nSwapTotal: 2048000 kB\nSwapFree: 2048000 kB\n"
+        if "/proc/loadavg" in cmd or "loadavg" in cmd:
+            return "1.20 1.10 1.00 1/200 1234\n"
+        return "60000"
+
     fake_phone = SimpleNamespace(
         serial="0953925324001286",
         transport_kind="usb",
         expected_model=bench.MODEL,
         guard=SimpleNamespace(check=lambda *_a: None, cleanup=nullcontext),
         battery=lambda: SimpleNamespace(temperature_c=37.0, level=88),
-        shell=lambda cmd, **_k: "11" if "get-current-user" in cmd else "60000",
+        shell=_c10_shell,
         switch_user=lambda _u: None,
         stop_user=lambda _u: None,
         force_stop=_force_stop,
