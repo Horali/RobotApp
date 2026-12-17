@@ -2,8 +2,8 @@
 
 - **Branch:** `origin/explore/warmup-stack` (built in `C:\Users\child\PROJECTS\RobotApp-stack`)
 - **Base:** `RobotApp` `origin/main` @ `c603e8e` (contains NSF2 integration `7dc8a36` + handoff update `c603e8e`)
-- **Final code commit:** `b91da7e` (`130 files changed, 36,528 insertions(+), 2,500 deletions(-)`)
-- **Final full pytest (`m8_shared`):** **`2,916 passed, 0 failed, 0 skipped, 0 errors`** across **`178`** test files (`349.4s` across 12 disjoint file shards, plain Python 3.12, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `-o addopts=""`, zero `pytest-xdist`)
+- **Final code commit:** `9d36bcc` (merge 9: `origin/explore/night-dryrun` `b209730` on top of `b91da7e`; `+1,285/-84` across `17` files)
+- **Final full pytest (`m9_night_dryrun`):** **`2,930 passed, 0 failed, 0 skipped, 0 errors`** across **`184`** test files (`441.1s` across 12 disjoint file shards, plain Python 3.12, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `-o addopts=""`, zero `pytest-xdist`)
 - **Static & safety gates:**
   - `python -m compileall -q robotapp tests`: **PASS (`RC=0`)**
   - Filtered `check_environment(...)` audit (`H-C17-1`): **`FILTERED_ENV_TOTAL=0`** across all of `robotapp/`
@@ -15,7 +15,7 @@
 
 ## 1. Merge Order, Branch Summary, and Per-Merge Test Totals
 
-All 8 branches were merged strictly one by one onto `explore/warmup-stack` from `origin/main` (`c603e8e`). Full pytest ran after every single merge, and every conflict or post-merge regression was resolved on the stricter/safer side without loosening any gate, `is_niche` check, or safety cap.
+All 9 branches were merged strictly one by one onto `explore/warmup-stack` from `origin/main` (`c603e8e`). Full pytest ran after every single merge, and every conflict or post-merge regression was resolved on the stricter/safer side without loosening any gate, `is_niche` check, or safety cap.
 
 | # | Branch (Tip SHA) | Merge Commit (+ Follow-ups) | Diffstat vs Prev | What It Adds | Full Pytest After Merge |
 |---|---|---|---|---|---|
@@ -28,6 +28,7 @@ All 8 branches were merged strictly one by one onto `explore/warmup-stack` from 
 | 6 | `feat/phone-slot-swap` (`4691108`) | `ccec41b` | 35 files (`+8,103/-187`) | `robotapp/account_guard.py` (fail-closed screen/handle guard), `robotapp/slot_swap.py` (safe slot swap & outbox), `robotapp/bridge_events.py`, fuzz/adversarial suites | **`2,760 passed, 0 failed`** (170 files, `304.0s`) |
 | 7 | `feat/watch-variety` (`726faa1`) | `912a076`, `4a4282d` | 26 files (`+7,269/-584`) | `search_plan.py`, `watch_variety.py`, `watched_memory.py`, `discoveries.py`, diverse long-form/Shorts card selection, inline/end niche-like rates, bridge outbox sync | **`2,846 passed, 0 failed`** (176 files; `1` retry fix in `4a4282d` verified `10/10`) |
 | 8 | `explore/shared-niche` (`3a99957`) | `b91da7e` | 11 files (`+2,328/-1,320`) | Pure-stdlib `robotapp/warmup/niche_core.py` single source of truth shared with ClipMaker laptop warmup, thin delegating `creators.py` / `learned_creators.py` / `plan.py` | **`2,916 passed, 0 failed, 0 skipped, 0 errors`** (178 files, `349.4s`) |
+| 9 | `explore/night-dryrun` (`b209730`) | `9d36bcc` | 17 files (`+1,285/-84`) | 2026-12-17 live `vtubers` dry-run fixes (Bugs #1–#10: shade/keyguard dismiss, YT long-form `player_control_play_pause_replay_button` + below-player companion `Sponsored` scope + OCR `I`/`l` title-verified homoglyph, cooldown-safe `release_niche_search` across TT/IG/YT, modern TT profile `:id/by_`/`:id/tb5`/singular `Follower`, TT `like_stick_check` Profile retry + Liked tiles, IG `bio`/`name` `0.10h` field band, 3-platform pre-setup watch budget cap, CLI `utf-8-sig` BOM support, `--as-day` gated on `caps.test_brand=true`) | **`2,930 passed, 0 failed, 0 skipped, 0 errors`** (184 files, `441.1s`) |
 
 ---
 
@@ -91,6 +92,18 @@ All 8 branches were merged strictly one by one onto `explore/warmup-stack` from 
 - **`niche_core.py` hardening inside `b91da7e`:** Preserved 100% pure stdlib (`NON_STD=[]`) while keeping all Tier B `H-N1`/`H1` precision fixes (no `"vallure"`, boundary-terminated `holocuts?(?![a-z])` / `nijicuts?(?![a-z])`, `_ocr_thin_char_drop`, `_COOCCUR_GENERIC_ONLY` covering all 21 non-anchor members, `register_brand_refresh`, and stdlib `logging.getLogger("robotapp").warning("... refusing to overwrite")` in `_read_learned_store` for `C9`).
 - **Test alignment inside `b91da7e`:** Updated `tests/test_tier_a_wp3_nichebench_evidence.py:423` (`test_c3`) to pass a structured `vp6` topic so both `C3` and `RT-080` (`audio_owned=False` stranger-audio anti-hijack guard) remain strict.
 
+### Merge 9 — `explore/night-dryrun` (`9d36bcc`)
+- **Conflicts (3):**
+  1. `robotapp/warmup/instagram.py:1468` (`_search_steer`) — Kept both `reserve_live_search` + `release_niche_search()` on cooldown defer (Bug #3) AND `self.driver.search_plan.note_query_started(query)` after budget approval so deferred searches neither burn quota nor phantom-record queries in `search_plan`.
+  2. `robotapp/warmup/tiktok.py:1384` (`_search_steer`) — Same combined resolution as `instagram.py`: `reserve_live_search` + `release_niche_search()` first, then `step: search` + `self.driver.search_plan.note_query_started(query)`.
+  3. `robotapp/warmup/youtube.py:1152` (`_search_and_watch_long`) — Preserved the stack's `try:` wrapper, `used_query`, `search_plan.note_query_started(q)`, and `select_diverse_candidates` while keeping Bug #3's `live_search_allowed()` pre-check before `take_niche_search()`.
+- **Auto-merged files audited:** `robotapp/cli.py` (`utf-8-sig` BOM support across all JSON/caption loaders), `robotapp/warmup/base.py` (`release_niche_search`), `robotapp/warmup/organic_feed.py` & `playback_proof.py` & `seed_steer.py` (`:id/player_control_play_pause_replay_button` + below-player companion `Sponsored` scoping), `robotapp/warmup/profile_setup.py` (modern TikTok + IG bio/name fixes), and `robotapp/warmup/youtube.py` (`tried_cards` + `select_diverse_candidates` preserved alongside `long_watched` + off-center HUD reveal).
+- **Safety gate audit on `9d36bcc`:**
+  - `FILTERED_ENV_TOTAL=0` across all of `robotapp/`; `niche_core.py` import purity `NON_STD=[]`; `account_guard` and `NonRecoverableStop` intact across all 3 platforms.
+  - `5ef4210` (`I`/`l` OCR homoglyph) verified strictly scoped to `YouTubeWarmup._verify_seed_channel()` ONLY when `used_ocr=True`, exact length, `i`/`l`-only diff, and verified channel display title matches on the same header (`probe_device.py`, `test_cn5`, and `test_redteam_slot_swap.py` remain exact-only and green).
+  - Drift checks (`ClipMaker-champarity` `tools/sync_* --check` against `RobotApp-stack` `9d36bcc`): `sync_parity_rules.py --check` **PASS (`RC=0`)** (`laptop_parity_rules.json matches RobotApp HEAD 9d36bcc & RobotApp HEAD 9d36bcc`); `sync_brand_files.py --check` (`RC=1`, only `a3fbbea9.json` intentionally tighter) and `sync_laptop_rules.py --check` (`RC=1`, only `niche_core.py` + `laptop_rules.json` intentionally tighter) show zero new drift from `night-dryrun`.
+  - `git merge-tree --write-tree origin/main HEAD`: **`0` conflicts**.
+
 ---
 
 ## 3. ClipMaker Parity Audit (`origin/explore/chameleon-parity` @ `89db32b`)
@@ -122,19 +135,9 @@ All three ClipMaker sync scripts in `C:\Users\child\PROJECTS\ClipMaker-champarit
 
 ---
 
-## 4. Note on `origin/explore/night-dryrun` (`5ef4210`)
+## 4. Status of `origin/explore/night-dryrun` (`b209730`)
 
-`origin/explore/night-dryrun` is landed separately by the PM after `09:00 WIB`. Dry-run `git merge-tree --write-tree --name-only origin/explore/night-dryrun HEAD` reports **3 expected conflict files**:
-1. `robotapp/warmup/instagram.py`
-2. `robotapp/warmup/tiktok.py`
-3. `robotapp/warmup/youtube.py`
-
-(`robotapp/warmup/base.py`, `playback_proof.py`, and `seed_steer.py` auto-merge cleanly.)
-
-**Landing order & review note for PM:**
-- Land `origin/explore/warmup-stack` onto `RobotApp` `main` **first** (`0` conflicts against `origin/main`).
-- Then merge `origin/explore/night-dryrun` (`5ef4210`: `bf50885`, `139ca50`, `a4de99b`, `64ee686`, `360be78`, `5ef4210`) onto `main`, keeping all `account_guard`, `NonRecoverableStop`, and unfiltered `check_environment()` guards intact.
-- **Specific check on `5ef4210` (`fix(youtube): resolve OCR-only I/l handle homoglyph when channel title matches`):** Verify that any `I`/`l` homoglyph relaxation remains strictly gated on an exact verified channel-title match and never weakens `probe_device.py`'s exact-only OCR default or lookalike rejection (`test_cn5`, `test_redteam_slot_swap.py`).
+`origin/explore/night-dryrun` (`b209730`, containing Bugs #1–#10, `--as-day`, worktree `.env` fallback, and `docs/night-dryrun-2026-12-17.md`) is now **merged into `explore/warmup-stack` as Merge 9 (`9d36bcc`)** with all `2,930/2,930` tests green, `0` conflicts against `origin/main`, and zero loosened gates. No separate post-landing merge of `explore/night-dryrun` is needed.
 
 ---
 
@@ -152,7 +155,7 @@ git -C C:\Users\child\PROJECTS\RobotApp checkout main
 git -C C:\Users\child\PROJECTS\RobotApp pull --ff-only origin main
 
 # 3. Non-fast-forward merge of the verified warmup stack (0 conflicts)
-git -C C:\Users\child\PROJECTS\RobotApp merge --no-ff origin/explore/warmup-stack -m "merge(warmup): land Phase 2 warmup stack (8 branches, 2,916 tests green)"
+git -C C:\Users\child\PROJECTS\RobotApp merge --no-ff origin/explore/warmup-stack -m "merge(warmup): land Phase 2 warmup stack (9 branches, 2,930 tests green)"
 
 # 4. Post-merge sanity check
 python -m compileall -q C:\Users\child\PROJECTS\RobotApp\robotapp C:\Users\child\PROJECTS\RobotApp\tests
