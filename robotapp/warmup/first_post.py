@@ -201,17 +201,24 @@ class PhoneGateReader:
         self.driver.check_environment()
         self.worker.poster._back_to_feed()
         height = self.screen.size()[1]
+        repair_ig = self.platform == "instagram" and self._gate_repairs
+        live_enrich = isinstance(getattr(self.worker, "phone", None), AdbPhone) and not getattr(
+            self.worker.spec, "test_mode", False
+        )
         if self.platform == "tiktok":
             band = lambda e: 0 < e.center[1] < height * 0.24
         else:
             band = lambda e: e.center[1] > height * 0.84
         if not self.tap(FEED_TABS[self.platform], in_band=band):
-            return []
-
-        repair_ig = self.platform == "instagram" and self._gate_repairs
-        live_enrich = isinstance(getattr(self.worker, "phone", None), AdbPhone) and not getattr(
-            self.worker.spec, "test_mode", False
-        )
+            if not (
+                self.platform == "youtube"
+                and live_enrich
+                and any(
+                    e.resource_id.endswith((":id/reel_watch_fragment_root", ":id/reel_watch_player"))
+                    for e in self.read()
+                )
+            ):
+                return []
         brand_ref = self.driver.brand_ref() if hasattr(self.driver, "brand_ref") else ""
         extra_kw = getattr(self.worker.spec, "niche_keywords", None)
         learned_handles = getattr(self.driver, "_learned_handles", None)
@@ -281,6 +288,12 @@ class PhoneGateReader:
                 }
             if self.platform == "youtube":
                 raw_creator, raw_caption = self.worker._extract_shorts_meta(elements)
+                if (not raw_creator or not raw_caption) and live_enrich and callable(
+                    getattr(self.worker, "_extract_shorts_meta_with_ocr", None)
+                ):
+                    ocr_creator, ocr_caption = self.worker._extract_shorts_meta_with_ocr(elements)
+                    raw_creator = raw_creator or ocr_creator
+                    raw_caption = raw_caption or ocr_caption
             else:
                 raw_creator, raw_caption = self.worker._extract_meta(elements)
             if not raw_creator or (own_handles and is_own_account(raw_creator, own_handles)):
@@ -336,6 +349,10 @@ class PhoneGateReader:
         if repair_ig:
             return feed_sample(
                 read_item, advance, retries=3, pause=lambda: self.driver.sleep(0.65), retry_advance=2,
+            )
+        if self.platform == "youtube" and live_enrich:
+            return feed_sample(
+                read_item, advance, retries=2, pause=lambda: self.driver.sleep(0.75), retry_advance=1,
             )
         return feed_sample(read_item, advance)
 

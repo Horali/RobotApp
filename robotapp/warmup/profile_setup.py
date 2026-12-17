@@ -786,17 +786,31 @@ def setup_youtube_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
     poster._open_you()
     driver.sleep(1.8)
     vc = None
-    for idx in range(3):
+    already_on_channel = False
+    for idx in range(4):
         els = driver.screen.elements()
-        vc = find_exact(els, "View channel") or find(els, "View channel")
-        if vc is not None or idx == 2:
+        if find(els, "Edit channel") is not None:
+            already_on_channel = True
             break
-        driver.sleep(1.0)
-    if not _safe_tap(driver, vc):
-        poster._back_to_feed()
-        driver.emit_profile_setup(False, dry_run=dry_run, error="View channel button not found")
-        return False
-    driver.sleep(1.8)
+        vc = find_exact(els, "View channel") or find(els, "View channel")
+        if vc is not None:
+            break
+        if idx == 1:
+            poster._back_to_feed()
+            poster._open_you()
+            driver.sleep(1.5)
+        elif idx < 3:
+            driver.sleep(1.0)
+    if not already_on_channel:
+        if not _safe_tap(driver, vc):
+            log.info(
+                "profile_setup youtube View channel missing; els=%s",
+                [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28]) for e in filter_app_elements(driver.screen.elements()) if e.desc or e.text][:14],
+            )
+            poster._back_to_feed()
+            driver.emit_profile_setup(False, dry_run=dry_run, error="View channel button not found")
+            return False
+        driver.sleep(1.8)
     if driver.handle is None:
         from .youtube import extract_youtube_handle
 
