@@ -917,6 +917,10 @@ class InstagramPoster(PosterFlowMixin):
             home_els = None
         if home_els is None:
             home_els = self.screen.elements()
+        if any(e.says("Edit profile") or e.says("Share profile") for e in home_els):
+            if self._tap_nav("Home"):
+                time.sleep(0.8)
+                home_els = self.screen.elements()
         width, height = self.screen.size()
         create = None
         for element in home_els:
@@ -925,8 +929,13 @@ class InstagramPoster(PosterFlowMixin):
             if not element.enabled:
                 continue
             top_or_bottom = element.bounds[1] < height * 0.25 or element.bounds[1] >= height * 0.85
-            if top_or_bottom and (desc.startswith("Create a post, story, reel") or desc == "Create"
-                                  or text == "Create" or text == "+"):
+            if top_or_bottom and (
+                desc.startswith("Create a post, story, reel")
+                or desc.lower() in ("create", "create new")
+                or text.lower() in ("create", "create new")
+                or text == "+"
+                or element.resource_id.endswith(":id/profile_header_create_button")
+            ):
                 create = element
                 break
         if create is None:
@@ -946,7 +955,11 @@ class InstagramPoster(PosterFlowMixin):
                 time.sleep(0.3)
                 step_idx = 0
                 continue
-            reel = find_exact(elements, "REEL") or find(elements, "Reel")
+            sheet_els = [
+                e for e in elements
+                if not e.resource_id.endswith((":id/clips_tab", ":id/profile_tab_icon_view"))
+            ]
+            reel = find_exact(sheet_els, "REEL") or find(sheet_els, "Reel")
             if reel is not None and reel.bounds[1] > height * 0.5:
                 self.screen.tap(reel)
                 return
