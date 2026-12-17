@@ -116,6 +116,8 @@ ROBOT_SPACE_IDLE_BLOAT_PACKAGES: tuple[str, ...] = (
     "com.google.android.googlequicksearchbox",
     "com.google.android.projection.gearhead",
     "com.facebook.orca",
+    "com.transsion.plat.appupdate",
+    "com.transsion.tabe",
 )
 # Packages in a robot secondary space that are safe to force-stop during preflight RAM reclaim.
 # SFA VPN (`io.nekohasekai.sfa`) is NEVER in this list.

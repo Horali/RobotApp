@@ -1056,6 +1056,7 @@ def test_reclaim_space_idle_bloat_stops_secondary_bloat_only_never_user0_or_soci
     assert "force_stop:u11:com.google.android.gm" in actions
     assert "force_stop:u11:com.google.android.googlequicksearchbox" in actions
     assert "force_stop:u11:com.android.vending" in actions
+    assert "force_stop:u11:com.transsion.plat.appupdate" in actions
     assert "force_stop:u11:com.android.chrome" not in actions
     assert not any("io.nekohasekai.sfa" in a for a in actions)
     assert not any(s in a for a in actions for s in ("musically", "instagram", "youtube"))
