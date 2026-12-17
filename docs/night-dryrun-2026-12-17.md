@@ -12,8 +12,8 @@
 | **Neg Account Guard** | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
 | **Day 1** | **PASS** (`d1-tiktok`, 482/480s, 3L/1S/0F/0C, 67.0% niche) | **PASS** (`d1-instagram`, 420/420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche, 6 seed Shorts) |
 | **Day 2** | **PASS** (`d2-tiktok-2`, 300/300s, `avatar` ok, 6 seed videos, 2L/1F/0S/0C, 71.5% niche) | **PASS** (`d2-instagram`, 241/240s, `avatar` ok, 3 seed Reels, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240/240s, 0L/1Sub/0C, 80.9% niche) |
-| **Day 3** | **IN PROGRESS** (Bug #11 `cc9ac10` verified live on `d3-tiktok-5`; investigating why prior 7 likes dropped via `d1-tiktok-likeprobe-2`) | **PASS** (`d3-instagram-6`, 300/300s, `bio` ok, 3 seed Reels `@kobokanaeru`, 1C `@admiraltrina`, 0F, 88.4% niche, 0 health warnings) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
-| **Day 4** | **PENDING** — warmup + `first_post_checks` (`like_stick`, `fyp_niche_min_60pct`, `account_check_clean`) | **PENDING** — warmup + `name` setup | **PENDING** — warmup + `bio` setup + `feed_niche_min_70pct` + long-form `seed_watch` |
+| **Day 3** | **IN PROGRESS** (`d3-tiktok-6` proved true-positive `action_blocked` on 0/8 dropped 12-17 likes; running `d3-tiktok-7` with real `engagement_ledger` stuck like `shoto` next) | **PASS** (`d3-instagram-6`, 300/300s, `bio` ok, 3 seed Reels `@kobokanaeru`, 1C `@admiraltrina`, 0F, 88.4% niche, 0 health warnings) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
+| **Day 4** | **PENDING** — warmup + `first_post_checks` (`like_stick`, `fyp_niche_min_60pct`, `account_check_clean`) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **RUNNING** (`d4-youtube`, `-WatchS 480 -ForceFirstPost`: `bio` + `feed_niche_min_70pct` + long-form `seed_watch`) |
 | **Day 5** | **PENDING** — `post_launch_maintenance` | **PENDING** — `deep_warm` | **PENDING** — warmup + `first_post_checks` |
 | **Day 6** | N/A (5-day plan) | **PENDING** — warmup + `first_post_checks` | N/A (5-day plan) |
 | **First-Post `--dry-run`** | **PASS** (`fp-tiktok-2`, `outcome=dry_run`, 0 published, stopped before `Post`) | **PENDING** (`fp-instagram-3`, stop before `Share`) | **PENDING** (`fp-youtube-3`, stop before `Upload Short`) |
@@ -115,7 +115,11 @@
 14. **Bug #14 (`1f8b156`) — Instagram `_reels_loop()` could sit on Profile after setup and IG/TT watched `kind="unknown"` items for 20–29 s under `seed_and_steer=True`:**
     - **Root cause:** After `profile_setup`, a missed `Reels` tap left `_reels_loop` watching Profile for 93 s as `unknown`, and IG/TT only quick-skipped `kind=="off"` (unlike YT which already quick-skipped `{"off", "unknown"}`).
     - **Fix:** Recover to `Reels` inside `setup_instagram_profile` and `_reels_loop` if Profile controls are visible, and quick-skip `kind in ("off", "unknown")` under `seed_and_steer=True` in both `instagram.py` and `tiktok.py`.
-    - **Test:** `tests/test_instagram_presetup_niche_budget.py` + `tests/test_instagram_seed_niche.py` + `tests/test_tiktok_seed_niche.py` (`69/69` passed) + **live proof on `d3-instagram-6` (`unknown=0`, `88.4%` niche)** .
+    - **Test:** `tests/test_instagram_presetup_niche_budget.py` + `tests/test_instagram_seed_niche.py` + `tests/test_tiktok_seed_niche.py` (`69/69` passed) + **live proof on `d3-instagram-6` & `d4-instagram` (`unknown=0`, `88.4%` / `85.0%` niche)**.
+15. **Bug #15 (`44cf4bb`) — MediaTek D-state cold-start `load1m` decay (`44.7 -> 38.9`) tripped `in_run_health` 3/3 even when real CPU was ~17% and `system_server` was idle:**
+    - **Root cause:** `InRunHealthGuard.check_periodic()` read only `/proc/loadavg` (`light=True`); after `am switch-user 11` + TikTok cold start, MediaTek's 1m EWMA stayed `> 36` for ~100 s even while real CPU busy was `17.2%` and `system_server` was `6.8%`.
+    - **Fix:** Before aborting a streak composed solely of `loadavg 1m` / benign zRAM warnings, verify against the full snapshot (`cpu_busy_pct < 85%`, `system_server < 75%`, `MemAvail >= 1536 MB`, swap `< +512 MB` / `< 88%`, `0` ANRs, `< 45 C`, `>= 25%` battery), still failing closed on any real overload or missing telemetry.
+    - **Test:** `tests/test_phone_health_guard.py` + `tests/test_redteam_phone_health_guard.py` (`64/64` passed) + **live proof on `d1-tiktok-likeprobe-3` (`in_run_health_confirmed_calm`: `cpu_busy=17.2%`, `sys_srv=6.8%`)**.
 
 ## Session Log
 
@@ -178,6 +182,12 @@
 - **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=200/200`, `videos_seen=7`, `likes=0`, `subscribes=1` (`@hololiveindonesia`), `comments=0`, `searches=1`, `off_niche=2`, `niche_watch_share=83.92%`, `len_from_ui=5`. `profile_setup` **`ok=true` (`verified={'avatar': True}`)**; `seed_profile` **`@hololiveindonesia` (`ok=true`, live proof of Bug #7 fix!)** + 3 seed Shorts (`129.5s`).
 - **Phone:** `PRE 42.4 C (74%) -> POST 42.7 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d3-youtube.jsonl`.
+
+### Day 4 — Instagram (`d4-instagram`, `2026-12-17 11:02–11:13 WIB`) — **PASS**
+- **Expected (`instagram_mvp_6day` D4):** `name_and_deepen`, `profile_setup=["name"]`, L<=7, S<=2, F=0, C<=1, search<=1, off_niche=1, `@horalixscripts8`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=horalixscripts8`, `watch_s=300/300`, `videos_seen=14`, `likes=2` (`@enochvt`, `@kirithiavt`), `follows=0`, `saves=0`, `comments=1` (real comment on `@kirithiavt`), `comments_read=1`, `searches=1` (`moonahoshinova`), `off_niche=5`, `niche_watch_share=84.97%` (`niche=7`, `unknown=0`), `profile_setup` **`ok=true` (`verified={'name': 'Marcus'}` — all 3 IG setup fields live PASS!)**.
+- **Phone:** `PRE 42.7 C (68%) -> POST 42.2 C (67%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d4-instagram.jsonl`.
 
 ### First-Post `--dry-run` Checks (`2026-12-17 08:46–08:57 WIB`, stopped before `09:00 WIB` cutoff)
 - **Attempt 1 (`fp-tiktok`, `fp-instagram`, `fp-youtube`):** **FAIL** before touching phone (`exit=1`, `0` published) — PowerShell 5.1 wrote UTF-8 BOM on sitting JSON and `cli.py` used `encoding="utf-8"` (Bug #10, fixed in `e1acad9` + script switched to BOM-free UTF-8).
