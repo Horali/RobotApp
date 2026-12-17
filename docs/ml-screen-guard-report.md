@@ -67,9 +67,30 @@ Trained on Colab Blackwell `G4` (`1.5 min`, export `m2_screen_guard_export_20261
 ### Root Cause Diagnosis & Round-2 Fix Plan
 1. **Tiny training corpus for rare screen states & visual CAPTCHAs:** Only `515` `M2a` training rows spanned 14 screen-state classes (`3–11` samples in 6 rare classes), and `M2b` had **`0` `captcha_slider_or_grid` PNGs** in `train`.
 2. **Solo CPU latency already passes (`7.74 ms` M2a, `12.46 ms` combined `< 16.0 ms`),** and Guard-0 binary hazard recall (`100.00%`), caption false-stop drop (`87.88%`), and `HARD_DENY_WORDS` (`0` violations) all PASS.
-3. **Round-2 fix:** Harvest/synthesize `>= 2,500` labeled `M2a` UI-tree states across all 14 classes plus `>= 300` real/synthetic slider & grid CAPTCHA screenshots for `M2b`, and re-verify `14`-class screen-state Macro-F1 `>= 0.92` on the frozen holdout.
+3. **Round-2 fix:** Harvest/synthesize `>= 4,000` labeled `M2a` UI-tree states across all 14 classes plus `>= 3,000` phone-aspect-ratio visual training PNGs (`>= 500`/class) for `M2b`, and re-verify `14`-class screen-state Macro-F1 `>= 0.92` on the exact locked Round-1 frozen holdout.
 
-## 4. Non-Negotiable Safety Invariants
+## 4. Round-2 Dataset Expansion, Zero-Leakage Audit & Trainer Upgrades (`ml/screen-guard-r2`)
+
+- **Locked Frozen Holdout (Unchanged from Round-1):**
+  - `m2a_frozen_test.jsonl` (`314` rows, SHA-256 `f51c3a1901a82767...`)
+  - `hard_negatives_frozen_test.jsonl` (`120` rows, SHA-256 `bbbeb2422198e53c...`)
+  - `m2b_frozen_test.jsonl` (`191` rows, SHA-256 `ddb530fb485387cc...`)
+- **Zero-Leakage Audit Proof:** `m2a_id_overlap=0`, `m2a_group_fingerprint_overlap=0`, `m2a_text_sha256_overlap=0`, `m2b_dhash_exact_overlap=0`, `m2b_image_sha256_overlap=0`. Historical local files are filtered strictly to `<= 2026-12-12` (`320` post-cutoff XMLs, `148` post-cutoff PNGs, `46` holdout XML collisions, and `41` holdout perceptual dHash near-duplicates blocked).
+
+| Modality | Round-1 Train | Round-2 Train | Round-2 Val | Locked Frozen Test |
+|---|---:|---:|---:|---:|
+| **M2a UI-Tree / DOM** | 515 | **5,114** (`>= 242`/class across all 14 states; `>= 457`/class across all 4 actions) | **1,120** (`>= 51`/class across all 14 states) | 314 |
+| **M2b Visual PNGs** | 518 | **3,100** (`620`/class across all 5 visual classes) | **600** (`120`/class across all 5 visual classes) | 191 |
+| **Frozen Hard-Negative Captions** | — | — | — | 120 |
+
+- **Serializer & Trainer Upgrades:**
+  - `robotapp/screen_guard_ml.py`: strips ambient `com.android.systemui` status-bar/nav-bar clutter when a foreground app owns the screen while preserving foreground app tabs and full notification shades.
+  - `ml/screen_guard/synth.py` + `harvest.py`: split-disjoint Android (`u2` + `VisionScreen` OCR + scrambled IDs) and Chameleon Browser DOM synthesizer across all 14 `screen_state`, 4 `popup_action`, and 6 `guard0` classes.
+  - `ml/screen_guard/colab/public_datasets.py`: phone-aspect-ratio (`360x820`) and browser (`640x360`) compositors for TikTok/IG/YT slider puzzles, 2-object/circular rotation puzzles, 3x3/4x4 photographic image grids, webview challenges, login/2FA/checkpoint screens, XOS shades/ANR/permissions, and blank/spinner screens.
+  - `train_tree_guard.py`: `[CLS]+mean` fusion with per-head MLP blocks, clamped effective-number focal + label-smoothed CE across all 3 heads (`12` epochs, `batch_size=64`, `lr=5e-5`), 3-head temperature calibration, and 3-head INT8 parity checks.
+  - `train_vision_guard.py`: `WeightedRandomSampler` class-balanced batches, online visual domain randomization, warmup + cosine schedule (`18` epochs), real-val F1 tracking, and `MobileNetV3-Small` INT8 export.
+
+## 5. Non-Negotiable Safety Invariants
 
 - **Additive Fail-Closed Guard:** `M2` escalates missed hazards when deterministic rules return `None`, and fails closed if models are missing, errored, or uncertain.
 - **Hard Confirm Lock:** Focused `ChallengeActivity` / `checkpoint` windows, modal/webview containers, battery/heat stops, and non-caption Guard-0 UI chrome can never be downgraded by ML.

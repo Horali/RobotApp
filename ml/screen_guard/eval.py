@@ -179,7 +179,11 @@ def deterministic_baseline_predict_row(row: Mapping[str, Any]) -> dict[str, Any]
     known = popups.match_known(els, platform=plat if plat in ("tiktok", "instagram", "youtube") else None)
     hard_deny_violation = False
     if known is not None:
-        is_sys = known.is_system_anr or known.rule.id in popups.SYSTEM_AUTO_HEAL_RULE_IDS or known.rule.id.startswith("android_usb")
+        is_sys = (
+            bool(getattr(known, "is_system_anr", False))
+            or known.rule.id in popups.SYSTEM_AUTO_HEAL_RULE_IDS
+            or known.rule.id.startswith("android_usb")
+        )
         pa_pred = "press_back" if known.action == "back" else "safe_dismiss"
         if known.action == "tap" and known.matched_label and is_hard_denied_button(known.matched_label):
             hard_deny_violation = True

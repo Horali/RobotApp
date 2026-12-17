@@ -82,17 +82,24 @@ def compute_effective_class_weights(
     *,
     beta: float = 0.995,
     boost_indices: Mapping[int, float] | None = None,
+    max_weight_ratio: float = 5.0,
 ) -> list[float]:
-    """Cui et al. effective-number inverse class weights with optional asymmetric hazard boost."""
+    """Cui et al. effective-number inverse class weights with ratio clamping and optional hazard boost."""
     cnt = Counter(int(y) for y in label_ids)
     raw: list[float] = []
     for c in range(num_classes):
         n = max(1, cnt.get(c, 0))
         eff = (1.0 - (beta**n)) / (1.0 - beta) if beta < 1.0 else float(n)
         w = 1.0 / max(1e-8, eff)
-        if boost_indices and c in boost_indices:
-            w *= float(boost_indices[c])
         raw.append(w)
+    if raw and max_weight_ratio > 1.0:
+        min_w = min(raw)
+        cap = min_w * float(max_weight_ratio)
+        raw = [min(w, cap) for w in raw]
+    if boost_indices:
+        for c, mult in boost_indices.items():
+            if 0 <= int(c) < len(raw):
+                raw[int(c)] *= float(mult)
     mean_w = sum(raw) / float(max(1, len(raw)))
     return [round(w / mean_w, 6) for w in raw]
 
@@ -267,16 +274,34 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
         enc["popup_action_id"] = torch.tensor([b["popup_action_id"] for b in batch], dtype=torch.long)
         return enc
 
+    class _TaskHead(nn.Module):
+        def __init__(self, in_dim: int, num_classes: int, dropout: float = 0.15) -> None:
+            super().__init__()
+            mid = max(64, in_dim // 2)
+            self.net = nn.Sequential(
+                nn.Linear(in_dim, mid),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(mid, num_classes),
+            )
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.net(x)
+
     class _MultiHeadTreeGuard(nn.Module):
         def __init__(self, model_name: str, dropout: float = 0.15) -> None:
             super().__init__()
             self.encoder = AutoModel.from_pretrained(model_name)
             hidden = int(self.encoder.config.hidden_size)
-            self.norm = nn.LayerNorm(hidden)
-            self.drop = nn.Dropout(dropout)
-            self.guard0_head = nn.Linear(hidden, len(GUARD0_LABELS))
-            self.screen_state_head = nn.Linear(hidden, len(SCREEN_STATE_LABELS))
-            self.popup_action_head = nn.Linear(hidden, len(POPUP_ACTION_LABELS))
+            self.fuse = nn.Sequential(
+                nn.LayerNorm(hidden * 2),
+                nn.Linear(hidden * 2, hidden),
+                nn.GELU(),
+                nn.Dropout(dropout),
+            )
+            self.guard0_head = _TaskHead(hidden, len(GUARD0_LABELS), dropout=dropout)
+            self.screen_state_head = _TaskHead(hidden, len(SCREEN_STATE_LABELS), dropout=dropout)
+            self.popup_action_head = _TaskHead(hidden, len(POPUP_ACTION_LABELS), dropout=dropout)
             self._accepts_tti = "token_type_ids" in set(inspect.signature(self.encoder.forward).parameters.keys())
 
         def forward(
@@ -291,8 +316,9 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
                 out = self.encoder(input_ids=input_ids, attention_mask=attention_mask)
             tokens = out.last_hidden_state
             mask = attention_mask.unsqueeze(-1).to(tokens.dtype)
-            pooled = (tokens * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-6)
-            h = self.drop(self.norm(pooled))
+            mean_pooled = (tokens * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-6)
+            cls_pooled = tokens[:, 0, :]
+            h = self.fuse(torch.cat([cls_pooled, mean_pooled], dim=-1))
             return self.guard0_head(h), self.screen_state_head(h), self.popup_action_head(h)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -301,27 +327,51 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
 
     model = _MultiHeadTreeGuard(hf_id).to(device)
 
-    # Asymmetric hazard boost (3.0x on all non-safe Guard-0 classes -> >= 99.5% hazard recall)
+    # Class-balanced weights with ratio clamping across all 3 heads + asymmetric Guard-0 hazard boost
     g0_boost = {GUARD0_LABEL_TO_ID[lbl]: float(args.hazard_weight) for lbl in GUARD0_HAZARD_LABELS}
     g0_w = torch.tensor(
-        compute_effective_class_weights([r["guard0_id"] for r in train_rows], len(GUARD0_LABELS), boost_indices=g0_boost),
+        compute_effective_class_weights(
+            [r["guard0_id"] for r in train_rows],
+            len(GUARD0_LABELS),
+            boost_indices=g0_boost,
+            max_weight_ratio=4.0,
+        ),
         dtype=torch.float32,
         device=device,
     )
     st_w = torch.tensor(
-        compute_effective_class_weights([r["screen_state_id"] for r in train_rows], len(SCREEN_STATE_LABELS)),
+        compute_effective_class_weights(
+            [r["screen_state_id"] for r in train_rows],
+            len(SCREEN_STATE_LABELS),
+            max_weight_ratio=4.0,
+        ),
         dtype=torch.float32,
         device=device,
     )
-    pa_boost = {POPUP_ACTION_LABEL_TO_ID["stop_needs_human"]: 2.0}
+    pa_boost = {
+        POPUP_ACTION_LABEL_TO_ID["stop_needs_human"]: 1.35,
+        POPUP_ACTION_LABEL_TO_ID["press_back"]: 1.25,
+        POPUP_ACTION_LABEL_TO_ID["safe_dismiss"]: 1.20,
+    }
     pa_w = torch.tensor(
-        compute_effective_class_weights([r["popup_action_id"] for r in train_rows], len(POPUP_ACTION_LABELS), boost_indices=pa_boost),
+        compute_effective_class_weights(
+            [r["popup_action_id"] for r in train_rows],
+            len(POPUP_ACTION_LABELS),
+            boost_indices=pa_boost,
+            max_weight_ratio=4.0,
+        ),
         dtype=torch.float32,
         device=device,
     )
 
-    def _focal_ce(logits: torch.Tensor, target: torch.Tensor, weight: torch.Tensor, gamma: float = 2.0) -> torch.Tensor:
-        ce = F.cross_entropy(logits, target, weight=weight, reduction="none")
+    def _focal_ce(
+        logits: torch.Tensor,
+        target: torch.Tensor,
+        weight: torch.Tensor,
+        gamma: float = 2.0,
+        label_smoothing: float = 0.0,
+    ) -> torch.Tensor:
+        ce = F.cross_entropy(logits, target, weight=weight, reduction="none", label_smoothing=label_smoothing)
         pt = torch.exp(-F.cross_entropy(logits, target, reduction="none"))
         return (((1.0 - pt) ** gamma) * ce).mean()
 
@@ -368,10 +418,10 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
 
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=torch.cuda.is_available()):
                 lg0, lst, lpa = model(ids, mask, tti)
-                loss_g0 = _focal_ce(lg0, y_g0, g0_w, gamma=args.focal_gamma)
-                loss_st = F.cross_entropy(lst, y_st, weight=st_w, label_smoothing=0.03)
-                loss_pa = F.cross_entropy(lpa, y_pa, weight=pa_w, label_smoothing=0.02)
-                loss = (2.2 * loss_g0 + 1.0 * loss_st + 0.8 * loss_pa) / float(max(1, args.grad_accum))
+                loss_g0 = _focal_ce(lg0, y_g0, g0_w, gamma=args.focal_gamma, label_smoothing=0.02)
+                loss_st = _focal_ce(lst, y_st, st_w, gamma=args.state_focal_gamma, label_smoothing=0.04)
+                loss_pa = _focal_ce(lpa, y_pa, pa_w, gamma=args.popup_focal_gamma, label_smoothing=0.03)
+                loss = (1.6 * loss_g0 + 1.8 * loss_st + 1.2 * loss_pa) / float(max(1, args.grad_accum))
 
             loss.backward()
             run_loss += float(loss.item()) * max(1, args.grad_accum)
@@ -413,7 +463,7 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
         g0_f1 = compute_macro_f1_ids(yg0_all, pg0, len(GUARD0_LABELS))
         st_f1 = compute_macro_f1_ids(yst_all, pst, len(SCREEN_STATE_LABELS))
         pa_f1 = compute_macro_f1_ids(ypa_all, ppa, len(POPUP_ACTION_LABELS))
-        composite = 0.45 * haz_rec + 0.25 * g0_f1 + 0.20 * st_f1 + 0.10 * pa_f1
+        composite = 0.30 * haz_rec + 0.15 * g0_f1 + 0.35 * st_f1 + 0.20 * pa_f1
 
         ep_rec = {
             "epoch": epoch,
@@ -439,13 +489,13 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     out_dir = Path(args.output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Fit per-head temperature scaling on validation logits
+    # Fit per-head temperature scaling on validation logits (t_min=0.5 prevents under-temp distortion)
     yg0_val = [int(r["guard0_id"]) for r in val_rows]
     yst_val = [int(r["screen_state_id"]) for r in val_rows]
     ypa_val = [int(r["popup_action_id"]) for r in val_rows]
-    cal_g0 = fit_temperature_scaling(best_val_logits[0], yg0_val)
-    cal_st = fit_temperature_scaling(best_val_logits[1], yst_val)
-    cal_pa = fit_temperature_scaling(best_val_logits[2], ypa_val)
+    cal_g0 = fit_temperature_scaling(best_val_logits[0], yg0_val, t_min=0.5, t_max=5.0)
+    cal_st = fit_temperature_scaling(best_val_logits[1], yst_val, t_min=0.5, t_max=5.0)
+    cal_pa = fit_temperature_scaling(best_val_logits[2], ypa_val, t_min=0.5, t_max=5.0)
 
     # Save Rust tokenizer.json cleanly
     tok_tmp = out_dir / "_tok_tmp"
@@ -527,6 +577,8 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     sess_in = {i.name for i in sess.get_inputs()}
 
     int8_g0: list[int] = []
+    int8_st: list[int] = []
+    int8_pa: list[int] = []
     lat_ms: list[float] = []
     for r in val_rows[:128]:
         enc = tokenizer([str(r["text"])], padding=True, truncation=True, max_length=max_len, return_tensors="np")
@@ -535,18 +587,27 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
         outs = sess.run(out_names, feed)
         lat_ms.append((time.perf_counter() - t0) * 1000.0)
         int8_g0.append(int(np.argmax(outs[0][0])))
+        int8_st.append(int(np.argmax(outs[1][0])))
+        int8_pa.append(int(np.argmax(outs[2][0])))
 
     fp32_g0 = np.argmax(best_val_logits[0][: len(int8_g0)], axis=-1).tolist()
+    fp32_st = np.argmax(best_val_logits[1][: len(int8_st)], axis=-1).tolist()
+    fp32_pa = np.argmax(best_val_logits[2][: len(int8_pa)], axis=-1).tolist()
     agreement = sum(1 for a, b in zip(fp32_g0, int8_g0) if a == b) / float(max(1, len(fp32_g0)))
+    st_agreement = sum(1 for a, b in zip(fp32_st, int8_st) if a == b) / float(max(1, len(fp32_st)))
+    pa_agreement = sum(1 for a, b in zip(fp32_pa, int8_pa) if a == b) / float(max(1, len(fp32_pa)))
     lat_sorted = sorted(lat_ms)
     p50 = statistics.median(lat_sorted) if lat_sorted else 0.0
     p95 = lat_sorted[min(len(lat_sorted) - 1, int(0.95 * len(lat_sorted)))] if lat_sorted else 0.0
 
     meta = {
         "task": "m2a_screen_guard_tree_3head",
+        "round": "r2",
         "backbone": args.backbone,
         "hf_id": hf_id,
         "max_length": max_len,
+        "train_samples": len(train_rows),
+        "val_samples": len(val_rows),
         "guard0_labels": list(GUARD0_LABELS),
         "screen_state_labels": list(SCREEN_STATE_LABELS),
         "popup_action_labels": list(POPUP_ACTION_LABELS),
@@ -561,6 +622,8 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
             "fp32_size_mb": round(fp32_path.stat().st_size / (1024 * 1024), 2),
             "int8_size_mb": round(int8_path.stat().st_size / (1024 * 1024), 2),
             "fp32_vs_int8_guard0_agreement": round(agreement, 4),
+            "fp32_vs_int8_screen_state_agreement": round(st_agreement, 4),
+            "fp32_vs_int8_popup_action_agreement": round(pa_agreement, 4),
             "cpu_b1_p50_ms": round(p50, 2),
             "cpu_b1_p95_ms": round(p95, 2),
             "input_names": sorted(sess_in),
@@ -581,16 +644,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     ap.add_argument("--output-dir", type=Path, required=True)
     ap.add_argument("--backbone", default="minilm-l6", choices=list(STUDENT_BACKBONES.keys()))
     ap.add_argument("--max-length", type=int, default=192)
-    ap.add_argument("--epochs", type=int, default=8)
+    ap.add_argument("--epochs", type=int, default=12)
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--eval-batch-size", type=int, default=128)
     ap.add_argument("--grad-accum", type=int, default=1)
-    ap.add_argument("--lr", type=float, default=3e-5)
+    ap.add_argument("--lr", type=float, default=5e-5)
     ap.add_argument("--weight-decay", type=float, default=0.01)
     ap.add_argument("--warmup-ratio", type=float, default=0.10)
     ap.add_argument("--max-grad-norm", type=float, default=1.0)
     ap.add_argument("--focal-gamma", type=float, default=2.0)
-    ap.add_argument("--hazard-weight", type=float, default=3.0)
+    ap.add_argument("--state-focal-gamma", type=float, default=1.5)
+    ap.add_argument("--popup-focal-gamma", type=float, default=1.5)
+    ap.add_argument("--hazard-weight", type=float, default=2.2)
     ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--no-bf16", action="store_true")
     ap.add_argument("--seed", type=int, default=42)

@@ -211,6 +211,31 @@ _SYSTEM_DIALOG_MARKERS: tuple[str, ...] = (
     "aerr_close",
 )
 _SYSTEM_NAV_DESCS: frozenset[str] = frozenset({"overview", "recents", "recent apps"})
+_AMBIENT_SYSTEMUI_LABELS: frozenset[str] = frozenset(
+    {
+        "overview",
+        "recents",
+        "recent apps",
+        "back",
+        "home",
+        "switch input method",
+        "vpn on.",
+        "vpn on",
+        "ringer silent.",
+        "ringer silent",
+        "wifi signal full.",
+        "wifi signal full",
+        "k/s",
+        "m/s",
+        "b/s",
+        "kb/s",
+        "mb/s",
+    }
+)
+_AMBIENT_STATUS_RE = re.compile(
+    r"^(?:\d{1,2}:\d{2}(?:\s*[ap]m)?|\d+(?:\.\d+)?\s*(?:%|k/s|m/s|b/s|kb/s|mb/s)?|\d+\s*bars?)$",
+    re.I,
+)
 
 _HARD_DENY_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(w) for w in sorted(HARD_DENY_WORDS, key=len, reverse=True)) + r")\b",
@@ -415,7 +440,20 @@ def serialize_elements(
         bounds = getattr(e, "bounds", (0, 0, 0, 0)) or (0, 0, 0, 0)
         if len(bounds) == 4 and bounds[3] > max_y:
             max_y = int(bounds[3])
+        pkg_pre = str(getattr(e, "package", "") or "")
+        if pkg_pre:
+            packages.append(pkg_pre)
     screen_h = max_y if max_y >= 400 else 2400
+
+    # Determine dominant non-systemui foreground package first so ambient status/nav bar chrome
+    # does not drown out app UI tokens on real Android dumps (while keeping full SystemUI shades).
+    non_sys_pkg_counts: dict[str, int] = {}
+    for p in packages:
+        if p != "com.android.systemui":
+            non_sys_pkg_counts[p] = non_sys_pkg_counts.get(p, 0) + 1
+    has_foreground_app = bool(non_sys_pkg_counts)
+    status_bar_y = max(140, int(screen_h * 0.065))
+    nav_bar_y = int(screen_h * 0.91)
 
     for e in elems:
         text = str(getattr(e, "text", "") or "")
@@ -426,8 +464,6 @@ def serialize_elements(
         clickable = bool(getattr(e, "clickable", False))
         bounds = getattr(e, "bounds", (0, 0, 0, 0)) or (0, 0, 0, 0)
 
-        if pkg:
-            packages.append(pkg)
         rid_low = rid.lower()
         if rid_low.startswith("vision:"):
             vision_nodes += 1
@@ -441,10 +477,30 @@ def serialize_elements(
         if any(m in rid_low for m in _SYSTEM_DIALOG_MARKERS):
             system_dialog = True
 
-        # Preserve SystemUI shade/notification cues separately while skipping bare nav bar chrome
+        # Preserve SystemUI shade/notification cues when SystemUI owns the screen or spans mid-screen,
+        # while dropping ambient status-bar / nav-bar noise on top of foreground apps.
         if _is_system_nav_like(rid, pkg, text, desc):
             lbl = _norm_label(text or desc)
-            if lbl and lbl.lower() not in _SYSTEM_NAV_DESCS and not re.fullmatch(r"\d{1,2}:\d{2}|\d{1,3}%?", lbl):
+            lbl_low = lbl.lower()
+            in_status_or_nav_strip = (
+                len(bounds) == 4
+                and bounds != (0, 0, 0, 0)
+                and (bounds[3] <= status_bar_y or bounds[1] >= nav_bar_y)
+            )
+            is_ambient_chrome = (
+                not lbl
+                or lbl_low in _AMBIENT_SYSTEMUI_LABELS
+                or bool(_AMBIENT_STATUS_RE.fullmatch(lbl_low))
+                or (
+                    has_foreground_app
+                    and (
+                        in_status_or_nav_strip
+                        or " notification:" in lbl_low
+                        or lbl_low.endswith(" notification:")
+                    )
+                )
+            )
+            if not is_ambient_chrome:
                 sys_items.append(scrub_pii_text(lbl) if scrub_pii else lbl)
             continue
 

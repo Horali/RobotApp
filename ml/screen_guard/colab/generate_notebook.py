@@ -125,7 +125,11 @@ if IN_COLAB:
     drive.mount("/content/drive", force_remount=False)
     drive_bundles = Path("/content/drive/MyDrive") / DRIVE_ROOT_NAME / "bundles"
     drive_bundles.mkdir(parents=True, exist_ok=True)
-    candidates = [Path(BUNDLE_OVERRIDE)] if BUNDLE_OVERRIDE else sorted(drive_bundles.glob("m2_screen_guard_bundle_*.zip"))
+    if BUNDLE_OVERRIDE:
+        candidates = [Path(BUNDLE_OVERRIDE)]
+    else:
+        r2_candidates = sorted(drive_bundles.glob("m2_screen_guard_bundle_r2_*.zip"))
+        candidates = r2_candidates or sorted(drive_bundles.glob("m2_screen_guard_bundle_*.zip"))
     if candidates and candidates[-1].is_file():
         latest_bundle = candidates[-1]
         WORKSPACE_CODE_DIR.mkdir(parents=True, exist_ok=True)
@@ -133,7 +137,7 @@ if IN_COLAB:
         with zipfile.ZipFile(latest_bundle, "r") as zf:
             zf.extractall(WORKSPACE_CODE_DIR)
     else:
-        print(f"[Setup] No bundle zip found in {drive_bundles}; upload m2_screen_guard_bundle_*.zip there first.")
+        print(f"[Setup] No bundle zip found in {drive_bundles}; upload m2_screen_guard_bundle_r2_*.zip there first.")
     if str(WORKSPACE_CODE_DIR) not in sys.path:
         sys.path.insert(0, str(WORKSPACE_CODE_DIR))
 
@@ -188,8 +192,10 @@ m2a_val = ACTIVE_DATA_DIR / "m2a_val.jsonl"
 assert m2a_train.is_file() and m2a_val.is_file(), f"Missing M2a train/val JSONLs in {ACTIVE_DATA_DIR}"
 
 M2A_BACKBONE = os.environ.get("M2A_BACKBONE", "minilm-l6")  # minilm-l6 or bge-small (Rust tokenizer.json)
-M2A_EPOCHS = int(os.environ.get("M2A_EPOCHS", "10"))
-M2A_LR = float(os.environ.get("M2A_LR", "3e-5"))
+M2A_EPOCHS = int(os.environ.get("M2A_EPOCHS", "12"))
+M2A_LR = float(os.environ.get("M2A_LR", "5e-5"))
+M2A_BATCH_SIZE = int(os.environ.get("M2A_BATCH_SIZE", str(min(64, RUNTIME_TREE.tuning.batch_size))))
+M2A_HAZARD_WEIGHT = float(os.environ.get("M2A_HAZARD_WEIGHT", "2.2"))
 
 m2a_args = [
     "--train-file", str(m2a_train),
@@ -198,10 +204,11 @@ m2a_args = [
     "--backbone", M2A_BACKBONE,
     "--max-length", str(RUNTIME_TREE.tuning.max_seq_len),
     "--epochs", str(M2A_EPOCHS),
-    "--batch-size", str(RUNTIME_TREE.tuning.batch_size),
+    "--batch-size", str(M2A_BATCH_SIZE),
     "--eval-batch-size", str(RUNTIME_TREE.tuning.eval_batch_size),
     "--grad-accum", str(RUNTIME_TREE.tuning.grad_accum_steps),
     "--lr", str(M2A_LR),
+    "--hazard-weight", str(M2A_HAZARD_WEIGHT),
     "--num-workers", str(RUNTIME_TREE.tuning.num_workers),
 ]
 if RUNTIME_TREE.tuning.precision != "bf16":
@@ -237,10 +244,11 @@ assert m2b_train.is_file() and m2b_val.is_file(), f"Missing M2b train/val JSONLs
 
 vis_tuning = autotune_training_config(RUNTIME_TREE.gpu, "vision_guard")
 M2B_BACKBONE = os.environ.get("M2B_BACKBONE", "mobilenet_v3_small")
-M2B_EPOCHS = int(os.environ.get("M2B_EPOCHS", "14"))
-M2B_SYNTH_TRAIN = int(os.environ.get("M2B_SYNTH_TRAIN", "400"))
-M2B_SYNTH_VAL = int(os.environ.get("M2B_SYNTH_VAL", "80"))
-M2B_FETCH_PUBLIC = os.environ.get("M2B_FETCH_PUBLIC_HF", "1") == "1"
+M2B_EPOCHS = int(os.environ.get("M2B_EPOCHS", "18"))
+M2B_LR = float(os.environ.get("M2B_LR", "4e-4"))
+M2B_SYNTH_TRAIN = int(os.environ.get("M2B_SYNTH_TRAIN", "180"))
+M2B_SYNTH_VAL = int(os.environ.get("M2B_SYNTH_VAL", "0"))
+M2B_FETCH_PUBLIC = os.environ.get("M2B_FETCH_PUBLIC_HF", "0") == "1"
 
 m2b_args = [
     "--train-file", str(m2b_train),
@@ -250,8 +258,9 @@ m2b_args = [
     "--backbone", M2B_BACKBONE,
     "--image-size", "224",
     "--epochs", str(M2B_EPOCHS),
-    "--batch-size", str(vis_tuning.batch_size),
+    "--batch-size", str(min(64, vis_tuning.batch_size)),
     "--eval-batch-size", str(vis_tuning.eval_batch_size),
+    "--lr", str(M2B_LR),
     "--synth-per-class-train", str(M2B_SYNTH_TRAIN),
     "--synth-per-class-val", str(M2B_SYNTH_VAL),
     "--num-workers", str(vis_tuning.num_workers),
