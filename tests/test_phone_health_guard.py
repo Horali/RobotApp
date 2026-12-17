@@ -1062,4 +1062,67 @@ def test_reclaim_space_idle_bloat_stops_secondary_bloat_only_never_user0_or_soci
     assert not any("--user 0" in c for c in phone.commands)
 
 
+def test_in_run_zram_compression_with_healthy_ram_and_calm_load_warns_only_but_pressure_still_fails():
+    # Benign User 0 zRAM compression in User 11: SwapUsed 3338 / 4145 MB (80.5%), MemAvail 2406 MB, Load1m 27.3.
+    benign_mem = (
+        "MemTotal:        7748710 kB\n"
+        "MemFree:          160000 kB\n"
+        "MemAvailable:    2463744 kB\n"
+        "SwapTotal:       4244228 kB\n"
+        "SwapFree:         826116 kB\n"
+    )
+    snap_ok = evaluate_health(
+        meminfo_raw=benign_mem,
+        loadavg_raw="27.32 28.00 27.00 2/900 1234\n",
+        battery=Battery(72, 42.4, "Discharging"),
+        in_run=True,
+    )
+    assert snap_ok.healthy is True
+    assert any("swap elevated in-run" in w for w in snap_ok.warnings)
+
+    # Preflight (in_run=False) MUST still reject high swap (>= 2560 MB / 70%).
+    snap_pre = evaluate_health(
+        meminfo_raw=benign_mem,
+        loadavg_raw="20.00 22.00 22.00 2/900 1234\n",
+        battery=Battery(72, 41.5, "Discharging"),
+        in_run=False,
+    )
+    assert snap_pre.healthy is False
+    assert any("swap high" in i for i in snap_pre.issues)
+
+    # In-run with memory pressure (MemAvail 1200 MB < 1536 MB) MUST still flag swap high.
+    low_mem = benign_mem.replace("2463744 kB", "1228800 kB")
+    snap_low_ram = evaluate_health(
+        meminfo_raw=low_mem,
+        loadavg_raw="27.32 28.00 27.00 2/900 1234\n",
+        battery=Battery(72, 42.4, "Discharging"),
+        in_run=True,
+    )
+    assert snap_low_ram.healthy is False
+    assert any("swap high" in i for i in snap_low_ram.issues)
+
+    # In-run with near-full zRAM (SwapUsed 3700 / 4145 MB = 89.3% >= 88%) MUST still flag swap high.
+    full_zram = benign_mem.replace("826116 kB", "455000 kB")
+    snap_full = evaluate_health(
+        meminfo_raw=full_zram,
+        loadavg_raw="25.00 25.00 25.00 2/900 1234\n",
+        battery=Battery(72, 41.0, "Discharging"),
+        in_run=True,
+    )
+    assert snap_full.healthy is False
+    assert any("swap high" in i for i in snap_full.issues)
+
+    # In-run with high load (37.3 >= 36) + high swap MUST still flag BOTH swap high and loadavg high.
+    snap_thrash = evaluate_health(
+        meminfo_raw=benign_mem,
+        loadavg_raw="37.30 30.00 28.00 4/900 1234\n",
+        battery=Battery(72, 42.4, "Discharging"),
+        in_run=True,
+    )
+    assert snap_thrash.healthy is False
+    assert any("swap high" in i for i in snap_thrash.issues)
+    assert any("loadavg 1m high" in i for i in snap_thrash.issues)
+
+
+
 

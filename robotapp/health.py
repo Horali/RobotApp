@@ -844,7 +844,32 @@ def evaluate_health(
         issues.append(f"MemAvailable low ({mem_avail_pct:.1f}% < {cfg.min_mem_available_pct:.1f}%)")
 
     if swap_used is not None and swap_used >= max_swap_mb:
-        issues.append(f"swap high ({swap_used:.0f} MB >= {max_swap_mb:.0f} MB)")
+        # On 8 GB Android 13 with 4+ GB zRAM, switching into a secondary robot space intentionally
+        # compresses frozen User 0 pages into zRAM (+900-1050 MB) while keeping MemAvailable high
+        # (~2.4 GB) and load calm. Treat mid-run swap in [max_swap_mb, max_swap_mb + 512 MB) and
+        # < 88% of zRAM as a warning ONLY when MemAvailable >= preflight floor, load is calm, and
+        # no system ANR is active; still abort on near-full zRAM or any memory/load pressure.
+        benign_in_run_zram = (
+            in_run
+            and swap_used < (max_swap_mb + 512.0)
+            and swap_total is not None
+            and swap_total >= 512.0
+            and swap_used_pct is not None
+            and swap_used_pct < 88.0
+            and mem_avail is not None
+            and mem_avail >= cfg.min_mem_available_mb
+            and l1 is not None
+            and l1 < max_load_1m
+            and not anr_focus
+            and not anr_dumpsys
+        )
+        if benign_in_run_zram:
+            warnings.append(
+                f"swap elevated in-run ({swap_used:.0f} MB / {swap_total:.0f} MB = {swap_used_pct:.1f}%; "
+                f"MemAvailable healthy {mem_avail:.0f} MB, load1m {l1:.2f})"
+            )
+        else:
+            issues.append(f"swap high ({swap_used:.0f} MB >= {max_swap_mb:.0f} MB)")
     elif (
         not in_run
         and swap_used_pct is not None
