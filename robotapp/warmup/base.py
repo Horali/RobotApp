@@ -1070,6 +1070,11 @@ class WarmupSessionDriver:
         self.niche_searches_started += 1
         return True
 
+    def release_niche_search(self) -> None:
+        """Refund a niche search slot when a budget/cooldown guard prevented any search from running."""
+        if self.niche_searches_started > 0:
+            self.niche_searches_started -= 1
+
     def can_write(self, action: str) -> bool:
         """True when one more ``action`` (like | save | follow | subscribe | comment | comment_like) is allowed now.
 

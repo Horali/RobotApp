@@ -494,6 +494,12 @@ def is_youtube_blank_litho_shorts_container(elements: list[Element]) -> bool:
     return not bool(labels & _YT_SHORTS_BLANK_REJECT_LABELS)
 
 
+_YT_LONG_PLAY_PAUSE_IDS = (
+    ":id/play_pause_button",
+    ":id/player_control_play_pause_replay_button",
+)
+
+
 def is_real_video_player(app: str, elements: list[Element], *, long_form: bool = False) -> bool:
     """Check the player controls exposed on the Infinix Android 13 accessibility surface."""
     try:
@@ -508,18 +514,46 @@ def is_real_video_player(app: str, elements: list[Element], *, long_form: bool =
         for value in (el.text, el.desc)
         if value.strip()
     }
+    ids = {el.resource_id.rsplit("/", 1)[-1] for el in elements if el.resource_id}
+    if app == "youtube" and long_form:
+        player_el = next(
+            (
+                el for el in elements
+                if el.area > 0
+                and (
+                    el.says("Video player")
+                    or el.resource_id.endswith((":id/watch_player", ":id/player_view", ":id/player_fragment_container"))
+                )
+            ),
+            None,
+        )
+        # On a portrait watch page, companion "Sponsored" cards live in the feed below the player.
+        # Reject only in-player ad labels (overlapping the player box, or unbounded test stubs) and ad player IDs.
+        player_bottom = (player_el.bounds[3] + 40) if player_el is not None else None
+        if ids & {"ad_progress_text", "ad_countdown", "ad_badge", "skip_ad_button"}:
+            return False
+        player_labels = {
+            value.strip().lower()
+            for el in elements
+            if not el.resource_id.endswith((":id/title", ":id/desc", ":id/clips_caption_text"))
+            and (player_bottom is None or el.bounds == (0, 0, 0, 0) or el.bounds[1] <= player_bottom)
+            for value in (el.text, el.desc)
+            if value.strip()
+        }
+        if any(_AD_LABEL.match(label) for label in player_labels):
+            return False
+        if player_labels & {"i'm not interested in this ad.", "i'm interested in this ad."}:
+            return False
+        return any(
+            el.enabled and el.resource_id.endswith(_YT_LONG_PLAY_PAUSE_IDS) and el.says("Pause video")
+            for el in elements
+        )
     if any(_AD_LABEL.match(label) for label in labels):
         return False
 
-    ids = {el.resource_id.rsplit("/", 1)[-1] for el in elements if el.resource_id}
     if app == "youtube":
         if labels & {"i'm not interested in this ad.", "i'm interested in this ad."}:
             return False
-        if long_form:
-            return any(
-                el.enabled and el.resource_id.endswith(":id/play_pause_button") and el.says("Pause video")
-                for el in elements
-            )
         if ids & {"immersive_live_preview_player", "reel_playback_loading_spinner", "search_query", "search_edit_text"}:
             return False
         if labels & {"image attachment", "please wait"}:

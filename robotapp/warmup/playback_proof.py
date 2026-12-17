@@ -245,7 +245,7 @@ def is_paused_or_loading(app: str, elements: list[Element], *, long_form: bool =
                 continue
             if label in _PAUSED_EXACT_LABELS:
                 return True
-            if rid.endswith((":id/play_pause_button", ":id/reel_play_pause_button")) and label.startswith("play"):
+            if rid.endswith((":id/play_pause_button", ":id/player_control_play_pause_replay_button", ":id/reel_play_pause_button")) and label.startswith("play"):
                 return True
     return False
 

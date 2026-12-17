@@ -274,7 +274,10 @@ class YouTubeWarmup:
             if (spec.profile_setup or {}).get("enabled") and not self.driver.recovery_writes_blocked():
                 pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
                 if total_watch_s > 0:
-                    self.driver.watch_slice_loop(min(pre_s, total_watch_s))
+                    cap_pre = min(pre_s, max(3.0, total_watch_s * 0.05)) if spec.seed_and_steer else pre_s
+                    self.driver.begin_item("unknown", mode="quick_skip" if spec.seed_and_steer else "watch")
+                    self.driver.watch_slice_loop(min(cap_pre, total_watch_s))
+                    self.driver.end_item()
                     self.driver.videos_seen += 1
                 setup_youtube_profile(self.driver, self.poster)
 
@@ -1144,6 +1147,13 @@ class YouTubeWarmup:
             cards: list[Element] = []
             used_query = ""
             for q in candidates:
+                if self.spec.seed_and_steer:
+                    allowed, why = live_search_allowed(
+                        self.phone, "youtube", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+                    )
+                    if not allowed:
+                        log.info("youtube long search deferred by budget (%s)", why)
+                        break
                 if not self.driver.take_niche_search():
                     break
                 self.driver.search_plan.note_query_started(q)
@@ -1396,6 +1406,12 @@ class YouTubeWarmup:
         deadline = self._nsf2_seed_deadline(start) if long_session else start + MAX_YT_SEED_PHASE_S
         if not self._seed_watch_left(deadline) or not self.driver.niche_search_left():
             return False
+        allowed, why = live_search_allowed(
+            self.phone, "youtube", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+        )
+        if not allowed:
+            log.info("youtube seed phase deferred by budget (%s)", why)
+            return False
         recent = None
         if self._uses_seed_history():
             try:
@@ -1433,6 +1449,7 @@ class YouTubeWarmup:
         )
         if not allowed:
             log.info("youtube seed search skipped by budget (%s)", why)
+            self.driver.release_niche_search()
             return False
         if long_session:
             self._nsf2_search_used = True
@@ -1852,9 +1869,28 @@ class YouTubeWarmup:
             header = [e for e in (*page, *els) if e.bounds[1] < header_bottom]
             return {norm_handle_strict(handle) for handle in _youtube_header_handles(header, height)} or None
 
-        handles, els, _ = self._with_optional_ocr(read_header_handles)
+        handles, els, used_ocr = self._with_optional_ocr(read_header_handles)
         if handles:
-            return next(iter(handles)) if len(handles) == 1 else None
+            if len(handles) != 1:
+                return None
+            found = next(iter(handles))
+            if (
+                used_ocr
+                and expected
+                and title
+                and found != expected
+                and len(found) == len(expected)
+                and all(a == b or {a, b} <= {"i", "l"} for a, b in zip(found, expected))
+                and any(
+                    self._matches_verified_channel_name(strip_bidi(v).casefold(), title)
+                    for e in (*page, *els)
+                    if e.bounds[1] < header_bottom
+                    for v in (e.text, e.desc)
+                    if v
+                )
+            ):
+                return expected
+            return found
         if self._is_nsf2_long_session() or os.environ.get(S11_GATE_REPAIRS_ENV) != "1":
             return None
         # Display titles can be copied. Reserve this fallback for opt-in probes.
@@ -2378,10 +2414,11 @@ class YouTubeWarmup:
             if any(e.resource_id.endswith((":id/search_query", ":id/search_edit_text")) for e in cur_els):
                 return cur_els
             # If the long-form player opened paused, tap Play once to start playback.
+            long_pp_ids = (":id/play_pause_button", ":id/player_control_play_pause_replay_button")
             play_btn = next(
                 (
                     e for e in cur_els
-                    if e.enabled and e.resource_id.endswith(":id/play_pause_button") and e.says("Play video")
+                    if e.enabled and e.resource_id.endswith(long_pp_ids) and e.says("Play video")
                 ),
                 None,
             )
@@ -2429,10 +2466,11 @@ class YouTubeWarmup:
             tap_xy = getattr(self.screen, "tap_xy", None)
             if callable(tap_xy):
                 if player_box is not None:
-                    tx = (player_box.bounds[0] + player_box.bounds[2]) // 2
+                    # Tap off-center (25% width) so we reveal the HUD without hitting a centered Pause button.
+                    tx = player_box.bounds[0] + max(40, int((player_box.bounds[2] - player_box.bounds[0]) * 0.25))
                     ty = (player_box.bounds[1] + player_box.bounds[3]) // 2
                 else:
-                    tx, ty = int(width * 0.50), int(height * 0.18)
+                    tx, ty = int(width * 0.25), int(height * 0.18)
                 tap_xy(tx, ty)
             elif player_box is not None:
                 self.driver.safe_tap(player_box)
@@ -2443,7 +2481,7 @@ class YouTubeWarmup:
             play_after = next(
                 (
                     e for e in after
-                    if e.enabled and e.resource_id.endswith(":id/play_pause_button") and e.says("Play video")
+                    if e.enabled and e.resource_id.endswith(long_pp_ids) and e.says("Play video")
                 ),
                 None,
             )
@@ -2514,9 +2552,10 @@ class YouTubeWarmup:
                     sample = [
                         (e.resource_id.rsplit("/", 1)[-1], (e.desc or "")[:40], (e.text or "")[:40], e.bounds)
                         for e in cur
-                        if e.resource_id or e.desc or e.text
-                    ][:12]
-                    log.info("youtube seed Videos tab (%s): long-form player not confirmed playing; sample=%s", handle, sample)
+                        if (e.desc or e.text or "play" in e.resource_id or "pause" in e.resource_id or "time_bar" in e.resource_id)
+                        and e.bounds[1] <= int(height * 0.45)
+                    ][:16]
+                    log.info("youtube seed Videos tab (%s): long-form player not confirmed playing; controls=%s", handle, sample)
                     self._back_to_channel(handle)
                     continue
                 parsed = parse_duration_s(picked_label)
@@ -2597,11 +2636,26 @@ class YouTubeWarmup:
                 self.driver.safe_tap(skip)
                 self.driver.sleep(1.0)
                 return
+            player_el = next(
+                (
+                    e for e in els
+                    if e.area > 0
+                    and (
+                        e.says("Video player")
+                        or e.resource_id.endswith((":id/watch_player", ":id/player_view", ":id/player_fragment_container"))
+                    )
+                ),
+                None,
+            )
+            player_bottom = (player_el.bounds[3] + 40) if player_el is not None else None
             has_ad = any(
                 e.resource_id.endswith((":id/ad_progress_text", ":id/ad_countdown", ":id/ad_badge", ":id/skip_ad_button"))
-                or any(
-                    tok in f"{e.text} {e.desc}".lower()
-                    for tok in ("sponsored", "visit advertiser", "skip in ", "ad ·", "ad •", "skip ad")
+                or (
+                    (player_bottom is None or e.bounds == (0, 0, 0, 0) or e.bounds[1] <= player_bottom)
+                    and any(
+                        tok in f"{e.text} {e.desc}".lower()
+                        for tok in ("sponsored", "visit advertiser", "skip in ", "ad ·", "ad •", "skip ad")
+                    )
                 )
                 for e in els
             )

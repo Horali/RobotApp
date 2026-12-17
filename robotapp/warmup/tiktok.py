@@ -134,7 +134,21 @@ class TikTokWarmup:
                 pre_s = 5.0 if spec.test_mode else self.driver.rng.uniform(20.0, 40.0)
                 total_w = float(spec.targets.get("watch_time_s") or 0)
                 if total_w > 0:
-                    self.driver.watch_slice_loop(min(pre_s, total_w))
+                    pre_els = filter_app_elements(self.screen.elements())
+                    p_author, p_cap = self._extract_meta(pre_els)
+                    p_sig = extract_niche_signals(
+                        "tiktok", pre_els, creator=p_author, caption=p_cap, screen_size=self.screen.size(),
+                    )
+                    p_kind = self.driver.clip_kind(p_sig.text or f"{p_author} {p_cap}".strip(), creator=p_author or p_sig.primary_handle)
+                    if p_kind == "niche":
+                        self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in pre_els])
+                        self.driver.watch_slice_loop(min(pre_s, total_w))
+                        self.driver.end_item()
+                    else:
+                        cap_pre = min(pre_s, max(3.0, total_w * 0.05)) if spec.seed_and_steer else pre_s
+                        self.driver.begin_item(p_kind, mode="quick_skip" if spec.seed_and_steer else "watch")
+                        self.driver.watch_slice_loop(min(cap_pre, total_w))
+                        self.driver.end_item()
                     self.driver.videos_seen += 1
                 setup_tiktok_profile(self.driver, self.poster)
                 self._return_to_foryou()
@@ -192,9 +206,27 @@ class TikTokWarmup:
 
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "like_stick_check", "hints": len(hints)})
         liked_texts: list[str] = []
+        entered_liked_tab = False
+        width, height = self.screen.size()
         try:
-            if self.poster._tap_nav("Profile"):
-                self.driver.sleep(1.5)
+            on_profile = False
+            for _ in range(3):
+                self._dismiss_overlays()
+                cur_els = filter_app_elements(self.screen.elements())
+                if any(
+                    e.resource_id.endswith(":id/ta5")
+                    or any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "likes tab"))
+                    for e in cur_els
+                ):
+                    on_profile = True
+                    break
+                if self.poster._tap_nav("Profile"):
+                    self.driver.sleep(1.8)
+                    self._dismiss_play_sheet()
+                    on_profile = True
+                    break
+                self.driver.sleep(1.0)
+            if on_profile:
                 p_els = filter_app_elements(self.screen.elements())
                 liked_tab = (
                     next(
@@ -207,13 +239,56 @@ class TikTokWarmup:
                     )
                     or find(p_els, "Liked")
                 )
-                if liked_tab is not None:
-                    self.driver.safe_tap(liked_tab)
-                    self.driver.sleep(1.5)
+                if liked_tab is not None and self.driver.safe_tap(liked_tab):
+                    entered_liked_tab = True
+                    self.driver.sleep(1.8)
                 tab_els = filter_app_elements(self.screen.elements())
                 liked_texts = [f"{e.text} {e.desc}".strip() for e in tab_els if (e.text or e.desc)]
+                tab_low = " ".join(liked_texts).lower()
+                is_empty_tab = any(m in tab_low for m in ("no liked videos", "videos you like will appear here"))
+                if entered_liked_tab and not is_empty_tab and not evaluate_like_stick(hints, liked_texts).get("ok"):
+                    # TikTok's Liked tab renders a 3-column thumbnail grid with view counts only (no creator/caption);
+                    # open up to 5 tiles to verify actual liked creator/caption metadata strictly against hints.
+                    tiles = self._profile_tiles(tab_els, width, height)
+                    seen_bounds: set[tuple[int, int, int, int]] = set()
+                    for tile in tiles[:5]:
+                        if tile.bounds in seen_bounds:
+                            continue
+                        seen_bounds.add(tile.bounds)
+                        if not self.driver.safe_tap(tile):
+                            continue
+                        self.driver.sleep(1.5)
+                        v_els = filter_app_elements(self.screen.elements())
+                        creator, caption = self._extract_meta(v_els)
+                        if creator or caption:
+                            liked_texts.append(f"{creator} {caption}".strip())
+                        for ve in v_els:
+                            if ve.text or ve.desc:
+                                liked_texts.append(f"{ve.text} {ve.desc}".strip())
+                        self.screen.press_back()
+                        self.driver.sleep(1.1)
+                        if evaluate_like_stick(hints, liked_texts).get("ok"):
+                            break
+                if not entered_liked_tab:
+                    log.warning(
+                        "tiktok like_stick_check: could not find Liked tab on Profile; p_els=%s",
+                        [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28]) for e in p_els if e.desc or e.text][:14],
+                    )
+            else:
+                log.warning("tiktok like_stick_check: could not open Profile tab after 3 attempts")
         finally:
             self._return_to_foryou()
+
+        if not entered_liked_tab:
+            verdict = {
+                "checked": len(hints),
+                "stuck": 0,
+                "ok": False,
+                "reason": "Like-Stick Check inconclusive: could not open Profile/Liked tab (nav_miss)",
+            }
+            self.driver.like_stick_ok = False
+            self.driver.emit({"t": "gate", "name": "like_stick_check", **verdict})
+            return False
 
         verdict = evaluate_like_stick(hints, liked_texts)
         ok = bool(verdict["ok"])
@@ -324,7 +399,13 @@ class TikTokWarmup:
                 if attempt < 2:
                     self.driver.sleep(0.6)
             if search_btn is None:
-                log.info("tiktok warmup: search button not found; skipping search")
+                cur_dbg = filter_app_elements(self.screen.elements())
+                sample = [
+                    (e.resource_id.rsplit("/", 1)[-1], (e.desc or "")[:28], (e.text or "")[:28], e.bounds)
+                    for e in cur_dbg
+                    if (e.desc or e.text or e.clickable) and (e.bounds[1] < height * 0.25 or e.bounds[1] > height * 0.85)
+                ][:12]
+                log.info("tiktok warmup: search button not found; skipping search; top_bot=%s", sample)
                 self.driver.emit({"t": "search_btn_missing", "app": "tiktok", "query": query})
                 return None
             if not self.driver.safe_tap(search_btn):
@@ -488,6 +569,12 @@ class TikTokWarmup:
                 })
                 return True
         if self._is_long_session() and self._long_session_search_used:
+            return False
+        allowed, why = live_search_allowed(
+            self.phone, "tiktok", ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock(),
+        )
+        if not allowed:
+            log.info("tiktok seed phase deferred by budget (%s)", why)
             return False
         if not self.driver.take_niche_search():
             return False
@@ -1294,13 +1381,15 @@ class TikTokWarmup:
             return
         if not off_niche and not self.driver.take_niche_search():
             return
-        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
-        if not off_niche:
-            self.driver.search_plan.note_query_started(query)
         if self.spec.seed_and_steer:
             allowed, _ = reserve_live_search(self.phone, "tiktok", query, ledger_path=self.driver.search_ledger_path, now=self.driver.wall_clock())
             if not allowed:
+                if not off_niche:
+                    self.driver.release_niche_search()
                 return
+        self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "search", "query": query})
+        if not off_niche:
+            self.driver.search_plan.note_query_started(query)
         res_els = self._enter_search_and_submit(query)
         if res_els is None:
             self.driver.emit_search(query, ok=False, off_niche=off_niche)
