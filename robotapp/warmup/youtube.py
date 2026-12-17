@@ -1795,9 +1795,28 @@ class YouTubeWarmup:
             header = [e for e in (*page, *els) if e.bounds[1] < header_bottom]
             return {norm_handle_strict(handle) for handle in _youtube_header_handles(header, height)} or None
 
-        handles, els, _ = self._with_optional_ocr(read_header_handles)
+        handles, els, used_ocr = self._with_optional_ocr(read_header_handles)
         if handles:
-            return next(iter(handles)) if len(handles) == 1 else None
+            if len(handles) != 1:
+                return None
+            found = next(iter(handles))
+            if (
+                used_ocr
+                and expected
+                and title
+                and found != expected
+                and len(found) == len(expected)
+                and all(a == b or {a, b} <= {"i", "l"} for a, b in zip(found, expected))
+                and any(
+                    self._matches_verified_channel_name(strip_bidi(v).casefold(), title)
+                    for e in (*page, *els)
+                    if e.bounds[1] < header_bottom
+                    for v in (e.text, e.desc)
+                    if v
+                )
+            ):
+                return expected
+            return found
         if self._is_nsf2_long_session() or os.environ.get(S11_GATE_REPAIRS_ENV) != "1":
             return None
         # Display titles can be copied. Reserve this fallback for opt-in probes.
