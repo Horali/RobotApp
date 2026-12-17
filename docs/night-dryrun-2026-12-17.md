@@ -12,10 +12,10 @@
 | Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
 | Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche) |
 | Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | **PASS** (`d2-instagram`, 241s, `avatar` ok, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240s, 0L/1Sub/0C, 80.9% niche) |
-| Day 3 | RUNNING (`d3-tiktok-2`, post-Bug #6) | **FAIL** (`d3-instagram`: 186s, comment ok, Bugs #8-#9 `bio` + `niche_watch_budget`) | PENDING |
-| Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
-| Day 5 | PENDING | PENDING | PENDING (+ first-post dry-run) |
-| Day 6 | N/A (5-day plan) | PENDING (+ first-post dry-run) | N/A (5-day plan) |
+| Day 3 | **FAIL** (`d3-tiktok`/`d3-tiktok-2`: Bugs #6 & #6b fixed in `360be78`/`d195de0`) | **FAIL** (`d3-instagram`: 186s, comment ok, Bugs #8-#9 `bio` + `niche_watch_budget` fixed in `454a32f`) | **PASS** (`d3-youtube`, 200s, `avatar` ok, 1Sub `@hololiveindonesia`, 83.9% niche) |
+| Day 4 | PENDING (`fp-tiktok` RUNNING) | PENDING | PENDING |
+| Day 5 | PENDING | PENDING | PENDING (`fp-youtube` QUEUED) |
+| Day 6 | N/A (5-day plan) | PENDING (`fp-instagram` QUEUED) | N/A (5-day plan) |
 
 ## Warmup Plans & Day Caps (from `ClipMaker/presets/warmup/*.json` + `warmup_db.py` + `rules.py`)
 
@@ -65,14 +65,18 @@
    - **Root cause:** `setup_tiktok_profile()` only matched legacy `:id/tbm`/`:id/bw8`/`:id/teq`/`:id/tax` and plural `"Followers"`; on `@vtubersclips70` (`1 Follower`, `:id/by_`, `:id/ta5`, `:id/tb5`), `p_target` was `None` (`missing: avatar`) and `_on_profile_root()` returned `False`, pressing `Back` 3 times and leaving TikTok's Home/Search bar unreachable (`search button not found`).
    - **Fix:** Added `:id/by_`, `Profile photo`, top-left `Edit`, `:id/tdz`, `:id/tb5`, `Add bio`, and singular `"Follower"` + `:id/ta5`/`:id/tdz`/`:id/tb5`/`:id/by_` to `_on_profile_root()` in `robotapp/warmup/profile_setup.py`, plus diagnostic logs in `profile_setup.py` and `tiktok.py`.
    - **Test:** `tests/test_tiktok_profile_setup_modern_ui.py` replaying `tt_profile_own.xml` (`21/21` tests passed) + live proof on `d2-tiktok-2` (`avatar` verified + `hololive` search succeeded + 2 seed profiles / 6 seed videos).
-5. **Bug #6 (`360be78`) — TikTok `like_stick_check` false-positive `action_blocked` (36 h pause) on real Liked thumbnail grid:**
-   - **Root cause:** `_check_like_stick()` skipped `_dismiss_play_sheet()` and only read the Liked tab's 3-column grid (which shows view counts only, no creator names/captions), so `evaluate_like_stick()` returned `0/7` and halted the brand with `NonRecoverableStop(kind="action_blocked")`.
-   - **Fix:** Dismiss Play sheet on Profile and, when the Liked tab is non-empty and grid text does not yet match, open up to 5 Liked tiles (`_profile_tiles`) to verify real creator/caption text strictly against `like_stick.json` hints (still failing closed on empty/unmatched tabs).
-   - **Test:** `tests/test_tiktok_like_stick_tiles.py` (`2/2` passed).
+5. **Bug #6 (`360be78`, `d195de0`) — TikTok `like_stick_check` false-positive `action_blocked` (36 h pause) on Liked thumbnail grid & Profile nav miss:**
+   - **Root cause:** `_check_like_stick()` skipped `_dismiss_play_sheet()`, only read TikTok's 3-column grid (view counts only, no creator names), and if `_tap_nav("Profile")` returned `False` right after `_return_to_foryou()`, passed `liked_texts=[]` straight into `evaluate_like_stick()` and fired a false 36 h `action_blocked` stop.
+   - **Fix:** Retry Profile nav up to 3 times with `_dismiss_overlays()`, detect if already on Profile (`:id/ta5`), dismiss Play sheet, open up to 5 Liked tiles (`_profile_tiles`) to verify actual creator/caption text strictly against `like_stick.json`, and return inconclusive (`nav_miss`, no false 36 h pause) if Profile/Liked tab was never entered while still failing closed on empty/unmatched Liked tabs.
+   - **Test:** `tests/test_tiktok_like_stick_tiles.py` (`3/3` passed).
 6. **Bug #7 (`5ef4210`) — YouTube `_verify_seed_channel` rejected `@hololiveIndonesia` due to RapidOCR `I`/`l` homoglyph (`hololivelndonesia`):**
    - **Root cause:** RapidOCR rendered capital `I` in `@hololiveIndonesia` as lowercase `l` (`hololivelndonesia`), causing strict string equality to back out of a genuine allowlisted channel.
    - **Fix:** Allow OCR-only (`used_ocr=True`, never a11y) same-length `i`/`l` homoglyph match ONLY when the verified channel title (`hololive Indonesia`) also matches on the same channel header.
-   - **Test:** `tests/test_youtube_longform_and_shorts_speed.py` (`test_youtube_verify_seed_channel_allows_ocr_i_l_homoglyph_with_verified_title_only`).
+   - **Test:** `tests/test_youtube_longform_and_shorts_speed.py` + **live proof on `d3-youtube`** (`seed_profile @hololiveindonesia ok=true` + 3 Shorts + `subscribe`).
+7. **Bug #9 (`454a32f`) — Instagram unclassified pre-setup Reels watch (`20–40 s`) burned 89% of the 20% non-niche budget:**
+   - **Root cause:** `instagram.py` watched `20–40 s` before `profile_setup` without calling `begin_item` (logging `37.4 s` as `unknown`), starving `_reels_loop` of non-niche allowance and triggering `niche_watch_budget` at `79.89%`.
+   - **Fix:** Classify the pre-setup Reel via `extract_niche_signals`/`clip_kind`; if niche, log as `niche`, else cap pre-setup dwell to `min(pre_s, max(3.0, total_w * 0.05))` when `seed_and_steer=True`.
+   - **Test:** `tests/test_instagram_presetup_niche_budget.py` + `tests/test_instagram_seed_niche.py` (`38/38` passed).
 
 ## Session Log
 
@@ -125,3 +129,14 @@
 - **Failures:** (1) `profile_setup` `bio` returned `missing: bio` (Bug #8); (2) unclassified `37.4s` pre-setup Reels watch consumed 89% of the 20% non-niche budget, then `_reels_loop` raised `niche_watch_budget` instead of quick-skipping off-niche at `0.0s` (Bug #9).
 - **Phone:** `PRE 42.6 C (74%) -> POST 43.5 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d3-instagram.jsonl`.
+
+### Day 3 — TikTok (`d3-tiktok`, `d3-tiktok-2`, `2026-12-17 08:03–08:26 WIB`) — **FAIL** (Bugs #6 & #6b fixed with tests)
+- **Expected (`tiktok_lean_5day` D3):** `deep_warmup_and_health_check`, `profile_setup=["bio"]`, gate `like_stick_check`, L<=6, F<=2, S<=2, C<=1, search<=2, off_niche=1, `@vtubersclips70`.
+- **Attempt 1 (`d3-tiktok`) & Attempt 2 (`d3-tiktok-2`):** **FAIL** — `exit=2`, stopped at `like_stick_check` (`0/7`, `action_blocked`). Log timing revealed `_tap_nav("Profile")` returned `False` right after `_return_to_foryou()` (< 1 s), sending empty `liked_texts=[]` into `evaluate_like_stick()` (Bugs #6 & #6b, fixed in `360be78` and `d195de0`).
+- **Evidence:** `data/night-dryrun-2026-12-17/d3-tiktok.jsonl`, `data/night-dryrun-2026-12-17/d3-tiktok-2.jsonl`.
+
+### Day 3 — YouTube (`d3-youtube`, `2026-12-17 08:32–08:41 WIB`) — **PASS**
+- **Expected (`youtube_aged_5day` D3):** `channel_and_avatar_setup`, `profile_setup=["avatar"]`, L<=3, Sub<=1, C=0, search<=1, `@vtubersclips90`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=200/200`, `videos_seen=7`, `likes=0`, `subscribes=1` (`@hololiveindonesia`), `comments=0`, `searches=1`, `off_niche=2`, `niche_watch_share=83.92%`, `len_from_ui=5`. `profile_setup` **`ok=true` (`verified={'avatar': True}`)**; `seed_profile` **`@hololiveindonesia` (`ok=true`, live proof of Bug #7 fix!)** + 3 seed Shorts (`129.5s`).
+- **Phone:** `PRE 42.4 C (74%) -> POST 42.7 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d3-youtube.jsonl`.
