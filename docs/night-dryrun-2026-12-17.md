@@ -5,17 +5,35 @@
 - **Phone window (owner override 2026-12-17):** active until `09:00 WIB` (`00:00-04:55 WIB` natural warmup window; `04:55-09:00 WIB` `ROBOTAPP_BUILD_MODE=1` with `must_finish_by <= 08:55 WIB`; no `window_override.json`; hard stop at `09:00 WIB`).
 - **Hard rules kept intact:** zero `Post`/`Share`/`Upload` taps (`--dry-run` stops right before final button), zero CAPTCHA solving, zero app uninstalls / `pm clear`, zero loosened gates or `is_niche`, shared `PhoneLock` (`ROBOTAPP_DATA=C:\Users\child\PROJECTS\RobotApp\data`), start `< 43 C`, stop at `45 C`, leave phone in User 0 + `Asia/Jakarta` after every session.
 
-## Final Summary (updated live as sessions complete)
+## Final Summary (02:55–09:00 WIB live phone run + offline hardening)
 
-| Day | TikTok (`tiktok_lean_5day`, `@vtubersclips70`) | Instagram (`instagram_mvp_6day`, `@horalixscripts8`) | YouTube (`youtube_aged_5day`, `@vtubersclips90`) |
+- **Phone stop verified:** All phone use stopped at `08:57:01 WIB` (`< 09:00 WIB` hard stop), `0` posts published (`Post`/`Share`/`Upload` never pressed), phone left in `User 0` + `Asia/Jakarta` + `42.8 C` (`73%` battery) + `0` locks held.
+- **Offline verification (`explore/night-dryrun` HEAD):** `python -B -m compileall -q robotapp tools tests` passed (0 errors); `124/124` targeted dry-run + NSF2 + Tier-A guard tests passed.
+- **Branch hygiene:** All fixes committed in small Conventional Commits with unit tests on `explore/night-dryrun` only (merged latest `origin/explore/nsf2-integration` `7f5cdae`; never merged to `main`).
+
+| Day / Check | TikTok (`tiktok_lean_5day`, `@vtubersclips70`) | Instagram (`instagram_mvp_6day`, `@horalixscripts8`) | YouTube (`youtube_aged_5day`, `@vtubersclips90`) |
 | --- | --- | --- | --- |
-| Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
-| Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche) |
-| Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | **PASS** (`d2-instagram`, 241s, `avatar` ok, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240s, 0L/1Sub/0C, 80.9% niche) |
-| Day 3 | **FAIL** (`d3-tiktok`/`d3-tiktok-2`: Bugs #6 & #6b fixed in `360be78`/`d195de0`) | **FAIL** (`d3-instagram`: 186s, comment ok, Bugs #8-#9 `bio` + `niche_watch_budget` fixed in `454a32f`) | **PASS** (`d3-youtube`, 200s, `avatar` ok, 1Sub `@hololiveindonesia`, 83.9% niche) |
-| Day 4 | PENDING (`fp-tiktok` RUNNING) | PENDING | PENDING |
-| Day 5 | PENDING | PENDING | PENDING (`fp-youtube` QUEUED) |
-| Day 6 | N/A (5-day plan) | PENDING (`fp-instagram` QUEUED) | N/A (5-day plan) |
+| **Neg Account Guard** | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
+| **Day 1** | **PASS** (`d1-tiktok`, 482/480s, 3L/1S/0F/0C, 67.0% niche) | **PASS** (`d1-instagram`, 420/420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche, 6 seed Shorts) |
+| **Day 2** | **PASS** (`d2-tiktok-2`, 300/300s, `avatar` ok, 6 seed videos, 2L/1F/0S/0C, 71.5% niche) | **PASS** (`d2-instagram`, 241/240s, `avatar` ok, 3 seed Reels, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240/240s, 0L/1Sub/0C, 80.9% niche) |
+| **Day 3** | **FAIL -> FIXED OFFLINE** (`d3-tiktok`/`d3-tiktok-2`: Bugs #6/#6b fixed in `360be78`/`d195de0`; needs live re-run) | **FAIL -> FIXED OFFLINE** (`d3-instagram`: comment + 3 seed Reels ok; Bugs #8/#9 fixed in `ef3097a`/`454a32f`; needs live re-run) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
+| **Day 4** | **OPEN (09:00 cutoff)** — warmup + `first_post_checks` (`like_stick`, `fyp_niche_min_60pct`, `account_check_clean`) | **OPEN (09:00 cutoff)** — warmup + `name` setup | **OPEN (09:00 cutoff)** — warmup + `bio` setup + `feed_niche_min_70pct` |
+| **Day 5** | **OPEN (09:00 cutoff)** — `post_launch_maintenance` | **OPEN (09:00 cutoff)** — `deep_warm` | **OPEN (09:00 cutoff)** — warmup + `first_post_checks` |
+| **Day 6** | N/A (5-day plan) | **OPEN (09:00 cutoff)** — warmup + `first_post_checks` | N/A (5-day plan) |
+| **First-Post `--dry-run`** | **PASS** (`fp-tiktok-2`, `outcome=dry_run`, 0 published, reached post screen and stopped before `Post`) | **OPEN (09:00 cutoff)** (`fp-instagram-2` cooled past `08:55` sitting deadline, 0 published) | **OPEN (09:00 cutoff)** (`fp-youtube-2` skipped at `08:57:01`, 0 published) |
+
+### What is Still Open (for next phone window)
+1. **Live re-runs of offline-fixed Day 3 FAILs:**
+   - Day 3 TikTok (`d3-tiktok-3`): live-verify Bug #6b (`d195de0` Profile nav retry + Liked-tab tile check) and TikTok `bio` (`:id/tb5`) + TikTok live comment.
+   - Day 3 Instagram (`d3-instagram-2`): live-verify Bug #8 (`ef3097a` IG `bio` field band `0.10h` + `:id/bio_text`/`Save`) and Bug #9 (`454a32f` pre-setup Reels budget cap).
+2. **Remaining live warmup days blocked by the `09:00 WIB` cutoff:**
+   - Day 4: TikTok (`first_post_checks` Studio Account Check), Instagram (`name` setup), YouTube (`bio` setup + `feed_niche_min_70pct`).
+   - Day 5: TikTok (`post_launch_maintenance`), Instagram (`deep_warm`), YouTube (`first_post_checks`).
+   - Day 6: Instagram (`first_post_checks`).
+3. **Remaining first-post `--dry-run` checks & long-form live confirmation:**
+   - `fp-instagram` and `fp-youtube` `--dry-run` (stopping right before `Share` / `Upload Short`).
+   - Confirm YouTube long-form `seed_watch` (`kind="long"`) live after `a4de99b` (on `d3-youtube`, 3 Shorts filled the short 200 s budget before `Videos` ran; `a4de99b` is verified by unit tests).
+4. **Branch integration:** Integration thread (`explore/nsf2-integration`) can cherry-pick or merge `explore/night-dryrun` (all 12 code/test commits + `--as-day` + worktree `.env` fallback).
 
 ## Warmup Plans & Day Caps (from `ClipMaker/presets/warmup/*.json` + `warmup_db.py` + `rules.py`)
 
@@ -47,24 +65,25 @@
 - **Day 4 (`description_and_verify`):** preset 25-35m (dry-run 600s), L 3, Sub 1, C 1, search 1, setup `["bio"]`, gate `feed_niche_min_70pct`.
 - **Day 5 (`first_short_mobile_app`):** preset 20-30m (dry-run 600s), L 3, Sub 1, C 1, search 1, setup none, `first_post_checks`, + `robot post youtube --dry-run`.
 
-## Bugs Found and Fixed
+## Bugs Found and Fixed (10 bugs + 2 dry-run tooling commits, all with unit tests)
 
+- **Tooling (`aa81877`, `b0b91f8`):** Worktree `.env` fallback to main checkout (`tests/test_worktree_config.py`, `2/2`); `robot warmup --as-day N` gated strictly on `caps.test_brand=true` with isolated per-day search ledgers (`tests/test_warmup_as_day.py`, `4/4`).
 1. **Bug #1 (`7d9ad07`) — Notification shade / keyguard stalled `poster._open()` for 90 s across TikTok, Instagram, and YouTube:**
    - **Root cause:** `wake_if_asleep()` checked only display sleep/doze (`dumpsys power`), not unlocked Notification Shade or sticky keyguard; `_open()` loops in `tiktok.py`/`instagram.py`/`youtube.py` saw only SystemUI notification nodes while `fore_app()` still reported the app package.
    - **Fix:** Added `dismiss_system_shade_or_keyguard()` in `robotapp/post/base.py` (collapses unlocked shade via `cmd statusbar collapse`, wakes secondary-space non-PIN keyguard via `wake_screen_stealth`, fails closed with `NonRecoverableStop(kind="needs_human")` on PIN/bouncer or User 0 keyguard), wired into `wake_if_asleep()` and all three `_open()` loops.
-   - **Test:** `tests/test_open_notification_shade.py` (`5/5` passed) + live proof on `neg-guard-tiktok-3`.
-2. **Bug #2 (`dc45dcf`, `18a6028`, `139ca50` + below-player ad fix) — YouTube Day 1 watch shortfall, long-form player confirmation, quick-skip OCR overhead, and `0/0` organic feed:**
+   - **Test:** `tests/test_open_notification_shade.py` (`5/5` passed) + **live proof on `neg-guard-tiktok-3`**.
+2. **Bug #2 (`dc45dcf`, `18a6028`, `139ca50`, `a4de99b`) — YouTube Day 1 watch shortfall, long-form player confirmation, quick-skip OCR overhead, and `0/0` organic feed:**
    - **Root causes:** (a) `_shorts_loop` re-ran OCR after 0 s quick-skips and passed non-OCR elements to `observe_organic_feed_item`; (b) portrait YouTube long-form player uses `:id/player_control_play_pause_replay_button` (auto-hidden until off-center tap on `watch_player` / `Video player`) and shows a below-player companion `"Sponsored"` card that falsely tripped whole-screen `_AD_LABEL` in `is_real_video_player(..., long_form=True)` and `_skip_preroll_if_present()`; (c) `_seed_channel` broke early when `watched < 3` and `_shorts_loop` stopped at 60 items.
    - **Fix:** Prioritized `Videos` on Day 1, added off-center HUD reveal + `:id/player_control_play_pause_replay_button` across `seed_steer.py`/`youtube.py`/`playback_proof.py`/`organic_feed.py`, scoped long-form ad checks to in-player bounds, skipped redundant quick-skip OCR, passed OCR elements to `observe_organic_feed_item`, allowed channel Shorts scroll + 2nd channel when `watched >= 2`, raised Shorts loop ceiling to 120.
-   - **Test:** `tests/test_youtube_longform_and_shorts_speed.py` + `tests/test_nsf2_youtube*.py` (`111+` tests passed) + live proof on `d1-youtube-5`.
+   - **Test:** `tests/test_youtube_longform_and_shorts_speed.py` + `tests/test_nsf2_youtube*.py` (`111+` tests passed) + **live proof on `d1-youtube-5`**.
 3. **Bug #3 (`bf50885`) — Search cooldown deferred seed search but still burned the day's `niche_searches` quota across TikTok, Instagram, and YouTube:**
    - **Root cause:** `_run_seed_phase()` and `_search_steer()` called `driver.take_niche_search()` before `live_search_allowed()` / `reserve_live_search()`; when a 20 m cooldown blocked the search (e.g. 12 s left on `d1-youtube-3`), zero search ran yet `niche_search_left()` became `False` for the entire session.
    - **Fix:** Added `WarmupSessionDriver.release_niche_search()` and checked `live_search_allowed()` before consuming quota across `base.py`, `tiktok.py`, `instagram.py`, and `youtube.py`.
-   - **Test:** `tests/test_niche_search_budget_cooldown.py` (`3/3` platforms passed) + `37/37` NSF2 tests passed.
+   - **Test:** `tests/test_niche_search_budget_cooldown.py` (`3/3` platforms passed).
 4. **Bugs #4 & #5 (`64ee686`) — Modern TikTok profile setup missed `:id/by_` (`Profile photo`), `:id/tb5` (bio), `:id/tdz` (name), and singular `Follower`, breaking return-to-Home and Search:**
    - **Root cause:** `setup_tiktok_profile()` only matched legacy `:id/tbm`/`:id/bw8`/`:id/teq`/`:id/tax` and plural `"Followers"`; on `@vtubersclips70` (`1 Follower`, `:id/by_`, `:id/ta5`, `:id/tb5`), `p_target` was `None` (`missing: avatar`) and `_on_profile_root()` returned `False`, pressing `Back` 3 times and leaving TikTok's Home/Search bar unreachable (`search button not found`).
    - **Fix:** Added `:id/by_`, `Profile photo`, top-left `Edit`, `:id/tdz`, `:id/tb5`, `Add bio`, and singular `"Follower"` + `:id/ta5`/`:id/tdz`/`:id/tb5`/`:id/by_` to `_on_profile_root()` in `robotapp/warmup/profile_setup.py`, plus diagnostic logs in `profile_setup.py` and `tiktok.py`.
-   - **Test:** `tests/test_tiktok_profile_setup_modern_ui.py` replaying `tt_profile_own.xml` (`21/21` tests passed) + live proof on `d2-tiktok-2` (`avatar` verified + `hololive` search succeeded + 2 seed profiles / 6 seed videos).
+   - **Test:** `tests/test_tiktok_profile_setup_modern_ui.py` replaying `tt_profile_own.xml` (`21/21` tests passed) + **live proof on `d2-tiktok-2`**.
 5. **Bug #6 (`360be78`, `d195de0`) — TikTok `like_stick_check` false-positive `action_blocked` (36 h pause) on Liked thumbnail grid & Profile nav miss:**
    - **Root cause:** `_check_like_stick()` skipped `_dismiss_play_sheet()`, only read TikTok's 3-column grid (view counts only, no creator names), and if `_tap_nav("Profile")` returned `False` right after `_return_to_foryou()`, passed `liked_texts=[]` straight into `evaluate_like_stick()` and fired a false 36 h `action_blocked` stop.
    - **Fix:** Retry Profile nav up to 3 times with `_dismiss_overlays()`, detect if already on Profile (`:id/ta5`), dismiss Play sheet, open up to 5 Liked tiles (`_profile_tiles`) to verify actual creator/caption text strictly against `like_stick.json`, and return inconclusive (`nav_miss`, no false 36 h pause) if Profile/Liked tab was never entered while still failing closed on empty/unmatched Liked tabs.
@@ -73,10 +92,18 @@
    - **Root cause:** RapidOCR rendered capital `I` in `@hololiveIndonesia` as lowercase `l` (`hololivelndonesia`), causing strict string equality to back out of a genuine allowlisted channel.
    - **Fix:** Allow OCR-only (`used_ocr=True`, never a11y) same-length `i`/`l` homoglyph match ONLY when the verified channel title (`hololive Indonesia`) also matches on the same channel header.
    - **Test:** `tests/test_youtube_longform_and_shorts_speed.py` + **live proof on `d3-youtube`** (`seed_profile @hololiveindonesia ok=true` + 3 Shorts + `subscribe`).
-7. **Bug #9 (`454a32f`) — Instagram unclassified pre-setup Reels watch (`20–40 s`) burned 89% of the 20% non-niche budget:**
-   - **Root cause:** `instagram.py` watched `20–40 s` before `profile_setup` without calling `begin_item` (logging `37.4 s` as `unknown`), starving `_reels_loop` of non-niche allowance and triggering `niche_watch_budget` at `79.89%`.
-   - **Fix:** Classify the pre-setup Reel via `extract_niche_signals`/`clip_kind`; if niche, log as `niche`, else cap pre-setup dwell to `min(pre_s, max(3.0, total_w * 0.05))` when `seed_and_steer=True`.
-   - **Test:** `tests/test_instagram_presetup_niche_budget.py` + `tests/test_instagram_seed_niche.py` (`38/38` passed).
+7. **Bug #8 (`ef3097a`) — Instagram `profile_setup` (`bio`/`name`) missed EditText field positioned above `0.14h` and `:id/bio_text` / `Save`:**
+   - **Root cause:** `setup_instagram_profile()` required `_find_form_field(sub, height * 0.14, ...)` (`344 px` on 2460 px screen), missing EditText fields starting around `y=270–330 px` (`0.11h`), and matched only `:id/bio` + exact `"Bio"`/`"Done"`.
+   - **Fix:** Widened Instagram `name`/`bio` form field band to `height * 0.10..0.45`, matched `:id/bio_text` / `"Add bio"` / `"Save"` / `_find_save_button()`, and added diagnostic logs on miss.
+   - **Test:** `tests/test_instagram_bio_profile_setup.py` (`1/1` passed).
+8. **Bug #9 (`454a32f`, `0f4186a`) — Unclassified pre-setup watch (`20–40 s`) burned non-niche watch budget across Instagram, TikTok, and YouTube:**
+   - **Root cause:** Before `profile_setup`, all 3 platforms watched `20–40 s` without calling `begin_item` (logging `37.4 s` as `unknown`), eating 89% of Instagram's 20% non-niche allowance and triggering `niche_watch_budget` at `79.89%`.
+   - **Fix:** Classify pre-setup items via `extract_niche_signals`/`clip_kind` on IG/TT (logging niche items as `niche`) and cap off-niche/unknown pre-setup dwell to `min(pre_s, max(3.0, total_w * 0.05))` when `seed_and_steer=True` across IG, TT, and YT.
+   - **Test:** `tests/test_instagram_presetup_niche_budget.py` (`2/2` covering IG, TT, YT) + `tests/test_instagram_seed_niche.py`.
+9. **Bug #10 (`e1acad9`) — CLI JSON & caption file loaders failed on UTF-8 BOM files written by Windows PowerShell 5.1:**
+   - **Root cause:** `cmd_sitting`, `cmd_warmup`, `cmd_brand`, and `caption_file` in `robotapp/cli.py` used `encoding="utf-8"`, raising `JSONDecodeError: Unexpected UTF-8 BOM` on PowerShell 5.1 `Set-Content -Encoding UTF8` JSON specs (`fp-tiktok`/`fp-instagram`/`fp-youtube` attempt 1).
+   - **Fix:** Switched CLI file loaders to `encoding="utf-8-sig"` and stripped leading `\ufeff` from stdin.
+   - **Test:** `tests/test_cli_utf8_bom.py` (`1/1` passed covering `cmd_sitting` and `cmd_warmup`).
 
 ## Session Log
 
@@ -140,3 +167,9 @@
 - **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=200/200`, `videos_seen=7`, `likes=0`, `subscribes=1` (`@hololiveindonesia`), `comments=0`, `searches=1`, `off_niche=2`, `niche_watch_share=83.92%`, `len_from_ui=5`. `profile_setup` **`ok=true` (`verified={'avatar': True}`)**; `seed_profile` **`@hololiveindonesia` (`ok=true`, live proof of Bug #7 fix!)** + 3 seed Shorts (`129.5s`).
 - **Phone:** `PRE 42.4 C (74%) -> POST 42.7 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d3-youtube.jsonl`.
+
+### First-Post `--dry-run` Checks (`2026-12-17 08:46–08:57 WIB`, stopped before `09:00 WIB` cutoff)
+- **Attempt 1 (`fp-tiktok`, `fp-instagram`, `fp-youtube`):** **FAIL** before touching phone (`exit=1`, `0` published) — PowerShell 5.1 wrote UTF-8 BOM on sitting JSON and `cli.py` used `encoding="utf-8"` (Bug #10, fixed in `e1acad9` + script switched to BOM-free UTF-8).
+- **TikTok (`fp-tiktok-2`):** **PASS** — `exit=0`, `outcome="dry_run"`, **0 published** (`"stopped before Post on purpose"`, stderr `"dry run reached the post screen; nothing was pressed"`). Steps: `start -> push video (8.4 MB) -> open app -> check handle (@vtubersclips70) -> pick video -> create -> editor -> caption -> settings -> done`. `PRE 41.9 C -> POST 43.9 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/fp-tiktok-2.jsonl`.
+- **Instagram (`fp-instagram-2`):** **OPEN (cutoff)** — `exit=1`, `outcome="failed_before_post"`, **0 published**; cooled `08:49:46–08:56:14` past `08:55 WIB` sitting deadline (`budget=0.0 min`). `PRE 42.6 C -> POST 42.8 C (73%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/fp-instagram-2.jsonl`.
+- **YouTube (`fp-youtube-2`):** **OPEN (cutoff)** — skipped at `08:57:01 WIB` to honor the `09:00 WIB` hard phone stop (`0` published, phone untouched).
