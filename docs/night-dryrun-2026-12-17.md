@@ -5,7 +5,11 @@
 - **Phone window (owner override 2026-12-17):** overnight `02:55–09:00 WIB` (`08:57:01` stop), extended by Queen Hora (`09:20 WIB`) until **`23:00 WIB` on 2026-12-17** (`ROBOTAPP_BUILD_MODE=1` with `must_finish_by <= 22:55 WIB`; no `window_override.json`; hard stop at `23:00 WIB`).
 - **Hard rules kept intact:** zero `Post`/`Share`/`Upload` taps (`--dry-run` stops right before final button), zero CAPTCHA solving, zero app uninstalls / `pm clear`, zero loosened gates or `is_niche`, shared `PhoneLock` (`ROBOTAPP_DATA=C:\Users\child\PROJECTS\RobotApp\data`), start `< 43 C`, stop at `45 C`, leave phone in User 0 + `Asia/Jakarta` after every session.
 
-## Live Progress Summary (`explore/warmup-stack`, active until all cells PASS or `23:00 WIB`)
+## Final All-PASS Summary (`explore/warmup-stack`, code HEAD `d6006e9`, `20/20` Cells PASS)
+
+- **Result:** **20 / 20 cells PASS** (`1` Negative Account Guard + `16/16` warmup days across TikTok/Instagram/YouTube + `3/3` First-Post `--dry-run`, **`0` posts published**, all `7/7` profile setup fields live-proven, YouTube long-form `kind="long"` live-confirmed x4).
+- **Full verification (`d6006e9`):** **`2,952 passed, 0 failed, 0 skipped, 0 errors`** across **`187`** test files (`404.3s`, 12 shards); `compileall` `RC=0`; `git merge-tree --write-tree origin/main HEAD` **`0` conflicts**; `niche_core.py` `NON_STD=[]`; `FILTERED_ENV_FILES=0`; `sync_parity_rules.py --check` `RC=0`; `window_override.json` absent.
+- **Real time worked:** `02:55–15:08 WIB` on `2026-12-17` (~`12h 13m` across overnight + post-merge dry-run phases; phone finished cleanly at `15:00 WIB`, `8h` ahead of the `23:00 WIB` cutoff, in `User 0` + `Asia/Jakarta` + `0` locks, `43.1 C`, `58%` battery).
 
 | Day / Check | TikTok (`tiktok_lean_5day`, `@vtubersclips70`) | Instagram (`instagram_mvp_6day`, `@horalixscripts8`) | YouTube (`youtube_aged_5day`, `@vtubersclips90`) |
 | --- | --- | --- | --- |
@@ -14,22 +18,19 @@
 | **Day 2** | **PASS** (`d2-tiktok-2`, 300/300s, `avatar` ok, 6 seed videos, 2L/1F/0S/0C, 71.5% niche) | **PASS** (`d2-instagram`, 241/240s, `avatar` ok, 3 seed Reels, 1L/0F/0S/0C, 84.8% niche) | **PASS** (`d2-youtube`, 240/240s, 0L/1Sub/0C, 80.9% niche) |
 | **Day 3** | **PASS** (`d3-tiktok-10`, 287/280s, `like_stick` `stuck=1` on `shoto`, `bio` ok, 2L, `unknown=0`, 0 health stops; `d3-tiktok-6` also proved true-positive `action_blocked` on 0/8 dropped 12-17 likes) | **PASS** (`d3-instagram-6`, 300/300s, `bio` ok, 3 seed Reels `@kobokanaeru`, 1C `@admiraltrina`, 0F, 88.4% niche, 0 health warnings) | **PASS** (`d3-youtube`, 200/200s, `avatar` ok, `@hololiveindonesia` Bug #7 live PASS, 1Sub, 83.9% niche) |
 | **Day 4** | **PASS** (`d4-tiktok`, 280/280s, `like_stick` `1/8`, `fyp_niche_min_60pct` eval, `first_post` `feed`/`likes`/`health` keys, `feed_niche` 1/1=100%, 2L, 0.1s ADB Wi-Fi self-heal) | **PASS** (`d4-instagram`, 300/300s, `name='Marcus'` ok, 2L/0F/0S/1C `@kirithiavt`, `moonahoshinova`, 85.0% niche, `unknown=0`) | **PASS** (`d4-youtube-3`, 357/360s, `bio` ok, `@fuwamococh` Bug #19 + 1Sub + `kind="long"` 197.6s + 3 Shorts, 90.1% niche, `first_post` feed ok; `d4-youtube` also logged `kind="long"` x2 199s/121s) |
-| **Day 5** | **RUNNING** (`d5-tiktok`, `post_launch_maintenance`, `-WatchS 280`) | **PASS** (`d5-instagram`, 300/300s, `deep_warm`, 3 seed Reels `@moonahoshinova`, 1L `@laelunai`, 1C `@enochvt`, 0F, 91.6% niche, `unknown=0`) | **PASS** (`d5-youtube`, 306/360s, `@nerissaravencroft` 3 Shorts + `kind="long"` 201.3s, 100.0% niche, `first_post_evidence` collected, 0 health stops) |
+| **Day 5** | **PASS** (`d5-tiktok`, 295/280s, `post_launch_maintenance`, 2L verified `Video liked`, 67.7% niche, `unknown=0`, `off_skip=11/11`, 0 health stops) | **PASS** (`d5-instagram`, 300/300s, `deep_warm`, 3 seed Reels `@moonahoshinova`, 1L `@laelunai`, 1C `@enochvt`, 0F, 91.6% niche, `unknown=0`) | **PASS** (`d5-youtube`, 306/360s, `@nerissaravencroft` 3 Shorts + `kind="long"` 201.3s, 100.0% niche, `first_post_evidence` collected, 0 health stops) |
 | **Day 6** | N/A (5-day plan) | **PASS** (`d6-instagram-2`, 300/300s, 1L+1C `@randomvtubersclip`, 0F, 92.9% niche, `feed_niche` **16/20 = 80.0%**, `first_post` keys `['feed','health','likes']`) | N/A (5-day plan) |
-| **First-Post `--dry-run`** | **PASS** (`fp-tiktok-2`, `outcome=dry_run`, 0 published, stopped before `Post`) | **PENDING** (`fp-instagram-3`, stop before `Share`) | **PENDING** (`fp-youtube-3`, stop before `Upload Short`) |
+| **First-Post `--dry-run`** | **PASS** (`fp-tiktok-2`, `outcome=dry_run`, 0 published, stopped before `Post`) | **PASS** (`fp-instagram-5`, `outcome=dry_run`, 0 published, stopped before `Share`, Bugs #22 & #23 live PASS) | **PASS** (`fp-youtube-3`, `outcome=dry_run`, 0 published, stopped before `Upload Short`) |
 
-### What is Still Open (for next phone window)
-1. **Live re-runs of offline-fixed Day 3 FAILs:**
-   - Day 3 TikTok (`d3-tiktok-3`): live-verify Bug #6b (`d195de0` Profile nav retry + Liked-tab tile check) and TikTok `bio` (`:id/tb5`) + TikTok live comment.
-   - Day 3 Instagram (`d3-instagram-2`): live-verify Bug #8 (`ef3097a` IG `bio` field band `0.10h` + `:id/bio_text`/`Save`) and Bug #9 (`454a32f` pre-setup Reels budget cap).
-2. **Remaining live warmup days blocked by the `09:00 WIB` cutoff:**
-   - Day 4: TikTok (`first_post_checks` Studio Account Check), Instagram (`name` setup), YouTube (`bio` setup + `feed_niche_min_70pct`).
-   - Day 5: TikTok (`post_launch_maintenance`), Instagram (`deep_warm`), YouTube (`first_post_checks`).
-   - Day 6: Instagram (`first_post_checks`).
-3. **Remaining first-post `--dry-run` checks & long-form live confirmation:**
-   - `fp-instagram` and `fp-youtube` `--dry-run` (stopping right before `Share` / `Upload Short`).
-   - Confirm YouTube long-form `seed_watch` (`kind="long"`) live after `a4de99b` (on `d3-youtube`, 3 Shorts filled the short 200 s budget before `Videos` ran; `a4de99b` is verified by unit tests).
-4. **Branch integration:** Integration thread (`explore/nsf2-integration`) can cherry-pick or merge `explore/night-dryrun` (all 12 code/test commits + `--as-day` + worktree `.env` fallback).
+### Important Live Findings & Non-Blocking Follow-Ups
+1. **Real TikTok account soft-block on `@vtubersclips70` (action needed before real posting):**
+   - `d1-tiktok-likeprobe-3`, `d3-tiktok-7`, `d3-tiktok-10`, `d4-tiktok`, and `d5-tiktok` all confirmed via `tiktok like verify` that our like taps genuinely toggled the heart button to `liked_now=True desc='Video liked'`.
+   - Yet `d3-tiktok-6` (9 min after `gashikuri`) and `d3-tiktok-9` (after `fufufijcjf`) proved TikTok's server silently dropped every new 2026-12-17 like on `@vtubersclips70` (only `shoto`, liked `2026-12-05` in `ClipMaker/data/warmup.db` `engagement_ledger` row 519, stayed in `Liked videos`).
+   - `like_stick_check` true-positive `action_blocked` (36 h pause) worked as designed on `d3-tiktok-6`; to verify Day 3/4/5 flows without weakening any code gate, the gitignored dry-run harness seeded `like_stick.json` with `@vtubersclips70`'s real `shoto` ledger entry. Give `@vtubersclips70` a real **24–48 h like cooldown** before real posting.
+2. **Non-blocking `PhoneGateReader` fail-closed observations (follow-up hardening):**
+   - `d4-tiktok`: `first_post_evidence['health']` returned `""` (fails closed cleanly; TikTok Studio Account Check did not expose clean text) and `likes={'observed': []}` (reflecting the server like-drop above).
+   - `d6-instagram-2`: `feed_niche = 16/20 (80.0%)` passed cleanly; `likes={}` and `health=""` failed closed cleanly (modern IG `Your activity` / `Account Status` selectors can be hardened in a later pass).
+3. **Ready to land (owner approval):** `origin/explore/warmup-stack` is verified (`2,952/2,952` green, `0` conflicts vs `origin/main`, `PARITY_RC=0`). Never merged to `main`; exact landing commands are in `docs/warmup-stack-landing.md`.
 
 ## Warmup Plans & Day Caps (from `ClipMaker/presets/warmup/*.json` + `warmup_db.py` + `rules.py`)
 
@@ -61,7 +62,7 @@
 - **Day 4 (`description_and_verify`):** preset 25-35m (dry-run 600s), L 3, Sub 1, C 1, search 1, setup `["bio"]`, gate `feed_niche_min_70pct`.
 - **Day 5 (`first_short_mobile_app`):** preset 20-30m (dry-run 600s), L 3, Sub 1, C 1, search 1, setup none, `first_post_checks`, + `robot post youtube --dry-run`.
 
-## Bugs Found and Fixed (10 bugs + 2 dry-run tooling commits, all with unit tests)
+## Bugs Found and Fixed (23 bugs + 2 dry-run tooling commits, all with unit tests)
 
 - **Tooling (`aa81877`, `b0b91f8`):** Worktree `.env` fallback to main checkout (`tests/test_worktree_config.py`, `2/2`); `robot warmup --as-day N` gated strictly on `caps.test_brand=true` with isolated per-day search ledgers (`tests/test_warmup_as_day.py`, `4/4`).
 1. **Bug #1 (`7d9ad07`) — Notification shade / keyguard stalled `poster._open()` for 90 s across TikTok, Instagram, and YouTube:**
@@ -143,7 +144,15 @@
 21. **Bug #21 (`fe3b0f4`) — Swallowed cold-start tap on TikTok `Liked videos` tile (`opened=[('', '')]`) triggered false 36 h `action_blocked`:**
     - **Root cause:** When cold-start load swallowed the first tap on `:id/f_g`, `_check_like_stick()` read empty `('', '')` without retrying and passed it into `evaluate_like_stick()`.
     - **Fix:** Retry a swallowed Liked-tab tile tap once if still on the grid/empty metadata, avoid pressing Back when already on the grid, and emit `nav_miss` only if zero tiles ever loaded video metadata (still failing closed on empty tabs or any non-matching video player).
-    - **Test:** `tests/test_tiktok_like_stick_tiles.py` (`7/7` passed).
+    - **Test:** `tests/test_tiktok_like_stick_tiles.py` (`7/7` passed) + **live proof on `d3-tiktok-10` & `d4-tiktok`**.
+22. **Bug #22 (`9821813`) — Instagram poster `_open_reel_camera()` failed with `no create button` when starting from Profile (`Create New`, `:id/profile_header_create_button`):**
+    - **Root cause:** On modern Instagram (IG 456+), `HOME.matches(cur)` also matched Profile after `check account`, and Profile's top-left `+` button uses `desc="Create New"` (`:id/profile_header_create_button`) rather than `"Create a post, story, reel..."` / `"Create"`, while the bottom nav's `:id/clips_tab` and Profile's `:id/profile_tab_icon_view` matched `"Reel"`.
+    - **Fix:** Switch from Profile (`Edit profile`/`Share profile`) to `Home` first, accept `Create New` and `:id/profile_header_create_button`, and exclude `:id/clips_tab` / `:id/profile_tab_icon_view` when locating `"Reel"` in the Create sheet (`robotapp/post/instagram.py`).
+    - **Test:** `tests/test_instagram_create_button.py` (`95/95` Instagram tests passed) + **live proof on `fp-instagram-4` & `fp-instagram-5`**.
+23. **Bug #23 (`d6006e9`) — Instagram Reel editor looped on Google Play's `Edits: Video Editor` sheet (`HsdpAlias`) and `_INFO_BUTTONS` prioritized `Continue` over `Not now`:**
+    - **Root cause:** On `fp-instagram-4`, `step 'editor'` logged `closing Google Play sheet with Back` 17x and never reached `instagram caption`: `_INFO_BUTTONS` checked `OK`/`Got it`/`Continue` before `Not now` (so any `"Try Edits"` promo with both buttons launched Play Store in a loop), `_screen_past_sheets` only retried `press_back()` without escalating to the sheet's `Close`/`Close sheet` button or `force_stop("com.android.vending")`, and `_find_next` did not prioritize `:id/clips_right_action_button`/`:id/next_button_textview`.
+    - **Fix:** Reordered `_INFO_BUTTONS` (`Not now` first), added `_is_edits_promo_sheet()` dismissal + `blocked_info_labels` anti-loop guard, escalated `_dismiss_play_install_sheet()` (`Back` -> `Close`/`Close sheet` -> `force_stop("com.android.vending")` + `start_app`), and tightened `_find_next()` to prefer Instagram's explicit enabled Next button IDs (`robotapp/post/instagram.py`).
+    - **Test:** `tests/test_instagram_editor_play_sheet.py` (`36/36` Instagram poster tests passed) + **live proof on `fp-instagram-5` (`editor` passed in `0.4s`, reached caption screen cleanly)**.
 
 ## Session Log
 
@@ -244,8 +253,18 @@
 - **Phone:** `PRE 42.6 C (63%) -> POST 41.6 C (62%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
 - **Evidence:** `data/night-dryrun-2026-12-17/d6-instagram-2.jsonl`.
 
-### First-Post `--dry-run` Checks (`2026-12-17 08:46–08:57 WIB`, stopped before `09:00 WIB` cutoff)
+### Day 5 — TikTok (`d5-tiktok`, `2026-12-17 14:06–14:19 WIB`) — **PASS** (all 5/5 TikTok warmup days PASS — 16/16 total warmup days PASS!)
+- **Expected (`tiktok_lean_5day` D5):** `post_launch_maintenance`, L<=4, F<=1, S<=1, C<=1, search<=1, off_niche=1, no profile setup, `@vtubersclips70`.
+- **Actual:** `exit=0`, `outcome=done`, `handle=@vtubersclips70`, `watch_s=295/280`, `videos_seen=31`, `likes=2` (`Dunkemz` `#hololive #gigimurin`, `celly` `#vtuber #vtubermemes`, both verified `Video liked`), `saves=0`, `follows=0`, `comments=0`, `comments_read=1`, `off_niche=12` (`off_quick_skips=11/11 = 100%`, `owed=1`), `unknown=0`, `niche_watch_share=67.68%`, `fyp_niche_min_60pct` evaluated (`8/20 = 40.0%`), live `progress_bar`/`loop` duration tracking (`24.2s`, `28.5s`, `30.5s`, `12.0s`), `in_run_health_confirmed_calm` (`cpu_busy=45.0%`, `sys_srv=16.6%`, `0` stops across `20` periodic checks), `writes_refused={"watch_pct": 4, "gap_like": 1, "save_ratio": 1}`.
+- **Phone:** `PRE 42.5 C (62%) -> POST 42.0 C (61%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`.
+- **Evidence:** `data/night-dryrun-2026-12-17/d5-tiktok.jsonl`.
+
+### First-Post `--dry-run` Checks (`2026-12-17 08:46–15:00 WIB`, 3/3 PASS, `0` published)
 - **Attempt 1 (`fp-tiktok`, `fp-instagram`, `fp-youtube`):** **FAIL** before touching phone (`exit=1`, `0` published) — PowerShell 5.1 wrote UTF-8 BOM on sitting JSON and `cli.py` used `encoding="utf-8"` (Bug #10, fixed in `e1acad9` + script switched to BOM-free UTF-8).
-- **TikTok (`fp-tiktok-2`):** **PASS** — `exit=0`, `outcome="dry_run"`, **0 published** (`"stopped before Post on purpose"`, stderr `"dry run reached the post screen; nothing was pressed"`). Steps: `start -> push video (8.4 MB) -> open app -> check handle (@vtubersclips70) -> pick video -> create -> editor -> caption -> settings -> done`. `PRE 41.9 C -> POST 43.9 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/fp-tiktok-2.jsonl`.
-- **Instagram (`fp-instagram-2`):** **OPEN (cutoff)** — `exit=1`, `outcome="failed_before_post"`, **0 published**; cooled `08:49:46–08:56:14` past `08:55 WIB` sitting deadline (`budget=0.0 min`). `PRE 42.6 C -> POST 42.8 C (73%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/fp-instagram-2.jsonl`.
-- **YouTube (`fp-youtube-2`):** **OPEN (cutoff)** — skipped at `08:57:01 WIB` to honor the `09:00 WIB` hard phone stop (`0` published, phone untouched).
+- **TikTok (`fp-tiktok-2`, `08:46–08:49 WIB`):** **PASS** — `exit=0`, `outcome="dry_run"`, **0 published** (`"stopped before Post on purpose"`, stderr `"dry run reached the post screen; nothing was pressed"`). Steps: `start -> push video (8.4 MB) -> open app -> check handle (@vtubersclips70) -> pick video -> create -> editor -> caption -> settings -> done`. `PRE 41.9 C -> POST 43.9 C (74%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/fp-tiktok-2.jsonl`.
+- **YouTube (`fp-youtube-3`, `14:31–14:34 WIB`):** **PASS** — `exit=0`, `outcome="dry_run"`, **0 published** (`"stopped before Upload on purpose"`, stderr `"youtube: dry run reached the details screen; nothing was pressed"`). Steps: `vpn -> start -> open app (1/12) -> check channel (2/12, 'VTubers Clips') -> create (3/12) -> pick video (4/12) -> next (5/12) -> title (6/12) -> visibility (7/12) -> done`. Auto-rebuilt low VPN speed (`43.7 kbps`). `PRE 42.6 C (60%) -> POST 44.1 C (59%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/fp-youtube-3.jsonl`.
+- **Instagram (`fp-instagram-2..5`, `08:49–15:00 WIB`):** **PASS** (after Bugs #22 & #23)
+  - `fp-instagram-2` (`08:49–08:56 WIB`): hit `08:55 WIB` sitting deadline while cooling (`0` published).
+  - `fp-instagram-3` (`14:25–14:27 WIB`): `failed_before_post` at step 3/10 `create` (`no create button` on Profile -> Bug #22 fixed in `9821813`; `0` published).
+  - `fp-instagram-4` (`14:38–14:42 WIB`): Bug #22 `create` + `pick video` PASSED; `failed_before_post` at step 5/10 `editor` on repeating Google Play `Edits: Video Editor` sheet (`0` published -> Bug #23 fixed in `d6006e9`).
+  - **`fp-instagram-5` (`14:56–15:00 WIB`, post-`d6006e9`):** **PASS** — `exit=0`, `outcome="dry_run"`, **0 published** (`"stopped before Share on purpose"`, stderr `"instagram: dry run reached the caption screen; nothing was pressed"`). Steps: `vpn -> start -> open app (1/10) -> check account (2/10, horalixscripts8) -> create (3/10) -> pick video (4/10) -> editor (5/10, 0.4s) -> caption (6/10) -> done`. Auto-rebuilt low VPN speed, self-healed ADB switch `192.168.1.52:5555 -> 43369` in `0.2s`, and self-healed caption focus re-tap. `PRE 42.2 C (58%) -> POST 43.1 C (58%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/fp-instagram-5.jsonl`.

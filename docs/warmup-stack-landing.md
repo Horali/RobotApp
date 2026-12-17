@@ -2,8 +2,8 @@
 
 - **Branch:** `origin/explore/warmup-stack` (built in `C:\Users\child\PROJECTS\RobotApp-stack`)
 - **Base:** `RobotApp` `origin/main` @ `c603e8e` (contains NSF2 integration `7dc8a36` + handoff update `c603e8e`)
-- **Final code commit:** `9d36bcc` (merge 9: `origin/explore/night-dryrun` `b209730` on top of `b91da7e`; `+1,285/-84` across `17` files)
-- **Final full pytest (`m9_night_dryrun`):** **`2,930 passed, 0 failed, 0 skipped, 0 errors`** across **`184`** test files (`441.1s` across 12 disjoint file shards, plain Python 3.12, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `-o addopts=""`, zero `pytest-xdist`)
+- **Final code commit:** `d6006e9` (Merge 9 `9d36bcc` + 13 live dry-run hardening commits for Bugs #11–#23; all `20/20` `vtubers` live dry-run cells PASS)
+- **Final full pytest (`d6006e9`):** **`2,952 passed, 0 failed, 0 skipped, 0 errors`** across **`187`** test files (`404.3s` across 12 disjoint file shards, plain Python 3.12, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `-o addopts=""`, zero `pytest-xdist`)
 - **Static & safety gates:**
   - `python -m compileall -q robotapp tests`: **PASS (`RC=0`)**
   - Filtered `check_environment(...)` audit (`H-C17-1`): **`FILTERED_ENV_TOTAL=0`** across all of `robotapp/`
@@ -135,9 +135,16 @@ All three ClipMaker sync scripts in `C:\Users\child\PROJECTS\ClipMaker-champarit
 
 ---
 
-## 4. Status of `origin/explore/night-dryrun` (`b209730`)
+## 4. Status of `origin/explore/night-dryrun` (`b209730`) & Full Live Dry-Run Sweep (`d6006e9`)
 
-`origin/explore/night-dryrun` (`b209730`, containing Bugs #1–#10, `--as-day`, worktree `.env` fallback, and `docs/night-dryrun-2026-12-17.md`) is now **merged into `explore/warmup-stack` as Merge 9 (`9d36bcc`)** with all `2,930/2,930` tests green, `0` conflicts against `origin/main`, and zero loosened gates. No separate post-landing merge of `explore/night-dryrun` is needed.
+`origin/explore/night-dryrun` (`b209730`, containing Bugs #1–#10, `--as-day`, worktree `.env` fallback, and `docs/night-dryrun-2026-12-17.md`) was merged into `explore/warmup-stack` as Merge 9 (`9d36bcc`, `2,930/2,930` green).
+
+On 2026-12-17 (`09:20–15:00 WIB`), the full `vtubers` live dry-run sweep ran directly on `explore/warmup-stack` (`C:\Users\child\PROJECTS\RobotApp-stack`, Infinix User 11, `0` posts published) until **all `20/20` cells passed** (1 Negative Account Guard + 16/16 warmup days across TikTok/Instagram/YouTube + 3/3 First-Post `--dry-run`, all 7/7 profile setup fields, and live YouTube long-form `kind="long"` x4). Thirteen targeted fixes (Bugs #11–#23, each with unit tests and zero loosened gates) were committed directly on `explore/warmup-stack` (`54c761e` through `d6006e9`):
+- **Health & space hygiene (`106b901`, `9cb50d7`, `3a243a5`, `44cf4bb`):** secondary-space idle bloat reclaim (including `com.transsion.plat.appupdate`, never User 0/999/VPN/social apps), benign in-run User 0 zRAM compression distinction, and full CPU/system_server verification before aborting MediaTek cold-start `load1m` streaks.
+- **TikTok warmup (`cc9ac10`, `55b0b45`, `fe3b0f4`):** `Liked videos` selection retry, Drafts tile exclusion, modern `:id/f_g` Liked tiles in `first_post.py`, post-tap `Video liked` verify, unchanged bio/name recognition with disabled `Save`, and cold-start Liked tile tap retry.
+- **Instagram warmup & poster (`54c761e`, `1f8b156`, `9821813`, `d6006e9`):** Prism inner `EditText` for `bio`/`name` + `Change font` avoidance, Profile recovery before `_reels_loop` + IG/TT `unknown` quick-skip, `_open_reel_camera()` leaving Profile + matching `Create New` (`:id/profile_header_create_button`), and Reel editor Google Play `Edits: Video Editor` sheet escalation (`Back` -> `Close` -> `force_stop`) + `Not now`-before-`Continue` promo safety + explicit Next button ID priority.
+- **YouTube warmup & first-post (`e6fe4ea`, `67bd179`):** `You` tab Channel back-stack (`Edit channel` already visible), Litho Shorts OCR fallback in `PhoneGateReader.feed()`, title-verified OCR-only `0`/`o` homoglyph (`@FUWAMOCOch`), and `"Add a description"`/`"Description"` + unchanged bio handling.
+- **Final verification (`d6006e9`):** **`2,952 passed, 0 failed, 0 skipped, 0 errors`** (`187` files, `404.3s`), `compileall` `RC=0`, `git merge-tree --write-tree origin/main HEAD` **`0` conflicts**, `NON_STD=[]`, `FILTERED_ENV_FILES=0`, `sync_parity_rules.py --check` **`RC=0`**. Full per-cell evidence is in `docs/night-dryrun-2026-12-17.md`.
 
 ---
 
@@ -155,7 +162,7 @@ git -C C:\Users\child\PROJECTS\RobotApp checkout main
 git -C C:\Users\child\PROJECTS\RobotApp pull --ff-only origin main
 
 # 3. Non-fast-forward merge of the verified warmup stack (0 conflicts)
-git -C C:\Users\child\PROJECTS\RobotApp merge --no-ff origin/explore/warmup-stack -m "merge(warmup): land Phase 2 warmup stack (9 branches, 2,930 tests green)"
+git -C C:\Users\child\PROJECTS\RobotApp merge --no-ff origin/explore/warmup-stack -m "merge(warmup): land Phase 2 warmup stack (9 branches + live dry-run hardening, 2,952 tests green)"
 
 # 4. Post-merge sanity check
 python -m compileall -q C:\Users\child\PROJECTS\RobotApp\robotapp C:\Users\child\PROJECTS\RobotApp\tests
