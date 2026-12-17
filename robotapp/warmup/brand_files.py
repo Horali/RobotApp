@@ -185,6 +185,7 @@ _DEVICE_KEYS = frozenset({
     "phone_model",
     "chameleon_folder_id",
     "chameleon_profile_ids",
+    "chameleon_handles",
 })
 _LOCALE_KEYS = frozenset({"language", "region", "target_locale", "timezone"})
 _CAPS_KEYS = frozenset({
@@ -756,6 +757,25 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
             if pid_s:
                 chameleon_profile_ids[norm_p] = pid_s
 
+    raw_chandles = dev_in.get("chameleon_handles")
+    chameleon_handles: dict[str, str] = {}
+    if raw_chandles is not None:
+        if not isinstance(raw_chandles, dict):
+            raise BrandFileError("device.chameleon_handles: expected object")
+        parsed_chandles: dict[str, str] = {}
+        for pkey, raw_h in raw_chandles.items():
+            norm_p = normalize_platform(str(pkey))
+            if not norm_p:
+                raise BrandFileError(f"device.chameleon_handles.{pkey}: unknown platform")
+            h_s = _opt_str(raw_h, f"device.chameleon_handles.{norm_p}").lstrip("@")
+            if is_off_limits_ref(h_s):
+                raise BrandFileError(f"device.chameleon_handles.{norm_p}: {h_s!r} is off-limits")
+            if h_s:
+                parsed_chandles[norm_p] = h_s
+        for plat in PLATFORMS:
+            if plat in parsed_chandles:
+                chameleon_handles[plat] = parsed_chandles[plat]
+
     device_out: dict[str, Any] = {
         "mode": mode,
         "phone_space_user": phone_user,
@@ -763,6 +783,8 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         "chameleon_folder_id": folder_id,
         "chameleon_profile_ids": chameleon_profile_ids,
     }
+    if chameleon_handles:
+        device_out["chameleon_handles"] = chameleon_handles
 
     # --- locale ---
     loc_in = _require_dict(data.get("locale"), "locale", _LOCALE_KEYS)
@@ -1124,13 +1146,65 @@ def brand_signin_email(brand_ref: str, platform: str, *, brands_dir: Path | str 
     return signin_email_for(doc, platform) if doc is not None else None
 
 
-def brand_expected_handle(brand_ref: str, platform: str, *, brands_dir: Path | str | None = None) -> str:
-    """Return the expected account handle (without ``@``) for ``(brand_ref, platform)``, or ``""``."""
+def expected_handle_for(brand: dict[str, Any], platform: str, *, device: str = "phone") -> str:
+    """Return the expected account handle (without ``@``) from an in-memory brand doc.
+
+    ``device="phone"`` (default) reads ``platforms.<app>.handle``.
+    ``device="laptop"`` (or ``"chameleon"``) prefers ``device.chameleon_handles.<app>``
+    when set and non-empty, otherwise falls back to ``platforms.<app>.handle``.
+    """
     norm_p = normalize_platform(platform)
-    doc = find_brand(brand_ref, brands_dir=brands_dir)
-    if doc is None or norm_p not in doc["platforms"]:
+    if not isinstance(brand, dict) or not norm_p:
         return ""
-    return str(doc["platforms"][norm_p].get("handle") or "").strip().lstrip("@")
+    dev_kind = (device or "phone").strip().lower()
+    if dev_kind in ("laptop", "chameleon"):
+        chandles = (brand.get("device") or {}).get("chameleon_handles")
+        if isinstance(chandles, dict):
+            override = str(chandles.get(norm_p) or "").strip().lstrip("@")
+            if override:
+                return override
+    plat_cfg = (brand.get("platforms") or {}).get(norm_p)
+    if not isinstance(plat_cfg, dict):
+        return ""
+    return str(plat_cfg.get("handle") or "").strip().lstrip("@")
+
+
+def brand_expected_handle(
+    brand_ref: str,
+    platform: str,
+    *,
+    device: str = "phone",
+    brands_dir: Path | str | None = None,
+) -> str:
+    """Return the expected account handle (without ``@``) for ``(brand_ref, platform)``, or ``""``.
+
+    ``device="phone"`` (default) uses ``platforms.<app>.handle``.
+    ``device="laptop"`` uses ``device.chameleon_handles.<app>`` when set, else ``platforms.<app>.handle``.
+    """
+    doc = find_brand(brand_ref, brands_dir=brands_dir)
+    if doc is None:
+        return ""
+    return expected_handle_for(doc, platform, device=device)
+
+
+def brand_own_handles(brand_ref: str, *, brands_dir: Path | str | None = None) -> set[str]:
+    """Return all normalized (lowercase, no ``@``) phone and laptop handles for ``brand_ref``."""
+    doc = find_brand(brand_ref, brands_dir=brands_dir)
+    if doc is None:
+        return set()
+    out: set[str] = set()
+    for pcfg in (doc.get("platforms") or {}).values():
+        if isinstance(pcfg, dict):
+            h = str(pcfg.get("handle") or "").strip().lstrip("@").lower()
+            if h:
+                out.add(h)
+    chandles = (doc.get("device") or {}).get("chameleon_handles")
+    if isinstance(chandles, dict):
+        for raw_h in chandles.values():
+            h = str(raw_h or "").strip().lstrip("@").lower()
+            if h:
+                out.add(h)
+    return out
 
 
 def find_brand_by_space(user: int, *, brands_dir: Path | str | None = None) -> dict[str, Any] | None:
@@ -1177,6 +1251,7 @@ def build_brand_data(
     phone_model: str = "",
     chameleon_folder_id: str = "",
     chameleon_profile_ids: dict[str, str] | None = None,
+    chameleon_handles: dict[str, str] | None = None,
     proxy_id: str = "",
     language: str = "English",
     region: str = "US",
@@ -1302,6 +1377,8 @@ def build_brand_data(
             "posting_per_day": posting_per_day,
         },
     }
+    if chameleon_handles is not None:
+        raw["device"]["chameleon_handles"] = dict(chameleon_handles)
     if signin_payload is not None:
         raw["signin"] = signin_payload
     return validate_brand_data(raw)
