@@ -326,11 +326,18 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
 
         if "name" in fields and display_name:
             eels = filter_app_elements(driver.screen.elements())
-            nr = next((e for e in eels if e.enabled and e.resource_id.endswith(":id/full_name")), None) or find_exact(eels, "Name")
+            nr = (
+                next((e for e in eels if e.enabled and e.resource_id.endswith((":id/full_name", ":id/name_text"))), None)
+                or find_exact(eels, "Name")
+                or find(eels, "Name")
+            )
             if _safe_tap(driver, nr):
                 driver.sleep(1.5)
                 sub = filter_app_elements(driver.screen.elements())
-                field = _find_form_field(sub, height * 0.14, height * 0.30)
+                field = (
+                    next((e for e in sub if e.enabled and e.resource_id.endswith((":id/full_name", ":id/caption_edit_text", ":id/edit_text"))), None)
+                    or _find_form_field(sub, height * 0.10, height * 0.40)
+                )
                 if field is not None and (field.text or "").strip() == display_name[:30]:
                     verified["name"] = display_name[:30]
                     driver.screen.press_back()
@@ -340,9 +347,14 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     _replace_text(driver, display_name[:30])
                     driver.sleep(0.8)
                     after = filter_app_elements(driver.screen.elements())
-                    done = find_exact(after, "Done") or next(
-                        (e for e in after if e.enabled and e.resource_id.endswith(":id/action_bar_button_action")),
-                        None,
+                    done = (
+                        find_exact(after, "Done")
+                        or find_exact(after, "Save")
+                        or next(
+                            (e for e in after if e.enabled and e.resource_id.endswith((":id/action_bar_button_action", ":id/save"))),
+                            None,
+                        )
+                        or _find_save_button(after)
                     )
                     if done is not None and done.enabled and _safe_tap(driver, done):
                         verified["name"] = display_name[:30]
@@ -351,16 +363,28 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                         _record_name_cooldown(driver, "instagram", verified)
                         driver.screen.press_back()
                 else:
+                    log.info(
+                        "profile_setup instagram name field missing; sub=%s",
+                        [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28], e.bounds) for e in sub if e.clickable or e.text or e.desc][:12],
+                    )
                     driver.screen.press_back()
                 _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
 
         if "bio" in fields and bio:
             eels = filter_app_elements(driver.screen.elements())
-            br = next((e for e in eels if e.enabled and e.resource_id.endswith(":id/bio")), None) or find_exact(eels, "Bio")
+            br = (
+                next((e for e in eels if e.enabled and e.resource_id.endswith((":id/bio", ":id/bio_text"))), None)
+                or find_exact(eels, "Bio")
+                or find(eels, "Add bio")
+                or find(eels, "Bio")
+            )
             if _safe_tap(driver, br):
                 driver.sleep(1.5)
                 sub = filter_app_elements(driver.screen.elements())
-                field = _find_form_field(sub, height * 0.14, height * 0.35)
+                field = (
+                    next((e for e in sub if e.enabled and e.resource_id.endswith((":id/caption_edit_text", ":id/bio_edit_text", ":id/edit_text", ":id/bio"))), None)
+                    or _find_form_field(sub, height * 0.10, height * 0.45)
+                )
                 if field is not None and (field.text or "").strip() == bio[:150]:
                     verified["bio"] = True
                     driver.screen.press_back()
@@ -370,18 +394,36 @@ def setup_instagram_profile(driver: WarmupSessionDriver, poster: Any) -> bool:
                     _replace_text(driver, bio[:150])
                     driver.sleep(0.8)
                     after = filter_app_elements(driver.screen.elements())
-                    done = find_exact(after, "Done") or next(
-                        (e for e in after if e.enabled and e.resource_id.endswith(":id/action_bar_button_action")),
-                        None,
+                    done = (
+                        find_exact(after, "Done")
+                        or find_exact(after, "Save")
+                        or next(
+                            (e for e in after if e.enabled and e.resource_id.endswith((":id/action_bar_button_action", ":id/save"))),
+                            None,
+                        )
+                        or _find_save_button(after)
                     )
                     if done is not None and done.enabled and _safe_tap(driver, done):
                         verified["bio"] = True
                         driver.sleep(1.5)
                     else:
+                        log.info(
+                            "profile_setup instagram bio save missing; after=%s",
+                            [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28]) for e in after if e.desc or e.text or e.clickable][:12],
+                        )
                         driver.screen.press_back()
                 else:
+                    log.info(
+                        "profile_setup instagram bio field missing; sub=%s",
+                        [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28], e.bounds) for e in sub if e.clickable or e.text or e.desc][:12],
+                    )
                     driver.screen.press_back()
                 _back_until(driver, lambda cur: any(e.says("Edit profile") for e in cur), max_steps=3)
+            else:
+                log.info(
+                    "profile_setup instagram bio row missing; eels=%s",
+                    [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28]) for e in eels if e.desc or e.text][:14],
+                )
     finally:
         _back_until(driver, lambda cur: bool(find_exact(cur, "Edit profile") or find(cur, "Share profile")), max_steps=3)
         poster._tap_nav("Reels")
