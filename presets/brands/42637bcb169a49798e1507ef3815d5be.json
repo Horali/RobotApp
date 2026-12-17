@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "brand_id": "42637bcb169a49798e1507ef3815d5be",
+  "brand_key": "42637bcb",
+  "name": "Timmy Clips",
+  "aliases": [
+    "timmy clips",
+    "skiimasktimmy",
+    "timmy"
+  ],
+  "kind": "clipping",
+  "owner": "queen_hora",
+  "notes": "US brand on Infinix User 12 + Chameleon profiles.",
+  "niche": {
+    "topic": "SkiiMaskTimmy",
+    "gaming": true,
+    "keywords": [
+      "skiimasktimmy",
+      "skiimask timmy",
+      "timmy",
+      "extraction shooter",
+      "pistol only"
+    ],
+    "search_queries": [
+      "SkiiMaskTimmy",
+      "skiimasktimmy twitch clips",
+      "extraction shooter clutch",
+      "pistol only challenge",
+      "fps funny moments"
+    ],
+    "anchor_queries": [
+      "SkiiMaskTimmy"
+    ],
+    "instagram_start_urls": [],
+    "main_creator": {
+      "name": "SkiiMaskTimmy",
+      "handle": "skiimasktimmy"
+    },
+    "fan_pages": [],
+    "related_creators": [
+      {
+        "name": "Jynxzi",
+        "handle": "jynxzi"
+      }
+    ],
+    "compound_roots": [],
+    "fan_handle_patterns": [],
+    "cooccur_groups": [],
+    "ocr_confusable_roots": [],
+    "camel_split_allowed_short": [],
+    "platform_seeds": {},
+    "image_check_enabled": false
+  },
+  "platforms": {
+    "tiktok": {
+      "enabled": true,
+      "handle": "timmyclips56",
+      "email_type": "gmail",
+      "package": "com.zhiliaoapp.musically"
+    },
+    "instagram": {
+      "enabled": true,
+      "handle": "timmyclips92",
+      "email_type": "devloop_alias"
+    },
+    "youtube": {
+      "enabled": true,
+      "handle": "TaylorHayes-e7c",
+      "email_type": "gmail"
+    }
+  },
+  "device": {
+    "mode": "both",
+    "phone_space_user": 12,
+    "phone_model": "Infinix_X6815D",
+    "chameleon_folder_id": "",
+    "chameleon_profile_ids": {
+      "youtube": "573014ab-8afd-47d4-b925-1bef3a3845c6",
+      "tiktok": "6b5f4642-b6fa-4eec-ab69-7e3321af1402",
+      "instagram": "d8e6d000-5a73-43e1-8273-358fd4b20f62"
+    }
+  },
+  "proxy_id": "dbe4201d-8721-48e2-8488-e1c09ab59f3a",
+  "locale": {
+    "language": "English",
+    "region": "US",
+    "target_locale": "en-US",
+    "timezone": "America/New_York"
+  },
+  "caps": {
+    "test_brand": false,
+    "uncapped": false,
+    "warmup_speed": "fast",
+    "max_writes_per_session": null,
+    "max_comments_per_session": null,
+    "max_searches_per_day": null,
+    "posting_per_day": null
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "brand_id": "f3a1aa5ae667442fb1f2b799ccad30c7",
+  "brand_key": "f3a1aa5a",
+  "name": "G2GChannel Clips",
+  "aliases": [
+    "g2gchannel clips",
+    "g2gchannel",
+    "g2g"
+  ],
+  "kind": "clipping",
+  "owner": "queen_hora",
+  "notes": "Home Indonesia brand on Infinix User 0 (TikTok trill + YouTube, no VPN, no laptop).",
+  "niche": {
+    "topic": "G2GChannel",
+    "gaming": false,
+    "keywords": [
+      "g2g",
+      "g2g channel",
+      "theg2gchannel",
+      "grind to glory",
+      "nba",
+      "nfl",
+      "college football",
+      "boxing",
+      "sports debate",
+      "watch party",
+      "hot takes"
+    ],
+    "search_queries": [
+      "nba highlights",
+      "nfl week 6 reaction",
+      "lebron 76ers reaction",
+      "grind to glory dshields kel",
+      "g2g channel nba debate",
+      "college football playoff debate"
+    ],
+    "anchor_queries": [
+      "nba highlights"
+    ],
+    "instagram_start_urls": [],
+    "main_creator": {
+      "name": "G2G Channel",
+      "handle": "theg2gchannel"
+    },
+    "fan_pages": [],
+    "related_creators": [
+      {
+        "name": "Grind to Glory",
+        "handle": ""
+      }
+    ],
+    "compound_roots": [],
+    "fan_handle_patterns": [],
+    "cooccur_groups": [],
+    "ocr_confusable_roots": [],
+    "camel_split_allowed_short": [],
+    "platform_seeds": {},
+    "image_check_enabled": false
+  },
+  "platforms": {
+    "tiktok": {
+      "enabled": true,
+      "handle": "gtwogchannelclips",
+      "email_type": "gmail",
+      "package": "com.ss.android.ugc.trill"
+    },
+    "youtube": {
+      "enabled": true,
+      "handle": "FaizChess",
+      "email_type": "gmail"
+    }
+  },
+  "device": {
+    "mode": "phone",
+    "phone_space_user": 0,
+    "phone_model": "Infinix_X6815D",
+    "chameleon_folder_id": "",
+    "chameleon_profile_ids": {
+      "youtube": "71ec1838-edd5-41ee-a020-ed6de6eefa3a",
+      "tiktok": "bce5b3e4-b04c-4d0d-b2cb-62d21111dcaa"
+    }
+  },
+  "proxy_id": "",
+  "locale": {
+    "language": "English",
+    "region": "ID",
+    "target_locale": "en-US",
+    "timezone": "Asia/Jakarta"
+  },
+  "caps": {
+    "test_brand": false,
+    "uncapped": false,
+    "warmup_speed": "standard",
+    "max_writes_per_session": null,
+    "max_comments_per_session": null,
+    "max_searches_per_day": null,
+    "posting_per_day": null
+  }
+}
