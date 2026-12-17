@@ -11,7 +11,7 @@
 | --- | --- | --- | --- |
 | Neg Guard | **PASS** (`neg-guard-tiktok-3`, exit 2, 0 actions) | — | — |
 | Day 1 | **PASS** (`d1-tiktok`, 482s, 3L/1S/0F/0C, 67% niche) | **PASS** (`d1-instagram`, 420s, 0 writes, 99.3% niche) | **PASS** (`d1-youtube-5`, 358/360s, 0 writes, 85.3% niche) |
-| Day 2 | RUNNING | PENDING | PENDING |
+| Day 2 | **PASS** (`d2-tiktok-2`, 300s, `avatar` ok, 2L/1F/0S/0C, 6 seed, 71.5% niche) | RUNNING | PENDING |
 | Day 3 | PENDING | PENDING | PENDING |
 | Day 4 | PENDING (+ first-post dry-run) | PENDING | PENDING |
 | Day 5 | PENDING | PENDING | PENDING (+ first-post dry-run) |
@@ -61,6 +61,10 @@
    - **Root cause:** `_run_seed_phase()` and `_search_steer()` called `driver.take_niche_search()` before `live_search_allowed()` / `reserve_live_search()`; when a 20 m cooldown blocked the search (e.g. 12 s left on `d1-youtube-3`), zero search ran yet `niche_search_left()` became `False` for the entire session.
    - **Fix:** Added `WarmupSessionDriver.release_niche_search()` and checked `live_search_allowed()` before consuming quota across `base.py`, `tiktok.py`, `instagram.py`, and `youtube.py`.
    - **Test:** `tests/test_niche_search_budget_cooldown.py` (`3/3` platforms passed) + `37/37` NSF2 tests passed.
+4. **Bugs #4 & #5 (`64ee686`) — Modern TikTok profile setup missed `:id/by_` (`Profile photo`), `:id/tb5` (bio), `:id/tdz` (name), and singular `Follower`, breaking return-to-Home and Search:**
+   - **Root cause:** `setup_tiktok_profile()` only matched legacy `:id/tbm`/`:id/bw8`/`:id/teq`/`:id/tax` and plural `"Followers"`; on `@vtubersclips70` (`1 Follower`, `:id/by_`, `:id/ta5`, `:id/tb5`), `p_target` was `None` (`missing: avatar`) and `_on_profile_root()` returned `False`, pressing `Back` 3 times and leaving TikTok's Home/Search bar unreachable (`search button not found`).
+   - **Fix:** Added `:id/by_`, `Profile photo`, top-left `Edit`, `:id/tdz`, `:id/tb5`, `Add bio`, and singular `"Follower"` + `:id/ta5`/`:id/tdz`/`:id/tb5`/`:id/by_` to `_on_profile_root()` in `robotapp/warmup/profile_setup.py`, plus diagnostic logs in `profile_setup.py` and `tiktok.py`.
+   - **Test:** `tests/test_tiktok_profile_setup_modern_ui.py` replaying `tt_profile_own.xml` (`21/21` tests passed) + live proof on `d2-tiktok-2` (`avatar` verified + `hololive` search succeeded + 2 seed profiles / 6 seed videos).
 
 ## Session Log
 
@@ -89,3 +93,8 @@
 - **Attempt 3 (`d1-youtube-3`, post-`18a6028`):** **FAIL** — `170/480s`, `86` `feed_item`, `0` seed due to 12s cooldown burning day's only search slot (Bug #3). Evidence: `data/night-dryrun-2026-12-17/d1-youtube-3.jsonl`.
 - **Attempt 4 (`d1-youtube-4`, post-`bf50885`):** **FAIL** — `467/480s` (`97.3%`), `80.7%` niche, `6` seed Shorts (`@hololive`, `@kosekibijou`), hit `+35m` deadline 13s short; diagnostic log exposed `:id/player_control_play_pause_replay_button`. Evidence: `data/night-dryrun-2026-12-17/d1-youtube-4.jsonl`.
 - **Attempt 5 (`d1-youtube-5`, post-`139ca50`, `-WatchS 360`):** **PASS** — `exit=0`, `outcome=done`, `handle=@vtubersclips90`, `watch_s=358/360`, `videos_seen=31`, `writes=0`, `searches=1`, `niche_watch_share=85.28%`, `6` seed Shorts (`@kaelakovalskia`, `@moonahoshinova`), `len_from_ui=25`, `PRE 42.1 C (75%) -> POST 41.8 C (76%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Also surfaced companion below-player `"Sponsored"` card false-reject on long-form (fixed right after with test). Evidence: `data/night-dryrun-2026-12-17/d1-youtube-5.jsonl`.
+
+### Day 2 — TikTok (`2026-12-17 06:55–07:29 WIB`) — **PASS** (after Bugs #4 & #5)
+- **Expected (`tiktok_lean_5day` D2):** `niche_seeding_and_profile`, `profile_setup=["avatar"]`, L<=5, F<=2, S<=1, C=0, search<=2, off_niche=2, `@vtubersclips70`.
+- **Attempt 1 (`d2-tiktok`):** **FAIL** — `profile_setup` failed (`missing: avatar`) and `_on_profile_root` pressed Back 3x breaking Search (`search button not found`); `306/300s`, `2L/0F/0S/0C` (Bugs #4 & #5). Evidence: `data/night-dryrun-2026-12-17/d2-tiktok.jsonl`.
+- **Attempt 2 (`d2-tiktok-2`, post-`64ee686`):** **PASS** — `exit=0`, `outcome=done`, `handle=@vtubersclips70`, `watch_s=300/300`, `videos_seen=17`, `likes=2`, `follows=1` (`@oll13k`), `saves=0`, `comments=0`, `searches=1`, `off_niche=4`, `niche_watch_share=71.52%`. `profile_setup` **`ok=true` (`verified={'avatar': True}`)**; `search` (`hololive`) **`ok=true`** -> 2 verified seed profiles (`@sakamatachloe_hololive`, `@oll13k`) + 6 seed videos (`148.6s`). `PRE 42.6 C (75%) -> POST 42.9 C (75%)`, `user=0`, `Asia/Jakarta`, `locks_left=0`. Evidence: `data/night-dryrun-2026-12-17/d2-tiktok-2.jsonl`.
