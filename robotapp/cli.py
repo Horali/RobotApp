@@ -1109,7 +1109,8 @@ def cmd_brands(args: argparse.Namespace, settings: Settings) -> int:
     registry = Registry(settings.db_path)
     try:
         if args.action == "add":
-            body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+            raw_text = Path(args.file).read_text(encoding="utf-8-sig") if args.file else sys.stdin.read().lstrip("\ufeff")
+            body = json.loads(raw_text)
             brand = registry.add_brand(
                 str(body["brand_id"]), str(body.get("name") or body["brand_id"]),
                 body.get("network") or {"home": "ID"}, body.get("accounts") or [],
@@ -1809,7 +1810,7 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
 
         caption_text = args.caption
         if args.caption_file:
-            caption_text = Path(args.caption_file).read_text(encoding="utf-8")
+            caption_text = Path(args.caption_file).read_text(encoding="utf-8-sig")
         caption, tags = split_caption(caption_text)
         if args.hashtags:
             tags = [t.strip() for t in args.hashtags.split(",") if t.strip()]
@@ -2153,7 +2154,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     from .g2g import G2GSitting
     from .sitting import Sitting, ensure_live_upload_sandwich, run as run_sitting
 
-    body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+    raw_sitting = Path(args.file).read_text(encoding="utf-8-sig") if args.file else sys.stdin.read().lstrip("\ufeff")
+    body = json.loads(raw_sitting)
     sitting = Sitting.from_json(body)
     if not getattr(args, "fake", False) and not getattr(args, "dry_run", False):
         ensure_live_upload_sandwich(sitting, body)
@@ -2417,7 +2419,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     )
     from .warmup.search_budget import default_ledger_path
 
-    body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+    raw_warmup = Path(args.file).read_text(encoding="utf-8-sig") if args.file else sys.stdin.read().lstrip("\ufeff")
+    body = json.loads(raw_warmup)
     as_day = getattr(args, "as_day", None)
     if as_day is not None:
         if int(as_day) < 1:
