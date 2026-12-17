@@ -2467,6 +2467,7 @@ class YouTubeWarmup:
                     scroll_surface_deeper(self.driver, self.screen, swipes=deep_swipes, pause_s=1.2)
             long_target = 1 if self.spec.test_mode else max_long
             long_watched = 0
+            tried_cards: set[str] = set()
             max_tries = 1 if self.spec.test_mode else min(5, long_target + 2)
             for index in range(max_tries):
                 if long_watched >= long_target:
@@ -2476,12 +2477,20 @@ class YouTubeWarmup:
                     break
                 els = self._read_checked_elements()
                 cards = self._video_cards(els, width, height)
-                cards = [card for card in cards if "members only" not in f"{card.text} {card.desc}".casefold()]
+                cards = [
+                    card for card in cards
+                    if "members only" not in f"{card.text} {card.desc}".casefold()
+                    and f"{card.text} {card.desc}".strip() not in tried_cards
+                ]
                 if not cards:
                     self.driver.swipe_next_feed_item()
                     els = self._read_checked_elements()
                     cards = self._video_cards(els, width, height)
-                    cards = [card for card in cards if "members only" not in f"{card.text} {card.desc}".casefold()]
+                    cards = [
+                        card for card in cards
+                        if "members only" not in f"{card.text} {card.desc}".casefold()
+                        and f"{card.text} {card.desc}".strip() not in tried_cards
+                    ]
                 cards = select_diverse_candidates(
                     cards,
                     watched_memory=self.driver.watched_memory,
@@ -2496,6 +2505,7 @@ class YouTubeWarmup:
                     log.info("youtube seed Videos tab (%s): cards=%d index=%d", handle, len(cards), index)
                     break
                 picked_label = f"{cards[0].text} {cards[0].desc}".strip()
+                tried_cards.add(picked_label)
                 self.driver.sleep(2.0)
                 self._skip_preroll_if_present()
                 cur = self._read_checked_elements()
