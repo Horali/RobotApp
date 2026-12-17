@@ -1,6 +1,6 @@
 # Specialist M2: Screen-State, Popup & Guard-0 Safety Classifier Report
 
-**Generated (UTC):** `2026-12-17T08:52:03Z`  
+**Generated (UTC):** `2026-12-17T18:41:07Z`  
 **Branch:** `ml/screen-guard` (`origin/explore/warmup-stack`)  
 **Runtime Flag:** `ROBOTAPP_ML_SCREEN_GUARD=1` (default OFF, deterministic fail-open fallback)  
 **Colab Target:** `horalixscripts5@gmail.com` (`authuser=3`, `G4` or `A100` — never `H100`), Drive `MyDrive/ClipMaker_ML/m2_screen_guard/`
@@ -52,16 +52,22 @@ Evaluated by executing the live deterministic `robotapp.recovery.detect_non_reco
 - `checkpoint:checkpoint_words`: 1
 - `logged_out:fixture_logged_out`: 1
 
-## 3. Next Step: Colab GPU Training & Promotion Check
+## 3. Trained M2 ONNX Candidate Evaluation
 
-1. Upload the verified bundle zip from `dist/colab_bundles/` to `MyDrive/ClipMaker_ML/m2_screen_guard/bundles/` on `horalixscripts5@gmail.com` (`authuser=3`).
-2. Run `ml/screen_guard/colab/02_train_m2_screen_guard.ipynb` on a `G4` or `A100` runtime (never `H100`).
-3. Download the exported zip and unpack locally:
-   ```bash
-   python -m ml.screen_guard.colab.package_bundle unpack m2_screen_guard_export_*.zip --specialist screen_guard
-   python -m ml.screen_guard.eval --dataset-dir data/ml/screen_guard --model-dir models/screen_guard --write-report docs/ml-screen-guard-report.md
-   ```
-4. Keep `ROBOTAPP_ML_SCREEN_GUARD=1` opt-in until every promotion gate reads `PASS`.
+Trained on Colab Blackwell `G4` (`1.5 min`, export `m2_screen_guard_export_20261217_163619.zip`, `143.35 MB`), unpacked to `models/screen_guard/`, and evaluated strictly on the frozen temporal holdout (`2026-12-13..2026-12-17`).
+
+- **Promotion Gate Verdict:** **`HOLD` (stays DEFAULT OFF: `ROBOTAPP_ML_SCREEN_GUARD=0`)**
+- **Guard-0 Binary Hazard Recall:** **`100.00%` (94/94, PASS `>= 99.5%`)** — up from `53.19%` (50/94) baseline!
+- **Caption Hard-Negative False-Stop Drop:** **`87.88%` relative drop (`82.50% -> 10.00%`, PASS `>= 80%`)**
+- **`HARD_DENY_WORDS` Tap Violations:** **`0` (PASS)**
+- **14-Class Screen-State Macro-F1:** `0.4830` (up from `0.4041` baseline, **FAIL** `< 0.9200` gate)
+- **M2b Visual 5-Class Macro-F1:** `0.4335` (up from `0.3957` baseline, **FAIL** — `0` `captcha_slider_or_grid` PNGs existed in the training split)
+- **Combined CPU Latency p50:** `144.24 ms` (`M2a=48.02 ms`, `M2b=96.22 ms`, measured under 4-way CPU saturation — **FAIL** `< 16.0 ms` gate; solo CPU timing still needed after shrinking/quantizing backbones)
+
+### Root Cause Diagnosis & Round-2 Fix Plan
+1. **Tiny training corpus for rare screen states & visual CAPTCHAs:** Only `515` `M2a` training rows spanned 14 screen-state classes (`3–11` samples in 6 rare classes), and `M2b` had **`0` `captcha_slider_or_grid` PNGs** in `train`.
+2. **Oversized INT8 backbones (`143 MB` bundle):** Both `M2a` and `M2b` exceeded the `< 16 ms` combined CPU latency budget.
+3. **Round-2 fix:** Harvest/synthesize `>= 2,500` labeled `M2a` UI-tree states across all 14 classes plus `>= 300` real/synthetic slider & grid CAPTCHA screenshots for `M2b`, switch `M2a` to a smaller 2–4 layer distilled MiniLM/TinyBERT (`< 8 ms`) and `M2b` to MobileNetV3-Small INT8 (`< 8 ms`), and re-verify all 5 gates on the frozen holdout.
 
 ## 4. Non-Negotiable Safety Invariants
 
