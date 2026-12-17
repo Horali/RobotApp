@@ -245,7 +245,22 @@ class InstagramWarmup:
                 total_w = float(spec.targets.get("watch_time_s") or 0)
                 self._open_reels_tab()
                 if total_w > 0:
-                    self.driver.watch_slice_loop(min(pre_s, total_w))
+                    pre_els = filter_app_elements(self.screen.elements())
+                    p_author, p_cap = self._extract_meta(pre_els)
+                    p_sig = extract_niche_signals(
+                        "instagram", pre_els, creator=p_author, caption=p_cap, screen_size=self.screen.size(),
+                    )
+                    p_kind = self.driver.clip_kind(p_sig.text or f"{p_author} {p_cap}".strip(), creator=p_author or p_sig.primary_handle)
+                    if p_kind == "niche":
+                        self.driver.begin_item("niche", texts=[f"{e.text} {e.desc}" for e in pre_els])
+                        self.driver.watch_slice_loop(min(pre_s, total_w))
+                        self.driver.end_item()
+                    else:
+                        # Do not burn the session's 20% non-niche budget on an unclassified pre-setup reel.
+                        cap_pre = min(pre_s, max(3.0, total_w * 0.05)) if spec.seed_and_steer else pre_s
+                        self.driver.begin_item(p_kind, mode="quick_skip" if spec.seed_and_steer else "watch")
+                        self.driver.watch_slice_loop(min(cap_pre, total_w))
+                        self.driver.end_item()
                     self.driver.videos_seen += 1
                 setup_instagram_profile(self.driver, self.poster)
 
