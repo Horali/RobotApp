@@ -382,9 +382,9 @@ def autotune_training_config(
 
     if wk == "m1b_vision":
         bs_by_tier = {
-            "G4_96GB": 256,
-            "H100_80GB": 256,
-            "A100_80GB": 256,
+            "G4_96GB": 128,
+            "H100_80GB": 128,
+            "A100_80GB": 128,
             "A100_40GB": 128,
             "L4": 128,
             "T4": 64,
@@ -411,8 +411,8 @@ def autotune_training_config(
             max_seq_len=0,
         )
 
-    # M1a text cross-encoder (MiniLM-L6 / bge-small, seq~192)
-    seq = int(max_seq_len or 192)
+    # M1a text cross-encoder (MiniLM-L6 default, seq~160)
+    seq = int(max_seq_len or 160)
     bs_by_tier = {
         "G4_96GB": 128,
         "H100_80GB": 128,

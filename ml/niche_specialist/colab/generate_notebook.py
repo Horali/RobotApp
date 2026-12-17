@@ -73,14 +73,14 @@ def build_m1_notebook() -> dict[str, Any]:
         _md_cell(
             name,
             0,
-            f"""# Specialist M1 — Universal Multi-Niche Feed Content Classifier (`01_train_m1_niche_specialist.ipynb`)
+            f"""# Specialist M1 — Universal Multi-Niche Feed Content Classifier (Round 2, `01_train_m1_niche_specialist.ipynb`)
 
 - **Assigned Account:** `{COLAB_TARGET_ACCOUNT}` (`authuser={COLAB_TARGET_AUTHUSER}`)
 - **Recommended Runtime:** `G4` (NVIDIA RTX PRO 6000 96 GB Blackwell) or `H100` (80 GB) — full `bf16` + `tf32` auto-tuned!
 - **Strict Drive Isolation:** Uses `MyDrive/{DRIVE_ROOT_SUBPATH}/` ONLY. Never touches any other Drive folder.
-- **Models Trained & Exported (INT8 ONNX for Intel Ultra 7 CPU):**
-  - `M1a`: Native Rust `tokenizer.json` cross-encoder (`BAAI/bge-small-en-v1.5` or `sentence-transformers/all-MiniLM-L6-v2`) -> `niche_prob`, `ad_sponsor_prob`, `quality_prob` (`< 10 ms` CPU) + optional `Qwen2.5-32B/72B` teacher distillation.
-  - `M1b`: Fast `MobileNetV3-Large` multi-niche visual classifier (12 visual niche/veto classes + 128-d L2 prototypes, `< 35 ms` CPU vs `839 ms` `wd-vit-tagger`).
+- **Round-2 Upgrades (Goal: 4/4 Hard Promotion Gates PASS on Locked Frozen Holdout):**
+  - `M1a` Text Student: 6-layer `sentence-transformers/all-MiniLM-L6-v2` (`minilm-l6`, native Rust `tokenizer.json`, `max_length=160`, `< 5.5 ms` solo CPU INT8) distilled from `BAAI/bge-large-en-v1.5` GPU cross-encoder teacher, asymmetric FP focal loss (`4.0x` ad/cosplay/off-niche, `2.5x` cross-brand), hard-negative mining epochs, topic-shortcut removed, and brand-grouped holdout calibration (`min_threshold >= 0.55`, `val_veto_fpr <= 0.002`, `val_cross_brand_fpr <= 0.04`).
+  - `M1b` Vision Student: `MobileNetV3-Large` INT8 ONNX (`< 5 ms` solo CPU) distilled from `ConvNeXt-Base` GPU teacher (`20` epochs, RandAugment + RandomErasing, square-root class-balanced sampler, EMA weights, trained `128-d` L2 visual prototype head, calibrated thresholds).
 - **Colab Python 3.13 + PyTorch 2.9 Fixes Applied:**
   1. `torch.onnx.export(..., opset_version=17, dynamo=False)` with `except TypeError:` fallback.
   2. `NVIDIA RTX PRO 6000` / `Blackwell` (`G4`) detected as full `bf16` + `tf32`.
@@ -90,7 +90,7 @@ def build_m1_notebook() -> dict[str, Any]:
         _code_cell(
             name,
             1,
-            f'''# Stage 1: Install deps, mount Google Drive strictly at MyDrive/{DRIVE_ROOT_SUBPATH}/, unpack latest bundle, and bootstrap GPU.
+            f'''# Stage 1: Install deps, mount Google Drive strictly at MyDrive/{DRIVE_ROOT_SUBPATH}/, unpack latest Round-2 bundle, and bootstrap GPU.
 import os
 import subprocess
 import sys
@@ -117,7 +117,11 @@ if IN_COLAB:
     drive.mount("/content/drive", force_remount=False)
     drive_bundles = Path("/content/drive/MyDrive") / DRIVE_ROOT_SUBPATH / "bundles"
     drive_bundles.mkdir(parents=True, exist_ok=True)
-    candidates = [Path(BUNDLE_OVERRIDE)] if BUNDLE_OVERRIDE else sorted(drive_bundles.glob("m1_niche_bundle_*.zip"))
+    if BUNDLE_OVERRIDE:
+        candidates = [Path(BUNDLE_OVERRIDE)]
+    else:
+        r2_candidates = sorted(drive_bundles.glob("m1_niche_bundle_r2_*.zip"))
+        candidates = r2_candidates if r2_candidates else sorted(drive_bundles.glob("m1_niche_bundle_*.zip"))
     if candidates and candidates[-1].is_file():
         latest_bundle = candidates[-1]
         WORKSPACE_CODE_DIR.mkdir(parents=True, exist_ok=True)
@@ -136,7 +140,7 @@ RUNTIME = bootstrap_colab_runtime(
     specialist="m1_niche",
     workload="m1a_text",
     drive_root_subpath=DRIVE_ROOT_SUBPATH,
-    max_seq_len=192,
+    max_seq_len=160,
 )
 print(RUNTIME.summary_dict())
 ''',
@@ -166,67 +170,103 @@ if ds_manifest.is_file():
     ok, errs = verify_sha256_manifest(ACTIVE_DATA_DIR, ds_manifest)
     assert ok, f"Dataset SHA-256 verification FAILED: {errs}"
     print("[Integrity] Dataset SHA-256 manifest verified PASS.")
+
+for fname in ("train_text.jsonl", "val_text.jsonl", "val_brand_holdout_text.jsonl", "train_vision.jsonl", "val_vision.jsonl"):
+    fp = ACTIVE_DATA_DIR / fname
+    if fp.is_file():
+        n_lines = sum(1 for _ in fp.open("r", encoding="utf-8"))
+        print(f"  {fname}: {n_lines:,} rows")
 ''',
         ),
         _code_cell(
             name,
             3,
-            '''# Stage 3: Train & Export M1a Text Cross-Encoder (bge-small / minilm-l6 -> calibrated INT8 ONNX < 10 ms CPU).
+            '''# Stage 3: Train & Export Round-2 M1a Text Cross-Encoder (minilm-l6 max_len=160 + bge-large distillation + HNM + brand-holdout calibration).
+import json
 from ml.niche_specialist.colab.train_niche_text import main as run_m1a_trainer
 
-M1A_BACKBONE = os.environ.get("M1A_BACKBONE", "bge-small")  # bge-small | minilm-l6 | msmarco-minilm-l6
-M1A_EPOCHS = int(os.environ.get("M1A_EPOCHS", "4"))
-M1A_LR = float(os.environ.get("M1A_LR", "3e-5"))
+M1A_BACKBONE = os.environ.get("M1A_BACKBONE", "minilm-l6")  # minilm-l6 | msmarco-minilm-l6 | bge-small
+M1A_MAX_LENGTH = int(os.environ.get("M1A_MAX_LENGTH", "160"))
+M1A_EPOCHS = int(os.environ.get("M1A_EPOCHS", "5"))
+M1A_HNM_EPOCHS = int(os.environ.get("M1A_HNM_EPOCHS", "2"))
+M1A_LR = float(os.environ.get("M1A_LR", "4e-5"))
+M1A_CE_TEACHER = os.environ.get("M1A_CE_TEACHER", "BAAI/bge-large-en-v1.5")  # GPU cross-encoder teacher ("" to skip)
 M1A_TEACHER = os.environ.get("M1A_TEACHER_MODEL", "")  # Optional: "Qwen/Qwen2.5-32B-Instruct"
 
-m1a_out = RUNTIME.layout.checkpoints_dir / "m1a_run"
+m1a_out = RUNTIME.layout.checkpoints_dir / "m1a_run_r2"
 m1a_args = [
     "--train-file", str(ACTIVE_DATA_DIR / "train_text.jsonl"),
     "--val-file", str(ACTIVE_DATA_DIR / "val_text.jsonl"),
     "--output-dir", str(m1a_out),
     "--backbone", M1A_BACKBONE,
+    "--max-length", str(M1A_MAX_LENGTH),
     "--epochs", str(M1A_EPOCHS),
+    "--hnm-epochs", str(M1A_HNM_EPOCHS),
     "--batch-size", str(RUNTIME.tuning.batch_size),
     "--eval-batch-size", str(RUNTIME.tuning.eval_batch_size),
     "--grad-accum", str(RUNTIME.tuning.grad_accum_steps),
     "--lr", str(M1A_LR),
+    "--veto-fp-weight", "4.0",
+    "--cross-brand-fp-weight", "2.5",
+    "--focal-gamma", "1.5",
+    "--min-threshold", "0.55",
+    "--target-veto-fpr", "0.002",
+    "--max-cross-brand-fpr", "0.04",
     "--num-workers", str(RUNTIME.tuning.num_workers),
 ]
-if M1A_TEACHER:
+bh_val_file = ACTIVE_DATA_DIR / "val_brand_holdout_text.jsonl"
+if bh_val_file.is_file():
+    m1a_args.extend(["--brand-holdout-val-file", str(bh_val_file)])
+if M1A_CE_TEACHER:
+    m1a_args.extend(["--cross-encoder-teacher", M1A_CE_TEACHER, "--teacher-epochs", "3"])
+elif M1A_TEACHER:
     m1a_args.extend(["--teacher-model", M1A_TEACHER])
 if RUNTIME.tuning.precision != "bf16":
     m1a_args.append("--no-bf16")
 
-print(f"[M1a] Launching trainer: {m1a_args}")
+print(f"[M1a R2] Launching trainer: {m1a_args}")
 rc = run_m1a_trainer(m1a_args)
 assert rc == 0, f"train_niche_text exited with rc={rc}"
 
+m1a_meta = json.loads((m1a_out / "export" / "m1a_meta.json").read_text(encoding="utf-8"))
+print(
+    f"[M1a R2 Meta] thr={m1a_meta['niche_threshold']} | "
+    f"val={m1a_meta['val_metrics']} | "
+    f"brand_holdout={m1a_meta.get('brand_holdout_metrics')} | "
+    f"onnx={m1a_meta['onnx_stats']}"
+)
+for row in (m1a_meta.get("threshold_sweep") or [])[::2]:
+    print("  sweep:", row)
+
 snap = RUNTIME.cu_tracker.snapshot(completed_units=1, total_units=2)
 RUNTIME.checkpoint_manager.save_state(
-    epoch=M1A_EPOCHS,
+    epoch=M1A_EPOCHS + M1A_HNM_EPOCHS,
     step=1,
-    best_metric=1.0,
-    metric_name="m1a_text_complete",
+    best_metric=float(m1a_meta["val_metrics"].get("objective_macro_f1", 0.0)),
+    metric_name="m1a_r2_objective_macro_f1",
     latest_checkpoint_path=m1a_out / "export" / "m1a_meta.json",
     cu_spent_total=snap["total_cu_spent"],
-    extra={"backbone": M1A_BACKBONE},
+    extra={"backbone": M1A_BACKBONE, "max_length": M1A_MAX_LENGTH, "round": 2},
 )
-print(f"[M1a] Complete! {RUNTIME.cu_tracker.format_status_line(completed_units=1, total_units=2)}")
+print(f"[M1a R2] Complete! {RUNTIME.cu_tracker.format_status_line(completed_units=1, total_units=2)}")
 ''',
         ),
         _code_cell(
             name,
             4,
-            '''# Stage 4: Download Public Visual Cache + Train & Export M1b Fast Visual Classifier (MobileNetV3-Large INT8 ONNX < 35 ms CPU).
+            '''# Stage 4: Download Public Visual Cache + Train & Export Round-2 M1b Fast Visual Classifier (MobileNetV3-Large + ConvNeXt-Base Distillation).
+import json
 from ml.niche_specialist.colab.env_bootstrap import autotune_training_config
 from ml.niche_specialist.colab.train_niche_vision import main as run_m1b_trainer
 
 vis_tuning = autotune_training_config(RUNTIME.gpu, "m1b_vision")
-M1B_EPOCHS = int(os.environ.get("M1B_EPOCHS", "8"))
-M1B_LR = float(os.environ.get("M1B_LR", "3e-4"))
+M1B_EPOCHS = int(os.environ.get("M1B_EPOCHS", "20"))
+M1B_LR = float(os.environ.get("M1B_LR", "6e-4"))
+M1B_VISION_TEACHER = os.environ.get("M1B_VISION_TEACHER", "convnext_base")  # convnext_base | convnext_large | google/siglip-base-patch16-224 | ""
+M1B_TEACHER_EPOCHS = int(os.environ.get("M1B_TEACHER_EPOCHS", "10"))
 VISION_CACHE_DIR = RUNTIME.layout.datasets_dir / "vision_cache"
 
-m1b_out = RUNTIME.layout.checkpoints_dir / "m1b_run"
+m1b_out = RUNTIME.layout.checkpoints_dir / "m1b_run_r2"
 m1b_args = [
     "--train-file", str(ACTIVE_DATA_DIR / "train_vision.jsonl"),
     "--val-file", str(ACTIVE_DATA_DIR / "val_vision.jsonl"),
@@ -236,31 +276,42 @@ m1b_args = [
     "--batch-size", str(vis_tuning.batch_size),
     "--eval-batch-size", str(vis_tuning.eval_batch_size),
     "--lr", str(M1B_LR),
+    "--class-balanced-sampler",
     "--num-workers", str(vis_tuning.num_workers),
 ]
+if M1B_VISION_TEACHER:
+    m1b_args.extend(["--vision-teacher", M1B_VISION_TEACHER, "--teacher-epochs", str(M1B_TEACHER_EPOCHS)])
 if vis_tuning.precision != "bf16":
     m1b_args.append("--no-bf16")
 
-print(f"[M1b] Launching trainer: {m1b_args}")
+print(f"[M1b R2] Launching trainer: {m1b_args}")
 rc = run_m1b_trainer(m1b_args)
 assert rc == 0, f"train_niche_vision exited with rc={rc}"
+
+m1b_meta = json.loads((m1b_out / "export" / "m1b_meta.json").read_text(encoding="utf-8"))
+print(
+    f"[M1b R2 Meta] val_acc={m1b_meta['val_accuracy']} (real={m1b_meta.get('val_accuracy_real_only')}) "
+    f"val_mf1={m1b_meta.get('val_macro_f1')} | teacher={m1b_meta.get('teacher_summary')} | "
+    f"onnx={m1b_meta['onnx_stats']}"
+)
 
 snap = RUNTIME.cu_tracker.snapshot(completed_units=2, total_units=2)
 RUNTIME.checkpoint_manager.save_state(
     epoch=M1B_EPOCHS,
     step=2,
-    best_metric=1.0,
-    metric_name="m1b_vision_complete",
+    best_metric=float(m1b_meta.get("val_accuracy", 0.0)),
+    metric_name="m1b_r2_val_accuracy",
     latest_checkpoint_path=m1b_out / "export" / "m1b_meta.json",
     cu_spent_total=snap["total_cu_spent"],
+    extra={"round": 2, "vision_teacher": M1B_VISION_TEACHER},
 )
-print(f"[M1b] Complete! {RUNTIME.cu_tracker.format_status_line(completed_units=2, total_units=2)}")
+print(f"[M1b R2] Complete! {RUNTIME.cu_tracker.format_status_line(completed_units=2, total_units=2)}")
 ''',
         ),
         _code_cell(
             name,
             5,
-            '''# Stage 5: Collect M1a + M1b exports, run CPU ONNXRuntime smoke verification, write SHA-256 manifest, and zip for local unpack.
+            '''# Stage 5: Collect Round-2 M1a + M1b exports, run CPU ONNXRuntime smoke verification, write SHA-256 manifest, and zip for local unpack.
 import shutil
 import zipfile
 from datetime import datetime, timezone
@@ -271,8 +322,8 @@ export_dir = RUNTIME.layout.exports_dir
 export_dir.mkdir(parents=True, exist_ok=True)
 
 for src_dir in (
-    RUNTIME.layout.checkpoints_dir / "m1a_run" / "export",
-    RUNTIME.layout.checkpoints_dir / "m1b_run" / "export",
+    RUNTIME.layout.checkpoints_dir / "m1a_run_r2" / "export",
+    RUNTIME.layout.checkpoints_dir / "m1b_run_r2" / "export",
 ):
     if src_dir.is_dir():
         for fpath in sorted(src_dir.iterdir()):
@@ -296,6 +347,7 @@ write_sha256_manifest(
     manifest_path,
     metadata={
         "specialist": "m1_niche",
+        "round": 2,
         "account": RUNTIME.account_label,
         "gpu_tier": RUNTIME.gpu.tier,
         "precision": RUNTIME.tuning.precision,
@@ -305,13 +357,13 @@ ok, errs = verify_sha256_manifest(export_dir, manifest_path)
 assert ok, f"Export SHA-256 verification FAILED: {errs}"
 
 ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-export_zip = export_dir / f"m1_niche_export_{ts}.zip"
+export_zip = export_dir / f"m1_niche_export_r2_{ts}.zip"
 with zipfile.ZipFile(export_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for fpath in artifact_files:
         zf.write(fpath, arcname=fpath.relative_to(export_dir).as_posix())
     zf.write(manifest_path, arcname="export_manifest.json")
 
-print(f"[Export] Ready for download: {export_zip} ({export_zip.stat().st_size / (1024 * 1024):.2f} MB)")
+print(f"[Export R2] Ready for download: {export_zip} ({export_zip.stat().st_size / (1024 * 1024):.2f} MB)")
 print("[Next] On local PC, run:")
 print(f"  python -m ml.niche_specialist.colab.package_bundle unpack {export_zip.name} --specialist m1_niche")
 print("  python -m ml.niche_specialist.eval --model-dir models/m1_niche")
