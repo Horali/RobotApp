@@ -10,7 +10,8 @@ needs no Python edit in either repo.
 Hard safety invariants enforced on every load and save:
 - No secret-like keys (``password``, ``token``, ``secret``, ``cookie``, ``api_key``, ...).
 - Off-limits brands (GTA 6 Clips ``a71775cd...``) are always rejected.
-- Android ``phone_space_user == 0`` is allowed only for G2G (``f3a1aa5ae667442fb1f2b799ccad30c7``).
+- Android ``phone_space_user`` must be one of ``0, 10, 11, 12`` or ``null`` (at most one brand per space).
+- Android ``phone_space_user == 0`` (home Wi-Fi) is allowed only for a brand with no ``proxy_id``.
 - Samsung devices (``SM_*``, ``192.168.1.67``) are always rejected.
 - ``caps.uncapped == true`` is allowed only when ``caps.test_brand == true``.
 """
@@ -43,6 +44,20 @@ PLATFORM_ALIASES: dict[str, str] = {
     "youtube": "youtube",
 }
 DEVICE_MODES: tuple[str, ...] = ("phone", "laptop", "both")
+PHONE_SPACE_USERS: tuple[int, ...] = (0, 10, 11, 12)
+SIGNIN_ROUTES: tuple[str, ...] = ("gmail", "devloop")
+SIGNIN_ROUTE_EMAIL_TYPES: dict[str, dict[str, str]] = {
+    "gmail": {
+        "tiktok": "google_signin",
+        "instagram": "gmail",
+        "youtube": "gmail",
+    },
+    "devloop": {
+        "tiktok": "devloop_alias",
+        "instagram": "devloop_alias",
+        "youtube": "gmail",
+    },
+}
 EMAIL_TYPES: tuple[str, ...] = ("devloop_alias", "gmail", "google_signin")
 EMAIL_TYPE_ALIASES: dict[str, str] = {
     "devloop": "devloop_alias",
@@ -124,6 +139,8 @@ _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 _BRAND_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 _REGION_RE = re.compile(r"^[A-Z]{2}$")
 _LOCALE_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+_GMAIL_RE = re.compile(r"^[^@\s]+@gmail\.com$")
+_DEVLOOP_RE = re.compile(r"^[^@\s]+@devloop\.store$")
 
 _TOP_KEYS = frozenset({
     "schema_version",
@@ -136,11 +153,13 @@ _TOP_KEYS = frozenset({
     "notes",
     "niche",
     "platforms",
+    "signin",
     "device",
     "proxy_id",
     "locale",
     "caps",
 })
+_SIGNIN_KEYS = frozenset({"route", "gmail", "tiktok_email", "instagram_email"})
 _NICHE_KEYS = frozenset({
     "topic",
     "gaming",
@@ -201,6 +220,7 @@ _DIR_CACHE: dict[
 # Explicitly registered runtime brand files (e.g. from WarmupSpec.brand_file): brand_key -> (path_str, mtime_ns, doc)
 _REGISTERED: dict[str, tuple[str, int, dict[str, Any]]] = {}
 _SAVE_LOCK = threading.RLock()
+_LOCK_DEPTH: dict[tuple[int, str], int] = {}
 
 
 def clear_cache() -> None:
@@ -245,6 +265,14 @@ def normalize_email_type(value: str, platform: str = "") -> str:
     if not mapped:
         raise BrandFileError(f"email_type: invalid value {value!r}; expected one of {EMAIL_TYPES}")
     return mapped
+
+
+def email_types_for_route(route: str) -> dict[str, str]:
+    """Return the per-platform ``email_type`` map for ``signin.route`` (``gmail`` | ``devloop``)."""
+    clean = (route or "").strip().lower()
+    if clean not in SIGNIN_ROUTE_EMAIL_TYPES:
+        raise BrandFileError(f"signin.route: expected one of {SIGNIN_ROUTES}, got {route!r}")
+    return dict(SIGNIN_ROUTE_EMAIL_TYPES[clean])
 
 
 def _strip_invisible(text: str) -> str:
@@ -425,6 +453,73 @@ def _validate_seed(value: Any, path: str) -> dict[str, Any]:
         if leg:
             out["legacy_alternate_handles"] = leg
     return out
+
+
+def _opt_email(value: Any, path: str, pattern: re.Pattern[str], domain_label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise BrandFileError(f"{path}: expected string or null")
+    clean = value.strip().lower()
+    if not clean:
+        return None
+    if not pattern.fullmatch(clean):
+        raise BrandFileError(f"{path}: must be a {domain_label} address, got {value!r}")
+    return clean
+
+
+def _validate_signin(value: Any, platforms_out: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    d = _require_dict(value, "signin", _SIGNIN_KEYS)
+    route = _req_str(d.get("route"), "signin.route").lower()
+    if route not in SIGNIN_ROUTES:
+        raise BrandFileError(f"signin.route: expected one of {SIGNIN_ROUTES}, got {route!r}")
+
+    if route == "gmail":
+        gmail = _opt_email(d.get("gmail"), "signin.gmail", _GMAIL_RE, "@gmail.com")
+        if gmail is None:
+            raise BrandFileError("signin.gmail: required @gmail.com address when signin.route='gmail'")
+        raw_tt = d.get("tiktok_email")
+        if raw_tt is not None and (not isinstance(raw_tt, str) or raw_tt.strip()):
+            raise BrandFileError("signin.tiktok_email: must be null when signin.route='gmail'")
+        raw_ig = d.get("instagram_email")
+        if raw_ig is not None and (not isinstance(raw_ig, str) or raw_ig.strip()):
+            raise BrandFileError("signin.instagram_email: must be null when signin.route='gmail'")
+        tiktok_email: str | None = None
+        instagram_email: str | None = None
+    else:
+        gmail = _opt_email(d.get("gmail"), "signin.gmail", _GMAIL_RE, "@gmail.com")
+        tiktok_email = _opt_email(d.get("tiktok_email"), "signin.tiktok_email", _DEVLOOP_RE, "@devloop.store")
+        instagram_email = _opt_email(
+            d.get("instagram_email"), "signin.instagram_email", _DEVLOOP_RE, "@devloop.store"
+        )
+        if (platforms_out.get("youtube") or {}).get("enabled") and gmail is None:
+            raise BrandFileError("signin.gmail: required @gmail.com address for YouTube when signin.route='devloop'")
+        if (platforms_out.get("tiktok") or {}).get("enabled") and tiktok_email is None:
+            raise BrandFileError(
+                "signin.tiktok_email: required @devloop.store address for TikTok when signin.route='devloop'"
+            )
+        if (platforms_out.get("instagram") or {}).get("enabled") and instagram_email is None:
+            raise BrandFileError(
+                "signin.instagram_email: required @devloop.store address for Instagram when signin.route='devloop'"
+            )
+
+    expected_types = SIGNIN_ROUTE_EMAIL_TYPES[route]
+    for plat, cfg in platforms_out.items():
+        want_et = expected_types[plat]
+        if cfg["email_type"] != want_et:
+            raise BrandFileError(
+                f"platforms.{plat}.email_type: must be {want_et!r} when signin.route={route!r}, "
+                f"got {cfg['email_type']!r}"
+            )
+
+    return {
+        "route": route,
+        "gmail": gmail,
+        "tiktok_email": tiktok_email,
+        "instagram_email": instagram_email,
+    }
 
 
 def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[str, Any]:
@@ -619,23 +714,33 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
     if enabled_count == 0:
         raise BrandFileError("platforms: at least one platform must have enabled=true")
 
+    # --- signin (optional) ---
+    signin_out = _validate_signin(data.get("signin"), platforms_out)
+
+    # --- proxy_id ---
+    proxy_id = _opt_str(data.get("proxy_id"), "proxy_id")
+
     # --- device ---
     dev_in = _require_dict(data.get("device"), "device", _DEVICE_KEYS)
     mode = _req_str(dev_in.get("mode"), "device.mode").lower()
     if mode not in DEVICE_MODES:
         raise BrandFileError(f"device.mode: expected one of {DEVICE_MODES}, got {mode!r}")
 
-    phone_user = _opt_pos_int(dev_in.get("phone_space_user"), "device.phone_space_user", allow_zero=True)
-    if mode == "laptop" and phone_user is not None:
-        raise BrandFileError("device.phone_space_user: must be null when device.mode='laptop'")
-    if phone_user == 0 and brand_id != G2G_BRAND_ID:
-        raise BrandFileError(
-            f"device.phone_space_user: Android User 0 is reserved strictly for G2G ({G2G_BRAND_ID})"
-        )
-
     phone_model = _opt_str(dev_in.get("phone_model"), "device.phone_model")
     if _is_forbidden_phone_model(phone_model):
         raise BrandFileError(f"device.phone_model: forbidden device {phone_model!r}")
+
+    phone_user = _opt_pos_int(dev_in.get("phone_space_user"), "device.phone_space_user", allow_zero=True)
+    if mode == "laptop" and phone_user is not None:
+        raise BrandFileError("device.phone_space_user: must be null when device.mode='laptop'")
+    if phone_user is not None and phone_user not in PHONE_SPACE_USERS:
+        raise BrandFileError(
+            f"device.phone_space_user: expected one of {PHONE_SPACE_USERS} or null, got {phone_user!r}"
+        )
+    if phone_user == 0 and proxy_id:
+        raise BrandFileError(
+            "device.phone_space_user: Android User 0 (home Wi-Fi) is only allowed for a brand with no proxy_id"
+        )
 
     folder_id = _opt_str(dev_in.get("chameleon_folder_id"), "device.chameleon_folder_id")
     raw_pids = dev_in.get("chameleon_profile_ids")
@@ -658,9 +763,6 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         "chameleon_folder_id": folder_id,
         "chameleon_profile_ids": chameleon_profile_ids,
     }
-
-    # --- proxy_id ---
-    proxy_id = _opt_str(data.get("proxy_id"), "proxy_id")
 
     # --- locale ---
     loc_in = _require_dict(data.get("locale"), "locale", _LOCALE_KEYS)
@@ -708,7 +810,7 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         ),
     }
 
-    return {
+    out_doc: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "brand_id": brand_id,
         "brand_key": derived_key,
@@ -719,11 +821,16 @@ def validate_brand_data(data: dict[str, Any], *, expected_id: str = "") -> dict[
         "notes": notes,
         "niche": niche_out,
         "platforms": platforms_out,
+    }
+    if signin_out is not None:
+        out_doc["signin"] = signin_out
+    out_doc.update({
         "device": device_out,
         "proxy_id": proxy_id,
         "locale": locale_out,
         "caps": caps_out,
-    }
+    })
+    return out_doc
 
 
 def load_brand_file(path: Path | str) -> dict[str, Any]:
@@ -786,6 +893,7 @@ def load_brands(
     else:
         loaded = {}
         seen_ids: set[str] = set()
+        seen_spaces: dict[int, str] = {}
         errors: list[str] = []
         for name, _mtime, _size in snap:
             path = directory / name
@@ -811,6 +919,19 @@ def load_brands(
                 log.warning("Skipping duplicate brand file %s: %s", path, msg)
                 errors.append(msg)
                 continue
+            space_user = doc["device"].get("phone_space_user")
+            if space_user is not None:
+                if space_user in seen_spaces:
+                    msg = (
+                        f"{path}: duplicate device.phone_space_user {space_user} "
+                        f"(already assigned to {seen_spaces[space_user]!r})"
+                    )
+                    if strict:
+                        raise BrandFileError(msg)
+                    log.warning("Skipping duplicate phone_space_user brand file %s: %s", path, msg)
+                    errors.append(msg)
+                    continue
+                seen_spaces[space_user] = doc["brand_id"]
             seen_ids.add(doc["brand_id"])
             loaded[doc["brand_key"]] = doc
         _DIR_CACHE[key] = (snap, dict(loaded), tuple(errors))
@@ -968,6 +1089,60 @@ def brand_enabled_platforms(brand_ref: str, *, brands_dir: Path | str | None = N
     return [p for p in PLATFORMS if p in doc["platforms"] and doc["platforms"][p]["enabled"]]
 
 
+def brand_signin(brand_ref: str, *, brands_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """Return the brand file's validated ``signin`` dict (or ``None`` if unset/unknown)."""
+    doc = find_brand(brand_ref, brands_dir=brands_dir)
+    if doc is None or not isinstance(doc.get("signin"), dict):
+        return None
+    return dict(doc["signin"])
+
+
+def signin_email_for(brand: dict[str, Any], platform: str) -> str | None:
+    """Return the sign-in email for ``platform`` from a brand doc's ``signin`` block, else ``None``."""
+    signin = brand.get("signin")
+    if not isinstance(signin, dict):
+        return None
+    norm_p = normalize_platform(platform)
+    if not norm_p:
+        return None
+    route = str(signin.get("route") or "").strip().lower()
+    if route == "gmail":
+        return signin.get("gmail") or None
+    if route == "devloop":
+        if norm_p == "tiktok":
+            return signin.get("tiktok_email") or None
+        if norm_p == "instagram":
+            return signin.get("instagram_email") or None
+        if norm_p == "youtube":
+            return signin.get("gmail") or None
+    return None
+
+
+def brand_signin_email(brand_ref: str, platform: str, *, brands_dir: Path | str | None = None) -> str | None:
+    """Return the sign-in email for ``(brand_ref, platform)``, or ``None`` if unset/unknown."""
+    doc = find_brand(brand_ref, brands_dir=brands_dir)
+    return signin_email_for(doc, platform) if doc is not None else None
+
+
+def brand_expected_handle(brand_ref: str, platform: str, *, brands_dir: Path | str | None = None) -> str:
+    """Return the expected account handle (without ``@``) for ``(brand_ref, platform)``, or ``""``."""
+    norm_p = normalize_platform(platform)
+    doc = find_brand(brand_ref, brands_dir=brands_dir)
+    if doc is None or norm_p not in doc["platforms"]:
+        return ""
+    return str(doc["platforms"][norm_p].get("handle") or "").strip().lstrip("@")
+
+
+def find_brand_by_space(user: int, *, brands_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """Return the brand doc currently assigned to Android ``user`` (0 | 10 | 11 | 12), or ``None``."""
+    if isinstance(user, bool) or not isinstance(user, int) or user not in PHONE_SPACE_USERS:
+        return None
+    for doc in load_brands(brands_dir).values():
+        if doc["device"].get("phone_space_user") == user:
+            return doc
+    return None
+
+
 def build_brand_data(
     *,
     brand_id: str,
@@ -996,6 +1171,7 @@ def build_brand_data(
     email_types: dict[str, str] | None = None,
     handles: dict[str, str] | None = None,
     tiktok_package: str = "",
+    signin: dict[str, Any] | None = None,
     device_mode: str = "laptop",
     phone_space_user: int | None = None,
     phone_model: str = "",
@@ -1015,6 +1191,20 @@ def build_brand_data(
     posting_per_day: int | None = None,
 ) -> dict[str, Any]:
     """Construct and validate a canonical brand file dict with safe defaults."""
+    route_defaults: dict[str, str] = {}
+    signin_payload: Any = None
+    if signin is not None:
+        if isinstance(signin, dict):
+            signin_payload = dict(signin)
+            raw_route = str(signin_payload.get("route") or "").strip().lower()
+            if raw_route in SIGNIN_ROUTE_EMAIL_TYPES:
+                route_defaults = SIGNIN_ROUTE_EMAIL_TYPES[raw_route]
+            for fld in ("gmail", "tiktok_email", "instagram_email"):
+                if fld in signin_payload and signin_payload[fld] == "":
+                    signin_payload[fld] = None
+        else:
+            signin_payload = signin
+
     plat_map: dict[str, dict[str, Any]] = {}
     if isinstance(platforms, dict):
         for pkey, cfg in platforms.items():
@@ -1022,7 +1212,12 @@ def build_brand_data(
             if not norm_p:
                 raise BrandFileError(f"platforms.{pkey}: unknown platform")
             pdict = dict(cfg)
-            pdict["email_type"] = normalize_email_type(str(pdict.get("email_type") or ""), norm_p)
+            raw_et = str(pdict.get("email_type") or "")
+            pdict["email_type"] = (
+                normalize_email_type(raw_et, norm_p)
+                if raw_et.strip()
+                else route_defaults.get(norm_p, normalize_email_type("", norm_p))
+            )
             pdict.setdefault("enabled", True)
             pdict.setdefault("handle", "")
             plat_map[norm_p] = pdict
@@ -1036,10 +1231,16 @@ def build_brand_data(
         for p in PLATFORMS:
             if p not in enabled_set:
                 continue
+            raw_et = str(etypes.get(p) or "")
+            resolved_et = (
+                normalize_email_type(raw_et, p)
+                if raw_et.strip()
+                else route_defaults.get(p, normalize_email_type("", p))
+            )
             entry: dict[str, Any] = {
                 "enabled": True,
                 "handle": str(hmap.get(p) or "").strip().lstrip("@"),
-                "email_type": normalize_email_type(str(etypes.get(p) or ""), p),
+                "email_type": resolved_et,
             }
             if p == "tiktok" and tiktok_package:
                 entry["package"] = tiktok_package
@@ -1101,6 +1302,8 @@ def build_brand_data(
             "posting_per_day": posting_per_day,
         },
     }
+    if signin_payload is not None:
+        raw["signin"] = signin_payload
     return validate_brand_data(raw)
 
 
@@ -1112,10 +1315,24 @@ def dumps_brand_data(data: dict[str, Any]) -> str:
 
 @contextmanager
 def _brands_file_lock(directory: Path, timeout_s: float = 10.0) -> Iterator[None]:
-    """Serialize brand-file mutations across threads (RLock) and processes (.brands.lock)."""
+    """Serialize brand-file mutations across threads (RLock) and processes (.brands.lock).
+
+    Reentrant for the same thread and directory so callers wrapping a read-modify-save sequence
+    in ``_brands_file_lock(bdir)`` can call ``save_brand_file()`` without deadlocking on Windows.
+    """
+    resolved = directory.resolve()
+    lock_key = (threading.get_ident(), str(resolved))
     with _SAVE_LOCK:
-        directory.mkdir(parents=True, exist_ok=True)
-        lock_path = directory / ".brands.lock"
+        depth = _LOCK_DEPTH.get(lock_key, 0)
+        if depth > 0:
+            _LOCK_DEPTH[lock_key] = depth + 1
+            try:
+                yield
+            finally:
+                _LOCK_DEPTH[lock_key] -= 1
+            return
+        resolved.mkdir(parents=True, exist_ok=True)
+        lock_path = resolved / ".brands.lock"
         fh = lock_path.open("a+b")
         locked = False
         try:
@@ -1149,8 +1366,10 @@ def _brands_file_lock(directory: Path, timeout_s: float = 10.0) -> Iterator[None
                         if time.monotonic() >= deadline:
                             raise BrandFileError(f"{lock_path}: timed out waiting for brand file lock") from exc
                         time.sleep(0.01)
+            _LOCK_DEPTH[lock_key] = 1
             yield
         finally:
+            _LOCK_DEPTH.pop(lock_key, None)
             if locked:
                 try:
                     if os.name == "nt":
@@ -1189,6 +1408,23 @@ def save_brand_file(data: dict[str, Any], brands_dir: Path | str | None = None) 
                     f"{validated['brand_id']!r}: duplicate brand_key {validated['brand_key']!r} "
                     f"already used by {estem!r}"
                 )
+        space_user = validated["device"].get("phone_space_user")
+        if space_user is not None:
+            for existing in sorted(directory.glob("*.json")):
+                if existing.name == "schema.json" or existing.name.startswith((".", "_")):
+                    continue
+                if existing.resolve() == target.resolve():
+                    continue
+                try:
+                    other = json.loads(existing.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                other_space = (other.get("device") or {}).get("phone_space_user") if isinstance(other, dict) else None
+                if other_space == space_user:
+                    other_id = other.get("brand_id") or existing.stem
+                    raise BrandFileError(
+                        f"device.phone_space_user: Android User {space_user} is already assigned to {other_id!r}"
+                    )
         tmp = directory / f".{validated['brand_id']}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         text = dumps_brand_data(validated)
         try:

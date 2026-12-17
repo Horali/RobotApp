@@ -398,10 +398,7 @@ class InstagramLogin:
         elements = self._wait_launch(package, timeout_s=60.0, step="login_launch", secrets=sec_strings, job_id=job_id)
 
         if HOME.matches(elements) and not self._is_logged_out(elements):
-            cur_handle = (
-                next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
-                or self._read_handle()
-            )
+            cur_handle = self._read_handle()
             if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
                 return AccountResult(
                     ok=True,

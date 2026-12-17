@@ -1798,3 +1798,224 @@ def test_tiktok_tap_any_waits_through_transient_overlays_and_header_only_frames(
     tt._tap_any(("Use phone / email / username", "Log in with email"), package=TIKTOK_PKG)
     assert "Dismiss update dialog" in screen.taps
     assert "Use phone / email / username" in screen.taps
+
+
+def test_tiktok_v48_compose_logout_retries_settings_row_and_confirms_dialog(monkeypatch, tmp_path) -> None:
+    """TikTok v48.1.4 ComposeView uses desc='Log out' (text='') on Settings and privacy;
+    if tap #1 does not open the dialog yet, logout_account must NOT treat the Settings row
+    as the confirmation button — it must re-tap the row, dismiss Save login info, then confirm.
+    """
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    settings_compose = [
+        el("Settings and privacy", bounds=(288, 150, 792, 217)),
+        el("Login", desc="Login", bounds=(48, 1674, 249, 1821)),
+        el("", desc="Switch account", bounds=(24, 1821, 1056, 1998), clickable=False),
+        el("", desc="Log out", bounds=(24, 1998, 1056, 2175), clickable=False),
+    ]
+    save_sheet = settings_compose + [
+        el("", desc="Save login info?", bounds=(100, 1400, 980, 1500)),
+        el("", desc="Not now", bounds=(100, 1900, 980, 2020), clickable=True),
+    ]
+    confirm_sheet = settings_compose + [
+        el("Are you sure you want to log out?", bounds=(48, 1727, 1032, 1847)),
+        el("", desc="Log out", bounds=(0, 2004, 1080, 2160), clickable=True),
+        el("Cancel", desc="Cancel", bounds=(0, 2184, 1080, 2340), clickable=True),
+    ]
+    states = {
+        "profile": "tiktok_profile_tab.xml",
+        "menu": "tiktok_profile_menu.xml",
+        "settings": settings_compose,
+        "save_sheet": save_sheet,
+        "confirm_sheet": confirm_sheet,
+        "welcome_back": "tiktok_welcome_back.xml",
+    }
+    screen = ReplayScreen("profile", states, phone)
+    row_taps = {"count": 0}
+
+    def on_tap(label: str, elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "profile" and label == "Profile menu":
+            scr.state = "menu"
+        elif scr.state == "menu" and label == "Settings and privacy":
+            scr.state = "settings"
+        elif scr.state == "settings" and label == "Log out":
+            row_taps["count"] += 1
+            # Simulate tap #1 swallowed during scroll settle; tap #2 opens Save login info!
+            if row_taps["count"] >= 2:
+                scr.state = "save_sheet"
+        elif scr.state == "save_sheet" and label == "Not now":
+            scr.state = "confirm_sheet"
+        elif scr.state == "confirm_sheet" and label == "Log out" and elem.bounds == (0, 2004, 1080, 2160):
+            scr.state = "welcome_back"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    res = tt.logout_account(TIKTOK_PKG, email="horalixscripts7@gmail.com", dry_run=False)
+    assert res.ok is True
+    assert res.logged_in is False
+    assert res.stopped_on == "tiktok_welcome_back"
+    assert row_taps["count"] == 2
+
+
+def test_tiktok_welcome_back_uses_one_tap_only_on_matching_handle(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    wb_els = [
+        el("Welcome back", rid="com.zhiliaoapp.musically:id/zk2"),
+        el("vtubersclips70", rid="com.zhiliaoapp.musically:id/zk6"),
+        el("Log in", rid="com.zhiliaoapp.musically:id/zk3", clickable=True),
+        el("Add another account", rid="com.zhiliaoapp.musically:id/zk5", clickable=True),
+    ]
+    home_els = [el("For You"), el("Profile", bounds=(860, 2240, 1040, 2360), clickable=True)]
+    profile_els = [el("Edit profile"), el("@vtubersclips70")]
+    states = {"wb": wb_els, "home": home_els, "profile": profile_els}
+    screen = ReplayScreen("wb", states, phone)
+
+    def on_tap(label: str, _elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "wb" and label == "Log in":
+            scr.state = "home"
+        elif scr.state == "home" and label == "Profile":
+            scr.state = "profile"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    res = tt.login_account(
+        "horalixscripts7@gmail.com",
+        Secret("testpw123"),
+        TIKTOK_PKG,
+        switch=True,
+        expected_handle="vtubersclips70",
+        method="email",
+    )
+    assert res.ok is True and res.logged_in is True
+    assert res.handle == "@vtubersclips70"
+    assert res.stopped_on == "tiktok_welcome_back_logged_in"
+
+    # When expected_handle does NOT match Welcome back, NEVER tap Log in — must tap Add another account!
+    screen2 = ReplayScreen(
+        "wb",
+        {
+            "wb": wb_els,
+            "signup_choice": "tiktok_signup_choice.xml",
+            "login_choice": "tiktok_login_choice.xml",
+            "login_phone": "tiktok_login_phone_tab.xml",
+            "login_email": "tiktok_login_email.xml",
+            "pw_form": [el("Enter password", clickable=True), el("Password"), el("Log in", clickable=True)],
+        },
+        phone,
+    )
+
+    def on_tap2(label: str, _elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "wb":
+            assert label == "Add another account", f"must not tap {label!r} on wrong cached account"
+            scr.state = "signup_choice"
+        elif scr.state == "signup_choice" and "Log in" in label:
+            scr.state = "login_choice"
+        elif scr.state == "login_choice" and "Use phone" in label:
+            scr.state = "login_phone"
+        elif scr.state == "login_phone" and "Email" in label:
+            scr.state = "login_email"
+        elif scr.state == "login_email" and label == "Continue":
+            scr.state = "pw_form"
+
+    screen2.set_transitions(on_tap=on_tap2)
+    tt2 = TikTokLogin(phone, screen2, None, user=11, incidents_dir=tmp_path)
+    dry_res = tt2.login_account(
+        "other@gmail.com",
+        Secret("testpw123"),
+        TIKTOK_PKG,
+        dry_run=True,
+        switch=True,
+        expected_handle="otherbrand",
+        method="email",
+    )
+    assert dry_res.ok is True and dry_res.dry_run is True
+    assert dry_res.stopped_on == "tiktok_password_form:Log in"
+
+
+def test_tiktok_guest_foryou_profile_welcome_back_guards_expected_handle(monkeypatch, tmp_path) -> None:
+    """When TikTok launches on guest For You and tapping Profile opens Welcome back,
+    only tap one-tap Log in when the cached handle matches expected_handle; otherwise tap Add another account.
+    """
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    phone = ScriptedPhone(fore=TIKTOK_PKG)
+    guest_home = [el("For You"), el("Profile", bounds=(864, 2193, 1080, 2340), clickable=True)]
+    wb_els = [
+        el("Welcome back", rid="com.zhiliaoapp.musically:id/zk2"),
+        el("vtubersclips70", rid="com.zhiliaoapp.musically:id/zk6"),
+        el("Log in", rid="com.zhiliaoapp.musically:id/zk3", clickable=True),
+        el("Add another account", rid="com.zhiliaoapp.musically:id/zk5", clickable=True),
+    ]
+    logged_home = [el("For You"), el("Inbox"), el("Profile", bounds=(864, 2193, 1080, 2340), clickable=True)]
+    profile_els = [el("Edit profile"), el("@vtubersclips70")]
+
+    # Matching handle -> one-tap Log in -> For You -> Profile verifies @vtubersclips70!
+    logged = {"in": False}
+    screen = ReplayScreen(
+        "home",
+        {
+            "home": lambda _s: logged_home if logged["in"] else guest_home,
+            "wb": wb_els,
+            "profile": profile_els,
+        },
+        phone,
+    )
+
+    def on_tap(label: str, _elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "home" and label == "Profile":
+            scr.state = "profile" if logged["in"] else "wb"
+        elif scr.state == "wb" and label == "Log in":
+            logged["in"] = True
+            scr.state = "home"
+
+    screen.set_transitions(on_tap=on_tap)
+    tt = TikTokLogin(phone, screen, None, user=11, incidents_dir=tmp_path)
+    res = tt.login_account(
+        "horalixscripts7@gmail.com",
+        Secret("testpw123"),
+        TIKTOK_PKG,
+        switch=True,
+        expected_handle="vtubersclips70",
+        method="email",
+    )
+    assert res.ok is True and res.logged_in is True and res.handle == "@vtubersclips70"
+
+    # Mismatched handle -> NEVER taps Log in on Welcome back!
+    screen2 = ReplayScreen(
+        "home",
+        {
+            "home": guest_home,
+            "wb": wb_els,
+            "login_choice": "tiktok_login_choice.xml",
+            "login_phone": "tiktok_login_phone_tab.xml",
+            "login_email": "tiktok_login_email.xml",
+            "pw_form": [el("Enter password", clickable=True), el("Password"), el("Log in", clickable=True)],
+        },
+        phone,
+    )
+
+    def on_tap2(label: str, _elem: Element, scr: ReplayScreen) -> None:
+        if scr.state == "home" and label == "Profile":
+            scr.state = "wb"
+        elif scr.state == "wb":
+            assert label == "Add another account", f"must not tap {label!r} on wrong Welcome back account"
+            scr.state = "login_choice"
+        elif scr.state == "login_choice" and "Use phone" in label:
+            scr.state = "login_phone"
+        elif scr.state == "login_phone" and "Email" in label:
+            scr.state = "login_email"
+        elif scr.state == "login_email" and label == "Continue":
+            scr.state = "pw_form"
+
+    screen2.set_transitions(on_tap=on_tap2)
+    tt2 = TikTokLogin(phone, screen2, None, user=11, incidents_dir=tmp_path)
+    res2 = tt2.login_account(
+        "other@gmail.com",
+        Secret("testpw123"),
+        TIKTOK_PKG,
+        dry_run=True,
+        switch=True,
+        expected_handle="differentbrand",
+        method="email",
+    )
+    assert res2.ok is True and res2.dry_run is True and res2.stopped_on == "tiktok_password_form:Log in"

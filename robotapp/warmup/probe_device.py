@@ -950,11 +950,21 @@ def _call_handle(fn, expected: str) -> str | None:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
         return fn()
+    extra_kw = {"strict_ocr": True} if "strict_ocr" in sig.parameters else {}
     if "expected" in sig.parameters or any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
     ):
-        return fn(expected=expected)
-    return fn()
+        return fn(expected=expected, **extra_kw)
+    pos = [
+        p
+        for p in sig.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if any(p.default is inspect.Parameter.empty for p in pos) or any(
+        p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
+    ):
+        return fn(expected, **extra_kw)
+    return fn(**extra_kw)
 
 
 def _call_back_to_feed(poster, initial_elements: list[Element] | None = None) -> None:
@@ -975,17 +985,11 @@ def _call_back_to_feed(poster, initial_elements: list[Element] | None = None) ->
 _ANDROID_RES_ID_HANDLE_RE = re.compile(r"^@\d{5,}$")
 _STRICT_HANDLE_TOKEN_RE = re.compile(r"^@([A-Za-z0-9._]{2,32})$")
 _OCR_AT_HANDLE_RE = re.compile(r"@\s?([A-Za-z0-9._|-]{3,35})")
-_OCR_LOOKALIKE_TRANS = str.maketrans({"0": "o", "1": "l", "i": "l", "|": "l", "5": "s", "8": "b"})
 _TT_PROBE_PROFILE_SIG = Signature(
     "tiktok probe profile",
     any_of=("Edit profile", "Followers", "Follower", "Profile menu", "Profile views", "Profile photo", "Share profile"),
     none_of=("For You",),
 )
-
-
-def _ocr_fold_key(raw: str) -> str:
-    cleaned = norm_handle_strict(strip_bidi(raw or ""))
-    return cleaned.translate(_OCR_LOOKALIKE_TRANS)
 
 
 def _match_ocr_handle_in_header(
@@ -996,12 +1000,12 @@ def _match_ocr_handle_in_header(
     expected_handle: str,
     allow_bare: bool = False,
 ) -> str | None:
-    """Confirm `expected_handle` from header `vision:ocr` elements only (never plain a11y nodes)."""
+    """Confirm `expected_handle` from header `vision:ocr` elements by exact match only (never folds lookalikes)."""
     want = norm_handle_strict(expected_handle)
     if not want:
         return None
-    want_key = _ocr_fold_key(want)
     y_limit = height * max_y_frac
+    title_bar_y_limit = height * 0.14
     for el in filter_app_elements(elements):
         if el.resource_id != "vision:ocr":
             continue
@@ -1015,12 +1019,12 @@ def _match_ocr_handle_in_header(
                 cand = match.group(1).strip("._|-")
                 if not cand or _ANDROID_RES_ID_HANDLE_RE.fullmatch(f"@{cand}"):
                     continue
-                if norm_handle_strict(cand) == want or _ocr_fold_key(cand) == want_key:
-                    return f"@{want}"
-            if allow_bare:
-                for tok in re.findall(r"[A-Za-z0-9._]{3,32}", txt):
-                    if norm_handle_strict(tok) == want or _ocr_fold_key(tok) == want_key:
-                        return want
+                if norm_handle_strict(cand) == want:
+                    return f"@{cand}"
+            if allow_bare and el.bounds[1] < title_bar_y_limit and (el.bounds[3] == 0 or el.bounds[3] <= height * 0.16):
+                # Bare tokens are allowed ONLY inside the actual title bar strip, and must match exact full token!
+                if norm_handle_strict(txt) == want:
+                    return txt
     return None
 
 
@@ -1140,7 +1144,9 @@ def _read_instagram_identity_only(worker, *, expected_handle: str = "") -> tuple
         ocr_els = _read_screen_ocr(worker, screen)
         if ocr_els:
             handle = _match_ocr_handle_in_header(
-                ocr_els, height=height, max_y_frac=0.25, expected_handle=expected_handle, allow_bare=True,
+                ocr_els, height=height, max_y_frac=0.14, expected_handle=expected_handle, allow_bare=True,
+            ) or _match_ocr_handle_in_header(
+                ocr_els, height=height, max_y_frac=0.25, expected_handle=expected_handle, allow_bare=False,
             )
     return handle, elements, True
 
@@ -1281,18 +1287,39 @@ def _extract_youtube_handle_robust(
 ) -> str | None:
     from .youtube import extract_youtube_handle
 
-    # Always prefer unambiguous accessibility @handle first; never apply OCR lookalike folding to plain a11y nodes.
+    # Prefer unambiguous accessibility @handle first; never fold lookalike characters on a11y OR OCR.
     a11y_els = [e for e in elements if e.resource_id != "vision:ocr"]
     exact_a11y = extract_youtube_handle(a11y_els, height)
     if exact_a11y is not None:
         return exact_a11y
-    exact = extract_youtube_handle(elements, height)
-    if exact is not None:
-        return exact
-    if expected_handle:
-        return _match_ocr_handle_in_header(
-            elements, height=height, max_y_frac=0.60, expected_handle=expected_handle, allow_bare=False,
-        )
+    direct = extract_youtube_handle(elements, height)
+    if direct is not None:
+        return direct
+    # RapidOCR sometimes inserts whitespace between "@" and the ASCII handle (e.g. "@ vtubersclips90").
+    # Normalize ONLY that whitespace on vision:ocr elements — never fold lookalike characters.
+    ocr_norm: list[Element] = []
+    for e in elements:
+        if e.resource_id != "vision:ocr":
+            continue
+        raw_t = strip_bidi(e.text or "")
+        raw_d = strip_bidi(e.desc or "")
+        norm_t = re.sub(r"@\s+([A-Za-z0-9._-]{3,35})", r"@\1", raw_t)
+        norm_d = re.sub(r"@\s+([A-Za-z0-9._-]{3,35})", r"@\1", raw_d)
+        if norm_t != raw_t or norm_d != raw_d:
+            ocr_norm.append(
+                Element(
+                    text=norm_t,
+                    desc=norm_d,
+                    resource_id=e.resource_id,
+                    bounds=e.bounds,
+                    clickable=e.clickable,
+                    enabled=e.enabled,
+                    selected=e.selected,
+                    checked=e.checked,
+                )
+            )
+    if ocr_norm:
+        return extract_youtube_handle(ocr_norm, height)
     return None
 
 
@@ -1510,39 +1537,72 @@ def verify_probe_account(
       search, or write action.
     """
     spec = getattr(worker, "spec", None)
+    driver = getattr(worker, "driver", None)
+    emit_fn = getattr(driver, "emit", None)
+    brand_id = str(getattr(spec, "brand_id", "") or "").strip()
     platform = str(getattr(spec, "platform", "") or "").strip().lower()
+
+    def _emit_probe_guard(ok: bool, *, expected: str = "", actual: str | None = None, reason: str = "", detail: str = "") -> None:
+        if not callable(emit_fn):
+            return
+        try:
+            emit_fn({
+                "t": "guard_ok" if ok else "guard_fail",
+                "brand_id": brand_id,
+                "user": expected_user,
+                "app": platform,
+                "platform": platform,
+                "expected_handle": expected,
+                "actual_handle": actual,
+                "source": "probe_device",
+                "reason": reason,
+                "detail": detail,
+            })
+        except Exception:  # noqa: BLE001
+            pass
+
     if platform not in PINNED_HANDLES:
+        _emit_probe_guard(False, reason="unsupported_platform", detail=f"unsupported probe platform: {platform!r}")
         raise SessionCutoff("account_guard", f"unsupported probe platform: {platform!r}")
 
     spec_user = getattr(spec, "user", None)
     if spec_user != expected_user:
-        raise SessionCutoff(
-            "account_guard",
-            f"probe account verification requires User {expected_user}, got {spec_user!r}",
-        )
+        detail = f"probe account verification requires User {expected_user}, got {spec_user!r}"
+        _emit_probe_guard(False, reason="wrong_space", detail=detail)
+        raise SessionCutoff("account_guard", detail)
 
-    want = norm_handle_strict(expected_handle or getattr(spec, "account_handle", "") or "")
+    from . import brand_files as _bf
+
+    brand_handle = _bf.brand_expected_handle(brand_id, platform) if brand_id else ""
+    want = norm_handle_strict(expected_handle or getattr(spec, "account_handle", "") or brand_handle or "")
     if not want:
+        _emit_probe_guard(False, reason="missing_expected_handle", detail="expected probe account handle is empty")
         raise SessionCutoff("account_guard", "expected probe account handle is empty")
+    if brand_handle and not expected_handle and norm_handle_strict(brand_handle) != want:
+        detail = f"probe handle @{want} disagrees with brand file @{norm_handle_strict(brand_handle)}"
+        _emit_probe_guard(False, expected=norm_handle_strict(brand_handle), actual=f"@{want}", reason="spec_handle_mismatch", detail=detail)
+        raise SessionCutoff("account_guard", detail)
 
     phone = getattr(worker, "phone", None) or getattr(getattr(worker, "driver", None), "phone", None)
     if phone is not None and hasattr(phone, "shell"):
         active_raw = str(phone.shell("am get-current-user") or "").strip()
         if not active_raw.isdigit():
             if isinstance(phone, adb_mod.AdbPhone):
+                _emit_probe_guard(False, expected=want, reason="wrong_android_user", detail="Android user is unreadable")
                 raise SessionCutoff("user_guard", "Android user is unreadable")
         elif int(active_raw) != expected_user:
-            raise SessionCutoff(
-                "user_guard",
-                f"expected Android User {expected_user}, active user is {active_raw}",
-            )
+            detail = f"expected Android User {expected_user}, active user is {active_raw}"
+            _emit_probe_guard(False, expected=want, reason="wrong_android_user", detail=detail)
+            raise SessionCutoff("user_guard", detail)
 
     _check_worker_environment(worker)
 
     if platform == "instagram":
         handle, profile_els, used_identity_only = _read_instagram_identity_only(worker, expected_handle=want)
         if norm_handle_strict(handle or "") != want:
+            _emit_probe_guard(False, expected=want, actual=handle, reason="wrong_account", detail="could not verify the exact vtubers account")
             raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+        _emit_probe_guard(True, expected=want, actual=str(handle), reason="ok")
         if return_to_feed and used_identity_only and profile_els is not None:
             _call_back_to_feed(worker.poster, initial_elements=profile_els)
         return str(handle)
@@ -1550,7 +1610,9 @@ def verify_probe_account(
     if platform == "youtube":
         handle, you_els, used_identity_only = _read_youtube_identity_only(worker, expected_handle=want)
         if norm_handle_strict(handle or "") != want:
+            _emit_probe_guard(False, expected=want, actual=handle, reason="wrong_account", detail="could not verify the exact vtubers account")
             raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+        _emit_probe_guard(True, expected=want, actual=str(handle), reason="ok")
         if return_to_feed and used_identity_only:
             driver = getattr(worker, "driver", None)
             screen = getattr(worker, "screen", None) or getattr(driver, "screen", None)
@@ -1571,7 +1633,9 @@ def verify_probe_account(
     # TikTok: read Profile identity first; NEVER call `_return_to_foryou()` before exact match.
     handle, _tt_els, _used = _read_tiktok_identity_only(worker, expected_handle=want)
     if norm_handle_strict(handle or "") != want:
+        _emit_probe_guard(False, expected=want, actual=handle, reason="wrong_account", detail="could not verify the exact vtubers account")
         raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+    _emit_probe_guard(True, expected=want, actual=str(handle), reason="ok")
     if return_to_feed and hasattr(worker, "_return_to_foryou"):
         worker._return_to_foryou()
     return str(handle)

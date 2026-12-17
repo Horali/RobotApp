@@ -590,7 +590,7 @@ class InstagramPoster(PosterFlowMixin):
             raise AbortPost("trending audio is required but could not be added")
         log.warning("instagram: no audio could be added; posting without it")
 
-    def _open(self) -> None:
+    def _open(self, *, allow_saved_chooser: bool = True) -> None:
         from .base import dismiss_system_shade_or_keyguard, wake_if_asleep
         from .permissions import grant_all
 
@@ -646,7 +646,10 @@ class InstagramPoster(PosterFlowMixin):
                     focus_low = ""
                 if "challengeactivity" in focus_low or "checkpoint" in focus_low:
                     raise NonRecoverableStop("app challenge/checkpoint screen is in front", scope="brand", kind="captcha")
-            if self._handle_saved_profile_chooser(elements):
+            if not allow_saved_chooser:
+                if self._is_saved_profile_chooser(elements):
+                    raise AbortPost("Instagram is on saved-profile chooser (treated as logged out in read-only check)")
+            elif self._handle_saved_profile_chooser(elements):
                 stable = 0
                 step_idx = 0
                 continue
@@ -704,6 +707,15 @@ class InstagramPoster(PosterFlowMixin):
         self._shot("instagram-open")
         raise ScreenTimeout("Instagram did not reach its home screen in 90 s")
 
+    @staticmethod
+    def _is_saved_profile_chooser(elements: list[Element]) -> bool:
+        markers = ("Use another profile", "Log into another account", "Log in to another account")
+        return any(find(elements, m) is not None for m in markers) or (
+            find(elements, "Create new account") is not None
+            and not LOGIN.matches(elements)
+            and find(elements, "Password") is None
+        )
+
     def _handle_saved_profile_chooser(self, elements: list[Element]) -> bool:
         """Auto-continue past Meta's one-tap saved profile chooser when it matches the expected handle.
 
@@ -711,13 +723,7 @@ class InstagramPoster(PosterFlowMixin):
         Create new account' (neither HOME nor LOGIN). Over the US proxy, Meta Bloks swaps 'Continue'
         for a spinner while keeping the other links visible, so never fail just because Continue is absent.
         """
-        markers = ("Use another profile", "Log into another account", "Log in to another account")
-        has_marker = any(find(elements, m) is not None for m in markers) or (
-            find(elements, "Create new account") is not None
-            and not LOGIN.matches(elements)
-            and find(elements, "Password") is None
-        )
-        if not has_marker:
+        if not self._is_saved_profile_chooser(elements):
             return False
         btn = (
             next((e for e in elements if e.enabled and e.clickable and e.says("Continue")), None)
@@ -738,6 +744,9 @@ class InstagramPoster(PosterFlowMixin):
             return False
         expected = (getattr(self, "_expect_handle", "") or "").strip().lstrip("@").lower()
         if expected:
+            from ..warmup.seed_steer import norm_handle_strict
+
+            want = norm_handle_strict(expected)
             ignore = {
                 "", "continue", "use another profile", "create new account",
                 "log into another account", "log in to another account", "meta",
@@ -762,9 +771,10 @@ class InstagramPoster(PosterFlowMixin):
                         continue
                     if 2 <= len(s) <= 40:
                         cands.append(s)
-            if cands and not any(expected in c.lower().lstrip("@") for c in cands):
+            if not cands or not any(norm_handle_strict(c) == want for c in cands):
+                shown = repr(cands[0]) if cands else "no visible handle"
                 raise NonRecoverableStop(
-                    f"Instagram chooser shows {cands[0]!r}, expected @{expected}",
+                    f"Instagram chooser shows {shown}, expected @{want}",
                     scope="brand",
                     kind="logged_out",
                 )

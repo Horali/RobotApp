@@ -34,7 +34,7 @@ from .adb import AdbLinkLostError, AdbPhone
 from .apk import ApkRejected, install as install_apk, install_bundle, verify as verify_apk
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
-from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
+from .fake import FakePhone, fake_account_guard, fake_guard, fake_swap_guard, fake_warmup_guard
 from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, preflight_health_check
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
@@ -72,12 +72,14 @@ from .window import (
     build_mode,
     describe,
     describe_account,
+    describe_swap,
     describe_warmup,
     in_account_window,
     in_warmup_window,
     in_window,
     prep_mode,
     seconds_left,
+    swap_window_allowed,
     warmup_seconds_left,
 )
 
@@ -170,6 +172,8 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post", s
             guard = fake_warmup_guard()
         elif mode == "account":
             guard = fake_account_guard()
+        elif mode == "swap":
+            guard = fake_swap_guard()
         else:
             guard = fake_guard()
         phone = FakePhone(guard=guard)
@@ -250,6 +254,12 @@ def require_window(mode: str = "post") -> None:
             return
         raise OutsideWindow(
             f"it is {datetime.now().strftime('%H:%M')} WIB and warmup only works 00:00-05:00 ({describe_warmup()})"
+        )
+    if mode == "swap":
+        if swap_window_allowed():
+            return
+        raise OutsideWindow(
+            f"it is {datetime.now().strftime('%H:%M')} WIB and slot swap is blocked during 05:30-10:00 WIB ({describe_swap()})"
         )
     if mode == "account":
         if in_account_window():
@@ -2932,6 +2942,7 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
 
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     """Run one native Android account warmup session inside 00:00-05:00 WIB (never posts)."""
+    from .bridge_events import BridgeClient, WarmupBridgeSink
     from .vpn import ensure_standby_active, whitelist_doze
     from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
     from .warmup import creators
@@ -2984,7 +2995,20 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             elif event["t"] in seed_event_types:
                 seed_events.append(event)
 
+    outbox_path = None if (is_fake and settings.data_dir == REPO_ROOT / "data" and not settings.bridge_url) else settings.bridge_outbox_path
+    bridge_client = BridgeClient(settings.bridge_url, settings.bridge_token, outbox_path=outbox_path)
+    bridge_sink = WarmupBridgeSink(
+        bridge_client,
+        brand_id=spec.brand_id or spec.brand,
+        user=spec.user,
+        app=spec.platform,
+        job_id=spec.job_id,
+        profile_id=spec.profile_id,
+        day_index=spec.day_index,
+        target_watch_s=int(spec.targets.get("watch_time_s") or 0) or None,
+    )
     package = ""
+    driver = None
     preflight = _run_preflight_health(
         phone,
         settings,
@@ -3074,7 +3098,9 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             shots_dir=settings.shots_dir,
             search_ledger_path=ledger_path,
             sleep=(lambda _s: None) if is_fake else time.sleep,
+            bridge_sink=bridge_sink,
         )
+        bridge_sink.session_start(expected_handle=spec.account_handle)
         if spec.platform == "tiktok":
             worker = TikTokWarmup(driver, journal=journal)
         elif spec.platform == "instagram":
@@ -3148,17 +3174,45 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         if evidence is not None:
             event["first_post_evidence"] = evidence
         warmup_emit(event)
+        bridge_sink.on_runner_event(event)
         return EXIT_OK if result.ok else EXIT_ERROR
     except NeedsHuman as stop:
+        reason_code = getattr(stop, "kind", "needs_human") or "needs_human"
         emit({
             **stop.as_event(),
-            "reason_code": getattr(stop, "kind", "needs_human"),
+            "reason_code": reason_code,
             "profile_id": spec.profile_id,
             "platform": spec.platform,
             "brand": spec.brand,
         })
+        bridge_sink.session_end(
+            outcome="guard_fail" if reason_code in ("account_guard", "wrong_account", "needs_signup") else "needs_human",
+            watch_s=int(getattr(driver, "watch_s", 0) or 0),
+            videos_seen=int(getattr(driver, "videos_seen", 0) or 0),
+            likes=int(getattr(driver, "likes", 0) or 0),
+            saves=int(getattr(driver, "saves", 0) or 0),
+            follows=int(getattr(driver, "follows", 0) or 0),
+            subscribes=int(getattr(driver, "subscribes", 0) or 0),
+            comments=int(getattr(driver, "comments", 0) or 0),
+            off_niche_videos=int(getattr(driver, "off_niche_videos", 0) or 0),
+            handle=getattr(driver, "handle", None),
+            reason=str(stop),
+            reason_code=reason_code,
+            temp_c=getattr(driver, "last_battery_temp_c", None),
+        )
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
+    except Exception as exc:
+        bridge_sink.session_end(
+            outcome="failed",
+            watch_s=int(getattr(driver, "watch_s", 0) or 0),
+            videos_seen=int(getattr(driver, "videos_seen", 0) or 0),
+            handle=getattr(driver, "handle", None),
+            reason=f"{type(exc).__name__}: {exc}",
+            reason_code="error",
+            temp_c=getattr(driver, "last_battery_temp_c", None),
+        )
+        raise
     finally:
         if seed_events:
             try:
@@ -3174,6 +3228,208 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             user=spec.user,
             allow_relink_past_limit=True,
         )
+
+
+def cmd_swap_jobs(args: argparse.Namespace, settings: Settings) -> int:
+    """Poll ClipMaker bridge for queued slot-swap jobs (or run one explicit job) and switch accounts."""
+    from .bridge_events import BridgeClient, BridgeError
+    from .slot_swap import SWAP_APP_ORDER, run_queued_swap_jobs, run_swap_job
+    from .warmup import brand_files
+
+    bridge_url = (getattr(args, "bridge_url", "") or settings.bridge_url or "").strip()
+    bridge_token = (getattr(args, "bridge_token", "") or settings.bridge_token or "").strip()
+    is_fake = bool(getattr(args, "fake", False))
+    outbox_path = None if (is_fake and settings.data_dir == REPO_ROOT / "data" and not bridge_url) else settings.bridge_outbox_path
+    bridge = BridgeClient(bridge_url, bridge_token, outbox_path=outbox_path)
+    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token) if settings.chameleon_token else None
+
+    raw_app = (getattr(args, "app", "") or "all").strip().lower()
+    requested_apps: tuple[str, ...] | None = None
+    if raw_app and raw_app != "all":
+        requested_apps = tuple(a.strip() for a in raw_app.split(",") if a.strip())
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    lock_wait_s = float(getattr(args, "wait_lock", 60.0) or 60.0)
+    password_env = str(getattr(args, "password_env", "") or "").strip()
+
+    def _phone_factory():
+        phone, _ = build(args, settings, mode="swap")
+        scr = screen_for(phone, settings)
+        return phone, scr
+
+    local_file = (getattr(args, "file", "") or "").strip()
+    local_brand = (getattr(args, "brand", "") or "").strip()
+    if local_file or local_brand:
+        require_window("swap")
+        if local_file:
+            job = json.loads(Path(local_file).read_text(encoding="utf-8"))
+        else:
+            doc = brand_files.find_brand(local_brand)
+            if doc is None:
+                emit({"t": "error", "reason": f"brand file not found for {local_brand!r}"})
+                return EXIT_ERROR
+            user_val = getattr(args, "user", None)
+            if user_val is None:
+                user_val = (doc.get("device") or {}).get("phone_space_user")
+            job = {
+                "job_id": (getattr(args, "job_id", "") or f"swap-local-{uuid.uuid4().hex[:8]}"),
+                "brand_id": doc["brand_id"],
+                "user": user_val,
+            }
+        lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
+        try:
+            lock.acquire(wait_s=lock_wait_s)
+        except LockHeld as exc:
+            emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
+            return EXIT_LOCKED
+        journal: Journal | None = None
+        try:
+            try:
+                write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "running", "pid": os.getpid()})
+            except OSError as exc:
+                log.warning("could not write running status.json: %s", exc)
+            phone, scr = _phone_factory()
+            journal = Journal(settings.db_path)
+            outcome = run_swap_job(
+                job,
+                phone=phone,
+                screen=scr,
+                settings=settings,
+                journal=journal,
+                chameleon=chameleon,
+                bridge=bridge,
+                emit=emit,
+                requested_apps=requested_apps,
+                dry_run=dry_run,
+                report_to_bridge=bool(local_file and job.get("job_id") and bridge.configured),
+                password_env=password_env,
+                sleep=(lambda _s: None) if is_fake else time.sleep,
+            )
+            emit(outcome.as_event())
+            if outcome.state == "needs_you":
+                return EXIT_NEEDS
+            if outcome.state == "failed":
+                return EXIT_ERROR
+            return EXIT_OK
+        finally:
+            if journal is not None:
+                try:
+                    journal.close()
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("could not close swap journal: %s", exc)
+            try:
+                lock.release()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not release phone lock: %s", exc)
+            try:
+                write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "idle"})
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not write idle status.json: %s", exc)
+
+    if not bridge.configured:
+        emit({"t": "error", "reason": "CLIPMAKER_BRIDGE_URL is not configured (or pass --bridge-url / --brand / --file)"})
+        return EXIT_ERROR
+
+    try:
+        outcomes = run_queued_swap_jobs(
+            settings=settings,
+            bridge=bridge,
+            phone_factory=_phone_factory,
+            chameleon=chameleon,
+            emit=emit,
+            requested_apps=requested_apps,
+            job_id_filter=(getattr(args, "job_id", "") or "").strip(),
+            dry_run=dry_run,
+            lock_wait_s=lock_wait_s,
+            password_env=password_env,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    except LockHeld as exc:
+        emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
+        return EXIT_LOCKED
+    except BridgeError as exc:
+        emit({"t": "error", "reason_code": "bridge_unreachable", "reason": str(exc)})
+        return EXIT_ERROR
+
+    if any(o.state == "failed" for o in outcomes):
+        return EXIT_ERROR
+    if any(o.state == "needs_you" for o in outcomes):
+        return EXIT_NEEDS
+    return EXIT_OK
+
+
+def cmd_guard_check(args: argparse.Namespace, settings: Settings) -> int:
+    """Read-only phone account guard check across TikTok, Instagram, and YouTube for one brand."""
+    from .bridge_events import BridgeClient
+    from .slot_swap import SWAP_APP_ORDER, run_guard_check
+
+    bridge_url = (getattr(args, "bridge_url", "") or settings.bridge_url or "").strip()
+    bridge_token = (getattr(args, "bridge_token", "") or settings.bridge_token or "").strip()
+    is_fake = bool(getattr(args, "fake", False))
+    outbox_path = None if (is_fake and settings.data_dir == REPO_ROOT / "data" and not bridge_url) else settings.bridge_outbox_path
+    bridge = BridgeClient(bridge_url, bridge_token, outbox_path=outbox_path)
+    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token) if settings.chameleon_token else None
+
+    raw_app = (getattr(args, "app", "") or "all").strip().lower()
+    apps = SWAP_APP_ORDER if raw_app in ("", "all") else tuple(a.strip() for a in raw_app.split(",") if a.strip())
+
+    phone, _ = build(args, settings, mode="swap")
+    scr = screen_for(phone, settings)
+    try:
+        results = run_guard_check(
+            brand_ref=args.brand,
+            user=getattr(args, "user", None),
+            apps=apps,
+            phone=phone,
+            screen=scr,
+            settings=settings,
+            chameleon=chameleon,
+            bridge=bridge,
+            emit=emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    except NonRecoverableStop as stop:
+        emit(stop.as_event())
+        return EXIT_NEEDS
+    except NeedsHuman as nh:
+        emit(nh.as_event())
+        return EXIT_NEEDS
+    all_ok = bool(results) and all(r.ok for r in results)
+    emit({
+        "t": "guard_check_done",
+        "brand": args.brand,
+        "ok": all_ok,
+        "results": [
+            {
+                "app": r.platform,
+                "user": r.user,
+                "ok": r.ok,
+                "expected_handle": r.expected_handle,
+                "actual_handle": r.actual_handle,
+                "reason": r.reason,
+                "detail": r.detail,
+            }
+            for r in results
+        ],
+    })
+    return EXIT_OK if all_ok else EXIT_NEEDS
+
+
+def cmd_flush_outbox(args: argparse.Namespace, settings: Settings) -> int:
+    """Deliver queued events from data/bridge_outbox.jsonl to ClipMaker bridge (no phone, any time)."""
+    from .bridge_events import BridgeClient
+
+    bridge_url = (getattr(args, "bridge_url", "") or settings.bridge_url or "").strip()
+    bridge_token = (getattr(args, "bridge_token", "") or settings.bridge_token or "").strip()
+    bridge = BridgeClient(bridge_url, bridge_token, outbox_path=settings.bridge_outbox_path)
+    sent, remaining = bridge.flush_outbox()
+    emit({
+        "t": "bridge_outbox",
+        "configured": bridge.configured,
+        "sent": sent,
+        "remaining": remaining,
+    })
+    return EXIT_OK if remaining == 0 else EXIT_ERROR
 
 
 def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
@@ -3574,6 +3830,32 @@ def parser() -> argparse.ArgumentParser:
     wm.add_argument("--sample-feed-niche", action="store_true", help="collect an extra niche sample after a completed warmup")
     wm.set_defaults(func=cmd_warmup)
 
+    sj = sub.add_parser("swap-jobs", help="run queued phone slot swap jobs from ClipMaker bridge (blocked 05:30-10:00 WIB)")
+    sj.add_argument("--bridge-url", default="", help="ClipMaker bridge base URL (defaults to CLIPMAKER_BRIDGE_URL)")
+    sj.add_argument("--bridge-token", default="", help="ClipMaker bridge bearer token (defaults to CLIPMAKER_BRIDGE_TOKEN)")
+    sj.add_argument("--file", default="", help="local swap job JSON file (skips bridge polling)")
+    sj.add_argument("--brand", default="", help="run a local slot swap for this brand_id or alias")
+    sj.add_argument("--user", type=int, default=None, help="Android user id for --brand (defaults to brand file slot)")
+    sj.add_argument("--app", default="all", help="app filter: all, youtube, tiktok, instagram, or comma-separated")
+    sj.add_argument("--job-id", default="", help="optional bridge swap job_id filter")
+    sj.add_argument("--dry-run", action="store_true", help="walk account switches without submitting or mutating bridge")
+    sj.add_argument("--wait-lock", type=float, default=60.0, help="seconds to wait for shared PhoneLock")
+    sj.add_argument("--password-env", default="", help="optional fallback env var name for test passwords")
+    sj.set_defaults(func=cmd_swap_jobs)
+
+    gc = sub.add_parser("guard-check", help="read-only account guard check for a brand in its Android space")
+    gc.add_argument("--brand", required=True, help="brand_id or alias")
+    gc.add_argument("--user", type=int, default=None, help="Android user id (defaults to brand file phone_space_user)")
+    gc.add_argument("--app", default="all", help="all, tiktok, instagram, youtube, or comma-separated")
+    gc.add_argument("--bridge-url", default="", help="ClipMaker bridge base URL")
+    gc.add_argument("--bridge-token", default="", help="ClipMaker bridge bearer token")
+    gc.set_defaults(func=cmd_guard_check)
+
+    fo = sub.add_parser("flush-outbox", help="send queued phone events from data/bridge_outbox.jsonl to ClipMaker bridge")
+    fo.add_argument("--bridge-url", default="", help="ClipMaker bridge base URL")
+    fo.add_argument("--bridge-token", default="", help="ClipMaker bridge bearer token")
+    fo.set_defaults(func=cmd_flush_outbox)
+
     bd = sub.add_parser("brand", help="the robot's own brand/space registry")
     bd.add_argument("action", choices=("add", "list"))
     bd.add_argument("--file", default="", help="the brand JSON (stdin when omitted)")
@@ -3636,9 +3918,11 @@ def main(argv: list[str] | None = None) -> int:
     setup(settings.logs_dir)
 
     skip_account_guard = args.command == "account" and getattr(args, "account_action", "") == "make-alias"
-    if args.command in ("doctor", "health", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "keyboard-calibrate", "clean-traces") and not skip_account_guard:
+    if args.command in ("doctor", "health", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "guard-check", "keyboard-calibrate", "clean-traces") and not skip_account_guard:
         if args.command == "warmup" or getattr(args, "warmup", False):
             window_mode = "warmup"
+        elif args.command == "guard-check":
+            window_mode = "swap"
         elif args.command in ("account", "keyboard-calibrate", "clean-traces") or getattr(args, "account", False):
             window_mode = "account"
         else:
@@ -3653,7 +3937,7 @@ def main(argv: list[str] | None = None) -> int:
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
         "health", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
-        "setup-next", "release", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
+        "setup-next", "release", "zone", "leak", "leave-space", "warmup", "guard-check", "views", "keyboard-calibrate", "clean-traces"
     ) and not skip_account_guard
     if args.command in ("screen", "health") and (
         getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")

@@ -315,7 +315,7 @@ def test_rt005_uncapped_brand_respects_zero_recovery_factor(tmp_path: Path, monk
             brand_id="b8888888888888888888888888888888",
             name="Phone Test Brand",
             device_mode="phone",
-            phone_space_user=13,
+            phone_space_user=12,
             test_brand=True,
             uncapped=True,
         )
@@ -326,7 +326,7 @@ def test_rt005_uncapped_brand_respects_zero_recovery_factor(tmp_path: Path, monk
             "brand": "Phone Test Brand",
             "brand_id": doc["brand_id"],
             "brand_file": str(bpath),
-            "user": 13,
+            "user": 12,
             "profile_id": "prof-rt005-zero",
             "platform": "instagram",
             "day_index": 3,
@@ -439,7 +439,7 @@ def test_rt006_validate_brand_data_blocks_off_limits_in_niche_fields() -> None:
     ],
 )
 def test_rt006_forbidden_samsung_phone_models_blocked(model: str) -> None:
-    doc = _sample_doc(device_mode="phone", phone_space_user=13, phone_model="Infinix_X6815D")
+    doc = _sample_doc(device_mode="phone", phone_space_user=12, phone_model="Infinix_X6815D")
     doc["device"]["phone_model"] = model
     with pytest.raises(bf.BrandFileError, match="forbidden device"):
         bf.validate_brand_data(doc)

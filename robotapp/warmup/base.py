@@ -216,8 +216,22 @@ class WarmupSpec:
             or brand_files.is_off_limits_ref(brand_name)
         ):
             raise RobotError(f"refusing warmup for off-limits brand {brand_id or brand_name!r}")
-        if user == 0 and brand_id != G2G_BRAND_ID:
-            raise RobotError(f"refusing User 0 warmup for non-G2G brand {brand_id!r}")
+        brand_file_raw = str(body.get("brand_file") or "").strip()
+        brand_file = Path(brand_file_raw) if brand_file_raw else None
+        if brand_file is not None:
+            if not brand_file.is_file():
+                raise RobotError(f"brand_file not found: {brand_file}")
+            try:
+                brand_files.register_brand_file(brand_file)
+            except brand_files.BrandFileError as exc:
+                raise RobotError(f"invalid brand_file {brand_file}: {exc}") from exc
+        brand_doc = brand_files.find_brand(brand_id) if brand_id else None
+        if brand_doc is None and not brand_id:
+            brand_doc = brand_files.find_brand(brand_name)
+        raw_proxy_id = str(body.get("proxy_id") or "").strip()
+        brand_proxy_id = str((brand_doc or {}).get("proxy_id") or "").strip()
+        if user == 0 and brand_id != G2G_BRAND_ID and (raw_proxy_id or brand_proxy_id):
+            raise RobotError(f"refusing User 0 warmup for brand {brand_id!r} with a proxy configured (home Wi-Fi only)")
 
         raw_targets = dict(body.get("targets") or {})
         targets = {
@@ -245,18 +259,6 @@ class WarmupSpec:
             # S2 (2026-12-13): Day-1 write clamps, TT Recipe:85-88 and YT Recipe:370 (TT-WRITE-1, YT-WRITE-1).
             for key, cap in (rules.rule("day1_max").get(platform) or {}).items():
                 targets[key] = min(targets.get(key, 0), int(cap))
-        brand_file_raw = str(body.get("brand_file") or "").strip()
-        brand_file = Path(brand_file_raw) if brand_file_raw else None
-        if brand_file is not None:
-            if not brand_file.is_file():
-                raise RobotError(f"brand_file not found: {brand_file}")
-            try:
-                brand_files.register_brand_file(brand_file)
-            except brand_files.BrandFileError as exc:
-                raise RobotError(f"invalid brand_file {brand_file}: {exc}") from exc
-        brand_doc = brand_files.find_brand(brand_id) if brand_id else None
-        if brand_doc is None and not brand_id:
-            brand_doc = brand_files.find_brand(str(body.get("brand") or ""))
 
         queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
         if not queries and brand_doc is not None:
@@ -298,17 +300,19 @@ class WarmupSpec:
             niche_searches = max(0, int(raw_targets["niche_searches"]))
         elif stamped and light:
             niche_searches = 0  # a stamped light visit is passive: the plan gave no search
+        raw_handle = str(body.get("account_handle") or "").strip()
+        brand_handle = str(((brand_doc or {}).get("platforms") or {}).get(platform, {}).get("handle") or "").strip()
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
             brand_id=brand_id,
             user=user,
-            proxy_id=str(body.get("proxy_id") or ""),
+            proxy_id=raw_proxy_id or brand_proxy_id,
             profile_id=profile_id,
             platform=platform,
             day_index=day_index,
             targets=targets,
-            account_handle=str(body.get("account_handle") or "").strip(),
+            account_handle=raw_handle or brand_handle,
             tiktok_package=tiktok_package,
             search_queries=queries,
             anchor_query=str(body.get("anchor_query") or "").strip(),
@@ -443,11 +447,23 @@ class WarmupSessionDriver:
         rng: random.Random | None = None,
         recovery_flag_path: Path | None = None,
         learned_creators_path: Path | None = None,
+        bridge_sink: Any = None,
     ) -> None:
         self.spec = spec
         self.phone = phone
         self.screen = screen
-        self.emit = emit
+        self.bridge_sink = bridge_sink
+        if bridge_sink is not None:
+            def _wrapped_emit(event: dict) -> None:
+                emit(event)
+                try:
+                    bridge_sink.on_runner_event(event)
+                except Exception as exc:  # noqa: BLE001 - bridge telemetry must never break warmup
+                    log.debug("bridge sink failed on %s: %s", event.get("t"), exc)
+
+            self.emit = _wrapped_emit
+        else:
+            self.emit = emit
         self.ensure_vpn = ensure_vpn
         self.vpn_check_interval_s = vpn_check_interval_s
         self.shots_dir = shots_dir

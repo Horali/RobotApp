@@ -759,7 +759,7 @@ class TikTokPoster(PosterFlowMixin):
     def _dismiss_popups(self, elements: list[Element]) -> None:
         clear_blockers(self.screen, elements, _HOME_KEEP, platform="tiktok")
 
-    def _handle(self, expected: str = "") -> str | None:
+    def _handle(self, expected: str = "", *, strict_ocr: bool = False) -> str | None:
         """The handle on the Profile tab, so a wrong account is caught before anything is posted."""
         found = self._handle_from_tree()
         if found or not _bare(expected):
@@ -771,6 +771,14 @@ class TikTokPoster(PosterFlowMixin):
             from ..leakcheck import _ocr_trace_text
             text = _ocr_trace_text(self.screen)
         except Exception:  # noqa: BLE001
+            return None
+        if strict_ocr:
+            want_exact = _bare(expected)
+            for token in re.findall(r"@\s?([\w.|]+)", text or ""):
+                if _bare(token) == want_exact:
+                    log.info("tiktok: handle @%s read by strict OCR", token)
+                    return "@" + token
+            log.info("tiktok: strict OCR saw no exact @%s", want_exact)
             return None
         want = _ocr_key(expected)
         for token in re.findall(r"@\s?([\w.|]+)", text or ""):

@@ -944,7 +944,7 @@ class CapturedScreen(XmlReplayScreen):
     """
 
     def __init__(self, result: CaseResult, frames: dict[str, list[Element]], clock: SimClock):
-        super().__init__(result.app, clock=clock, own_handle=HANDLES[result.app])
+        super().__init__(result.app, clock=clock, own_handle=HANDLES[result.app], synthesize_you_handle=False)
         self.result = result
         self.frames = frames
         self._size = (1080, 2460)
@@ -1369,7 +1369,7 @@ def run_legacy(name: str, *, sample_feed: int) -> CaseResult:
         app, result=result, clock=clock, start_screen=config["start_screen"],
         expected_seed_handles=config["expected_seed_handles"],
         overlay_sequence=config.get("overlay_sequence"),
-        own_handle="vtubersclips70" if app != "youtube" else HANDLES[app],
+        own_handle=HANDLES[app],
     )
     phone.screen_ref = screen
     driver = ReplayWarmupDriver(build_vtubers_spec(app, queries=config["queries"]), phone, screen, clock)
@@ -1857,14 +1857,41 @@ def daytime_probe():
 
 
 def probe_account(worker) -> str:
+    from . import brand_files as _bf
+
+    brand_id = str(getattr(worker.spec, "brand_id", "") or "").strip()
+    brand_handle = _bf.brand_expected_handle(brand_id, worker.spec.platform) if brand_id else ""
+    want = norm_handle_strict(getattr(worker.spec, "account_handle", "") or brand_handle or "")
+    driver = getattr(worker, "driver", None)
+    emit_fn = getattr(driver, "emit", None)
+
+    def _emit_guard(ok: bool, actual: str | None = None, reason: str = "") -> None:
+        if callable(emit_fn):
+            emit_fn({
+                "t": "guard_ok" if ok else "guard_fail",
+                "brand_id": brand_id,
+                "user": int(getattr(worker.spec, "user", 11)),
+                "app": worker.spec.platform,
+                "platform": worker.spec.platform,
+                "expected_handle": want,
+                "actual_handle": actual,
+                "source": "nichebench",
+                "reason": reason,
+            })
+
+    if not want or (brand_handle and norm_handle_strict(brand_handle) != want):
+        _emit_guard(False, reason="spec_handle_mismatch" if brand_handle else "missing_expected_handle")
+        raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
     if worker.spec.platform == "instagram":
         handle = worker.poster._handle()
     elif worker.spec.platform == "youtube":
         _, handle = worker._read_you_channel_and_handle()
     else:
-        handle = worker.poster._handle(expected=worker.spec.account_handle)
-    if norm_handle_strict(handle or "") != worker.spec.account_handle:
+        handle = worker.poster._handle(expected=want)
+    if norm_handle_strict(handle or "") != want:
+        _emit_guard(False, actual=handle, reason="wrong_account")
         raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+    _emit_guard(True, actual=str(handle), reason="ok")
     if worker.spec.platform == "tiktok" and hasattr(worker, "_return_to_foryou"):
         worker._return_to_foryou()
     return handle

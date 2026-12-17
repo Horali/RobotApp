@@ -310,9 +310,10 @@ class XmlReplayScreen(FakeScreen):
         start_screen: str = "home",
         overlay_sequence: list[str] | None = None,
         allow_writes: bool = False,
-        own_handle: str = "vtubersclips70",
+        own_handle: str = "",
         force_wrong_profile: str = "",
         hide_without_ocr: tuple[str, ...] | list[str] = (),
+        synthesize_you_handle: bool = True,
     ) -> None:
         super().__init__()
         self.app = app
@@ -321,7 +322,9 @@ class XmlReplayScreen(FakeScreen):
         self.screen_state = start_screen
         self.overlays = list(overlay_sequence or [])
         self.allow_writes = allow_writes
-        self.own_handle = own_handle.lstrip("@")
+        default_own = {"tiktok": "vtubersclips70", "instagram": "horalixscripts8", "youtube": "vtubersclips90"}.get(app, "vtubersclips70")
+        self.own_handle = (own_handle or default_own).lstrip("@")
+        self.synthesize_you_handle = bool(synthesize_you_handle)
         self.force_wrong_profile = norm_handle_text(force_wrong_profile)
         self.hide_without_ocr = {s.strip().lower() for s in hide_without_ocr if s and s.strip()}
         self.ocr_reads = 0
@@ -455,7 +458,12 @@ class XmlReplayScreen(FakeScreen):
         if self.screen_state == "home":
             return load_xml_elements(FIXTURES_ROOT / "accounts" / "youtube_home.xml")
         if self.screen_state == "you":
-            return load_xml_elements(FIXTURES_ROOT / "accounts" / "youtube_you_tab.xml")
+            els = load_xml_elements(FIXTURES_ROOT / "accounts" / "youtube_you_tab.xml")
+            if self.synthesize_you_handle and self.own_handle and not any((e.text or "").strip().startswith("@") for e in els):
+                els = list(els) + [
+                    Element(text=f"@{self.own_handle}", bounds=(220, 360, 620, 415)),
+                ]
+            return els
         if self.screen_state == "search_input":
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "yt_search_input.xml")
         if self.screen_state in ("results_top", "results_videos", "channels_results"):
@@ -534,7 +542,21 @@ class XmlReplayScreen(FakeScreen):
         if self.screen_state == "home":
             return load_json_elements(FIXTURES_ROOT / "screens" / "instagram-home.json")
         if self.screen_state == "profile_own":
-            return load_xml_elements(FIXTURES_ROOT / "accounts" / "instagram_profile_logged_in.xml")
+            els = load_xml_elements(FIXTURES_ROOT / "accounts" / "instagram_profile_logged_in.xml")
+            if self.own_handle and self.own_handle.lower() != "vtubersclips90":
+                return [
+                    Element(
+                        text=(self.own_handle if (e.text or "").strip().lower() == "vtubersclips90" else e.text),
+                        desc=(self.own_handle if (e.desc or "").strip().lower() == "vtubersclips90" else e.desc),
+                        resource_id=e.resource_id,
+                        bounds=e.bounds,
+                        clickable=e.clickable,
+                        enabled=e.enabled,
+                        selected=e.selected,
+                    )
+                    for e in els
+                ]
+            return els
         if self.screen_state == "explore":
             return load_xml_elements(RECONSTRUCTED_FIXTURES / "ig_explore.xml")
         if self.screen_state == "search_input":
@@ -952,7 +974,7 @@ def build_vtubers_spec(
 ) -> WarmupSpec:
     """Create a Day-1 safe vtubers WarmupSpec (0 writes)."""
     seed_list = seed_creators("a3fbbea9")
-    handle = "vtubersclips70" if app == "tiktok" else "vtubersclips90"
+    handle = "vtubersclips70" if app == "tiktok" else ("horalixscripts8" if app == "instagram" else "vtubersclips90")
     q_list = list(queries or [c["name"] for c in seed_list] or ["vtuber clips"])
     return WarmupSpec.from_json(
         {
@@ -979,7 +1001,7 @@ def build_vtubers_spec(
             "search_queries": q_list,
             "anchor_query": q_list[0],
             "niche_keywords": ["vtuber", "vtubers", "hololive", "holo", "nijisanji", "vtuber debut", "vtuber clips"],
-            "own_handles": ["vtubersclips70", "vtubersclips90"],
+            "own_handles": ["vtubersclips70", "horalixscripts8", "vtubersclips90"],
             "test_mode": test_mode,
         }
     )
@@ -1005,6 +1027,7 @@ def run_replay_scenario(app: str, scenario: str, *, seed: int = 0, force_wrong_p
         start_screen=str(cfg.get("start_screen") or "home"),
         overlay_sequence=list(cfg.get("overlay_sequence") or []),
         allow_writes=False,
+        own_handle=spec.account_handle,
         force_wrong_profile=force_wrong_profile,
     )
     screen.human.rng.seed(seed)

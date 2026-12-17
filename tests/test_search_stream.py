@@ -137,7 +137,7 @@ def stub_home(worker, monkeypatch, called):
     monkeypatch.setattr(worker.poster, "_open", lambda: None)
     monkeypatch.setattr("robotapp.warmup.first_post.refresh_feed_tab", lambda *_a, **_k: False)
     if worker.spec.platform == "youtube":
-        monkeypatch.setattr(worker, "_read_you_channel_and_handle", lambda: ("Test account", None))
+        monkeypatch.setattr(worker, "_read_you_channel_and_handle", lambda: ("Test account", f"@{worker.spec.account_handle}"))
         monkeypatch.setattr(worker, "_return_to_home", lambda: None)
         monkeypatch.setattr(worker, "_shorts_loop", lambda _target: called.append("home"))
     elif worker.spec.platform == "tiktok":

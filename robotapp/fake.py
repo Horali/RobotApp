@@ -311,6 +311,12 @@ def fake_account_guard(moment: datetime | None = None) -> WindowGuard:
     return WindowGuard(clock=lambda: fixed, mode="account")
 
 
+def fake_swap_guard(moment: datetime | None = None) -> WindowGuard:
+    """A guard frozen at a time outside the 05:30-10:00 WIB swap block (22:00 WIB by default)."""
+    fixed = moment or datetime(2026, 11, 18, 22, 0, tzinfo=WIB)
+    return WindowGuard(clock=lambda: fixed, mode="swap")
+
+
 class FakeScreen:
     """A screen whose contents a test sets by hand. Records taps, typing and screenshots."""
 

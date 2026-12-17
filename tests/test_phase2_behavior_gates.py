@@ -178,7 +178,26 @@ def test_sitting_runs_upload_sandwich_pre_browse_and_post_stay(tmp_path, monkeyp
 # ---------------------------------------------------------------------------
 # 2.2 Like-Stick Check gate abort & FYP >=60% niche gate & IG WarmupSpec guard
 # ---------------------------------------------------------------------------
-def test_like_stick_check_passes_when_stuck_and_aborts_action_blocked_when_dropped(tmp_path) -> None:
+def test_like_stick_check_passes_when_stuck_and_aborts_action_blocked_when_dropped(tmp_path, monkeypatch) -> None:
+    from robotapp.warmup import brand_files
+
+    brands_dir = tmp_path / "brands"
+    brand_files.save_brand_file(
+        brand_files.build_brand_data(
+            brand_id="b1",
+            name="Speed",
+            topic="gaming",
+            platforms=["tiktok"],
+            handles={"tiktok": "speedclips"},
+            device_mode="phone",
+            phone_space_user=10,
+            proxy_id="p-ny",
+        ),
+        brands_dir,
+    )
+    monkeypatch.setenv("BRAND_FILES_DIR", str(brands_dir))
+    brand_files.clear_cache()
+
     stick_file = tmp_path / "like_stick.json"
     record_liked_hint("tt_prof", "tiktok", "jynxzi", path=stick_file)
     assert load_liked_hints("tt_prof", "tiktok", path=stick_file) == ["jynxzi"]
@@ -198,6 +217,7 @@ def test_like_stick_check_passes_when_stuck_and_aborts_action_blocked_when_dropp
         "user": 10,
         "profile_id": "tt_prof",
         "platform": "tiktok",
+        "account_handle": "speedclips",
         "day_index": 4,
         "targets": {"watch_time_s": 5, "likes": 1},
         "gates": ["like_stick_check"],

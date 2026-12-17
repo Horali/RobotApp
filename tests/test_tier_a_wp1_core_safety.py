@@ -895,10 +895,15 @@ def test_cn5_lookalike_restricted_to_ocr_and_youtube_never_overwrites_confirmed_
         a11y_lookalike, 2460, expected_handle="vtubersclips90"
     ) == "@vtuberscllps9o"
 
-    # OCR node with vision:ocr CAN still use lookalike folding when a11y returned no handle.
+    # Lookalike spoofing (@vtuberscllps9o) is ALSO rejected on vision:ocr (exact-only OCR from slot-swap [RT]);
+    # only RapidOCR whitespace between "@" and handle (@ vtubersclips90) is normalized.
     ocr_lookalike = [Element(text="@vtuberscllps9o", resource_id="vision:ocr", bounds=(40, 200, 400, 260))]
     assert probe_device._match_ocr_handle_in_header(
         ocr_lookalike, height=2460, max_y_frac=0.60, expected_handle="vtubersclips90"
+    ) is None
+    ocr_space = [Element(text="@ vtubersclips90", resource_id="vision:ocr", bounds=(40, 200, 400, 260))]
+    assert probe_device._extract_youtube_handle_robust(
+        ocr_space, 2460, expected_handle="vtubersclips90"
     ) == "@vtubersclips90"
 
     # 2. _read_youtube_identity_only: View channel returns confirmed wrong a11y handle @wrongaccount;
