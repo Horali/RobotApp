@@ -26,24 +26,27 @@ TEXT_HEAD_NAMES: Final[tuple[str, ...]] = (
 
 # Native Rust tokenizer.json backbones ONLY for M1a CPU ONNX students
 # (never SentencePiece-only deberta-v3 with use_fast=True under Colab PyTorch 2.9 / Python 3.13).
+M1A_DEFAULT_BACKBONE: Final[str] = "minilm-l6"
+M1A_DEFAULT_MAX_LENGTH: Final[int] = 160
+
 M1A_STUDENT_BACKBONES: Final[dict[str, dict[str, object]]] = {
-    "bge-small": {
-        "hf_id": "BAAI/bge-small-en-v1.5",
-        "max_length": 192,
-        "uses_token_type_ids": True,
-        "expected_int8_mb": 34.0,
-    },
     "minilm-l6": {
         "hf_id": "sentence-transformers/all-MiniLM-L6-v2",
-        "max_length": 192,
+        "max_length": 160,
         "uses_token_type_ids": True,
         "expected_int8_mb": 23.0,
     },
     "msmarco-minilm-l6": {
         "hf_id": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        "max_length": 192,
+        "max_length": 160,
         "uses_token_type_ids": True,
         "expected_int8_mb": 23.0,
+    },
+    "bge-small": {
+        "hf_id": "BAAI/bge-small-en-v1.5",
+        "max_length": 160,
+        "uses_token_type_ids": True,
+        "expected_int8_mb": 34.0,
     },
 }
 

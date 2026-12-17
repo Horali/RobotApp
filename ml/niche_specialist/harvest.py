@@ -59,6 +59,7 @@ from ml.niche_specialist.schema import (
     is_off_limits_brand_ref,
     make_group_id,
     norm_handle,
+    read_jsonl,
     stable_hash_id,
     validate_visual_class,
     write_jsonl,
@@ -1824,6 +1825,9 @@ def write_harvest_outputs(
 
     # Manifest for train/val ONLY (safe to bundle for Colab; NEVER lists frozen_test!)
     train_val_files = [paths["train_text"], paths["val_text"], paths["train_vision"], paths["val_vision"], paths["harvest_stats"]]
+    brand_holdout_p = output_dir / "val_brand_holdout_text.jsonl"
+    if brand_holdout_p.is_file():
+        train_val_files.append(brand_holdout_p)
     ds_manifest = {
         "schema_version": 1,
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1833,6 +1837,7 @@ def write_harvest_outputs(
         "metadata": {
             "text_train": len(text_splits["train"]),
             "text_val": len(text_splits["val"]),
+            "text_val_brand_holdout": len(text_splits.get("val_brand_holdout", ())),
             "vision_train": len(vision_splits["train"]),
             "vision_val": len(vision_splits["val"]),
             "frozen_test_excluded": True,
@@ -1924,15 +1929,898 @@ def run_harvest(
     return stats, paths
 
 
+# ---------------------------------------------------------------------------
+# Round-2 Train/Val Enhancement (Frozen Holdout Locked Verbatim, Zero Leakage)
+# ---------------------------------------------------------------------------
+
+R2_SUB_BRAND_PROFILES: tuple[tuple[BrandProfile, re.Pattern[str]], ...] = (
+    (
+        BrandProfile(
+            brand_key="sub_valorant",
+            brand_id="sub_valorant",
+            name="Valorant Clutch Clips",
+            topic="Valorant Ranked & Esports Highlights",
+            gaming=True,
+            keywords=("valorant", "vct", "radiant", "immortal", "jett", "reyna", "ace", "clutch", "1v4", "1v5", "headshot", "spike"),
+            creators=("TenZ", "Tarik", "Subroza", "Aspas"),
+            search_queries=("valorant ace clutch", "valorant radiant highlights"),
+        ),
+        re.compile(r"\b(?:valorant|vct|radiant|spike|jett|reyna)\b", re.I),
+    ),
+    (
+        BrandProfile(
+            brand_key="sub_r6_siege",
+            brand_id="sub_r6_siege",
+            name="Rainbow Six Siege Clips",
+            topic="Rainbow Six Siege Ranked & Funny Moments",
+            gaming=True,
+            keywords=("rainbow six", "r6 siege", "r6s", "siege", "jynxzi", "beaulo", "spawnpeek", "1v5", "clutch", "ranked", "operator"),
+            creators=("Jynxzi", "Beaulo", "Spoit", "Marley"),
+            search_queries=("r6 siege clutch", "rainbow six funny moments"),
+        ),
+        re.compile(r"\b(?:rainbow\s+six|r6\s*siege|r6s|jynxzi|spawnpeek)\b", re.I),
+    ),
+    (
+        BrandProfile(
+            brand_key="sub_tarkov_extraction",
+            brand_id="sub_tarkov_extraction",
+            name="Extraction Shooter Raids",
+            topic="Escape from Tarkov & ARC Raiders Extraction FPS",
+            gaming=True,
+            keywords=("escape from tarkov", "tarkov", "eft", "arc raiders", "extraction", "raid", "scav", "pmc", "wipe", "loot", "pistol only"),
+            creators=("SkiiMaskTimmy", "LVNDMARK", "Pestily", "WillerZ"),
+            search_queries=("tarkov raid clutch", "arc raiders extraction clips"),
+        ),
+        re.compile(r"\b(?:tarkov|arc\s+raiders|extraction|scav|pmc|skiimasktimmy)\b", re.I),
+    ),
+    (
+        BrandProfile(
+            brand_key="sub_apex_cs2_fps",
+            brand_id="sub_apex_cs2_fps",
+            name="CS2 Apex & Warzone FPS",
+            topic="Counter-Strike 2, Apex Legends & Call of Duty Warzone",
+            gaming=True,
+            keywords=("cs2", "csgo", "counter-strike", "apex legends", "warzone", "call of duty", "fortnite", "overwatch", "headshot", "flick", "awp"),
+            creators=("Shroud", "ImperialHal", "s1mple", "aceu"),
+            search_queries=("cs2 awp clutch", "apex legends movement", "warzone squad wipe"),
+        ),
+        re.compile(r"\b(?:cs2|csgo|counter-strike|apex\s+legends|warzone|overwatch|black\s+ops|fortnite)\b", re.I),
+    ),
+    (
+        BrandProfile(
+            brand_key="sub_hololive_vtuber",
+            brand_id="sub_hololive_vtuber",
+            name="Hololive VTuber Highlights",
+            topic="Hololive EN JP ID VTubers & Live2D Streams",
+            gaming=False,
+            keywords=("hololive", "holoen", "holojp", "holoid", "vtuber", "live2d", "gawr gura", "pekora", "suisei", "calliope", "kobo", "fuwamoco", "kronii", "vrchat"),
+            creators=("Hoshimachi Suisei", "Usada Pekora", "Mori Calliope", "Kobo Kanaeru", "Gawr Gura"),
+            search_queries=("hololive funny clips", "vtuber stream moments"),
+        ),
+        re.compile(r"\b(?:hololive|holoen|holojp|holoid|vtuber|pekora|suisei|calliope|kobo|fuwamoco|kronii|gura|vrchat)\b", re.I),
+    ),
+    (
+        BrandProfile(
+            brand_key="sub_nba_nfl_sports",
+            brand_id="sub_nba_nfl_sports",
+            name="NBA & NFL Sports Debate",
+            topic="Basketball, Football, Boxing & Sports Commentary",
+            gaming=False,
+            keywords=("nba", "nfl", "espn", "basketball", "football", "boxing", "playoffs", "dunk", "touchdown", "lebron", "quarterback", "sports debate", "g2g"),
+            creators=("NBA", "NFL", "ESPN", "G2G Channel"),
+            search_queries=("nba playoff highlights", "nfl debate clips"),
+        ),
+        re.compile(r"\b(?:nba|nfl|espn|basketball|touchdown|playoffs|lebron|quarterback|boxing|madden|g2g)\b", re.I),
+    ),
+    (
+        BrandProfile(
+            brand_key="sub_irl_travel_stream",
+            brand_id="sub_irl_travel_stream",
+            name="IRL Travel & Streamer Chaos",
+            topic="Live IRL Streams, World Travel & Creator Reactions",
+            gaming=False,
+            keywords=("ishowspeed", "speed", "irl", "travel", "kai cenat", "adin ross", "just chatting", "world tour", "vlog", "reaction", "street"),
+            creators=("IShowSpeed", "Kai Cenat", "Adin Ross"),
+            search_queries=("ishowspeed irl travel", "irl stream funny moments"),
+        ),
+        re.compile(r"\b(?:ishowspeed|kaicenat|kai\s+cenat|adin\s+ross|irl|travel|tour|expedia)\b", re.I),
+    ),
+)
+
+_R2_HOLDOUT_BRANDS_DEFAULT: tuple[str, ...] = ("mobile_moba", "open_world_sandbox")
+
+
+def strip_topic_from_item_text(row: Mapping[str, Any]) -> str:
+    """Rebuild ``item_text`` WITHOUT ``| topic:`` so train/val 100% match ``eval.py`` and real FYP phone feeds."""
+    cap = clean_text(str(row.get("caption") or ""), 320)
+    return format_feed_item_text(
+        platform=str(row.get("platform") or ""),
+        author=str(row.get("author") or ""),
+        display_name=str(row.get("display_name") or ""),
+        caption=cap,
+        hashtags=extract_hashtags(cap),
+        audio=str(row.get("audio") or ""),
+        search_topic="",
+        ocr_text=str(row.get("ocr_text") or ""),
+    )
+
+
+def _expand_r2_hard_negatives(
+    rng: random.Random,
+    *,
+    ad_count: int = 900,
+    cosplay_count: int = 700,
+    off_niche_count: int = 900,
+) -> list[dict[str, Any]]:
+    """Generate diverse Round-2 ad, cosplay, and off-niche/homonym hard negatives (standard + sparse)."""
+    out: list[dict[str, Any]] = []
+    platforms = ("tiktok", "instagram", "youtube")
+
+    # 1. Realistic niche-bait & TikTok Shop / IG sponsored / YT affiliate ads (including hashtag-free sparse ads!)
+    ad_products = (
+        "RGB mechanical keyboard for Valorant", "Hololive acrylic stand & plushie bundle",
+        "wireless gaming headset with mic", "mobile phone cooling fan for MLBB and PUBG",
+        "retro NBA basketball jersey limited drop", "ergonomic mesh gaming chair",
+        "zero-sugar gamer energy hydration tub", "anime convention cosplay wig starter kit",
+        "ultralight honeycomb FPS gaming mouse", "travel neck pillow & carry-on organizer",
+        "portable 20000mAh fast charging powerbank", "vitamin C brightening face serum",
+        "gaming desk LED neon light bar", "high-speed VPN subscription for gamers",
+        "discounted game diamond top-up voucher", "cat-ear RGB streaming headphones",
+        "capture card 4K60 for console streamers", "custom controller thumb grips",
+    )
+    ad_ctas = (
+        "Tap the yellow basket below before stock runs out!",
+        "Checkout keranjang kuning sekarang mumpung diskon 65% gratis ongkir!",
+        "Paid partnership: use code SAVE30 at checkout for 30% off!",
+        "Sponsored deal — tap Shop Now and claim your free voucher today!",
+        "TikTok Shop flash sale ends tonight! Grab yours in the orange cart!",
+        "Link in bio to order with free shipping worldwide!",
+        "Install our partner app now and get $25 instant bonus!",
+        "Limited restock alert! Click the yellow bag right now!",
+    )
+    ad_hooks = (
+        "Stop scrolling if you play ranked!", "Best budget upgrade I found this week:",
+        "Promo murah meriah hari ini!", "TikTok made me buy this:", "Restock alert!",
+        "Why pay full price when you can grab this?", "Honest review — link in yellow cart:",
+        "Huge flash deal:", "",
+    )
+    ad_tags = (
+        "#tiktokshop #ad #sponsored #deal",
+        "#keranjangkuning #tiktokshop #promo #diskon",
+        "#shopnow #paidpartnership #affiliate",
+        "#tiktokmademebuyit #flashsale #ad",
+        "",  # Sparse hashtag-free ad so model never depends on hashtags!
+        "",
+    )
+    for idx in range(ad_count):
+        prod = rng.choice(ad_products)
+        cta = rng.choice(ad_ctas)
+        hook = rng.choice(ad_hooks)
+        tags = rng.choice(ad_tags)
+        author = f"r2hn_shop_{idx:04d}"
+        cap = clean_text(f"{hook} {prod}. {cta} {tags}", 320)
+        ocr = rng.choice(("SHOP NOW -60%", "YELLOW BASKET", "KERANJANG KUNING", "SPONSORED", "PAID PARTNERSHIP", ""))
+        out.append({
+            "platform": rng.choice(platforms),
+            "author": author,
+            "display_name": rng.choice((f"Deals Hub {idx}", f"Shop Official {idx}", "")),
+            "caption": cap,
+            "audio": rng.choice(("Promoted Music", "Sponsored Sound", f"original sound - {author}", "")),
+            "ocr_text": ocr,
+            "role": "ad",
+            "bucket": "negative_ad",
+            "ad_label": 1,
+            "quality_label": 0,
+            "is_sparse": not bool(tags),
+            "source": "r2_hard_neg_ad",
+            "clip_id": f"r2_ad_{idx:04d}",
+        })
+
+    # 2. Live-action cosplay / convention / wig / costest traps (VTuber, anime, FPS agents — standard + sparse!)
+    cos_chars = (
+        "Gawr Gura", "Hoshimachi Suisei", "Usada Pekora", "Sakura Miko", "Mori Calliope",
+        "Houshou Marine", "Kobo Kanaeru", "Fuwamoco", "Ouro Kronii", "Ironmouse",
+        "Shylily", "Jett from Valorant", "Viper Valorant", "Sage Valorant", "Ghost Call of Duty",
+        "Hu Tao", "Raiden Shogun", "Hatsune Miku", "Makima", "Nezuko", "Frieren", "2B NieR",
+    )
+    cos_acts = (
+        "cosplay wig styling tutorial step by step",
+        "IRL cosplay makeup transformation before and after",
+        "costest photoshoot backstage at",
+        "sewing my handmade cosplay costume for",
+        "trying on my new cosplay outfit in person for",
+        "EVA foam prop build and armor painting for",
+        "full convention cosplay walkaround at",
+        "cosplay contact lens and eyeliner guide for",
+    )
+    cos_events = ("Anime Expo", "Comic Con", "Comiket", "AFA Singapore", "Cosplay Matsuri", "Anime NYC", "the convention")
+    cos_tags = (
+        "#cosplay #cosplayer #irlcosplay #costest",
+        "#cosplaymakeup #wigstyling #animeexpo",
+        "#cosplaygirl #convention #cosplay",
+        "",  # Sparse hashtag-free cosplay!
+        "",
+    )
+    for idx in range(cosplay_count):
+        ch = rng.choice(cos_chars)
+        act = rng.choice(cos_acts)
+        ev = rng.choice(cos_events)
+        tags = rng.choice(cos_tags)
+        author = f"r2hn_cosplay_{idx:04d}"
+        cap = clean_text(f"My {ch} {act} {ev}! {tags}", 320)
+        ocr = rng.choice(("COSPLAY IRL", "COSTEST", "WIG TUTORIAL", "MAKEUP TRANSFORMATION", ""))
+        out.append({
+            "platform": rng.choice(platforms),
+            "author": author,
+            "display_name": rng.choice((f"Cosplay Studio {idx}", f"IRL Cosplay {idx}", "")),
+            "caption": cap,
+            "audio": rng.choice((f"original sound - {author}", "Trending Audio", "")),
+            "ocr_text": ocr,
+            "role": "cosplay",
+            "bucket": "negative_cosplay",
+            "ad_label": 0,
+            "quality_label": 1,
+            "is_sparse": not bool(tags),
+            "source": "r2_hard_neg_cosplay",
+            "clip_id": f"r2_cos_{idx:04d}",
+        })
+
+    # 3. Off-niche traps: non-VTuber anime/gacha, homonyms (holo/speed/timmy/g2g/clutch), lifestyle, pets, blank UI
+    off_templates: tuple[tuple[str, str, str, int], ...] = (
+        ("Genshin Impact Furina & Neuvillette Spiral Abyss floor 12 showcase C6R5 build", "gacha_edit", "GENSHIN IMPACT", 1),
+        ("Honkai Star Rail Acheron team rotation memory of chaos 0-cycle clear", "hsr_clips", "HONKAI STAR RAIL", 1),
+        ("Blue Archive Shiroko & Hina live2d lobby animation wallpaper edit", "ba_fanart", "BLUE ARCHIVE", 1),
+        ("Zenless Zone Zero Ellen Joe combat combo guide and disc build", "zzz_guide", "", 1),
+        ("Wuthering Waves Jinshi resonance liberation animation showcase", "wuwa_edits", "", 1),
+        ("Fate Grand Order Artoria Saber Noble Phantasm 4K AMV edit", "anime_amv", "", 1),
+        ("Demon Slayer Infinity Castle animation sakuga tribute edit", "anime_clips", "", 1),
+        ("Jujutsu Kaisen Gojo vs Sukuna manga panel animation edit", "jjk_edits", "", 1),
+        ("Holographic holo chrome gel nails tutorial with magnetic cat-eye polish", "holo_nails", "HOLO NAILS", 1),
+        ("Opening a vintage holographic holo foil Pokemon booster pack pull", "holo_cards", "", 1),
+        ("Highway dashcam driver ignores the 65 mph speed limit in heavy rain", "dashcam_daily", "", 1),
+        ("Testing 5G fiber internet upload and download speed test on my router", "tech_speed", "SPEED TEST", 1),
+        ("Timmy the golden retriever puppy steals my socks every single morning", "timmy_pup", "", 1),
+        ("Timmy the tabby kitten learns how to climb the living room cat tree", "timmy_cat", "", 1),
+        ("Sorry g2g gotta run to my dentist appointment talk later text story", "text_stories", "", 1),
+        ("Styling a vintage black leather evening clutch handbag for wedding season", "fashion_ootd", "", 1),
+        ("How to replace a worn manual transmission clutch pedal assembly at home", "auto_mechanic", "", 1),
+        ("Double rainbow over the mountain valley after a summer thunderstorm", "nature_walks", "", 1),
+        ("History documentary: how medieval castle siege towers actually worked", "history_docs", "", 1),
+        ("15 minute crispy garlic butter salmon and asparagus weeknight dinner recipe", "home_kitchen", "EASY RECIPE", 1),
+        ("No-bake matcha tiramisu dessert recipe with only four ingredients", "sweet_bakes", "", 1),
+        ("12 minute morning pilates core and glutes workout at home no equipment", "pilates_fit", "", 1),
+        ("Daily skincare routine for glass skin using gentle cleanser and sunscreen", "glow_routine", "", 1),
+        ("Monthly budget breakdown and index fund investing tips for beginners", "money_tips", "", 1),
+        ("Sleepy Scottish Fold kitten falls asleep inside a warm blanket", "cute_kittens", "", 1),
+        ("Weekend pottery wheel throwing ceramic mug studio vlog", "clay_studio", "", 1),
+        ("Loading video... please check your internet connection and retry", "ui_loader", "LOADING...", 0),
+        ("No internet connection. Tap to refresh feed.", "ui_offline", "RETRY", 0),
+    )
+    off_tags = ("#fyp #viral #trending", "#daily #lifestyle", "", "", "")
+    for idx in range(off_niche_count):
+        base_cap, prefix, ocr_hint, qual = off_templates[idx % len(off_templates)]
+        suffix = rng.choice(("", " Part 2!", " Watch till the end.", " Full breakdown.", " So satisfying."))
+        tags = rng.choice(off_tags) if qual == 1 else ""
+        author = f"r2hn_{prefix}_{idx:04d}"
+        cap = clean_text(f"{base_cap}{suffix} {tags}", 320)
+        out.append({
+            "platform": rng.choice(platforms),
+            "author": author,
+            "display_name": "" if qual == 0 else f"Creator {idx}",
+            "caption": cap,
+            "audio": "" if qual == 0 else rng.choice((f"original sound - {author}", "Chill LoFi", "")),
+            "ocr_text": ocr_hint if rng.random() < 0.45 else "",
+            "role": "off_niche",
+            "bucket": "negative_off_niche",
+            "ad_label": 0,
+            "quality_label": qual,
+            "is_sparse": not bool(tags),
+            "source": "r2_hard_neg_off_niche",
+            "clip_id": f"r2_off_{idx:04d}",
+        })
+
+    return out
+
+
+def enhance_r2_train_val_splits(
+    data_dir: Path = DEFAULT_OUTPUT_DIR,
+    *,
+    seed: int = 20261218,
+    holdout_brands: tuple[str, ...] = _R2_HOLDOUT_BRANDS_DEFAULT,
+    ad_count: int = 900,
+    cosplay_count: int = 700,
+    off_niche_count: int = 900,
+) -> dict[str, Any]:
+    """Upgrade Round-1 train/val splits for Round 2 while keeping ``frozen_test/`` 100% immutable.
+
+    Key Round-2 fixes baked into train/val:
+    1. Rebuilds ``item_text`` WITHOUT ``| topic:`` on train/val/brand_holdout to match ``eval.py`` and real FYP feeds.
+    2. Holds out ``holdout_brands`` (default: ``mobile_moba``, ``open_world_sandbox``) completely from ``train_text.jsonl``
+       into ``val_brand_holdout_text.jsonl`` for realistic unseen-brand threshold calibration (0 overlap with train & frozen_test).
+    3. Adds sparse cross-brand hard negatives (eliminating the "no hashtag/short caption = positive" shortcut).
+    4. Adds train-side sub-brand positives + fine-grained cross-sub-brand negatives so the cross-encoder learns true semantic matching.
+    5. Expands curated ad, cosplay, and off-niche/homonym hard negatives across train and val/brand_holdout.
+    6. Re-verifies ``frozen_manifest.json`` SHA-256 and ``audit_zero_leakage`` (0 overlap across all axes).
+    """
+    from ml.niche_specialist.colab.env_bootstrap import verify_sha256_manifest
+
+    rng = random.Random(seed)
+    profiles = load_brand_profiles()
+    frozen_dir = data_dir / FROZEN_TEST_SUBDIR
+    frozen_manifest = frozen_dir / "frozen_manifest.json"
+    if frozen_manifest.is_file():
+        ok_pre, errs_pre = verify_sha256_manifest(frozen_dir, frozen_manifest)
+        if not ok_pre:
+            raise RuntimeError(f"Frozen holdout failed pre-check SHA-256 verification: {errs_pre}")
+
+    frozen_text = read_jsonl(frozen_dir / "frozen_test_text.jsonl")
+    frozen_vision = read_jsonl(frozen_dir / "frozen_test_vision.jsonl")
+    if not frozen_text:
+        raise FileNotFoundError(f"Missing frozen_test_text.jsonl at {frozen_dir}")
+
+    # Load existing train/val (filter out any prior r2_* synthetic sources so re-runs stay clean)
+    raw_train = [r for r in read_jsonl(data_dir / "train_text.jsonl") if not str(r.get("source") or "").startswith("r2_")]
+    raw_val = [r for r in read_jsonl(data_dir / "val_text.jsonl") if not str(r.get("source") or "").startswith("r2_")]
+    raw_bh = [r for r in read_jsonl(data_dir / "val_brand_holdout_text.jsonl") if not str(r.get("source") or "").startswith("r2_")]
+    if raw_bh:
+        raw_val.extend(raw_bh)
+
+    holdout_set = {b.strip().lower() for b in holdout_brands if b.strip()}
+    known_brands = sorted(k for k, p in profiles.items() if not p.unseen_holdout_brand)
+    train_core_brands = [b for b in known_brands if b not in holdout_set]
+    holdout_brand_list = [b for b in known_brands if b in holdout_set]
+
+    def _forbidden_keys(rows: Sequence[Mapping[str, Any]]) -> tuple[set[str], set[str], set[str], set[str]]:
+        grps = {str(r.get("group_id") or "") for r in rows if r.get("group_id")}
+        crs = {
+            norm_handle(str(r.get("author") or ""))
+            for r in rows
+            if norm_handle(str(r.get("author") or "")) not in ("", "unknown", "anon")
+        }
+        caps = {
+            clean_text(str(r.get("caption") or ""), 200).lower()
+            for r in rows
+            if len(clean_text(str(r.get("caption") or ""), 200)) >= 24
+        }
+        sids = {str(r.get("sample_id") or "") for r in rows if r.get("sample_id")}
+        return grps, crs, caps, sids
+
+    fz_grps, fz_crs, fz_caps, fz_sids = _forbidden_keys(frozen_text)
+
+    def _normalize_row(row: Mapping[str, Any], *, is_brand_holdout: bool = False) -> dict[str, Any]:
+        rec = dict(row)
+        rec["item_text"] = strip_topic_from_item_text(rec)
+        rec["is_brand_holdout"] = bool(is_brand_holdout)
+        return rec
+
+    # Identify groups that are positive ONLY for holdout_brands (not positive for any core train brand),
+    # and move those groups cleanly out of train into val_brand_holdout so brand-holdout gets rich positives
+    # while keeping ZERO group/creator overlap with train!
+    core_pos_grps = {
+        str(r.get("group_id") or "")
+        for r in raw_train
+        if int(r.get("niche_label", 0)) == 1 and str(r.get("brand_key") or "") not in holdout_set
+    }
+    core_pos_crs = {
+        norm_handle(str(r.get("author") or ""))
+        for r in raw_train
+        if int(r.get("niche_label", 0)) == 1
+        and str(r.get("brand_key") or "") not in holdout_set
+        and norm_handle(str(r.get("author") or "")) not in ("", "unknown", "anon")
+    }
+    holdout_only_grps = {
+        str(r.get("group_id") or "")
+        for r in raw_train
+        if int(r.get("niche_label", 0)) == 1
+        and str(r.get("brand_key") or "") in holdout_set
+        and str(r.get("group_id") or "") not in core_pos_grps
+        and norm_handle(str(r.get("author") or "")) not in core_pos_crs
+    }
+    holdout_only_crs = {
+        norm_handle(str(r.get("author") or ""))
+        for r in raw_train
+        if str(r.get("group_id") or "") in holdout_only_grps
+        and norm_handle(str(r.get("author") or "")) not in ("", "unknown", "anon")
+    }
+
+    # Partition base train into core-train vs brand-holdout val
+    train_rows: list[dict[str, Any]] = []
+    bh_candidates_from_train: list[dict[str, Any]] = []
+    for r in raw_train:
+        bk = str(r.get("brand_key") or "")
+        gid = str(r.get("group_id") or "")
+        cr = norm_handle(str(r.get("author") or ""))
+        if gid in holdout_only_grps or (cr and cr in holdout_only_crs):
+            if bk in holdout_set and int(r.get("niche_label", 0)) == 1:
+                bh_candidates_from_train.append(_normalize_row(r, is_brand_holdout=True))
+            continue
+        if bk in holdout_set:
+            continue
+        train_rows.append(_normalize_row(r, is_brand_holdout=False))
+
+    val_known_rows: list[dict[str, Any]] = []
+    val_bh_rows: list[dict[str, Any]] = []
+    for r in raw_val:
+        bk = str(r.get("brand_key") or "")
+        if bk in holdout_set:
+            val_bh_rows.append(_normalize_row(r, is_brand_holdout=True))
+        else:
+            val_known_rows.append(_normalize_row(r, is_brand_holdout=False))
+
+    # Keep only brand-holdout positives from old train whose group/creator/caption NEVER appear in core train or frozen_test
+    tr_grps, tr_crs, tr_caps, _ = _forbidden_keys(train_rows)
+    for r in bh_candidates_from_train:
+        gid = str(r.get("group_id") or "")
+        cr = norm_handle(str(r.get("author") or ""))
+        cp = clean_text(str(r.get("caption") or ""), 200).lower()
+        if gid in tr_grps or gid in fz_grps:
+            continue
+        if cr and (cr in tr_crs or cr in fz_crs):
+            continue
+        if len(cp) >= 24 and (cp in tr_caps or cp in fz_caps):
+            continue
+        val_bh_rows.append(r)
+
+    seen_ids: set[str] = {
+        str(r.get("sample_id") or "")
+        for r in (*train_rows, *val_known_rows, *val_bh_rows, *frozen_text)
+    }
+
+    def _make_pair(
+        *,
+        split_tag: str,
+        prof: BrandProfile,
+        src_row: Mapping[str, Any],
+        niche_label: int,
+        ad_label: int,
+        quality_label: int,
+        bucket: str,
+        source: str,
+        is_sparse: bool,
+        is_brand_holdout: bool,
+    ) -> dict[str, Any] | None:
+        cap = clean_text(str(src_row.get("caption") or ""), 320)
+        author = norm_handle(str(src_row.get("author") or ""))
+        disp = clean_text(str(src_row.get("display_name") or ""), 80)
+        audio = clean_text(str(src_row.get("audio") or ""), 100)
+        ocr = clean_text(str(src_row.get("ocr_text") or ""), 180)
+        plat = str(src_row.get("platform") or "tiktok").lower()
+        gid = str(src_row.get("group_id") or make_group_id(author=author, clip_id=str(src_row.get("clip_id") or ""), caption=cap))
+        sid = stable_hash_id("r2", split_tag, prof.brand_key, gid, bucket, cap[:120], author, str(int(is_sparse)), length=16)
+        if sid in seen_ids or sid in fz_sids:
+            return None
+        seen_ids.add(sid)
+        item_text = format_feed_item_text(
+            platform=plat,
+            author=author,
+            display_name=disp,
+            caption=cap,
+            hashtags=extract_hashtags(cap),
+            audio=audio,
+            search_topic="",
+            ocr_text=ocr,
+        )
+        rec = TextSample(
+            sample_id=sid,
+            group_id=gid,
+            brand_key=prof.brand_key,
+            brand_summary=prof.summary_text(),
+            item_text=item_text,
+            platform=plat,
+            author=author,
+            display_name=disp,
+            caption=cap,
+            audio=audio,
+            ocr_text=ocr,
+            niche_label=int(niche_label),
+            ad_sponsor_label=int(ad_label),
+            quality_label=int(quality_label),
+            bucket=bucket,
+            source=source,
+            is_caption_sparse=bool(is_sparse),
+            is_unseen_brand=False,
+            extra_keywords=prof.keywords[:15],
+        ).to_dict()
+        rec["is_brand_holdout"] = bool(is_brand_holdout)
+        return rec
+
+    def _brands_overlap(b1: str, b2: str) -> bool:
+        if b1 == b2:
+            return True
+        if {b1, b2} <= {"42637bcb", "fps_esports"}:
+            return True
+        if {b1, b2} <= {"a3fbbea9", "unseen_indie_vtuber_en"}:
+            return True
+        return False
+
+    # 1. Enrich TRAIN with:
+    #    (a) Sparse cross-brand hard negatives (fixes "no hashtag = positive" shortcut!)
+    #    (b) Additional standard cross-brand hard negatives
+    #    (c) Sub-brand positives + cross-sub-brand hard negatives (forces true brand-summary semantic cross-attention!)
+    train_additions: list[dict[str, Any]] = []
+    sub_profiles_all = [sp for sp, _ in R2_SUB_BRAND_PROFILES]
+    for r in list(train_rows):
+        bkey = str(r.get("brand_key") or "")
+        bucket = str(r.get("bucket") or "")
+        if bucket == "positive_sparse":
+            alt = [b for b in train_core_brands if not _brands_overlap(bkey, b)]
+            for neg_b in rng.sample(alt, k=min(2, len(alt))):
+                pair = _make_pair(
+                    split_tag="train",
+                    prof=profiles[neg_b],
+                    src_row=r,
+                    niche_label=0,
+                    ad_label=0,
+                    quality_label=int(r.get("quality_label", 1)),
+                    bucket="negative_cross_brand",
+                    source="r2_sparse_cross_brand",
+                    is_sparse=True,
+                    is_brand_holdout=False,
+                )
+                if pair is not None:
+                    train_additions.append(pair)
+        elif bucket == "positive_standard":
+            alt = [b for b in train_core_brands if not _brands_overlap(bkey, b)]
+            if alt:
+                neg_b = rng.choice(alt)
+                pair = _make_pair(
+                    split_tag="train",
+                    prof=profiles[neg_b],
+                    src_row=r,
+                    niche_label=0,
+                    ad_label=0,
+                    quality_label=int(r.get("quality_label", 1)),
+                    bucket="negative_cross_brand",
+                    source="r2_extra_cross_brand",
+                    is_sparse=False,
+                    is_brand_holdout=False,
+                )
+                if pair is not None:
+                    train_additions.append(pair)
+
+            # Sub-brand semantic diversity on ~35% of matching standard positives
+            if rng.random() < 0.35:
+                blob = f"{r.get('author', '')} {r.get('caption', '')} {r.get('ocr_text', '')}"
+                matched_subs = [sp for sp, pat in R2_SUB_BRAND_PROFILES if pat.search(blob)]
+                if len(matched_subs) == 1:
+                    pos_sp = matched_subs[0]
+                    p_pos = _make_pair(
+                        split_tag="train",
+                        prof=pos_sp,
+                        src_row=r,
+                        niche_label=1,
+                        ad_label=0,
+                        quality_label=int(r.get("quality_label", 1)),
+                        bucket="positive_standard",
+                        source="r2_sub_brand_pos",
+                        is_sparse=False,
+                        is_brand_holdout=False,
+                    )
+                    if p_pos is not None:
+                        train_additions.append(p_pos)
+                    neg_subs = [sp for sp in sub_profiles_all if sp.brand_key != pos_sp.brand_key]
+                    if neg_subs:
+                        neg_sp = rng.choice(neg_subs)
+                        p_neg = _make_pair(
+                            split_tag="train",
+                            prof=neg_sp,
+                            src_row=r,
+                            niche_label=0,
+                            ad_label=0,
+                            quality_label=int(r.get("quality_label", 1)),
+                            bucket="negative_cross_brand",
+                            source="r2_sub_brand_cross_neg",
+                            is_sparse=False,
+                            is_brand_holdout=False,
+                        )
+                        if p_neg is not None:
+                            train_additions.append(p_neg)
+    train_rows.extend(train_additions)
+
+    # 2. Enrich VAL (known brands) with sparse cross-brand negatives
+    val_known_add: list[dict[str, Any]] = []
+    for r in list(val_known_rows):
+        if r.get("bucket") == "positive_sparse":
+            bkey = str(r.get("brand_key") or "")
+            alt = [b for b in train_core_brands if not _brands_overlap(bkey, b)]
+            for neg_b in rng.sample(alt, k=min(2, len(alt))):
+                pair = _make_pair(
+                    split_tag="val",
+                    prof=profiles[neg_b],
+                    src_row=r,
+                    niche_label=0,
+                    ad_label=0,
+                    quality_label=int(r.get("quality_label", 1)),
+                    bucket="negative_cross_brand",
+                    source="r2_sparse_cross_brand",
+                    is_sparse=True,
+                    is_brand_holdout=False,
+                )
+                if pair is not None:
+                    val_known_add.append(pair)
+    val_known_rows.extend(val_known_add)
+
+    # 3. Enrich VAL_BRAND_HOLDOUT (unseen calibration brands: mobile_moba + open_world_sandbox)
+    #    with hard cross-brand negatives (using val_known positives + inter-holdout pairs) & veto negatives!
+    val_bh_add: list[dict[str, Any]] = []
+    if holdout_brand_list:
+        # Pair holdout positives against the OTHER holdout brand as gaming-vs-gaming cross-brand negative
+        for r in list(val_bh_rows):
+            if int(r.get("niche_label", 0)) == 1:
+                bkey = str(r.get("brand_key") or "")
+                other_hb = [b for b in holdout_brand_list if b != bkey]
+                for neg_b in other_hb:
+                    pair = _make_pair(
+                        split_tag="val_bh",
+                        prof=profiles[neg_b],
+                        src_row=r,
+                        niche_label=0,
+                        ad_label=0,
+                        quality_label=int(r.get("quality_label", 1)),
+                        bucket="negative_cross_brand",
+                        source="r2_bh_inter_cross_brand",
+                        is_sparse=bool(r.get("is_caption_sparse")),
+                        is_brand_holdout=True,
+                    )
+                    if pair is not None:
+                        val_bh_add.append(pair)
+
+        # Pair val_known positives (already disjoint from train & frozen_test!) against holdout brands
+        seen_val_pos_gid: set[tuple[str, str]] = set()
+        for r in val_known_rows:
+            if int(r.get("niche_label", 0)) != 1:
+                continue
+            key_g = (str(r.get("group_id") or ""), str(r.get("bucket") or ""))
+            if key_g in seen_val_pos_gid:
+                continue
+            seen_val_pos_gid.add(key_g)
+            for neg_b in holdout_brand_list:
+                # Skip Speed GTA V items against open_world_sandbox to avoid label noise
+                if str(r.get("brand_key")) == "a271b3cb" and neg_b == "open_world_sandbox" and "gta" in str(r.get("caption") or "").lower():
+                    continue
+                pair = _make_pair(
+                    split_tag="val_bh",
+                    prof=profiles[neg_b],
+                    src_row=r,
+                    niche_label=0,
+                    ad_label=0,
+                    quality_label=int(r.get("quality_label", 1)),
+                    bucket="negative_cross_brand",
+                    source="r2_bh_cross_brand",
+                    is_sparse=bool(r.get("is_caption_sparse")),
+                    is_brand_holdout=True,
+                )
+                if pair is not None:
+                    val_bh_add.append(pair)
+
+        # Pair val_known veto negatives (ad/cosplay/off_niche) against holdout brands
+        seen_val_veto: set[str] = set()
+        for r in val_known_rows:
+            if str(r.get("bucket") or "") not in ("negative_ad", "negative_cosplay", "negative_off_niche"):
+                continue
+            gid = str(r.get("group_id") or "")
+            if gid in seen_val_veto:
+                continue
+            seen_val_veto.add(gid)
+            for hb in holdout_brand_list:
+                pair = _make_pair(
+                    split_tag="val_bh",
+                    prof=profiles[hb],
+                    src_row=r,
+                    niche_label=0,
+                    ad_label=int(r.get("ad_sponsor_label", 0)),
+                    quality_label=int(r.get("quality_label", 1)),
+                    bucket=str(r.get("bucket")),
+                    source="r2_bh_veto_neg",
+                    is_sparse=bool(r.get("is_caption_sparse")),
+                    is_brand_holdout=True,
+                )
+                if pair is not None:
+                    val_bh_add.append(pair)
+    val_bh_rows.extend(val_bh_add)
+
+    # 4. Expand Round-2 curated hard negatives (80% train / 20% val + val_brand_holdout, unique groups!)
+    r2_hn = _expand_r2_hard_negatives(
+        rng,
+        ad_count=ad_count,
+        cosplay_count=cosplay_count,
+        off_niche_count=off_niche_count,
+    )
+    for item in r2_hn:
+        gid = make_group_id(author=item["author"], clip_id=item["clip_id"], caption=item["caption"])
+        cp = clean_text(item["caption"], 200).lower()
+        if gid in fz_grps or item["author"] in fz_crs or (len(cp) >= 24 and cp in fz_caps):
+            continue
+        item["group_id"] = gid
+        # Deterministic 80% train / 20% val+brand_holdout split by group_id (0% overlap!)
+        split_bucket = assign_group_split(gid, is_unseen_brand=False, seed=seed + 7, val_ratio=0.20, test_ratio=0.0)
+        if split_bucket == "train":
+            chosen = rng.sample(train_core_brands, k=min(3, len(train_core_brands)))
+            if item["bucket"] == "negative_cosplay" and "a3fbbea9" in train_core_brands and "a3fbbea9" not in chosen:
+                chosen[0] = "a3fbbea9"
+            for bk in chosen:
+                pair = _make_pair(
+                    split_tag="train",
+                    prof=profiles[bk],
+                    src_row=item,
+                    niche_label=0,
+                    ad_label=int(item["ad_label"]),
+                    quality_label=int(item["quality_label"]),
+                    bucket=str(item["bucket"]),
+                    source=str(item["source"]),
+                    is_sparse=bool(item["is_sparse"]),
+                    is_brand_holdout=False,
+                )
+                if pair is not None:
+                    train_rows.append(pair)
+        else:
+            # Put in both known-brand val and brand-holdout val (same val-side group, strictly disjoint from train & frozen_test!)
+            chosen_known = rng.sample(train_core_brands, k=min(2, len(train_core_brands)))
+            if item["bucket"] == "negative_cosplay" and "a3fbbea9" in train_core_brands and "a3fbbea9" not in chosen_known:
+                chosen_known[0] = "a3fbbea9"
+            for bk in chosen_known:
+                pair = _make_pair(
+                    split_tag="val",
+                    prof=profiles[bk],
+                    src_row=item,
+                    niche_label=0,
+                    ad_label=int(item["ad_label"]),
+                    quality_label=int(item["quality_label"]),
+                    bucket=str(item["bucket"]),
+                    source=str(item["source"]),
+                    is_sparse=bool(item["is_sparse"]),
+                    is_brand_holdout=False,
+                )
+                if pair is not None:
+                    val_known_rows.append(pair)
+            for hb in holdout_brand_list:
+                pair = _make_pair(
+                    split_tag="val_bh",
+                    prof=profiles[hb],
+                    src_row=item,
+                    niche_label=0,
+                    ad_label=int(item["ad_label"]),
+                    quality_label=int(item["quality_label"]),
+                    bucket=str(item["bucket"]),
+                    source=str(item["source"]),
+                    is_sparse=bool(item["is_sparse"]),
+                    is_brand_holdout=True,
+                )
+                if pair is not None:
+                    val_bh_rows.append(pair)
+
+    # 5. Enforce strict zero-leakage between train, (val + val_brand_holdout), and frozen_test!
+    combined_val = val_known_rows + val_bh_rows
+    cleaned = _enforce_strict_zero_leakage({"train": train_rows, "val": combined_val, "frozen_test": frozen_text})
+    clean_train = [r for r in cleaned["train"] if str(r.get("brand_key") or "") not in holdout_set]
+    clean_val_all = cleaned["val"]
+    clean_val_known = [r for r in clean_val_all if not bool(r.get("is_brand_holdout"))]
+    clean_val_bh = [r for r in clean_val_all if bool(r.get("is_brand_holdout"))]
+
+    text_audit = audit_zero_leakage(clean_train, clean_val_all, frozen_text)
+    bh_audit = audit_zero_leakage(clean_train, clean_val_bh, frozen_text)
+    if not text_audit["passed"]:
+        raise RuntimeError(f"Round-2 text zero-leakage audit FAILED: {text_audit}")
+    if not bh_audit["passed"]:
+        raise RuntimeError(f"Round-2 brand-holdout zero-leakage audit FAILED: {bh_audit}")
+    if any(str(r.get("brand_key") or "") in holdout_set for r in clean_train):
+        raise RuntimeError(f"Holdout brands {sorted(holdout_set)} leaked into train_text!")
+
+    # Write ONLY train/val/brand_holdout + stats + dataset_manifest (NEVER touch frozen_test/!)
+    write_jsonl(data_dir / "train_text.jsonl", clean_train)
+    write_jsonl(data_dir / "val_text.jsonl", clean_val_known)
+    write_jsonl(data_dir / "val_brand_holdout_text.jsonl", clean_val_bh)
+
+    train_vision = read_jsonl(data_dir / "train_vision.jsonl")
+    val_vision = read_jsonl(data_dir / "val_vision.jsonl")
+    vision_audit = audit_zero_leakage(train_vision, val_vision, frozen_vision)
+    if not vision_audit["passed"]:
+        raise RuntimeError(f"Vision zero-leakage audit FAILED: {vision_audit}")
+
+    all_text = clean_train + clean_val_known + clean_val_bh + frozen_text
+    all_vis = train_vision + val_vision + frozen_vision
+    stats = {
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "round": 2,
+        "seed": seed,
+        "brand_holdout_calibration_brands": sorted(holdout_brand_list),
+        "topic_field_stripped_train_val": True,
+        "text_counts": {
+            "train": len(clean_train),
+            "val": len(clean_val_known),
+            "val_brand_holdout": len(clean_val_bh),
+            "frozen_test": len(frozen_text),
+        },
+        "text_total": len(all_text),
+        "vision_counts": {
+            "train": len(train_vision),
+            "val": len(val_vision),
+            "frozen_test": len(frozen_vision),
+        },
+        "vision_total": len(all_vis),
+        "text_by_source": dict(Counter(r["source"] for r in all_text)),
+        "text_by_bucket": dict(Counter(r["bucket"] for r in all_text)),
+        "text_train_by_bucket": dict(Counter(r["bucket"] for r in clean_train)),
+        "text_val_by_bucket": dict(Counter(r["bucket"] for r in clean_val_known)),
+        "text_val_brand_holdout_by_bucket": dict(Counter(r["bucket"] for r in clean_val_bh)),
+        "text_by_brand": dict(Counter(r["brand_key"] for r in all_text)),
+        "vision_by_class": dict(Counter(r["visual_class"] for r in all_vis)),
+        "vision_by_source": dict(Counter(r["source"] for r in all_vis)),
+        "text_leakage_audit": text_audit,
+        "brand_holdout_leakage_audit": bh_audit,
+        "vision_leakage_audit": vision_audit,
+        "colab_vision_download_ready": sum(1 for r in train_vision + val_vision if r.get("image_url")),
+    }
+    stats_path = data_dir / "harvest_stats.json"
+    stats_path.write_text(json.dumps(stats, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Update dataset_manifest.json (strictly excludes frozen_test/)
+    train_val_files = [
+        data_dir / "train_text.jsonl",
+        data_dir / "val_text.jsonl",
+        data_dir / "val_brand_holdout_text.jsonl",
+        data_dir / "train_vision.jsonl",
+        data_dir / "val_vision.jsonl",
+        stats_path,
+    ]
+    ds_manifest = {
+        "schema_version": 1,
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "specialist": "m1_niche",
+        "round": 2,
+        "file_count": len(train_val_files),
+        "total_bytes": sum(p.stat().st_size for p in train_val_files),
+        "metadata": {
+            "text_train": len(clean_train),
+            "text_val": len(clean_val_known),
+            "text_val_brand_holdout": len(clean_val_bh),
+            "vision_train": len(train_vision),
+            "vision_val": len(val_vision),
+            "brand_holdout_calibration_brands": sorted(holdout_brand_list),
+            "frozen_test_excluded": True,
+        },
+        "files": [
+            {"path": p.relative_to(data_dir).as_posix(), "size_bytes": int(p.stat().st_size), "sha256": _sha256_file(p)}
+            for p in sorted(train_val_files)
+        ],
+    }
+    (data_dir / "dataset_manifest.json").write_text(json.dumps(ds_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    # Post-verify frozen_manifest.json unchanged byte-for-byte
+    if frozen_manifest.is_file():
+        ok_post, errs_post = verify_sha256_manifest(frozen_dir, frozen_manifest)
+        if not ok_post:
+            raise RuntimeError(f"Frozen holdout modified unexpectedly: {errs_post}")
+
+    return stats
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Harvest local + free public multi-niche datasets for M1.")
     ap.add_argument("--robotapp-data-dir", type=Path, default=DEFAULT_ROBOTAPP_DATA_DIR)
     ap.add_argument("--clipmaker-data-dir", type=Path, default=DEFAULT_CLIPMAKER_DATA_DIR)
     ap.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     ap.add_argument("--offline", action="store_true", help="Skip public Twitch/YouTube/HF requests (local files only)")
+    ap.add_argument("--enhance-r2", action="store_true", help="Enhance copied Round-1 train/val splits for Round 2 without touching frozen_test/")
     ap.add_argument("--seed", type=int, default=20261217)
     ap.add_argument("--target-min-text-pairs", type=int, default=26000)
     args = ap.parse_args(argv)
+
+    if args.enhance_r2:
+        stats = enhance_r2_train_val_splits(data_dir=args.output_dir, seed=args.seed)
+        print(json.dumps({
+            "round": 2,
+            "text_counts": stats["text_counts"],
+            "vision_counts": stats["vision_counts"],
+            "text_train_by_bucket": stats["text_train_by_bucket"],
+            "text_val_by_bucket": stats["text_val_by_bucket"],
+            "text_val_brand_holdout_by_bucket": stats["text_val_brand_holdout_by_bucket"],
+            "brand_holdout_calibration_brands": stats["brand_holdout_calibration_brands"],
+            "text_leakage_passed": stats["text_leakage_audit"]["passed"],
+            "brand_holdout_leakage_passed": stats["brand_holdout_leakage_audit"]["passed"],
+            "vision_leakage_passed": stats["vision_leakage_audit"]["passed"],
+        }, indent=2))
+        return 0
 
     stats, _ = run_harvest(
         robotapp_data_dir=args.robotapp_data_dir,
