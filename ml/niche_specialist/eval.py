@@ -112,11 +112,17 @@ def _percentile(values: Sequence[float], pct: float) -> float:
 def evaluate_niche_core_text(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Benchmark existing deterministic ``robotapp.warmup.creators`` / ``niche_core`` on frozen text holdout."""
     from ml.niche_specialist.harvest import load_brand_profiles
-    from robotapp.warmup import creators, niche_core
+    from robotapp.warmup import creators
+
+    try:
+        from robotapp.warmup import niche_core
+    except ImportError:
+        niche_core = None  # type: ignore[assignment]
 
     profiles = load_brand_profiles()
-    # Ensure presets/brands are loaded once before benchmark
-    creators._refresh_brands()
+    # Ensure presets/brands are loaded once before benchmark (when brand_files/niche_core exist)
+    if hasattr(creators, "_refresh_brands"):
+        creators._refresh_brands()
 
     y_true: list[int] = []
     y_pred: list[int] = []
@@ -136,11 +142,11 @@ def evaluate_niche_core_text(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any
     by_brand_true: dict[str, list[int]] = {}
     by_brand_pred: dict[str, list[int]] = {}
 
-    orig_hook = niche_core._BRAND_REFRESH_HOOK
+    orig_hook = getattr(niche_core, "_BRAND_REFRESH_HOOK", None) if niche_core is not None else None
     try:
         for idx, r in enumerate(rows):
             # Measure true production latency (with refresh hook) on first 400 rows, then skip redundant stat() refresh
-            if idx == 400:
+            if idx == 400 and niche_core is not None:
                 niche_core._BRAND_REFRESH_HOOK = None
 
             bkey = str(r.get("brand_key") or "")
@@ -192,7 +198,8 @@ def evaluate_niche_core_text(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any
                 veto_neg_true.append(0)
                 veto_neg_pred.append(pred)
     finally:
-        niche_core._BRAND_REFRESH_HOOK = orig_hook
+        if niche_core is not None:
+            niche_core._BRAND_REFRESH_HOOK = orig_hook
 
     # Also build balanced caption-sparse + unseen evaluation slice (sparse/unseen positives + hard off-niche/ad/cosplay negatives)
     su_bal_true = sparse_unseen_true + veto_neg_true
