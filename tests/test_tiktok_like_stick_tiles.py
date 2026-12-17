@@ -120,3 +120,15 @@ def test_tiktok_like_stick_still_fails_closed_when_liked_tab_empty_or_unmatched(
         worker._check_like_stick()
     assert exc.value.kind == "action_blocked"
     assert screen.opened_tiles == 0
+
+
+def test_tiktok_like_stick_nav_miss_does_not_false_trigger_action_blocked(tmp_path: Path) -> None:
+    screen = _LikedGridScreen(liked_creator="poofypossum")
+    worker, events = _make_worker(tmp_path, screen)
+    worker.poster = SimpleNamespace(_tap_nav=lambda _tab: False)
+
+    assert worker._check_like_stick() is False
+    gate = [e for e in events if e.get("t") == "gate" and e.get("name") == "like_stick_check"][-1]
+    assert gate["ok"] is False
+    assert "nav_miss" in str(gate.get("reason") or "")
+    assert not any(e.get("t") == "needs" and e.get("kind") == "action_blocked" for e in events)

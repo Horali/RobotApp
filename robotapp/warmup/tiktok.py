@@ -184,11 +184,27 @@ class TikTokWarmup:
 
         self.driver.emit({"t": "step", "job": self.spec.job_id, "name": "like_stick_check", "hints": len(hints)})
         liked_texts: list[str] = []
+        entered_liked_tab = False
         width, height = self.screen.size()
         try:
-            if self.poster._tap_nav("Profile"):
-                self.driver.sleep(1.5)
-                self._dismiss_play_sheet()
+            on_profile = False
+            for _ in range(3):
+                self._dismiss_overlays()
+                cur_els = filter_app_elements(self.screen.elements())
+                if any(
+                    e.resource_id.endswith(":id/ta5")
+                    or any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "likes tab"))
+                    for e in cur_els
+                ):
+                    on_profile = True
+                    break
+                if self.poster._tap_nav("Profile"):
+                    self.driver.sleep(1.8)
+                    self._dismiss_play_sheet()
+                    on_profile = True
+                    break
+                self.driver.sleep(1.0)
+            if on_profile:
                 p_els = filter_app_elements(self.screen.elements())
                 liked_tab = (
                     next(
@@ -201,14 +217,14 @@ class TikTokWarmup:
                     )
                     or find(p_els, "Liked")
                 )
-                if liked_tab is not None:
-                    self.driver.safe_tap(liked_tab)
+                if liked_tab is not None and self.driver.safe_tap(liked_tab):
+                    entered_liked_tab = True
                     self.driver.sleep(1.8)
                 tab_els = filter_app_elements(self.screen.elements())
                 liked_texts = [f"{e.text} {e.desc}".strip() for e in tab_els if (e.text or e.desc)]
                 tab_low = " ".join(liked_texts).lower()
                 is_empty_tab = any(m in tab_low for m in ("no liked videos", "videos you like will appear here"))
-                if not is_empty_tab and not evaluate_like_stick(hints, liked_texts).get("ok"):
+                if entered_liked_tab and not is_empty_tab and not evaluate_like_stick(hints, liked_texts).get("ok"):
                     # TikTok's Liked tab renders a 3-column thumbnail grid with view counts only (no creator/caption);
                     # open up to 5 tiles to verify actual liked creator/caption metadata strictly against hints.
                     tiles = self._profile_tiles(tab_els, width, height)
@@ -231,8 +247,26 @@ class TikTokWarmup:
                         self.driver.sleep(1.1)
                         if evaluate_like_stick(hints, liked_texts).get("ok"):
                             break
+                if not entered_liked_tab:
+                    log.warning(
+                        "tiktok like_stick_check: could not find Liked tab on Profile; p_els=%s",
+                        [(e.resource_id.rsplit("/", 1)[-1], e.desc[:28], e.text[:28]) for e in p_els if e.desc or e.text][:14],
+                    )
+            else:
+                log.warning("tiktok like_stick_check: could not open Profile tab after 3 attempts")
         finally:
             self._return_to_foryou()
+
+        if not entered_liked_tab:
+            verdict = {
+                "checked": len(hints),
+                "stuck": 0,
+                "ok": False,
+                "reason": "Like-Stick Check inconclusive: could not open Profile/Liked tab (nav_miss)",
+            }
+            self.driver.like_stick_ok = False
+            self.driver.emit({"t": "gate", "name": "like_stick_check", **verdict})
+            return False
 
         verdict = evaluate_like_stick(hints, liked_texts)
         ok = bool(verdict["ok"])
