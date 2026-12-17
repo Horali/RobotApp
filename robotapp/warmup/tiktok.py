@@ -302,14 +302,25 @@ class TikTokWarmup:
                         self.driver.sleep(2.0)
                         v_els = filter_app_elements(self.screen.elements())
                         creator, caption = self._extract_meta(v_els)
+                        if not creator and not caption:
+                            # Tile tap may have been swallowed during cold start or player metadata is still loading.
+                            still_on_grid = any(
+                                e.resource_id.endswith(":id/ta5") or e.says("Liked videos") for e in v_els
+                            )
+                            if still_on_grid:
+                                self.driver.safe_tap(tile)
+                            self.driver.sleep(2.0)
+                            v_els = filter_app_elements(self.screen.elements())
+                            creator, caption = self._extract_meta(v_els)
                         opened_meta.append((creator[:32], caption[:48]))
                         if creator or caption:
                             liked_texts.append(f"{creator} {caption}".strip())
                         for ve in v_els:
                             if ve.text or ve.desc:
                                 liked_texts.append(f"{ve.text} {ve.desc}".strip())
-                        self.screen.press_back()
-                        self.driver.sleep(1.1)
+                        if not any(e.resource_id.endswith(":id/ta5") or e.says("Liked videos") for e in v_els):
+                            self.screen.press_back()
+                            self.driver.sleep(1.1)
                         if evaluate_like_stick(hints, liked_texts).get("ok"):
                             break
                     if not evaluate_like_stick(hints, liked_texts).get("ok"):
@@ -322,6 +333,8 @@ class TikTokWarmup:
                             "tiktok like_stick_check diag: empty=%s tiles=%d opened=%s below=%s",
                             is_empty_tab, len(tiles), opened_meta, below_sample,
                         )
+                        if tiles and opened_meta and not any(c or cap for c, cap in opened_meta):
+                            entered_liked_tab = False
                 elif entered_liked_tab and is_empty_tab:
                     log.info("tiktok like_stick_check diag: Liked tab explicitly empty; texts=%s", liked_texts[:12])
                 if not entered_liked_tab:

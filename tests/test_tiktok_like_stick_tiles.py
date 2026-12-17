@@ -205,3 +205,34 @@ def test_tiktok_like_stick_returns_nav_miss_if_posts_tab_stays_selected(tmp_path
     gate = [e for e in events if e.get("t") == "gate" and e.get("name") == "like_stick_check"][-1]
     assert gate["ok"] is False and "nav_miss" in str(gate.get("reason") or "")
     assert not any(e.get("t") == "needs" and e.get("kind") == "action_blocked" for e in events)
+
+
+def test_tiktok_like_stick_retries_swallowed_tile_tap_and_still_fails_closed_on_wrong_creator(tmp_path: Path) -> None:
+    class _RetryTileScreen(_LikedGridScreen):
+        def __init__(self, liked_creator: str) -> None:
+            super().__init__(liked_creator=liked_creator, empty=False)
+            self.tile_taps = 0
+
+        def tap(self, el: Element) -> None:
+            if el.says("Liked videos"):
+                self.state = "liked_grid"
+            elif self.state == "liked_grid" and el.resource_id.endswith(":id/cover"):
+                self.tile_taps += 1
+                # First tap swallowed (stays on Liked grid); second tap opens video.
+                if self.tile_taps >= 2:
+                    self.opened_tiles += 1
+                    self.state = "liked_video"
+
+    # Case 1: matching creator opens on retry -> PASS
+    s1 = _RetryTileScreen("poofypossum")
+    w1, ev1 = _make_worker(tmp_path, s1)
+    assert w1._check_like_stick() is True
+    assert s1.tile_taps == 2 and s1.opened_tiles == 1
+    assert [e for e in ev1 if e.get("t") == "gate" and e.get("name") == "like_stick_check"][-1]["ok"] is True
+
+    # Case 2: non-matching creator opens on retry -> STILL fails closed with action_blocked!
+    s2 = _RetryTileScreen("unrelated_creator")
+    w2, _ = _make_worker(tmp_path, s2)
+    with pytest.raises(NonRecoverableStop) as exc:
+        w2._check_like_stick()
+    assert exc.value.kind == "action_blocked"
