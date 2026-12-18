@@ -232,7 +232,8 @@ def test_off_switch_defaults_off_and_toggles(monkeypatch: pytest.MonkeyPatch) ->
         assert is_image_check_enabled() is True
 
 
-def test_brand_scoping_allows_only_vtubers() -> None:
+def test_brand_scoping_allows_only_vtubers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
     assert supports_brand("vtubers") is True
     assert supports_brand("VTubers Clips") is True
     assert supports_brand("a3fbbea9b9fb493bb1473577aa94ad95") is True
@@ -434,6 +435,7 @@ def test_classifier_stage1_reject_classify_frames_ranking_and_fail_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
     # Missing weights fail closed with zero exception
     clf_missing = LocalImageNicheClassifier(model_dir=tmp_path / "empty_models")
     assert clf_missing.is_ready() is False
@@ -501,7 +503,11 @@ def test_classifier_stage1_reject_classify_frames_ranking_and_fail_closed(
     assert res_multi.reason.startswith("image:")
 
 
-def test_corrupt_onnx_weights_fail_closed_and_block_repeat_adb_captures(tmp_path: Path) -> None:
+def test_corrupt_onnx_weights_fail_closed_and_block_repeat_adb_captures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
     corrupt_dir = tmp_path / "corrupt"
     corrupt_dir.mkdir()
     for name in ("clip_vision_int8.onnx", "wd_vit_v3.onnx", "wd_vit_v3_tags.csv"):
@@ -2105,6 +2111,7 @@ def test_m_c10_5_first_post_collect_and_low_notes(monkeypatch: pytest.MonkeyPatc
     assert is_vtuber_character_tag("henya_the_genius") is True
 
     # 3. LOW: classify_frame() handles concurrent close() cleanly using snapshotted _Stage1State/_Stage2State
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
     clf = LocalImageNicheClassifier()
     idx = _synthetic_wd_index()
     fake_vec = np.ones((1, 512), dtype=np.float32)
@@ -2542,7 +2549,8 @@ def _find_saved_frame(pattern: str) -> Path | None:
     not LocalImageNicheClassifier().is_ready(),
     reason="local ONNX models not present in this environment",
 )
-def test_real_onnx_cascade_on_saved_frames_if_present() -> None:
+def test_real_onnx_cascade_on_saved_frames_if_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
     holosolus = _find_saved_frame("RobotApp*/data/nichebench/*-instagram-fx_b6_ig_stream_2/playback_crops/watch-009-middle.png")
     taotan = _find_saved_frame("RobotApp*/data/nichebench/*-tiktok-pm_tt_stream_1912/playback_crops/watch-008-middle.png")
     chiikawa = _find_saved_frame("RobotApp/data/shots/nfp-probe-fail-2125*.png")

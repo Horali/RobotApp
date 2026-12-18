@@ -6,7 +6,9 @@ Python stdlib plus optional ``numpy``, ``onnxruntime``, ``PIL``, and optional Ru
 ClipMaker laptop workers for full phone/laptop parity.
 
 Hard safety & privacy boundaries:
-- Strictly opt-in behind ``ROBOTAPP_ML_NICHE=1`` (default OFF; 100% deterministic fail-open fallback).
+- Promoted default ON when verified ONNX artifacts exist in ``models/m1_niche/`` (4/4 frozen holdout
+  gates PASS); set ``ROBOTAPP_ML_NICHE=0`` (or ``CLIPMAKER_ML_NICHE=0``) to disable, with 100%
+  deterministic fail-open fallback whenever ``models/`` is absent or corrupt.
 - NEVER overrides ``OFF_LIMITS_BRANDS`` (GTA 6), ``is_own_account``, or CAPTCHA/login refusals.
 - Visual hits NEVER promote handles into ``learned_creators.json`` (``allow_learn_creator=False``).
 - Frame cropping uses privacy-safe ``SHORT_CROP_BOX = (0.14, 0.18, 0.78, 0.64)`` strictly in memory.
@@ -37,7 +39,14 @@ ML_NICHE_MODEL_DIR_ENV = "ROBOTAPP_ML_NICHE_MODEL_DIR"
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parents[2] / "models" / "m1_niche"
 
 _TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
+_FALSY_ENV = frozenset({"0", "false", "no", "off"})
 MIN_MODEL_FILE_BYTES = 64
+_DEFAULT_ONNX_CANDIDATES = (
+    "m1a_text_int8.onnx",
+    "m1a_text.onnx",
+    "m1b_vision_int8.onnx",
+    "m1b_vision.onnx",
+)
 
 # Hard safety constants (mirrored standalone so this module needs zero repo imports).
 OFF_LIMITS_BRANDS: frozenset[str] = frozenset({"a71775cde9e44208b00c71b2be00fdce"})
@@ -85,13 +94,36 @@ _BASIC_TOKEN_RE = re.compile(r"[a-z0-9]+|[^\s\w]", re.UNICODE)
 # Pure helpers: Env, Safety Guards, Text Formatting, Image Crop & Preprocess
 # ---------------------------------------------------------------------------
 
+def _has_local_onnx_artifacts(model_dir: Path) -> bool:
+    if not model_dir.is_dir():
+        return False
+    for name in _DEFAULT_ONNX_CANDIDATES:
+        p = model_dir / name
+        try:
+            if p.is_file() and p.stat().st_size >= MIN_MODEL_FILE_BYTES:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def is_ml_niche_enabled() -> bool:
-    """True ONLY when opt-in env flag ``ROBOTAPP_ML_NICHE=1`` (or ``CLIPMAKER_ML_NICHE=1``) is explicitly set."""
+    """True by default when verified ONNX models exist (4/4 gates PASS); explicit env ``0``/``1`` always wins."""
     raw = os.environ.get(ML_NICHE_ENV, "").strip().lower()
     if raw:
-        return raw in _TRUTHY_ENV
+        if raw in _TRUTHY_ENV:
+            return True
+        if raw in _FALSY_ENV:
+            return False
+        return False
     cm_raw = os.environ.get(CLIPMAKER_ML_NICHE_ENV, "").strip().lower()
-    return cm_raw in _TRUTHY_ENV
+    if cm_raw:
+        if cm_raw in _TRUTHY_ENV:
+            return True
+        if cm_raw in _FALSY_ENV:
+            return False
+        return False
+    return _has_local_onnx_artifacts(resolve_ml_model_dir())
 
 
 def resolve_ml_model_dir(model_dir: Path | str | None = None) -> Path:

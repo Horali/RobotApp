@@ -474,11 +474,21 @@ def test_default_off_and_opt_in_wiring_feed_enrich_and_niche_image(
     unload_ml_niche_classifier()
     monkeypatch.delenv("ROBOTAPP_ML_NICHE", raising=False)
     monkeypatch.delenv("CLIPMAKER_ML_NICHE", raising=False)
-    monkeypatch.delenv("ROBOTAPP_ML_NICHE_MODEL_DIR", raising=False)
+    # Missing models dir -> auto-OFF (zero-crash fail-open)
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE_MODEL_DIR", str(tmp_path / "absent_models"))
 
     assert is_ml_niche_enabled() is False
-    # Default OFF: niche_image.supports_brand stays VTubers-only
+    # Absent models / disabled: niche_image.supports_brand stays VTubers-only
     assert niche_image.supports_brand("vtubers") is True
+    assert niche_image.supports_brand("42637bcb") is False
+
+    # Explicit opt-out ROBOTAPP_ML_NICHE=0 stays disabled even when valid models exist
+    fps_bias = [-3.0] * len(VISUAL_CLASSES)
+    fps_bias[1] = 5.0
+    good_dir = _setup_synthetic_model_dir(tmp_path / "good", text_bias=(4.0, -4.0, 3.0), vision_bias=fps_bias)
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE_MODEL_DIR", str(good_dir))
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
+    assert is_ml_niche_enabled() is False
     assert niche_image.supports_brand("42637bcb") is False
 
     els = _tt_sparse_player_elements()
@@ -519,12 +529,11 @@ def test_default_off_and_opt_in_wiring_feed_enrich_and_niche_image(
     )
     assert res_corrupt.reason == "" and res_corrupt.source == "none"
 
-    # Opt-in ON with valid synthetic M1a + M1b models -> rescues caption-sparse text AND supports ALL non-off-limits brands visually!
-    fps_bias = [-3.0] * len(VISUAL_CLASSES)
-    fps_bias[1] = 5.0
-    good_dir = _setup_synthetic_model_dir(tmp_path / "good", text_bias=(4.0, -4.0, 3.0), vision_bias=fps_bias)
+    # Promoted default ON (env unset) with valid synthetic M1a + M1b models -> rescues caption-sparse text AND supports ALL non-off-limits brands visually!
+    monkeypatch.delenv("ROBOTAPP_ML_NICHE", raising=False)
     monkeypatch.setenv("ROBOTAPP_ML_NICHE_MODEL_DIR", str(good_dir))
     unload_ml_niche_classifier()
+    assert is_ml_niche_enabled() is True
 
     res_on = feed_enrich.enrich_feed_niche(
         "tiktok",
