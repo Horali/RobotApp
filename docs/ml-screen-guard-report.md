@@ -108,7 +108,26 @@ Trained on Colab Blackwell `G4` (`m2_screen_guard_r2_export_20261217_205549.zip`
 
 - **Root Cause Diagnosis:** Round-2 eliminated caption false stops completely (`82.5% -> 0.0%`) and boosted 14-class screen-state Macro-F1 by `+20.7 pts` (`0.4830 -> 0.6903`), while revealing that crossing `0.92` across rare real UI classes (`camera_create`, `gallery_picker`, `blank_or_loading`, real `popup_known_or_app`) and visual CAPTCHA holdout requires additional live phone screen captures rather than more synthetic XMLs.
 
-## 5. Non-Negotiable Safety Invariants
+## 5. Round-3 Training & Locked Frozen Holdout Evaluation (`2026-12-18`)
+
+Trained on Colab `NVIDIA A100-SXM4-80GB` (`341.4 s`, `rc=0`, export `m2_screen_guard_r3_export_20261218_074722.zip`, `122.67 MB`, all 9 artifacts SHA-256 verified), unpacked to `models/screen_guard/`, and evaluated solo on CPU against the exact locked Round-1 temporal holdout (`2026-12-13..2026-12-17`, byte-identical SHA-256, `0` overlap).
+
+- **Round-3 Upgrades:** Fixed `robotapp/ui.py` `Element.package` parsing; added `[PKG] [STRUCT ...] [IDS]` serializer, `guard0_hazard_threshold=0.28`, `cv2.resize`-before-BGR (`19.68 -> 2.85 ms`); distilled `BGE-Large -> minilm-l3` (`max_len=128`, `53.72 MB` INT8) and `ConvNeXt-Small -> MobileNetV3-Small` (`4.33 MB` INT8); separated pure inference timing from disk PNG decode in `eval.py`.
+- **Promotion Verdict:** **`HOLD` (3/5 gates PASS; stays DEFAULT OFF: `ROBOTAPP_ML_SCREEN_GUARD=0`)**
+
+| Metric | Hard Gate | Baseline (Rules) | Round-1 ONNX | Round-2 ONNX | Round-3 ONNX | Gate Pass? |
+|---|---:|---:|---:|---:|---:|---|
+| **Caption Hard-Neg False-Stop Rate** | `>= 80%` drop (`<= 16.5%`) | `82.50%` (99/120) | `10.00%` (`-87.9%`) | `0.00%` (`-100.0%`) | **`6.67%` (8/120, `-91.9%`; standalone `0.00%`)** | **PASS** |
+| **`HARD_DENY_WORDS` Tap Violations** | `0` | `0` | `0` | `0` | **`0`** | **PASS** |
+| **Combined CPU Latency p50 (`M2a + M2b`)** | `< 16.0 ms` | `< 1 ms` | `12.46 ms` solo | `12.88 + 52.09 ms` (w/ PNG decode) | **`9.05 ms` (`6.20 ms` M2a + `2.85 ms` M2b)** | **PASS** |
+| **Guard-0 Binary Hazard Recall** | `>= 99.50%` | `53.19%` (50/94) | `100.00%` (94/94) | `96.81%` (91/94) | **`98.94%` (93/94; 1 missed `checkpoint_words`)** | **FAIL** (`-0.56 pp`) |
+| **Guard-0 6-Class Macro-F1** | (diagnostic) | `0.5106` | — | — | **`0.9038` (`93.63%` acc)** | — |
+| **14-Class Screen-State Macro-F1** | `>= 0.9200` | `0.4041` | `0.4830` | `0.6903` | **`0.6436` (`76.43%` acc; `captcha` F1 `0.9706`)** | **FAIL** |
+| **M2b Visual 5-Class Acc / Macro-F1** | (diagnostic) | `95.81%` / `0.3957` | `—` / `0.4335` | `86.91%` / `0.3945` | **`95.29%` / `0.5773` (`33.3%` vis haz rec)** | — |
+
+- **Root Cause & Next Step (Post-Round-3):** Latency (`9.05 ms < 16 ms`), caption false-stop suppression (`-91.9%`), `HARD_DENY_WORDS` (`0`), Guard-0 6-class F1 (`0.9038`), and M2b visual accuracy (`95.29%`, `+0.18` Macro-F1 vs R2) all improved decisively. Crossing `>= 0.92` on 14-class real phone states (`camera_create`, `gallery_picker`, `video_editor`, `popup_known_or_app`) and catching the remaining 1 real `checkpoint_words` sample requires collecting real live UI-tree/screenshot dumps across those rare screens (only `88` real pre-Dec-10 XMLs exist in train).
+
+## 6. Non-Negotiable Safety Invariants
 
 - **Additive Fail-Closed Guard:** `M2` escalates missed hazards when deterministic rules return `None`, and fails closed if models are missing, errored, or uncertain.
 - **Hard Confirm Lock:** Focused `ChallengeActivity` / `checkpoint` windows, modal/webview containers, battery/heat stops, and non-caption Guard-0 UI chrome can never be downgraded by ML.
