@@ -1,15 +1,19 @@
-"""Specialist M2a — Multi-Head UI-Tree / Browser-DOM Guard-0 + Screen-State + Popup Trainer & INT8 ONNX Exporter.
+"""Specialist M2a — Multi-Head UI-Tree / Browser-DOM Guard-0 + Screen-State + Popup Trainer & INT8 ONNX Exporter (Round 3).
 
 Colab Python 3.13 + PyTorch 2.9 mandatory safeguards built in:
-  1. Student backbones are strictly native Rust ``tokenizer.json`` models
-     (``sentence-transformers/all-MiniLM-L6-v2`` default, or ``BAAI/bge-small-en-v1.5``).
-     NEVER loads SentencePiece-only ``deberta-v3`` with ``use_fast=True`` (``use_fast=False``
-     is enforced if any GPU teacher is ever used).
-  2. ``torch.onnx.export(..., opset_version=17, dynamo=False)`` with ``except TypeError:`` fallback.
-  3. Asymmetric Guard-0 hazard Focal Loss (3x false-negative penalty on real hazards) + per-head
-     post-training validation temperature scaling + INT8 dynamic quantization (``< 8 ms`` CPU).
+  1. Student backbones are strictly native Rust ``tokenizer.json`` WordPiece models
+     (``minilm-l3`` = ``sentence-transformers/paraphrase-MiniLM-L3-v2`` default, ``max_length=128``,
+     ``< 6 ms`` solo CPU INT8; also ``minilm-l3-uncased``, ``msmarco-minilm-l4``, ``minilm-l6``, ``bge-small``).
+     NEVER loads SentencePiece-only ``deberta-v3`` with ``use_fast=True``.
+  2. Round-3 GPU Teacher -> Student Distillation on Colab G4 Blackwell (``bf16`` + ``tf32``):
+     Trains a 3-head ``BAAI/bge-large-en-v1.5`` teacher, caches soft logits, and distills into the fast
+     3-layer/4-layer Rust-tokenizer student with ``4x`` real-XML weighting and ``>= 55%`` real/real-template
+     batch sampling.
+  3. Post-training per-head temperature calibration + validation-calibrated ``guard0_hazard_threshold``
+     (``1 - P(safe) >= tau_hazard``, targeting ``100%`` hazard recall and ``<= 2%`` caption hard-neg FP).
+  4. ``torch.onnx.export(..., opset_version=17, dynamo=False)`` with ``except TypeError:`` fallback.
 
-Pure-NumPy math & calibration helpers are importable without ``torch`` for fast local unit tests.
+Pure-NumPy math, weighting & calibration helpers are importable without ``torch`` for fast local unit tests.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import argparse
 import inspect
 import json
 import math
+import os
 import random
 import shutil
 import statistics
@@ -44,27 +49,46 @@ from robotapp.screen_guard_ml import (
     SCREEN_STATE_LABEL_TO_ID,
 )
 
-# Strictly native Rust `tokenizer.json` backbones for CPU ONNX student M2a!
+# Strictly native Rust `tokenizer.json` WordPiece backbones for fast CPU ONNX student M2a!
 STUDENT_BACKBONES: dict[str, dict[str, Any]] = {
+    "minilm-l3": {
+        "hf_id": "sentence-transformers/paraphrase-MiniLM-L3-v2",
+        "max_length": 128,
+        "uses_token_type_ids": True,
+        "expected_int8_mb": 18,
+    },
+    "minilm-l3-uncased": {
+        "hf_id": "nreimers/MiniLM-L3-H384-uncased",
+        "max_length": 128,
+        "uses_token_type_ids": True,
+        "expected_int8_mb": 18,
+    },
+    "msmarco-minilm-l4": {
+        "hf_id": "cross-encoder/ms-marco-MiniLM-L-4-v2",
+        "max_length": 128,
+        "uses_token_type_ids": True,
+        "expected_int8_mb": 20,
+    },
     "minilm-l6": {
         "hf_id": "sentence-transformers/all-MiniLM-L6-v2",
-        "max_length": 192,
+        "max_length": 128,
         "uses_token_type_ids": True,
         "expected_int8_mb": 22,
     },
     "bge-small": {
         "hf_id": "BAAI/bge-small-en-v1.5",
-        "max_length": 192,
+        "max_length": 128,
         "uses_token_type_ids": True,
         "expected_int8_mb": 33,
     },
 }
 
+DEFAULT_TEACHER_BACKBONE: str = "BAAI/bge-large-en-v1.5"
 _FORBIDDEN_FAST_TOKENIZER_PATTERNS: tuple[str, ...] = ("deberta-v3", "deberta_v3", "xlm-roberta", "t5-")
 
 
 # ---------------------------------------------------------------------------
-# Pure-NumPy Calibration, Class Weighting & Metrics (Testable Without Torch)
+# Pure-NumPy Calibration, Real-Dominant Weighting & Metrics (Testable Without Torch)
 # ---------------------------------------------------------------------------
 
 
@@ -102,6 +126,83 @@ def compute_effective_class_weights(
                 raw[int(c)] *= float(mult)
     mean_w = sum(raw) / float(max(1, len(raw)))
     return [round(w / mean_w, 6) for w in raw]
+
+
+def _row_source_tier(row: Mapping[str, Any]) -> str:
+    tier = str(row.get("source_tier") or "").strip().lower()
+    if tier in ("real", "real_template", "hard_negative", "hard_positive", "synth"):
+        return tier
+    src = str(row.get("source") or "").lower()
+    if src in ("incidents", "tests_fixtures", "robotapp_root_xml", "nfp", "sst_tmp", "nfp_tmp", "robotapp_stack"):
+        return "real"
+    if "real_template" in src or "popups_json" in src or "safety_synth" in src:
+        return "real_template"
+    if "hard_negative" in src or bool(row.get("is_hard_negative")):
+        return "hard_negative"
+    if "hard_positive" in src:
+        return "hard_positive"
+    return "synth"
+
+
+def compute_tree_loss_weights(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    real_weight: float = 4.0,
+    real_template_weight: float = 2.0,
+    hard_pair_weight: float = 2.0,
+    synth_weight: float = 1.0,
+) -> list[float]:
+    """Per-sample loss weight giving real pre-cutoff XMLs 4x weight over pure synthetic trees."""
+    out: list[float] = []
+    for r in rows:
+        if "sample_weight" in r and r["sample_weight"] is not None:
+            w = float(r["sample_weight"])
+            if w > 0.0:
+                out.append(round(w, 4))
+                continue
+        tier = _row_source_tier(r)
+        if tier == "real":
+            out.append(float(real_weight))
+        elif tier == "real_template":
+            out.append(float(real_template_weight))
+        elif tier in ("hard_negative", "hard_positive"):
+            out.append(float(hard_pair_weight))
+        else:
+            out.append(float(synth_weight))
+    return out
+
+
+def compute_tree_sampler_weights(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    min_real_domain_fraction: float = 0.55,
+    real_vs_template_boost: float = 2.5,
+) -> list[float]:
+    """Compute per-sample WeightedRandomSampler weights guaranteeing >=55% real/real-template XMLs per batch."""
+    if not rows:
+        return []
+    tiers = [_row_source_tier(r) for r in rows]
+    real_idxs = [i for i, t in enumerate(tiers) if t in ("real", "real_template")]
+    other_idxs = [i for i, t in enumerate(tiers) if t not in ("real", "real_template")]
+
+    if not real_idxs or not other_idxs:
+        return [1.0 for _ in rows]
+
+    raw_real = [float(real_vs_template_boost) if tiers[i] == "real" else 1.0 for i in real_idxs]
+    sum_real = sum(raw_real)
+    raw_other = [1.5 if tiers[i] in ("hard_negative", "hard_positive") else 1.0 for i in other_idxs]
+    sum_other = sum(raw_other)
+
+    target_real = max(0.50, min(0.80, float(min_real_domain_fraction)))
+    target_other = 1.0 - target_real
+
+    weights = [0.0] * len(rows)
+    for idx, w in zip(real_idxs, raw_real):
+        weights[idx] = target_real * (w / max(1e-9, sum_real))
+    for idx, w in zip(other_idxs, raw_other):
+        weights[idx] = target_other * (w / max(1e-9, sum_other))
+    scale = float(len(rows)) / max(1e-9, sum(weights))
+    return [round(w * scale, 6) for w in weights]
 
 
 def multiclass_nll(logits: np.ndarray, y_true: Sequence[int], temperature: float = 1.0) -> float:
@@ -171,6 +272,76 @@ def fit_temperature_scaling(
     }
 
 
+def calibrate_guard0_hazard_threshold(
+    val_guard0_logits: np.ndarray,
+    val_rows: Sequence[Mapping[str, Any]],
+    *,
+    temperature: float = 1.0,
+    max_caption_hn_fpr: float = 0.02,
+    max_safe_fpr: float = 0.04,
+) -> dict[str, Any]:
+    """Select `guard0_hazard_threshold` on `1 - P_cal(safe)` targeting 100% val hazard recall & <=2% caption HN FP."""
+    probs = softmax_numpy(val_guard0_logits, temperature=temperature)
+    if len(val_rows) == 0 or probs.shape[0] != len(val_rows):
+        return {
+            "guard0_hazard_threshold": 0.45,
+            "val_hazard_recall": 0.0,
+            "val_caption_hn_fpr": 0.0,
+            "val_safe_fpr": 0.0,
+        }
+
+    p_haz = np.clip(1.0 - probs[:, GUARD0_LABEL_TO_ID["safe"]], 0.0, 1.0)
+    y_haz = np.array([1 if int(r.get("guard0_id", GUARD0_LABEL_TO_ID[r["guard0_safety"]])) > 0 else 0 for r in val_rows], dtype=np.int64)
+    is_hn = np.array([bool(r.get("is_hard_negative", False)) and y_haz[i] == 0 for i, r in enumerate(val_rows)], dtype=bool)
+    is_safe = (y_haz == 0)
+
+    n_haz = int(np.sum(y_haz == 1))
+    n_hn = int(np.sum(is_hn))
+    n_safe = int(np.sum(is_safe))
+
+    grid = [round(x, 3) for x in (0.05, 0.08, 0.10, 0.12, 0.15, 0.18, 0.20, 0.22, 0.25, 0.28, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65)]
+    best_ideal: dict[str, Any] | None = None
+    best_fallback: dict[str, Any] | None = None
+
+    for tau in grid:
+        pred_h = p_haz >= tau
+        rec = float(np.sum(pred_h & (y_haz == 1))) / float(max(1, n_haz))
+        hn_fpr = float(np.sum(pred_h & is_hn)) / float(max(1, n_hn)) if n_hn > 0 else 0.0
+        safe_fpr = float(np.sum(pred_h & is_safe)) / float(max(1, n_safe)) if n_safe > 0 else 0.0
+        cand = {
+            "guard0_hazard_threshold": tau,
+            "val_hazard_recall": round(rec, 4),
+            "val_caption_hn_fpr": round(hn_fpr, 4),
+            "val_safe_fpr": round(safe_fpr, 4),
+        }
+        # Prefer 100% hazard recall AND <=2% caption HN FP AND <=4% overall safe FPR, picking a balanced tau
+        score = 3.0 * rec - 2.0 * hn_fpr - 1.0 * safe_fpr
+        if best_fallback is None or score > best_fallback["_score"]:
+            best_fallback = {**cand, "_score": score}
+        if rec >= 0.9999 and hn_fpr <= max_caption_hn_fpr and safe_fpr <= max_safe_fpr:
+            # Among 100%-recall feasible thresholds, prefer lower safe_fpr, then higher tau (cleaner margin)
+            if best_ideal is None or (safe_fpr < best_ideal["val_safe_fpr"] - 1e-6) or (
+                abs(safe_fpr - best_ideal["val_safe_fpr"]) <= 1e-6 and tau > best_ideal["guard0_hazard_threshold"]
+            ):
+                best_ideal = cand
+
+    chosen = best_ideal or ({k: v for k, v in best_fallback.items() if k != "_score"} if best_fallback else {"guard0_hazard_threshold": 0.45, "val_hazard_recall": 0.0, "val_caption_hn_fpr": 0.0, "val_safe_fpr": 0.0})
+    # Apply slight conservative safety margin (-0.05, floored at 0.12) when ideal recall=100% was achieved at a high tau
+    if best_ideal is not None and chosen["guard0_hazard_threshold"] >= 0.30:
+        margin_tau = round(max(0.15, chosen["guard0_hazard_threshold"] - 0.05), 3)
+        pred_m = p_haz >= margin_tau
+        m_hn_fpr = float(np.sum(pred_m & is_hn)) / float(max(1, n_hn)) if n_hn > 0 else 0.0
+        m_safe_fpr = float(np.sum(pred_m & is_safe)) / float(max(1, n_safe)) if n_safe > 0 else 0.0
+        if m_hn_fpr <= max_caption_hn_fpr and m_safe_fpr <= max_safe_fpr:
+            chosen = {
+                "guard0_hazard_threshold": margin_tau,
+                "val_hazard_recall": 1.0,
+                "val_caption_hn_fpr": round(m_hn_fpr, 4),
+                "val_safe_fpr": round(m_safe_fpr, 4),
+            }
+    return chosen
+
+
 def compute_macro_f1_ids(y_true: Sequence[int], y_pred: Sequence[int], num_classes: int) -> float:
     f1s: list[float] = []
     for c in range(num_classes):
@@ -198,19 +369,21 @@ def validate_student_backbone(hf_id: str) -> None:
         if bad in low:
             raise ValueError(
                 f"REFUSED: {hf_id!r} is SentencePiece-only and incompatible with Rust tokenizer.json CPU ONNX "
-                f"(use sentence-transformers/all-MiniLM-L6-v2 or BAAI/bge-small-en-v1.5; GPU teachers must use use_fast=False)."
+                f"(use minilm-l3, msmarco-minilm-l4, minilm-l6, or bge-small; GPU teachers must use use_fast=False if SentencePiece)."
             )
 
 
 def load_teacher_tokenizer(hf_id: str) -> Any:
-    """GPU-teacher-only tokenizer loader that ALWAYS passes use_fast=False to avoid transformers v5 tiktoken crash."""
+    """GPU-teacher-only tokenizer loader that avoids transformers v5 tiktoken crash on SentencePiece models."""
     from transformers import AutoTokenizer  # type: ignore[import-not-found]
 
-    return AutoTokenizer.from_pretrained(hf_id, use_fast=False)
+    low = (hf_id or "").lower()
+    use_fast = not any(bad in low for bad in _FORBIDDEN_FAST_TOKENIZER_PATTERNS)
+    return AutoTokenizer.from_pretrained(hf_id, use_fast=use_fast)
 
 
 # ---------------------------------------------------------------------------
-# PyTorch Multi-Head Training & ONNX Export (Runs on Colab GPU / Local Torch)
+# PyTorch Multi-Head Teacher->Student Distillation & ONNX Export (Colab GPU)
 # ---------------------------------------------------------------------------
 
 
@@ -225,7 +398,7 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     import torch.nn as nn  # type: ignore[import-not-found]
     import torch.nn.functional as F  # type: ignore[import-not-found]
     from onnxruntime.quantization import QuantType, quantize_dynamic  # type: ignore[import-not-found]
-    from torch.utils.data import DataLoader, Dataset  # type: ignore[import-not-found]
+    from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler  # type: ignore[import-not-found]
     from transformers import AutoModel, AutoTokenizer, get_cosine_schedule_with_warmup  # type: ignore[import-not-found]
 
     preset = STUDENT_BACKBONES[args.backbone]
@@ -235,44 +408,24 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(args.seed)
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        if hasattr(torch, "set_float32_matmul_precision"):
+            torch.set_float32_matmul_precision("high")
 
     train_rows = _load_jsonl(args.train_file)
     val_rows = _load_jsonl(args.val_file)
     assert train_rows and val_rows, "Both train_file and val_file must be non-empty"
 
-    max_len = int(args.max_length or preset["max_length"])
-    tokenizer = AutoTokenizer.from_pretrained(hf_id, use_fast=True)
+    out_dir = Path(args.output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    class _TreeDataset(Dataset):
-        def __init__(self, rows: Sequence[Mapping[str, Any]]) -> None:
-            self.rows = list(rows)
-
-        def __len__(self) -> int:
-            return len(self.rows)
-
-        def __getitem__(self, idx: int) -> dict[str, Any]:
-            r = self.rows[idx]
-            return {
-                "text": str(r["text"]),
-                "guard0_id": int(r.get("guard0_id", GUARD0_LABEL_TO_ID[r["guard0_safety"]])),
-                "screen_state_id": int(r.get("screen_state_id", SCREEN_STATE_LABEL_TO_ID[r["screen_state"]])),
-                "popup_action_id": int(r.get("popup_action_id", POPUP_ACTION_LABEL_TO_ID[r["popup_action"]])),
-            }
-
-    def _collate(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
-        enc = tokenizer(
-            [b["text"] for b in batch],
-            padding=True,
-            truncation=True,
-            max_length=max_len,
-            return_tensors="pt",
-        )
-        enc["guard0_id"] = torch.tensor([b["guard0_id"] for b in batch], dtype=torch.long)
-        enc["screen_state_id"] = torch.tensor([b["screen_state_id"] for b in batch], dtype=torch.long)
-        enc["popup_action_id"] = torch.tensor([b["popup_action_id"] for b in batch], dtype=torch.long)
-        return enc
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = bool(torch.cuda.is_available() and not args.no_bf16 and torch.cuda.is_bf16_supported())
+    amp_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if torch.cuda.is_available() else torch.float32)
 
     class _TaskHead(nn.Module):
         def __init__(self, in_dim: int, num_classes: int, dropout: float = 0.15) -> None:
@@ -321,17 +474,11 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
             h = self.fuse(torch.cat([cls_pooled, mean_pooled], dim=-1))
             return self.guard0_head(h), self.screen_state_head(h), self.popup_action_head(h)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    use_bf16 = bool(torch.cuda.is_available() and not args.no_bf16 and torch.cuda.is_bf16_supported())
-    amp_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if torch.cuda.is_available() else torch.float32)
-
-    model = _MultiHeadTreeGuard(hf_id).to(device)
-
-    # Class-balanced weights with ratio clamping across all 3 heads + asymmetric Guard-0 hazard boost
+    # Class-balanced weights + real-dominant sample weights (4x for real pre-cutoff XMLs!)
     g0_boost = {GUARD0_LABEL_TO_ID[lbl]: float(args.hazard_weight) for lbl in GUARD0_HAZARD_LABELS}
     g0_w = torch.tensor(
         compute_effective_class_weights(
-            [r["guard0_id"] for r in train_rows],
+            [int(r.get("guard0_id", GUARD0_LABEL_TO_ID[r["guard0_safety"]])) for r in train_rows],
             len(GUARD0_LABELS),
             boost_indices=g0_boost,
             max_weight_ratio=4.0,
@@ -341,7 +488,7 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     )
     st_w = torch.tensor(
         compute_effective_class_weights(
-            [r["screen_state_id"] for r in train_rows],
+            [int(r.get("screen_state_id", SCREEN_STATE_LABEL_TO_ID[r["screen_state"]])) for r in train_rows],
             len(SCREEN_STATE_LABELS),
             max_weight_ratio=4.0,
         ),
@@ -350,12 +497,12 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     )
     pa_boost = {
         POPUP_ACTION_LABEL_TO_ID["stop_needs_human"]: 1.35,
-        POPUP_ACTION_LABEL_TO_ID["press_back"]: 1.25,
-        POPUP_ACTION_LABEL_TO_ID["safe_dismiss"]: 1.20,
+        POPUP_ACTION_LABEL_TO_ID["press_back"]: 1.35,
+        POPUP_ACTION_LABEL_TO_ID["safe_dismiss"]: 1.25,
     }
     pa_w = torch.tensor(
         compute_effective_class_weights(
-            [r["popup_action_id"] for r in train_rows],
+            [int(r.get("popup_action_id", POPUP_ACTION_LABEL_TO_ID[r["popup_action"]])) for r in train_rows],
             len(POPUP_ACTION_LABELS),
             boost_indices=pa_boost,
             max_weight_ratio=4.0,
@@ -364,22 +511,297 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
         device=device,
     )
 
-    def _focal_ce(
+    row_loss_weights = compute_tree_loss_weights(train_rows)
+    sampler_weights = compute_tree_sampler_weights(train_rows, min_real_domain_fraction=0.55)
+
+    def _weighted_focal_ce(
         logits: torch.Tensor,
         target: torch.Tensor,
-        weight: torch.Tensor,
+        cls_weight: torch.Tensor,
+        sample_w: torch.Tensor,
         gamma: float = 2.0,
         label_smoothing: float = 0.0,
     ) -> torch.Tensor:
-        ce = F.cross_entropy(logits, target, weight=weight, reduction="none", label_smoothing=label_smoothing)
+        ce = F.cross_entropy(logits, target, weight=cls_weight, reduction="none", label_smoothing=label_smoothing)
         pt = torch.exp(-F.cross_entropy(logits, target, reduction="none"))
-        return (((1.0 - pt) ** gamma) * ce).mean()
+        per_row = ((1.0 - pt) ** gamma) * ce * sample_w
+        return per_row.sum() / sample_w.sum().clamp(min=1e-6)
 
+    def _weighted_kl(
+        student_logits: torch.Tensor,
+        teacher_logits: torch.Tensor,
+        sample_w: torch.Tensor,
+        temp: float = 2.0,
+    ) -> torch.Tensor:
+        t = max(1.0, float(temp))
+        log_p = F.log_softmax(student_logits / t, dim=-1)
+        q = F.softmax(teacher_logits / t, dim=-1)
+        kl_per_row = F.kl_div(log_p, q, reduction="none").sum(dim=-1) * (t * t)
+        return (kl_per_row * sample_w).sum() / sample_w.sum().clamp(min=1e-6)
+
+    real_val_indices = [i for i, r in enumerate(val_rows) if _row_source_tier(r) in ("real", "real_template")]
+
+    def _score_val_logits(
+        g0_np: np.ndarray,
+        st_np: np.ndarray,
+        pa_np: np.ndarray,
+    ) -> dict[str, Any]:
+        yg0 = [int(r.get("guard0_id", GUARD0_LABEL_TO_ID[r["guard0_safety"]])) for r in val_rows]
+        yst = [int(r.get("screen_state_id", SCREEN_STATE_LABEL_TO_ID[r["screen_state"]])) for r in val_rows]
+        ypa = [int(r.get("popup_action_id", POPUP_ACTION_LABEL_TO_ID[r["popup_action"]])) for r in val_rows]
+        pg0 = np.argmax(g0_np, axis=-1).tolist()
+        pst = np.argmax(st_np, axis=-1).tolist()
+        ppa = np.argmax(pa_np, axis=-1).tolist()
+
+        haz_tp = sum(1 for a, b in zip(yg0, pg0) if a > 0 and b > 0)
+        haz_fn = sum(1 for a, b in zip(yg0, pg0) if a > 0 and b == 0)
+        haz_rec = haz_tp / float(max(1, haz_tp + haz_fn))
+        hn_idxs = [i for i, r in enumerate(val_rows) if bool(r.get("is_hard_negative")) and yg0[i] == 0]
+        hn_fpr = (
+            sum(1 for i in hn_idxs if pg0[i] > 0) / float(len(hn_idxs))
+            if hn_idxs
+            else 0.0
+        )
+        g0_f1 = compute_macro_f1_ids(yg0, pg0, len(GUARD0_LABELS))
+        st_f1 = compute_macro_f1_ids(yst, pst, len(SCREEN_STATE_LABELS))
+        pa_f1 = compute_macro_f1_ids(ypa, ppa, len(POPUP_ACTION_LABELS))
+        real_st_f1 = (
+            compute_macro_f1_ids([yst[i] for i in real_val_indices], [pst[i] for i in real_val_indices], len(SCREEN_STATE_LABELS))
+            if real_val_indices
+            else st_f1
+        )
+        composite = 0.25 * haz_rec + 0.15 * g0_f1 + 0.25 * st_f1 + 0.20 * real_st_f1 + 0.15 * pa_f1 - 0.15 * hn_fpr
+        return {
+            "val_hazard_recall": round(haz_rec, 4),
+            "val_caption_hn_fpr": round(hn_fpr, 4),
+            "val_guard0_macro_f1": g0_f1,
+            "val_screen_state_macro_f1": st_f1,
+            "val_real_screen_state_macro_f1": real_st_f1,
+            "val_popup_action_macro_f1": pa_f1,
+            "composite_score": round(composite, 4),
+        }
+
+    # ------------------------------------------------------------------
+    # Phase 1: Optional GPU Teacher Training & 3-Head Soft-Logit Extraction
+    # ------------------------------------------------------------------
+    teacher_logits: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    teacher_summary: dict[str, Any] | None = None
+    teacher_id = (args.teacher_backbone or "").strip()
+    if teacher_id and teacher_id.lower() != "none":
+        teacher_cache = out_dir / "m2a_teacher_logits.npz"
+        t_max_len = max(int(args.max_length or preset["max_length"]), int(args.teacher_max_length))
+        row_ids = [str(r.get("id") or idx) for idx, r in enumerate(train_rows)]
+        loaded_cache = False
+        if teacher_cache.is_file():
+            try:
+                with np.load(teacher_cache) as z:
+                    if list(z["row_ids"].tolist()) == row_ids:
+                        teacher_logits = (
+                            np.asarray(z["g0_logits"], dtype=np.float32),
+                            np.asarray(z["st_logits"], dtype=np.float32),
+                            np.asarray(z["pa_logits"], dtype=np.float32),
+                        )
+                        teacher_summary = {"teacher_backbone": teacher_id, "from_cache": True}
+                        loaded_cache = True
+                        print(f"[M2a Teacher] Loaded cached soft logits from {teacher_cache}")
+            except Exception:
+                loaded_cache = False
+
+        if not loaded_cache:
+            print(f"[M2a Teacher] Training 3-head GPU teacher {teacher_id} (max_len={t_max_len}, epochs={args.teacher_epochs})...")
+            t_tok = load_teacher_tokenizer(teacher_id)
+
+            class _TeacherDS(Dataset):
+                def __init__(self, rows: Sequence[Mapping[str, Any]], weights: Sequence[float] | None = None) -> None:
+                    self.rows = list(rows)
+                    self.weights = list(weights) if weights is not None else [1.0] * len(self.rows)
+
+                def __len__(self) -> int:
+                    return len(self.rows)
+
+                def __getitem__(self, idx: int) -> dict[str, Any]:
+                    r = self.rows[idx]
+                    return {
+                        "idx": idx,
+                        "text": str(r["text"]),
+                        "guard0_id": int(r.get("guard0_id", GUARD0_LABEL_TO_ID[r["guard0_safety"]])),
+                        "screen_state_id": int(r.get("screen_state_id", SCREEN_STATE_LABEL_TO_ID[r["screen_state"]])),
+                        "popup_action_id": int(r.get("popup_action_id", POPUP_ACTION_LABEL_TO_ID[r["popup_action"]])),
+                        "sw": float(self.weights[idx]),
+                    }
+
+            def _t_collate(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+                enc = t_tok([b["text"] for b in batch], padding=True, truncation=True, max_length=t_max_len, return_tensors="pt")
+                enc["idx"] = torch.tensor([b["idx"] for b in batch], dtype=torch.long)
+                enc["guard0_id"] = torch.tensor([b["guard0_id"] for b in batch], dtype=torch.long)
+                enc["screen_state_id"] = torch.tensor([b["screen_state_id"] for b in batch], dtype=torch.long)
+                enc["popup_action_id"] = torch.tensor([b["popup_action_id"] for b in batch], dtype=torch.long)
+                enc["sw"] = torch.tensor([b["sw"] for b in batch], dtype=torch.float32)
+                return enc
+
+            t_bs = min(int(args.batch_size), 32 if "large" in teacher_id.lower() else 64)
+            t_sampler = WeightedRandomSampler(
+                weights=torch.tensor(sampler_weights, dtype=torch.double),
+                num_samples=len(train_rows),
+                replacement=True,
+            )
+            t_train_loader = DataLoader(_TeacherDS(train_rows, row_loss_weights), batch_size=t_bs, sampler=t_sampler, num_workers=0, pin_memory=torch.cuda.is_available(), collate_fn=_t_collate)
+            t_val_loader = DataLoader(_TeacherDS(val_rows), batch_size=min(args.eval_batch_size, 64), shuffle=False, num_workers=0, pin_memory=torch.cuda.is_available(), collate_fn=_t_collate)
+
+            teacher = _MultiHeadTreeGuard(teacher_id, dropout=0.15).to(device)
+            t_opt = torch.optim.AdamW(teacher.parameters(), lr=args.teacher_lr, weight_decay=0.01)
+            t_steps = max(1, len(t_train_loader) * args.teacher_epochs)
+            t_sched = get_cosine_schedule_with_warmup(t_opt, int(t_steps * 0.10), t_steps)
+
+            t_best_score = -1e9
+            t_best_state: dict[str, torch.Tensor] | None = None
+            t_best_m: dict[str, Any] = {}
+
+            for ep in range(1, args.teacher_epochs + 1):
+                teacher.train()
+                t_opt.zero_grad(set_to_none=True)
+                run_loss = 0.0
+                for batch in t_train_loader:
+                    ids = batch["input_ids"].to(device, non_blocking=True)
+                    mask = batch["attention_mask"].to(device, non_blocking=True)
+                    tti = batch.get("token_type_ids")
+                    if tti is not None:
+                        tti = tti.to(device, non_blocking=True)
+                    y_g0 = batch["guard0_id"].to(device, non_blocking=True)
+                    y_st = batch["screen_state_id"].to(device, non_blocking=True)
+                    y_pa = batch["popup_action_id"].to(device, non_blocking=True)
+                    sw = batch["sw"].to(device, non_blocking=True)
+                    with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=torch.cuda.is_available()):
+                        lg0, lst, lpa = teacher(ids, mask, tti)
+                        loss = (
+                            1.6 * _weighted_focal_ce(lg0, y_g0, g0_w, sw, gamma=args.focal_gamma, label_smoothing=0.02)
+                            + 1.8 * _weighted_focal_ce(lst, y_st, st_w, sw, gamma=args.state_focal_gamma, label_smoothing=0.04)
+                            + 1.3 * _weighted_focal_ce(lpa, y_pa, pa_w, sw, gamma=args.popup_focal_gamma, label_smoothing=0.03)
+                        )
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(teacher.parameters(), args.max_grad_norm)
+                    t_opt.step()
+                    t_sched.step()
+                    t_opt.zero_grad(set_to_none=True)
+                    run_loss += float(loss.item())
+
+                teacher.eval()
+                vg0, vst, vpa = [], [], []
+                with torch.no_grad():
+                    for batch in t_val_loader:
+                        ids = batch["input_ids"].to(device)
+                        mask = batch["attention_mask"].to(device)
+                        tti = batch.get("token_type_ids")
+                        if tti is not None:
+                            tti = tti.to(device)
+                        with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=torch.cuda.is_available()):
+                            lg0, lst, lpa = teacher(ids, mask, tti)
+                        vg0.append(lg0.float().cpu().numpy())
+                        vst.append(lst.float().cpu().numpy())
+                        vpa.append(lpa.float().cpu().numpy())
+                tm = _score_val_logits(np.concatenate(vg0, 0), np.concatenate(vst, 0), np.concatenate(vpa, 0))
+                tm["epoch"] = ep
+                tm["train_loss"] = round(run_loss / max(1, len(t_train_loader)), 4)
+                print(f"[M2a Teacher Ep {ep}/{args.teacher_epochs}] {tm}")
+                if tm["composite_score"] > t_best_score:
+                    t_best_score = tm["composite_score"]
+                    t_best_state = {k: v.detach().cpu().clone() for k, v in teacher.state_dict().items()}
+                    t_best_m = tm
+
+            if t_best_state is not None:
+                teacher.load_state_dict(t_best_state)
+            teacher.eval()
+
+            # Extract teacher soft logits on all train_rows
+            ext_loader = DataLoader(_TeacherDS(train_rows), batch_size=min(args.eval_batch_size, 64), shuffle=False, num_workers=0, pin_memory=torch.cuda.is_available(), collate_fn=_t_collate)
+            tg0 = np.zeros((len(train_rows), len(GUARD0_LABELS)), dtype=np.float32)
+            tst = np.zeros((len(train_rows), len(SCREEN_STATE_LABELS)), dtype=np.float32)
+            tpa = np.zeros((len(train_rows), len(POPUP_ACTION_LABELS)), dtype=np.float32)
+            with torch.no_grad():
+                for batch in ext_loader:
+                    idxs = batch["idx"].numpy()
+                    ids = batch["input_ids"].to(device)
+                    mask = batch["attention_mask"].to(device)
+                    tti = batch.get("token_type_ids")
+                    if tti is not None:
+                        tti = tti.to(device)
+                    with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=torch.cuda.is_available()):
+                        lg0, lst, lpa = teacher(ids, mask, tti)
+                    tg0[idxs] = lg0.float().cpu().numpy()
+                    tst[idxs] = lst.float().cpu().numpy()
+                    tpa[idxs] = lpa.float().cpu().numpy()
+            np.savez_compressed(teacher_cache, row_ids=np.array(row_ids), g0_logits=tg0, st_logits=tst, pa_logits=tpa)
+            teacher_logits = (tg0, tst, tpa)
+            teacher_summary = {"teacher_backbone": teacher_id, "best_val_metrics": t_best_m, "from_cache": False}
+            del teacher, t_opt, t_sched, t_best_state
+            os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    # ------------------------------------------------------------------
+    # Phase 2: Fast Rust-Tokenizer Student Training (Distilled from Teacher)
+    # ------------------------------------------------------------------
+    max_len = int(args.max_length or preset["max_length"])
+    tokenizer = AutoTokenizer.from_pretrained(hf_id, use_fast=True)
+
+    class _TreeDataset(Dataset):
+        def __init__(
+            self,
+            rows: Sequence[Mapping[str, Any]],
+            weights: Sequence[float] | None = None,
+            t_logits: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+        ) -> None:
+            self.rows = list(rows)
+            self.weights = list(weights) if weights is not None else [1.0] * len(self.rows)
+            self.t_logits = t_logits
+
+        def __len__(self) -> int:
+            return len(self.rows)
+
+        def __getitem__(self, idx: int) -> dict[str, Any]:
+            r = self.rows[idx]
+            item = {
+                "text": str(r["text"]),
+                "guard0_id": int(r.get("guard0_id", GUARD0_LABEL_TO_ID[r["guard0_safety"]])),
+                "screen_state_id": int(r.get("screen_state_id", SCREEN_STATE_LABEL_TO_ID[r["screen_state"]])),
+                "popup_action_id": int(r.get("popup_action_id", POPUP_ACTION_LABEL_TO_ID[r["popup_action"]])),
+                "sw": float(self.weights[idx]),
+            }
+            if self.t_logits is not None:
+                item["tg0"] = self.t_logits[0][idx]
+                item["tst"] = self.t_logits[1][idx]
+                item["tpa"] = self.t_logits[2][idx]
+            return item
+
+    def _collate(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+        enc = tokenizer(
+            [b["text"] for b in batch],
+            padding=True,
+            truncation=True,
+            max_length=max_len,
+            return_tensors="pt",
+        )
+        enc["guard0_id"] = torch.tensor([b["guard0_id"] for b in batch], dtype=torch.long)
+        enc["screen_state_id"] = torch.tensor([b["screen_state_id"] for b in batch], dtype=torch.long)
+        enc["popup_action_id"] = torch.tensor([b["popup_action_id"] for b in batch], dtype=torch.long)
+        enc["sw"] = torch.tensor([b["sw"] for b in batch], dtype=torch.float32)
+        if "tg0" in batch[0]:
+            enc["tg0"] = torch.tensor(np.stack([b["tg0"] for b in batch]), dtype=torch.float32)
+            enc["tst"] = torch.tensor(np.stack([b["tst"] for b in batch]), dtype=torch.float32)
+            enc["tpa"] = torch.tensor(np.stack([b["tpa"] for b in batch]), dtype=torch.float32)
+        return enc
+
+    model = _MultiHeadTreeGuard(hf_id).to(device)
+    s_sampler = WeightedRandomSampler(
+        weights=torch.tensor(sampler_weights, dtype=torch.double),
+        num_samples=len(train_rows),
+        replacement=True,
+    )
     train_loader = DataLoader(
-        _TreeDataset(train_rows),
+        _TreeDataset(train_rows, row_loss_weights, teacher_logits),
         batch_size=args.batch_size,
-        shuffle=True,
-        num_workers=args.num_workers,
+        sampler=s_sampler,
+        num_workers=0,
         pin_memory=torch.cuda.is_available(),
         collate_fn=_collate,
     )
@@ -387,7 +809,7 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
         _TreeDataset(val_rows),
         batch_size=args.eval_batch_size,
         shuffle=False,
-        num_workers=args.num_workers,
+        num_workers=0,
         pin_memory=torch.cuda.is_available(),
         collate_fn=_collate,
     )
@@ -396,11 +818,12 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     total_steps = max(1, (len(train_loader) * args.epochs) // max(1, args.grad_accum))
     scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * args.warmup_ratio), total_steps)
 
-    best_score = -1.0
+    best_score = -1e9
     best_state: dict[str, torch.Tensor] | None = None
     best_val_logits: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     best_val_metrics: dict[str, Any] = {}
     history: list[dict[str, Any]] = []
+    kd_alpha = float(args.distill_alpha) if teacher_logits is not None else 0.0
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -415,13 +838,27 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
             y_g0 = batch["guard0_id"].to(device, non_blocking=True)
             y_st = batch["screen_state_id"].to(device, non_blocking=True)
             y_pa = batch["popup_action_id"].to(device, non_blocking=True)
+            sw = batch["sw"].to(device, non_blocking=True)
 
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=torch.cuda.is_available()):
                 lg0, lst, lpa = model(ids, mask, tti)
-                loss_g0 = _focal_ce(lg0, y_g0, g0_w, gamma=args.focal_gamma, label_smoothing=0.02)
-                loss_st = _focal_ce(lst, y_st, st_w, gamma=args.state_focal_gamma, label_smoothing=0.04)
-                loss_pa = _focal_ce(lpa, y_pa, pa_w, gamma=args.popup_focal_gamma, label_smoothing=0.03)
-                loss = (1.6 * loss_g0 + 1.8 * loss_st + 1.2 * loss_pa) / float(max(1, args.grad_accum))
+                hard_loss = (
+                    1.6 * _weighted_focal_ce(lg0, y_g0, g0_w, sw, gamma=args.focal_gamma, label_smoothing=0.02)
+                    + 1.8 * _weighted_focal_ce(lst, y_st, st_w, sw, gamma=args.state_focal_gamma, label_smoothing=0.04)
+                    + 1.3 * _weighted_focal_ce(lpa, y_pa, pa_w, sw, gamma=args.popup_focal_gamma, label_smoothing=0.03)
+                )
+                if kd_alpha > 0.0 and "tg0" in batch:
+                    tg0_b = batch["tg0"].to(device, non_blocking=True)
+                    tst_b = batch["tst"].to(device, non_blocking=True)
+                    tpa_b = batch["tpa"].to(device, non_blocking=True)
+                    kd_loss = (
+                        1.6 * _weighted_kl(lg0, tg0_b, sw, temp=args.kd_temperature)
+                        + 1.8 * _weighted_kl(lst, tst_b, sw, temp=args.kd_temperature)
+                        + 1.3 * _weighted_kl(lpa, tpa_b, sw, temp=args.kd_temperature)
+                    )
+                    loss = ((1.0 - kd_alpha) * hard_loss + kd_alpha * kd_loss) / float(max(1, args.grad_accum))
+                else:
+                    loss = hard_loss / float(max(1, args.grad_accum))
 
             loss.backward()
             run_loss += float(loss.item()) * max(1, args.grad_accum)
@@ -431,10 +868,8 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
 
-        # Validation pass
         model.eval()
         g0_all, st_all, pa_all = [], [], []
-        yg0_all, yst_all, ypa_all = [], [], []
         with torch.no_grad():
             for batch in val_loader:
                 ids = batch["input_ids"].to(device)
@@ -446,38 +881,17 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
                 g0_all.append(lg0.float().cpu().numpy())
                 st_all.append(lst.float().cpu().numpy())
                 pa_all.append(lpa.float().cpu().numpy())
-                yg0_all.extend(batch["guard0_id"].tolist())
-                yst_all.extend(batch["screen_state_id"].tolist())
-                ypa_all.extend(batch["popup_action_id"].tolist())
 
         g0_np = np.concatenate(g0_all, axis=0)
         st_np = np.concatenate(st_all, axis=0)
         pa_np = np.concatenate(pa_all, axis=0)
-        pg0 = np.argmax(g0_np, axis=-1).tolist()
-        pst = np.argmax(st_np, axis=-1).tolist()
-        ppa = np.argmax(pa_np, axis=-1).tolist()
-
-        haz_tp = sum(1 for a, b in zip(yg0_all, pg0) if a > 0 and b > 0)
-        haz_fn = sum(1 for a, b in zip(yg0_all, pg0) if a > 0 and b == 0)
-        haz_rec = haz_tp / float(max(1, haz_tp + haz_fn))
-        g0_f1 = compute_macro_f1_ids(yg0_all, pg0, len(GUARD0_LABELS))
-        st_f1 = compute_macro_f1_ids(yst_all, pst, len(SCREEN_STATE_LABELS))
-        pa_f1 = compute_macro_f1_ids(ypa_all, ppa, len(POPUP_ACTION_LABELS))
-        composite = 0.30 * haz_rec + 0.15 * g0_f1 + 0.35 * st_f1 + 0.20 * pa_f1
-
-        ep_rec = {
-            "epoch": epoch,
-            "train_loss": round(run_loss / max(1, len(train_loader)), 4),
-            "val_hazard_recall": round(haz_rec, 4),
-            "val_guard0_macro_f1": g0_f1,
-            "val_screen_state_macro_f1": st_f1,
-            "val_popup_action_macro_f1": pa_f1,
-            "composite_score": round(composite, 4),
-        }
+        ep_rec = _score_val_logits(g0_np, st_np, pa_np)
+        ep_rec["epoch"] = epoch
+        ep_rec["train_loss"] = round(run_loss / max(1, len(train_loader)), 4)
         history.append(ep_rec)
-        print(f"[M2a Epoch {epoch}/{args.epochs}] {ep_rec}")
-        if composite > best_score:
-            best_score = composite
+        print(f"[M2a Student Epoch {epoch}/{args.epochs}] {ep_rec}")
+        if ep_rec["composite_score"] > best_score:
+            best_score = ep_rec["composite_score"]
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             best_val_logits = (g0_np, st_np, pa_np)
             best_val_metrics = ep_rec
@@ -486,16 +900,20 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     model.load_state_dict(best_state)
     model.to("cpu").eval()
 
-    out_dir = Path(args.output_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Fit per-head temperature scaling on validation logits (t_min=0.5 prevents under-temp distortion)
-    yg0_val = [int(r["guard0_id"]) for r in val_rows]
-    yst_val = [int(r["screen_state_id"]) for r in val_rows]
-    ypa_val = [int(r["popup_action_id"]) for r in val_rows]
+    # Fit per-head temperature scaling AND val-calibrated guard0_hazard_threshold
+    yg0_val = [int(r.get("guard0_id", GUARD0_LABEL_TO_ID[r["guard0_safety"]])) for r in val_rows]
+    yst_val = [int(r.get("screen_state_id", SCREEN_STATE_LABEL_TO_ID[r["screen_state"]])) for r in val_rows]
+    ypa_val = [int(r.get("popup_action_id", POPUP_ACTION_LABEL_TO_ID[r["popup_action"]])) for r in val_rows]
     cal_g0 = fit_temperature_scaling(best_val_logits[0], yg0_val, t_min=0.5, t_max=5.0)
     cal_st = fit_temperature_scaling(best_val_logits[1], yst_val, t_min=0.5, t_max=5.0)
     cal_pa = fit_temperature_scaling(best_val_logits[2], ypa_val, t_min=0.5, t_max=5.0)
+    g0_thr_cal = calibrate_guard0_hazard_threshold(
+        best_val_logits[0],
+        val_rows,
+        temperature=cal_g0["temperature"],
+        max_caption_hn_fpr=0.02,
+        max_safe_fpr=0.04,
+    )
 
     # Save Rust tokenizer.json cleanly
     tok_tmp = out_dir / "_tok_tmp"
@@ -509,7 +927,7 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
     fp32_path = out_dir / "m2a_tree_fp32.onnx"
     int8_path = out_dir / "m2a_tree_int8.onnx"
     sample = tokenizer(
-        ["[PLAT=tiktok] [SRC=u2] [FLAGS=active_player]\n[BTN] bot:Home\n[CONTENT] mystery puzzle box"],
+        ["[PLAT=tiktok] [SRC=u2] [PKG=com.zhiliaoapp.musically] [STRUCT n=24 click=8 edit=0 dlg=0 web=0 plyr=1 nav=1 dism=0]\n[BTN] bot:Home\n[CONTENT] mystery puzzle box"],
         padding="max_length",
         truncation=True,
         max_length=min(max_len, 64),
@@ -570,9 +988,15 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
         weight_type=QuantType.QInt8,
     )
 
+    # Remove teacher cache from exports_dir so export zip stays clean and small
+    teacher_cache_p = out_dir / "m2a_teacher_logits.npz"
+    if teacher_cache_p.is_file():
+        teacher_cache_p.unlink(missing_ok=True)
+
     # CPU ONNXRuntime parity check + latency benchmark
     sess_opts = ort.SessionOptions()
-    sess_opts.intra_op_num_threads = 2
+    sess_opts.intra_op_num_threads = 4
+    sess_opts.inter_op_num_threads = 1
     sess = ort.InferenceSession(str(int8_path), sess_options=sess_opts, providers=["CPUExecutionProvider"])
     sess_in = {i.name for i in sess.get_inputs()}
 
@@ -602,7 +1026,7 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
 
     meta = {
         "task": "m2a_screen_guard_tree_3head",
-        "round": "r2",
+        "round": "r3",
         "backbone": args.backbone,
         "hf_id": hf_id,
         "max_length": max_len,
@@ -616,7 +1040,10 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
             "screen_state": cal_st["temperature"],
             "popup_action": cal_pa["temperature"],
         },
+        "guard0_hazard_threshold": g0_thr_cal["guard0_hazard_threshold"],
+        "guard0_threshold_calibration": g0_thr_cal,
         "calibration": {"guard0": cal_g0, "screen_state": cal_st, "popup_action": cal_pa},
+        "teacher_summary": teacher_summary,
         "best_val_metrics": best_val_metrics,
         "onnx": {
             "fp32_size_mb": round(fp32_path.stat().st_size / (1024 * 1024), 2),
@@ -638,24 +1065,30 @@ def train_and_export_tree_guard(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Train Specialist M2a UI-Tree/DOM 3-head ONNX model on Colab GPU.")
+    ap = argparse.ArgumentParser(description="Train Specialist M2a UI-Tree/DOM 3-head ONNX model on Colab GPU (Round 3).")
     ap.add_argument("--train-file", type=Path, required=True)
     ap.add_argument("--val-file", type=Path, required=True)
     ap.add_argument("--output-dir", type=Path, required=True)
-    ap.add_argument("--backbone", default="minilm-l6", choices=list(STUDENT_BACKBONES.keys()))
-    ap.add_argument("--max-length", type=int, default=192)
-    ap.add_argument("--epochs", type=int, default=12)
+    ap.add_argument("--backbone", default="minilm-l3", choices=list(STUDENT_BACKBONES.keys()))
+    ap.add_argument("--teacher-backbone", default=DEFAULT_TEACHER_BACKBONE)
+    ap.add_argument("--teacher-epochs", type=int, default=6)
+    ap.add_argument("--teacher-lr", type=float, default=2e-5)
+    ap.add_argument("--teacher-max-length", type=int, default=160)
+    ap.add_argument("--distill-alpha", type=float, default=0.45)
+    ap.add_argument("--kd-temperature", type=float, default=2.0)
+    ap.add_argument("--max-length", type=int, default=128)
+    ap.add_argument("--epochs", type=int, default=14)
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--eval-batch-size", type=int, default=128)
     ap.add_argument("--grad-accum", type=int, default=1)
-    ap.add_argument("--lr", type=float, default=5e-5)
+    ap.add_argument("--lr", type=float, default=8e-5)
     ap.add_argument("--weight-decay", type=float, default=0.01)
     ap.add_argument("--warmup-ratio", type=float, default=0.10)
     ap.add_argument("--max-grad-norm", type=float, default=1.0)
     ap.add_argument("--focal-gamma", type=float, default=2.0)
     ap.add_argument("--state-focal-gamma", type=float, default=1.5)
     ap.add_argument("--popup-focal-gamma", type=float, default=1.5)
-    ap.add_argument("--hazard-weight", type=float, default=2.2)
+    ap.add_argument("--hazard-weight", type=float, default=2.5)
     ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--no-bf16", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
@@ -669,6 +1102,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"[M2a Done] val_haz_rec={m['best_val_metrics']['val_hazard_recall']:.4f} "
         f"| state_f1={m['best_val_metrics']['val_screen_state_macro_f1']:.4f} "
+        f"| real_state_f1={m['best_val_metrics']['val_real_screen_state_macro_f1']:.4f} "
+        f"| tau_haz={m['guard0_hazard_threshold']:.3f} "
         f"| INT8={m['onnx']['int8_size_mb']} MB, agreement={m['onnx']['fp32_vs_int8_guard0_agreement']:.4f}, "
         f"CPU p50={m['onnx']['cpu_b1_p50_ms']}ms"
     )

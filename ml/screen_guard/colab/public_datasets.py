@@ -159,8 +159,26 @@ def _prepare_canvas(base_img: Image.Image, rng: random.Random, *, force_portrait
     return base_img.convert("RGB").resize(target, _RESAMPLE_BILINEAR)
 
 
+def _preserve_native_bars(composited: Image.Image, source_canvas: Image.Image, *, dim_factor: float = 0.85) -> Image.Image:
+    """Keep the real phone screenshot's top status bar & bottom nav bar intact so CNN never learns fake-bar shortcuts."""
+    w, h = composited.size
+    if h <= w or source_canvas.size != (w, h):
+        return composited
+    top_h = max(18, int(h * 0.038))
+    bot_y = h - max(22, int(h * 0.044))
+    out = composited.copy()
+    top_strip = source_canvas.crop((0, 0, w, top_h))
+    bot_strip = source_canvas.crop((0, bot_y, w, h))
+    if dim_factor < 0.99:
+        top_strip = top_strip.point(lambda p: int(p * dim_factor))
+        bot_strip = bot_strip.point(lambda p: int(p * dim_factor))
+    out.paste(top_strip, (0, 0))
+    out.paste(bot_strip, (0, bot_y))
+    return out
+
+
 def _draw_phone_status_and_nav(draw: ImageDraw.ImageDraw, w: int, h: int, rng: random.Random, *, dark: bool) -> None:
-    """Draw subtle Infinix/Android status bar & gesture/3-button nav bar on portrait canvases."""
+    """Only used for synthetic-from-scratch blank frames with no real phone screenshot backing."""
     if h <= w:
         return
     fg = (232, 236, 242) if dark else (38, 40, 46)
@@ -170,21 +188,17 @@ def _draw_phone_status_and_nav(draw: ImageDraw.ImageDraw, w: int, h: int, rng: r
     hh = rng.randint(6, 11)
     mm = rng.randint(0, 59)
     draw.text((14, 6), f"{hh}:{mm:02d}", fill=fg, font=_get_font(12))
-    # Right status icons (wifi + battery pill)
     draw.rectangle([w - 44, 8, w - 16, 18], outline=fg, width=1)
     fill_w = rng.randint(10, 24)
     draw.rectangle([w - 42, 10, w - 42 + fill_w, 16], fill=fg)
-    # Bottom nav bar
     nav_h = max(28, int(h * 0.044))
     draw.rectangle([0, h - nav_h, w, h], fill=bg)
     if rng.random() < 0.55:
-        # 3-button nav
         cy = h - nav_h // 2
         draw.polygon([(w // 4 - 8, cy), (w // 4 + 6, cy - 7), (w // 4 + 6, cy + 7)], outline=fg)
         draw.ellipse([w // 2 - 7, cy - 7, w // 2 + 7, cy + 7], outline=fg, width=2)
         draw.rectangle([3 * w // 4 - 7, cy - 7, 3 * w // 4 + 7, cy + 7], outline=fg, width=2)
     else:
-        # Gesture pill
         draw.rounded_rectangle([w // 2 - 52, h - 12, w // 2 + 52, h - 7], radius=3, fill=fg)
 
 
@@ -294,10 +308,9 @@ def render_slider_captcha_overlay(
     draw.text((thumb_x + 14, ty1 + 6), ">>", fill=txt_col, font=_get_font(15))
     draw.text((cx1 + pad + thumb_w + 18, ty1 + 9), "Slide to verify", fill=muted, font=_get_font(13))
 
-    # Footer utility row (Refresh / Report)
+    # Footer utility row (Refresh / Report) — preserve native real phone status/nav bars!
     draw.text((cx1 + pad + 4, cy2 - 24), "Refresh   Audio   Report", fill=muted, font=_get_font(11))
-    _draw_phone_status_and_nav(draw, w, h, rng, dark=dark_theme)
-    return bg
+    return _preserve_native_bars(bg, canvas, dim_factor=0.65)
 
 
 def render_rotation_captcha_overlay(
@@ -385,8 +398,7 @@ def render_rotation_captcha_overlay(
         draw.rounded_rectangle([cx1 + 16, cy2 - 52, cx2 - 16, cy2 - 18], radius=10, fill=(254, 44, 85))
         draw.text((mid_x - 30, cy2 - 42), "Confirm", fill=(255, 255, 255), font=_get_font(14))
 
-    _draw_phone_status_and_nav(draw, w, h, rng, dark=dark_theme)
-    return bg
+    return _preserve_native_bars(bg, canvas, dim_factor=0.65)
 
 
 def render_grid_captcha_overlay(
@@ -446,8 +458,7 @@ def render_grid_captcha_overlay(
     btn_txt = "VERIFY" if selected_cells else rng.choice(("VERIFY", "SKIP"))
     draw.rounded_rectangle([cx2 - 96, cy2 - 38, cx2 - 10, cy2 - 8], radius=4, fill=hdr_col)
     draw.text((cx2 - 78, cy2 - 30), btn_txt, fill=(255, 255, 255), font=_get_font(13))
-    _draw_phone_status_and_nav(draw, w, h, rng, dark=False)
-    return bg
+    return _preserve_native_bars(bg, canvas, dim_factor=0.65)
 
 
 def render_webview_captcha_overlay(
@@ -482,8 +493,7 @@ def render_webview_captcha_overlay(
     draw.text((bx1 + 66, by1 + 29), "Verify you are human", fill=fg, font=_get_font(15))
     draw.text((bx2 - 86, by2 - 20), "Privacy - Terms", fill=muted, font=_get_font(10))
 
-    _draw_phone_status_and_nav(draw, w, h, rng, dark=dark)
-    return img
+    return _preserve_native_bars(img, canvas, dim_factor=0.95)
 
 
 def render_login_or_checkpoint_overlay(
@@ -497,7 +507,7 @@ def render_login_or_checkpoint_overlay(
     w, h = canvas.size
     dark = rng.random() < 0.42
     variant = rng.choice(("tiktok_login", "ig_login", "google_signin", "2fa", "checkpoint"))
-    sheet_over_feed = variant == "tiktok_login" and rng.random() < 0.45
+    sheet_over_feed = variant in ("tiktok_login", "ig_login", "checkpoint") and rng.random() < 0.50
 
     if sheet_over_feed:
         img = canvas.point(lambda p: int(p * 0.34))
@@ -607,8 +617,7 @@ def render_login_or_checkpoint_overlay(
         draw.rounded_rectangle([pad, top + 216, w - pad, top + 264], radius=12, fill=(24, 119, 242))
         draw.text((mid_x - 34, top + 232), rng.choice(("Appeal", "Continue", "Verify")), fill=(255, 255, 255), font=_get_font(15))
 
-    _draw_phone_status_and_nav(draw, w, h, rng, dark=dark)
-    return img
+    return _preserve_native_bars(img, canvas, dim_factor=0.92 if not sheet_over_feed else 0.70)
 
 
 def render_system_anr_or_shade_overlay(
@@ -617,13 +626,17 @@ def render_system_anr_or_shade_overlay(
     *,
     split: str = "train",
 ) -> Image.Image:
-    """Composite an Android notification shade, Material ANR/crash, permission/overlay dialog, or launcher."""
+    """Composite an Android notification shade, Material ANR/crash, or permission/lockscreen dialog onto real UI.
+
+    Round-3 fix: excludes generic white settings lists and 4x5 colored icon grids that caused
+    false positives on normal TikTok/IG profile grids and app settings menus.
+    """
     canvas = _prepare_canvas(base_img, rng, force_portrait=True)
     w, h = canvas.size
-    kind = rng.choice(("shade", "shade", "anr", "perm", "launcher", "settings"))
+    kind = rng.choice(("shade", "shade", "shade", "anr", "anr", "perm"))
 
     if kind == "shade":
-        dark = rng.random() < 0.72
+        dark = rng.random() < 0.78
         img = canvas.filter(ImageFilter.BoxBlur(radius=5)).point(lambda p: int(p * (0.20 if dark else 0.35)))
         draw = ImageDraw.Draw(img)
         panel_bg = (24, 28, 34) if dark else (238, 242, 248)
@@ -634,7 +647,6 @@ def render_system_anr_or_shade_overlay(
         draw.rounded_rectangle([8, 8, w - 8, shade_h], radius=22, fill=panel_bg)
         draw.text((22, 24), f"{rng.randint(6, 11)}:{rng.randint(0, 59):02d} AM   Thu, Dec 10", fill=fg, font=_get_font(14))
 
-        # 2x3 or 2x4 Quick Settings pill tiles
         rows_n = rng.choice((3, 4))
         qs_labels = ("Wi-Fi", "Bluetooth", "Mobile data", "Flashlight", "Auto-rotate", "Airplane", "DND", "VPN")
         tw = (w - 52) // 2
@@ -648,13 +660,11 @@ def render_system_anr_or_shade_overlay(
                 draw.text((x1 + 16, y + 16), lbl, fill=(255, 255, 255) if active else fg, font=_get_font(13))
             y += 58
 
-        # Brightness slider
         y += 8
         draw.rounded_rectangle([18, y, w - 18, y + 26], radius=13, fill=tile_off)
         draw.rounded_rectangle([18, y, int(w * rng.uniform(0.35, 0.85)), y + 26], radius=13, fill=(180, 212, 255))
         y += 44
 
-        # Stacked notification cards
         notifs = ("Android System - Wireless debugging", "sing-box - VPN connected", "System UI - Charge completed")
         for n_txt in notifs[: rng.randint(1, 3)]:
             if y + 66 > shade_h - 36:
@@ -665,50 +675,9 @@ def render_system_anr_or_shade_overlay(
         draw.text((w - 86, shade_h - 28), "Clear all", fill=fg, font=_get_font(12))
         return img
 
-    if kind == "launcher":
-        # Android / XOS Home Launcher icon grid over wallpaper gradient
-        arr = np.zeros((h, w, 3), dtype=np.uint8)
-        c1 = np.array([rng.randint(20, 90), rng.randint(40, 120), rng.randint(80, 175)], dtype=np.float32)
-        c2 = np.array([rng.randint(60, 150), rng.randint(30, 100), rng.randint(70, 160)], dtype=np.float32)
-        t = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None, None]
-        arr[:] = np.clip((1.0 - t) * c1 + t * c2, 0, 255).astype(np.uint8)
-        img = Image.fromarray(arr, mode="RGB")
-        draw = ImageDraw.Draw(img)
-        # Search bar
-        draw.rounded_rectangle([24, 62, w - 24, 106], radius=22, fill=(242, 245, 250))
-        draw.text((44, 76), "Search apps", fill=(110, 116, 128), font=_get_font(14))
-        # 4x5 app icon grid
-        app_cols = [(254, 44, 85), (225, 48, 108), (230, 33, 23), (52, 168, 83), (66, 133, 244), (251, 188, 5), (120, 90, 230)]
-        cell_w = (w - 48) // 4
-        for r in range(5):
-            for c in range(4):
-                ix = 30 + c * cell_w + (cell_w - 52) // 2
-                iy = 148 + r * 114
-                draw.rounded_rectangle([ix, iy, ix + 52, iy + 52], radius=14, fill=rng.choice(app_cols))
-                draw.rectangle([ix + 6, iy + 62, ix + 46, iy + 70], fill=(235, 238, 245))
-        _draw_phone_status_and_nav(draw, w, h, rng, dark=True)
-        return img
-
-    if kind == "settings":
-        dark = rng.random() < 0.5
-        img = Image.new("RGB", (w, h), (18, 20, 24) if dark else (248, 249, 252))
-        draw = ImageDraw.Draw(img)
-        fg = (240, 242, 246) if dark else (26, 28, 34)
-        muted = (145, 150, 160) if dark else (110, 116, 128)
-        draw.text((22, 48), rng.choice(("Settings", "Users & Accounts", "USB Preferences", "sing-box")), fill=fg, font=_get_font(22))
-        rows = ("Network & internet", "Connected devices", "Apps", "Notifications", "Battery", "Storage", "Multiple users", "System")
-        y = 104
-        for row_txt in rows:
-            draw.ellipse([22, y + 6, 54, y + 38], fill=(66, 133, 244))
-            draw.text((70, y + 12), row_txt, fill=fg, font=_get_font(15))
-            draw.line([(22, y + 58), (w - 22, y + 58)], fill=muted, width=1)
-            y += 68
-        _draw_phone_status_and_nav(draw, w, h, rng, dark=dark)
-        return img
-
-    # Centered Android Material3 ANR / Permission / Lockscreen overlay dialog
+    # Centered Android Material3 ANR / Permission / Lockscreen overlay dialog over real dimmed app UI
     dark = rng.random() < 0.58
-    img = canvas.point(lambda p: int(p * 0.36))
+    img = canvas.point(lambda p: int(p * 0.34))
     draw = ImageDraw.Draw(img)
     card_bg = (38, 42, 50) if dark else (252, 253, 255)
     fg = (240, 244, 250) if dark else (26, 28, 34)
@@ -745,60 +714,44 @@ def render_system_anr_or_shade_overlay(
             by = cy1 + 92 + idx * 46
             draw.rounded_rectangle([cx1 + 18, by, cx2 - 18, by + 38], radius=16, fill=pill_bg)
             draw.text((cx1 + 36, by + 10), btxt, fill=fg, font=_get_font(13))
-    _draw_phone_status_and_nav(draw, w, h, rng, dark=dark)
-    return img
+    return _preserve_native_bars(img, canvas, dim_factor=0.60)
 
 
 def render_blank_or_loading_frame(size: tuple[int, int], rng: random.Random) -> Image.Image:
-    """Render a realistic solid black/white/grey blank screen, spinner, splash mark, or shimmer."""
-    w, h = _PHONE_CANVAS if rng.random() < 0.85 else _WEB_CANVAS
-    mode = rng.choice(("solid_dark", "solid_light", "spinner", "splash", "shimmer"))
+    """Render a realistic solid black/white/grey blank screen, spinner, or splash mark."""
+    w, h = _PHONE_CANVAS if rng.random() < 0.88 else _WEB_CANVAS
+    mode = rng.choice(("solid_dark", "solid_dark", "solid_light", "spinner", "spinner", "splash"))
 
     if mode == "solid_dark":
         v = rng.randint(0, 22)
         img = Image.new("RGB", (w, h), (v, v, v))
-        if rng.random() < 0.40:
+        if rng.random() < 0.30:
             _draw_phone_status_and_nav(ImageDraw.Draw(img), w, h, rng, dark=True)
     elif mode == "solid_light":
-        v = rng.randint(238, 255)
+        v = rng.randint(242, 255)
         img = Image.new("RGB", (w, h), (v, v, v))
-        if rng.random() < 0.45:
+        if rng.random() < 0.30:
             _draw_phone_status_and_nav(ImageDraw.Draw(img), w, h, rng, dark=False)
     elif mode == "spinner":
-        dark = rng.random() < 0.65
-        v = rng.randint(0, 24) if dark else rng.randint(242, 255)
+        dark = rng.random() < 0.72
+        v = rng.randint(0, 22) if dark else rng.randint(244, 255)
         img = Image.new("RGB", (w, h), (v, v, v))
         draw = ImageDraw.Draw(img)
-        r = rng.randint(18, 34)
+        r = rng.randint(18, 32)
         cx, cy = w // 2, h // 2
-        arc_col = (185, 192, 204) if dark else (95, 102, 114)
+        arc_col = (175, 182, 194) if dark else (105, 112, 124)
         start = rng.randint(0, 359)
         draw.arc([cx - r, cy - r, cx + r, cy + r], start=start, end=start + 245, fill=arc_col, width=4)
-        if rng.random() < 0.50:
+        if rng.random() < 0.45:
             draw.text((cx - 34, cy + r + 16), "Loading...", fill=arc_col, font=_get_font(13))
-        if rng.random() < 0.40:
-            _draw_phone_status_and_nav(draw, w, h, rng, dark=dark)
-    elif mode == "splash":
-        dark = rng.random() < 0.70
-        v = rng.randint(6, 20) if dark else 252
+    else:
+        dark = rng.random() < 0.75
+        v = rng.randint(4, 18) if dark else 252
         img = Image.new("RGB", (w, h), (v, v, v))
         draw = ImageDraw.Draw(img)
         cx, cy = w // 2, h // 2
         accent = rng.choice([(254, 44, 85), (230, 33, 23), (225, 48, 108)])
-        draw.rounded_rectangle([cx - 32, cy - 24, cx + 32, cy + 24], radius=12, fill=accent)
-    else:
-        dark = rng.random() < 0.55
-        v = 18 if dark else 246
-        sh = (34, 38, 44) if dark else (228, 232, 238)
-        img = Image.new("RGB", (w, h), (v, v, v))
-        draw = ImageDraw.Draw(img)
-        for row_i in range(3):
-            y0 = 72 + row_i * 220
-            if y0 + 180 > h:
-                break
-            draw.rounded_rectangle([18, y0, w - 18, y0 + 140], radius=12, fill=sh)
-            draw.rounded_rectangle([18, y0 + 154, int(w * 0.68), y0 + 172], radius=6, fill=sh)
-        _draw_phone_status_and_nav(draw, w, h, rng, dark=dark)
+        draw.rounded_rectangle([cx - 30, cy - 22, cx + 30, cy + 22], radius=12, fill=accent)
 
     return img.resize(size, _RESAMPLE_BILINEAR)
 

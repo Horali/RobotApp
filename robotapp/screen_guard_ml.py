@@ -233,8 +233,126 @@ _AMBIENT_SYSTEMUI_LABELS: frozenset[str] = frozenset(
     }
 )
 _AMBIENT_STATUS_RE = re.compile(
-    r"^(?:\d{1,2}:\d{2}(?:\s*[ap]m)?|\d+(?:\.\d+)?\s*(?:%|k/s|m/s|b/s|kb/s|mb/s)?|\d+\s*bars?)$",
+    r"^(?:\d{1,2}:\d{2}(?:\s*[ap]m)?|\d+(?:\.\d+)?\s*(?:%|k/s|m/s|b/s|kb/s|mb/s)?|\d+\s*bars?|wifi\s+.+|mobile\s+data.+|battery\s+\d+%?)$",
     re.I,
+)
+_AMBIENT_RIDS: frozenset[str] = frozenset(
+    {
+        "navigation_bar_frame",
+        "navigation_bar_view",
+        "navigation_inflater",
+        "nav_buttons",
+        "ends_group",
+        "center_group",
+        "recent_apps",
+        "status_bar_launch_animation_container",
+        "status_bar_container",
+        "status_bar",
+        "status_bar_contents",
+        "status_bar_left_side",
+        "notification_icon_area",
+        "notification_icon_area_inner",
+        "notificationicons",
+        "cutout_space_view",
+        "system_icon_area",
+        "system_icons",
+        "statusicons",
+        "wifi_combo",
+        "network_rate_view",
+        "network_rate_unit_view",
+        "clock",
+        "battery",
+        "vpn",
+        "content",
+        "action_bar_root",
+        "decor_content_parent",
+    }
+)
+_EDIT_FIELD_MARKERS: tuple[str, ...] = (
+    "edit_text",
+    "edittext",
+    "search_src_text",
+    "search_edit",
+    "tv_search",
+    "caption_input",
+    "caption_field",
+    "password_input",
+    "password",
+    "url_bar",
+    "textbox",
+    "searchbox",
+    "input",
+)
+_WEBVIEW_MARKERS: tuple[str, ...] = (
+    "webview",
+    "custom_tabs",
+    "url_bar",
+    "com.android.chrome",
+    "iframe",
+    "captcha_webview",
+    "challenge_webview",
+)
+_NAV_TAB_LABELS: frozenset[str] = frozenset(
+    {
+        "for you",
+        "following",
+        "home",
+        "shorts",
+        "reels",
+        "inbox",
+        "profile",
+        "you",
+        "subscriptions",
+        "friends",
+        "search and explore",
+    }
+)
+_NAV_TAB_RID_MARKERS: tuple[str, ...] = (
+    "tab_fyp",
+    "tab_fol",
+    "nav_home",
+    "nav_profile",
+    "nav_inbox",
+    "nav_friends",
+    "feed_tab",
+    "profile_tab",
+    "clips_tab",
+    "search_tab",
+    "tab_home",
+    "tab_shorts",
+    "tab_you",
+    "tab_subs",
+)
+_SAFE_DISMISS_LABELS: frozenset[str] = frozenset(
+    {
+        "not now",
+        "skip",
+        "no thanks",
+        "no, thanks",
+        "maybe later",
+        "later",
+        "cancel",
+        "got it",
+        "dismiss",
+        "dismiss update dialog",
+        "close",
+        "close draft picker",
+        "close minimized player",
+        "x",
+        "ok",
+        "don't allow",
+        "denied",
+        "deny",
+        "wait",
+        "close app",
+        "while using the app",
+        "start new video",
+        "start new",
+        "save draft",
+        "savedraft",
+        "agree and continue",
+        "i agree",
+    }
 )
 
 _HARD_DENY_RE = re.compile(
@@ -328,6 +446,24 @@ class StructuralFeatures:
     button_text: str
     content_text: str
     system_text: str
+    n_click: int = 0
+    n_edit: int = 0
+    has_dialog: bool = False
+    has_webview: bool = False
+    has_nav_tabs: bool = False
+    has_popup_dismiss: bool = False
+    top_rids: str = ""
+    foreground_pkg: str = ""
+
+
+def _effective_package(package: str, resource_id: str) -> str:
+    pkg = (package or "").strip()
+    if pkg:
+        return pkg
+    rid = (resource_id or "").strip()
+    if ":id/" in rid:
+        return rid.split(":id/", 1)[0].strip()
+    return ""
 
 
 def _norm_label(raw: str) -> str:
@@ -336,12 +472,13 @@ def _norm_label(raw: str) -> str:
 
 def _is_system_nav_like(resource_id: str, package: str, text: str, desc: str) -> bool:
     rid = (resource_id or "").lower()
-    pkg = (package or "").lower()
+    pkg = _effective_package(package, resource_id).lower()
     if pkg == "com.android.systemui" or rid.startswith("com.android.systemui:"):
         return True
     if not (text or "").strip() and (desc or "").strip().lower() in _SYSTEM_NAV_DESCS:
         return True
-    if " notification:" in f"{text} {desc}".lower():
+    joined = f"{text} {desc}".strip().lower()
+    if " notification:" in joined or joined.endswith(" notification:"):
         return True
     return False
 
@@ -354,7 +491,6 @@ def _short_rid(resource_id: str) -> str:
         rid = rid.split(":id/", 1)[1]
     elif "/" in rid:
         rid = rid.rsplit("/", 1)[-1]
-    # Keep short semantic tokens, drop obfuscated 1-3 char scrambled ids unless meaningful
     rid = re.sub(r"[^A-Za-z0-9_:\-]", "", rid)[:32]
     return rid
 
@@ -380,7 +516,7 @@ def _infer_platform_from_packages(packages: Sequence[str], fallback: str = "") -
         return "instagram"
     if "youtube" in joined:
         return "youtube"
-    if "vending" in joined:
+    if "vending" in joined or "google.android.gms" in joined:
         return "play"
     if "singbox" in joined or "nekoray" in joined or "sfa" in joined:
         return "vpn"
@@ -418,7 +554,7 @@ def serialize_elements(
     scrub_pii: bool = True,
     max_chars: int = 1200,
 ) -> tuple[str, StructuralFeatures]:
-    """Serialize Android `Element` list into compact role-tagged text + structural flags."""
+    """Serialize Android `Element` list into compact structural-header + role-tagged text."""
     elems = list(elements or ())
     packages: list[str] = []
     max_y = 0
@@ -426,6 +562,11 @@ def serialize_elements(
     active_player = False
     system_dialog = False
     has_hard_deny = False
+    has_webview = False
+    has_nav_tabs = False
+    has_popup_dismiss = False
+    n_click = 0
+    n_edit = 0
     vision_nodes = 0
     non_vision_nodes = 0
 
@@ -434,37 +575,59 @@ def serialize_elements(
     ui_items: list[str] = []
     content_items: list[str] = []
     sys_items: list[str] = []
-    rid_hints: list[str] = []
+    sem_rid_hints: list[str] = []
+    short_rid_hints: list[str] = []
 
     for e in elems:
         bounds = getattr(e, "bounds", (0, 0, 0, 0)) or (0, 0, 0, 0)
         if len(bounds) == 4 and bounds[3] > max_y:
             max_y = int(bounds[3])
-        pkg_pre = str(getattr(e, "package", "") or "")
+        rid_pre = str(getattr(e, "resource_id", "") or "")
+        pkg_pre = _effective_package(str(getattr(e, "package", "") or ""), rid_pre)
         if pkg_pre:
             packages.append(pkg_pre)
     screen_h = max_y if max_y >= 400 else 2400
+    status_bar_y = max(120, int(screen_h * 0.055))
+    nav_bar_y = int(screen_h * 0.93)
 
-    # Determine dominant non-systemui foreground package first so ambient status/nav bar chrome
-    # does not drown out app UI tokens on real Android dumps (while keeping full SystemUI shades).
+    # Determine whether a foreground app (non-SystemUI) owns the screen, even when `e.package == ""`
+    # on legacy/frozen XML trees where package must be inferred from resource_id or mid-screen app nodes.
     non_sys_pkg_counts: dict[str, int] = {}
     for p in packages:
-        if p != "com.android.systemui":
+        if p != "com.android.systemui" and p != "android":
             non_sys_pkg_counts[p] = non_sys_pkg_counts.get(p, 0) + 1
-    has_foreground_app = bool(non_sys_pkg_counts)
-    status_bar_y = max(140, int(screen_h * 0.065))
-    nav_bar_y = int(screen_h * 0.91)
+    has_mid_non_sys_node = False
+    for e in elems:
+        rid_p = str(getattr(e, "resource_id", "") or "")
+        pkg_p = _effective_package(str(getattr(e, "package", "") or ""), rid_p).lower()
+        t_p = str(getattr(e, "text", "") or "")
+        d_p = str(getattr(e, "desc", "") or "")
+        b_p = getattr(e, "bounds", (0, 0, 0, 0)) or (0, 0, 0, 0)
+        if pkg_p == "com.android.systemui" or rid_p.lower().startswith("com.android.systemui:"):
+            continue
+        if " notification:" in f"{t_p} {d_p}".lower():
+            continue
+        if len(b_p) == 4 and b_p != (0, 0, 0, 0):
+            cy_p = (b_p[1] + b_p[3]) * 0.5
+            if status_bar_y < cy_p < nav_bar_y and (t_p.strip() or d_p.strip() or rid_p):
+                has_mid_non_sys_node = True
+                break
+        elif t_p.strip() or d_p.strip():
+            has_mid_non_sys_node = True
+            break
+    has_foreground_app = bool(non_sys_pkg_counts) or has_mid_non_sys_node
 
     for e in elems:
         text = str(getattr(e, "text", "") or "")
         desc = str(getattr(e, "desc", "") or "")
         rid = str(getattr(e, "resource_id", "") or "")
-        pkg = str(getattr(e, "package", "") or "")
+        pkg = _effective_package(str(getattr(e, "package", "") or ""), rid)
         enabled = bool(getattr(e, "enabled", True))
         clickable = bool(getattr(e, "clickable", False))
         bounds = getattr(e, "bounds", (0, 0, 0, 0)) or (0, 0, 0, 0)
 
         rid_low = rid.lower()
+        pkg_low = pkg.lower()
         if rid_low.startswith("vision:"):
             vision_nodes += 1
         elif rid or pkg:
@@ -476,19 +639,30 @@ def serialize_elements(
             active_player = True
         if any(m in rid_low for m in _SYSTEM_DIALOG_MARKERS):
             system_dialog = True
+        if any(m in rid_low or m in pkg_low for m in _WEBVIEW_MARKERS) or "web view" in f"{text} {desc}".lower():
+            has_webview = True
 
-        # Preserve SystemUI shade/notification cues when SystemUI owns the screen or spans mid-screen,
-        # while dropping ambient status-bar / nav-bar noise on top of foreground apps.
-        if _is_system_nav_like(rid, pkg, text, desc):
-            lbl = _norm_label(text or desc)
-            lbl_low = lbl.lower()
-            in_status_or_nav_strip = (
-                len(bounds) == 4
-                and bounds != (0, 0, 0, 0)
-                and (bounds[3] <= status_bar_y or bounds[1] >= nav_bar_y)
-            )
+        # Strip ambient status-bar / nav-bar chrome whenever a foreground app owns the screen,
+        # while preserving genuine full SystemUI notification shades and QS panels.
+        lbl_raw = _norm_label(text or desc)
+        lbl_low = lbl_raw.lower()
+        in_status_or_nav_strip = (
+            len(bounds) == 4
+            and bounds != (0, 0, 0, 0)
+            and (bounds[3] <= status_bar_y or bounds[1] >= nav_bar_y)
+        )
+        is_sys_nav = _is_system_nav_like(rid, pkg, text, desc)
+        if not is_sys_nav and has_foreground_app and in_status_or_nav_strip:
+            if (
+                not lbl_raw
+                or lbl_low in _AMBIENT_SYSTEMUI_LABELS
+                or bool(_AMBIENT_STATUS_RE.fullmatch(lbl_low))
+            ):
+                is_sys_nav = True
+
+        if is_sys_nav:
             is_ambient_chrome = (
-                not lbl
+                not lbl_raw
                 or lbl_low in _AMBIENT_SYSTEMUI_LABELS
                 or bool(_AMBIENT_STATUS_RE.fullmatch(lbl_low))
                 or (
@@ -501,7 +675,7 @@ def serialize_elements(
                 )
             )
             if not is_ambient_chrome:
-                sys_items.append(scrub_pii_text(lbl) if scrub_pii else lbl)
+                sys_items.append(scrub_pii_text(lbl_raw) if scrub_pii else lbl_raw)
             continue
 
         # Combine text + distinct desc
@@ -515,8 +689,22 @@ def serialize_elements(
         combined = " / ".join(parts)
 
         short_id = _short_rid(rid)
-        if short_id and len(short_id) >= 4 and short_id not in ("ocr", "split"):
-            rid_hints.append(short_id)
+        short_low = short_id.lower()
+        if short_id and short_low not in _AMBIENT_RIDS and short_low not in ("ocr", "split"):
+            if len(short_id) >= 4:
+                sem_rid_hints.append(short_id)
+            elif len(short_id) >= 2 and pkg_low != "com.android.systemui":
+                short_rid_hints.append(short_id)
+
+        # Deterministic structural counters (n_edit, has_nav_tabs)
+        if any(m in rid_low for m in _EDIT_FIELD_MARKERS) or any(
+            k in lbl_low for k in ("add description", "write a caption", "caption your short", "enter your password", "search youtube", "phone number", "enter phone")
+        ):
+            n_edit += 1
+        if any(m in rid_low for m in _NAV_TAB_RID_MARKERS) or (
+            clickable and (t_clean.lower() in _NAV_TAB_LABELS or d_clean.lower() in _NAV_TAB_LABELS)
+        ):
+            has_nav_tabs = True
 
         if not combined:
             continue
@@ -531,8 +719,17 @@ def serialize_elements(
         )
 
         if clickable and enabled:
+            n_click += 1
+            t_low = t_clean.lower()
+            d_low = d_clean.lower()
             if is_hard_denied_button(t_clean or d_clean):
                 has_hard_deny = True
+            elif (
+                t_low in _SAFE_DISMISS_LABELS
+                or d_low in _SAFE_DISMISS_LABELS
+                or d_low.startswith(("close ", "dismiss "))
+            ):
+                has_popup_dismiss = True
             tag = f"{band}:{combined}" if band else combined
             if is_modal_node:
                 modal_items.append(f"btn({tag})")
@@ -556,22 +753,26 @@ def serialize_elements(
     if "challengeactivity" in win_clean.lower() or "checkpoint" in win_clean.lower():
         modal_container = True
 
-    # Deduplicate dominant package
+    # Dominant foreground package (prefer real app package over android/systemui)
     main_pkg = ""
     if packages:
         pkg_counts: dict[str, int] = {}
         for p in packages:
-            if p != "com.android.systemui":
+            if p not in ("com.android.systemui", "android"):
                 pkg_counts[p] = pkg_counts.get(p, 0) + 1
         if pkg_counts:
             main_pkg = max(pkg_counts.items(), key=lambda kv: kv[1])[0]
         else:
-            main_pkg = packages[0]
+            non_sys = [p for p in packages if p != "com.android.systemui"]
+            main_pkg = non_sys[0] if non_sys else packages[0]
+
+    has_dialog = bool(modal_container or system_dialog)
+    eff_player = bool(active_player and not modal_container)
 
     flags: list[str] = []
     if modal_container:
         flags.append("modal_container")
-    if active_player and not modal_container:
+    if eff_player:
         flags.append("active_player")
     if system_dialog:
         flags.append("system_dialog")
@@ -582,22 +783,26 @@ def serialize_elements(
     if has_hard_deny:
         flags.append("has_hard_deny_btn")
 
-    modal_s = _dedupe_join(modal_items, max_items=12, max_chars=260)
-    btn_s = _dedupe_join(btn_items, max_items=16, max_chars=280)
-    ui_s = _dedupe_join(ui_items, max_items=18, max_chars=300)
-    content_s = _dedupe_join(content_items, max_items=8, max_chars=220)
-    sys_s = _dedupe_join(sys_items, max_items=8, max_chars=160)
-    rid_s = _dedupe_join(rid_hints, max_items=10, max_chars=120)
+    modal_s = _dedupe_join(modal_items, max_items=10, max_chars=240)
+    btn_s = _dedupe_join(btn_items, max_items=14, max_chars=240)
+    ui_s = _dedupe_join(ui_items, max_items=14, max_chars=240)
+    content_s = _dedupe_join(content_items, max_items=6, max_chars=180)
+    sys_s = _dedupe_join(sys_items, max_items=8, max_chars=150)
+    combined_rids = sem_rid_hints if len(sem_rid_hints) >= 3 else [*sem_rid_hints, *short_rid_hints]
+    rid_s = _dedupe_join(combined_rids, max_items=6, max_chars=72)
 
-    header = f"[PLAT={plat}] [SRC={src}]"
-    if main_pkg:
-        header += f" [PKG={main_pkg}]"
-    if win_clean:
-        header += f" [WIN={win_clean}]"
-    if flags:
-        header += f" [FLAGS={','.join(flags)}]"
+    header = (
+        f"[PLAT={plat}] [SRC={src}]"
+        + (f" [PKG={main_pkg}]" if main_pkg else "")
+        + (f" [WIN={win_clean}]" if win_clean else "")
+        + f" [STRUCT n={len(elems)} click={n_click} edit={n_edit} dlg={int(has_dialog)} "
+          f"web={int(has_webview)} plyr={int(eff_player)} nav={int(has_nav_tabs)} dism={int(has_popup_dismiss)}]"
+        + (f" [FLAGS={','.join(flags)}]" if flags else "")
+    )
 
     sections = [header]
+    if rid_s:
+        sections.append(f"[IDS] {rid_s}")
     if modal_s:
         sections.append(f"[MODAL] {modal_s}")
     if sys_s:
@@ -608,8 +813,6 @@ def serialize_elements(
         sections.append(f"[UI] {ui_s}")
     if content_s:
         sections.append(f"[CONTENT] {content_s}")
-    if rid_s:
-        sections.append(f"[IDS] {rid_s}")
 
     summary = "\n".join(sections)[:max_chars]
     feats = StructuralFeatures(
@@ -619,7 +822,7 @@ def serialize_elements(
         dom_url="",
         element_count=len(elems),
         modal_container=modal_container,
-        active_player=active_player and not modal_container,
+        active_player=eff_player,
         system_dialog=system_dialog,
         vision_ocr_only=vision_ocr_only,
         has_hard_deny_button=has_hard_deny,
@@ -630,6 +833,14 @@ def serialize_elements(
         button_text=btn_s,
         content_text=content_s,
         system_text=sys_s,
+        n_click=n_click,
+        n_edit=n_edit,
+        has_dialog=has_dialog,
+        has_webview=has_webview,
+        has_nav_tabs=has_nav_tabs,
+        has_popup_dismiss=has_popup_dismiss,
+        top_rids=rid_s,
+        foreground_pkg=main_pkg,
     )
     return summary, feats
 
@@ -700,11 +911,20 @@ def serialize_dom(
                     if key in ("modal_text", "dialog_text", "iframe_text"):
                         modal_container = True
 
+    n_click = 0
+    n_edit = 0
+    has_webview = bool(dom.get("has_captcha_iframe"))
+    has_nav_tabs = False
+    has_popup_dismiss = False
+
     for b in dom.get("buttons") or ():
         c = _clean(b)
         if c:
+            n_click += 1
             if is_hard_denied_button(c):
                 has_hard_deny = True
+            elif c.lower() in _SAFE_DISMISS_LABELS:
+                has_popup_dismiss = True
             btn_items.append(c)
 
     nodes = dom.get("nodes") or ()
@@ -715,10 +935,18 @@ def serialize_dom(
         if not text:
             continue
         role = str(node.get("role") or node.get("tag") or "").lower()
+        tag_name = str(node.get("tag") or "").lower()
         container = str(node.get("container") or "").lower()
         in_iframe = bool(node.get("in_iframe", False))
         clickable = bool(node.get("clickable", role in ("button", "a", "link", "submit")))
         node_id = str(node.get("id") or node.get("class") or "").lower()
+
+        if in_iframe:
+            has_webview = True
+        if role in ("textbox", "searchbox", "input") or tag_name in ("input", "textarea"):
+            n_edit += 1
+        if tag_name == "nav" or text.lower() in _NAV_TAB_LABELS:
+            has_nav_tabs = True
 
         is_modal = (
             in_iframe
@@ -729,6 +957,10 @@ def serialize_dom(
         is_content = container in ("caption", "bio", "comment", "description", "user_content", "feed_caption") or any(
             m in node_id for m in ("caption", "bio", "comment", "video-desc", "user-desc")
         )
+        if clickable:
+            n_click += 1
+            if not is_hard_denied_button(text) and text.lower() in _SAFE_DISMISS_LABELS:
+                has_popup_dismiss = True
         if is_modal:
             modal_container = True
             modal_items.append(f"btn({text})" if clickable else text)
@@ -746,29 +978,33 @@ def serialize_dom(
     if title_clean:
         ui_items.insert(0, f"title:{title_clean}")
 
+    eff_player = bool(active_player and not modal_container)
     flags: list[str] = []
     if modal_container:
         flags.append("modal_container")
     if bool(dom.get("has_captcha_iframe")):
         flags.append("captcha_iframe")
-    if active_player and not modal_container:
+    if eff_player:
         flags.append("active_player")
     if not (modal_items or btn_items or ui_items or content_items):
         flags.append("empty_tree")
     if has_hard_deny:
         flags.append("has_hard_deny_btn")
 
-    modal_s = _dedupe_join(modal_items, max_items=12, max_chars=260)
-    btn_s = _dedupe_join(btn_items, max_items=16, max_chars=260)
-    ui_s = _dedupe_join(ui_items, max_items=18, max_chars=300)
-    content_s = _dedupe_join(content_items, max_items=8, max_chars=220)
+    modal_s = _dedupe_join(modal_items, max_items=10, max_chars=240)
+    btn_s = _dedupe_join(btn_items, max_items=14, max_chars=240)
+    ui_s = _dedupe_join(ui_items, max_items=14, max_chars=240)
+    content_s = _dedupe_join(content_items, max_items=6, max_chars=180)
     sys_s = _dedupe_join(sys_items, max_items=6, max_chars=120)
 
-    header = f"[PLAT={plat}] [SRC=dom]"
-    if url_clean:
-        header += f" [URL={url_clean}]"
-    if flags:
-        header += f" [FLAGS={','.join(flags)}]"
+    n_elems = len(nodes) if isinstance(nodes, Sequence) else (len(btn_items) + len(ui_items))
+    header = (
+        f"[PLAT={plat}] [SRC=dom]"
+        + (f" [URL={url_clean}]" if url_clean else "")
+        + f" [STRUCT n={n_elems} click={n_click} edit={n_edit} dlg={int(modal_container)} "
+          f"web={int(has_webview)} plyr={int(eff_player)} nav={int(has_nav_tabs)} dism={int(has_popup_dismiss)}]"
+        + (f" [FLAGS={','.join(flags)}]" if flags else "")
+    )
 
     sections = [header]
     if modal_s:
@@ -786,9 +1022,9 @@ def serialize_dom(
         platform=plat,
         focused_window="",
         dom_url=url_clean,
-        element_count=len(nodes) if isinstance(nodes, Sequence) else (len(btn_items) + len(ui_items)),
+        element_count=n_elems,
         modal_container=modal_container,
-        active_player=active_player and not modal_container,
+        active_player=eff_player,
         system_dialog=False,
         vision_ocr_only=False,
         has_hard_deny_button=has_hard_deny,
@@ -799,6 +1035,14 @@ def serialize_dom(
         button_text=btn_s,
         content_text=content_s,
         system_text=sys_s,
+        n_click=n_click,
+        n_edit=n_edit,
+        has_dialog=modal_container,
+        has_webview=has_webview,
+        has_nav_tabs=has_nav_tabs,
+        has_popup_dismiss=has_popup_dismiss,
+        top_rids="",
+        foreground_pkg="browser_dom",
     )
     return summary, feats
 
@@ -843,6 +1087,9 @@ def serialize_ui_screen(
         scrub_pii=scrub_pii,
         max_chars=max_chars,
     )
+
+
+serialize_ui_tree = serialize_ui_screen
 
 
 # ---------------------------------------------------------------------------
@@ -1031,6 +1278,12 @@ def softmax_probs(logits: np.ndarray, temperature: float = 1.0) -> np.ndarray:
     return (ex / np.sum(ex, axis=-1, keepdims=True)).astype(np.float32)
 
 
+try:
+    import cv2 as _cv2  # type: ignore[import-not-found]
+except Exception:  # noqa: BLE001
+    _cv2 = None
+
+
 def preprocess_frame_for_m2b(
     frame: Any,
     *,
@@ -1040,32 +1293,48 @@ def preprocess_frame_for_m2b(
     """Convert BGR/RGB ndarray, PIL Image, or file Path into NCHW float32 `(1, 3, H, W)` tensor."""
     from PIL import Image
 
+    arr: np.ndarray | None = None
+    img: Image.Image | None = None
+    need_bgr_flip = False
     if isinstance(frame, (str, Path)):
         img = Image.open(frame).convert("RGB")
     elif isinstance(frame, Image.Image):
-        img = frame.convert("RGB")
+        img = frame if frame.mode == "RGB" else frame.convert("RGB")
     else:
         arr = np.asarray(frame)
         if arr.ndim == 2:
             arr = np.stack([arr, arr, arr], axis=-1)
         elif arr.ndim == 3 and arr.shape[2] == 4:
             arr = arr[:, :, :3]
-            if bgr:
-                arr = arr[:, :, ::-1]
+            need_bgr_flip = bool(bgr)
         elif arr.ndim == 3 and arr.shape[2] == 3:
-            if bgr:
-                arr = arr[:, :, ::-1]
+            need_bgr_flip = bool(bgr)
         else:
             raise ValueError(f"Unsupported frame shape for M2b: {arr.shape}")
         if arr.dtype != np.uint8:
             arr = np.clip(arr, 0, 255).astype(np.uint8)
-        img = Image.fromarray(arr, mode="RGB")
 
-    if img.size != (image_size, image_size):
-        resample = getattr(Image, "Resampling", Image).BILINEAR
-        img = img.resize((image_size, image_size), resample=resample)
+    if arr is not None and _cv2 is not None:
+        # Resize contiguous BGR/RGB ndarray BEFORE channel swap (0.24 ms vs 16 ms on 1080x2460!)
+        if arr.shape[0] != image_size or arr.shape[1] != image_size:
+            arr = _cv2.resize(arr, (image_size, image_size), interpolation=_cv2.INTER_LINEAR)
+        if need_bgr_flip:
+            arr = arr[:, :, ::-1]
+        rgb = arr.astype(np.float32) * (1.0 / 255.0)
+    else:
+        if img is None:
+            assert arr is not None
+            if need_bgr_flip:
+                arr = arr[:, :, ::-1]
+            img = Image.fromarray(arr, mode="RGB")
+        if img.size != (image_size, image_size):
+            resample = getattr(Image, "Resampling", Image).BILINEAR
+            try:
+                img = img.resize((image_size, image_size), resample=resample, reducing_gap=2.0)
+            except TypeError:
+                img = img.resize((image_size, image_size), resample=resample)
+        rgb = np.asarray(img, dtype=np.float32) * (1.0 / 255.0)
 
-    rgb = np.asarray(img, dtype=np.float32) / 255.0
     chw = np.transpose(rgb, (2, 0, 1))
     norm = (chw - _IMAGENET_MEAN) / _IMAGENET_STD
     return np.ascontiguousarray(norm[np.newaxis, :, :, :], dtype=np.float32)
@@ -1081,13 +1350,14 @@ class ScreenGuardConfig:
     """Calibrated fail-closed thresholds for M2 dual-modality fusion."""
 
     guard0_escalate_threshold: float = 0.65
+    guard0_hazard_threshold: float | None = None
     visual_escalate_threshold: float = 0.65
     caption_override_min_safe: float = 0.85
     caption_override_max_hazard: float = 0.10
     visual_override_min_normal: float = 0.80
     visual_override_max_hazard: float = 0.10
     popup_action_threshold: float = 0.60
-    max_seq_len: int = 192
+    max_seq_len: int = 128
     image_size: int = 224
 
 
@@ -1119,6 +1389,7 @@ class ScreenGuardAssessment:
     tree: TreePrediction | None = None
     vision: VisionPrediction | None = None
     guard0_hazard_kind: str | None = None  # "captcha" | "password" | "2fa" | "logged_out" | "checkpoint" | None
+    guard0_raw_label: str = "safe"  # Preserves 6-class label ("checkpoint" distinct from "captcha")
     guard0_hazard_prob: float = 0.0
     guard0_reason: str = ""
     screen_state: str = "unknown"
@@ -1133,6 +1404,7 @@ class ScreenGuardAssessment:
             "platform": self.structural.platform,
             "source": self.structural.source,
             "guard0_hazard_kind": self.guard0_hazard_kind,
+            "guard0_raw_label": self.guard0_raw_label,
             "guard0_hazard_prob": round(self.guard0_hazard_prob, 4),
             "guard0_reason": self.guard0_reason,
             "screen_state": self.screen_state,
@@ -1222,8 +1494,14 @@ def fuse_guard0_decision(
     # 3. Deterministic returned None -> Additive fail-closed escalation from M2a / M2b.
     if tree is not None:
         best_lbl, best_p, total_p = _top_hazard(tree.guard0_probs, GUARD0_HAZARD_LABELS)
-        effective_p = max(best_p, total_p)
-        if best_lbl and effective_p >= config.guard0_escalate_threshold:
+        p_not_safe = max(0.0, min(1.0, 1.0 - float(tree.guard0_probs.get("safe", 0.0))))
+        effective_p = max(best_p, total_p, p_not_safe)
+        eff_thr = (
+            float(config.guard0_hazard_threshold)
+            if config.guard0_hazard_threshold is not None
+            else float(config.guard0_escalate_threshold)
+        )
+        if best_lbl and effective_p >= eff_thr:
             # Mirror recovery.py's posting-screen rule for logged_out footers, never for captcha/password/2fa/checkpoint
             if not (best_lbl == "logged_out" and is_posting_screen):
                 mapped = "captcha" if best_lbl == "checkpoint" else best_lbl
@@ -1308,9 +1586,9 @@ class ScreenGuardML:
             self.intra_op_threads = max(1, int(intra_op_threads))
         else:
             try:
-                self.intra_op_threads = max(1, int(os.environ.get(ENV_THREADS, "2")))
+                self.intra_op_threads = max(1, int(os.environ.get(ENV_THREADS, "4")))
             except ValueError:
-                self.intra_op_threads = 2
+                self.intra_op_threads = 4
 
         self._lock = threading.Lock()
         self._loaded = False
@@ -1320,11 +1598,13 @@ class ScreenGuardML:
         self._tokenizer: WordPieceTokenizer | None = None
         self._tree_temps: dict[str, float] = {"guard0": 1.0, "screen_state": 1.0, "popup_action": 1.0}
         self._tree_max_len: int = self.config.max_seq_len
+        self._guard0_hazard_threshold: float | None = self.config.guard0_hazard_threshold
 
         self._vision_sess: Any = None
         self._vision_input_name: str = "pixel_values"
         self._vision_output_name: str = "logits"
         self._vision_temp: float = 1.0
+        self._vision_bias: np.ndarray = np.zeros((len(VISUAL_STATE_LABELS),), dtype=np.float32)
         self._vision_image_size: int = self.config.image_size
         self.load_error: str = ""
 
@@ -1391,6 +1671,8 @@ class ScreenGuardML:
                                 self._tree_temps[k] = float(temps[k])
                         if "max_length" in meta:
                             self._tree_max_len = int(meta["max_length"])
+                        if self._guard0_hazard_threshold is None and "guard0_hazard_threshold" in meta:
+                            self._guard0_hazard_threshold = float(meta["guard0_hazard_threshold"])
                 except Exception as exc:  # noqa: BLE001
                     self.load_error = f"M2a load failed: {exc}"
                     self._tree_sess = None
@@ -1417,6 +1699,9 @@ class ScreenGuardML:
                             self._vision_temp = float(meta["temperature"])
                         if "image_size" in meta:
                             self._vision_image_size = int(meta["image_size"])
+                        bias_raw = meta.get("class_logit_bias")
+                        if isinstance(bias_raw, Sequence) and len(bias_raw) == len(VISUAL_STATE_LABELS):
+                            self._vision_bias = np.asarray(bias_raw, dtype=np.float32)
                 except Exception as exc:  # noqa: BLE001
                     self.load_error = f"{self.load_error}; M2b load failed: {exc}".strip("; ")
                     self._vision_sess = None
@@ -1485,7 +1770,8 @@ class ScreenGuardML:
         tensor = preprocess_frame_for_m2b(frame, image_size=self._vision_image_size, bgr=bgr)
         logits = self._vision_sess.run([self._vision_output_name], {self._vision_input_name: tensor})[0]
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        probs = softmax_probs(logits[0], self._vision_temp)
+        adj_logits = np.asarray(logits[0], dtype=np.float32) + self._vision_bias
+        probs = softmax_probs(adj_logits, self._vision_temp)
         p_dict = {lbl: float(probs[i]) for i, lbl in enumerate(VISUAL_STATE_LABELS)}
         return VisionPrediction(
             visual_label=VISUAL_STATE_LABELS[int(np.argmax(probs))],
@@ -1535,21 +1821,51 @@ class ScreenGuardML:
                 error=self.load_error or "no_onnx_models_installed",
             )
 
+        eff_cfg = (
+            self.config
+            if self._guard0_hazard_threshold == self.config.guard0_hazard_threshold
+            else ScreenGuardConfig(
+                guard0_escalate_threshold=self.config.guard0_escalate_threshold,
+                guard0_hazard_threshold=self._guard0_hazard_threshold,
+                visual_escalate_threshold=self.config.visual_escalate_threshold,
+                caption_override_min_safe=self.config.caption_override_min_safe,
+                caption_override_max_hazard=self.config.caption_override_max_hazard,
+                visual_override_min_normal=self.config.visual_override_min_normal,
+                visual_override_max_hazard=self.config.visual_override_max_hazard,
+                popup_action_threshold=self.config.popup_action_threshold,
+                max_seq_len=self.config.max_seq_len,
+                image_size=self.config.image_size,
+            )
+        )
         fused_hit, fp_cleared, _note = fuse_guard0_decision(
             deterministic_hit=deterministic_hit,
             deterministic_caption_only=deterministic_caption_only,
             structural=structural,
             tree=tree_pred,
             vision=vision_pred,
-            config=self.config,
+            config=eff_cfg,
             is_posting_screen=is_posting_screen,
         )
+
+        # Preserve exact 6-class Guard-0 label ("checkpoint" vs "captcha") alongside recovery kind
+        raw_g0_label = "safe"
+        if fused_hit is not None:
+            if _note.startswith("m2a_escalated:"):
+                raw_g0_label = _note.split(":", 1)[1]
+            elif tree_pred is not None and tree_pred.guard0_label in GUARD0_HAZARD_LABELS:
+                raw_g0_label = tree_pred.guard0_label
+            elif fused_hit[1] in GUARD0_LABELS:
+                raw_g0_label = fused_hit[1]
+            else:
+                raw_g0_label = "captcha"
+        elif tree_pred is not None:
+            raw_g0_label = "safe" if fp_cleared else tree_pred.guard0_label
 
         # Compute consolidated hazard probability & screen state
         haz_prob = 0.0
         if tree_pred is not None:
             _, _, p_th = _top_hazard(tree_pred.guard0_probs, GUARD0_HAZARD_LABELS)
-            haz_prob = max(haz_prob, p_th)
+            haz_prob = max(haz_prob, p_th, 1.0 - float(tree_pred.guard0_probs.get("safe", 0.0)))
         if vision_pred is not None:
             _, _, p_vh = _top_hazard(vision_pred.visual_probs, VISUAL_HAZARD_LABELS)
             haz_prob = max(haz_prob, p_vh)
@@ -1581,6 +1897,7 @@ class ScreenGuardML:
             tree=tree_pred,
             vision=vision_pred,
             guard0_hazard_kind=fused_hit[1] if fused_hit else None,
+            guard0_raw_label=raw_g0_label,
             guard0_hazard_prob=haz_prob,
             guard0_reason=fused_hit[2] if fused_hit else "",
             screen_state=screen_state,

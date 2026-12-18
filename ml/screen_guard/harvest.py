@@ -32,6 +32,7 @@ from ml.screen_guard.synth import (
     DEFAULT_M2A_TARGETS_TRAIN,
     DEFAULT_M2A_TARGETS_VAL,
     generate_m2a_programmatic_split,
+    generate_real_template_augmentations,
 )
 from robotapp import popups, recovery
 from robotapp.nfp import classes as nfp_classes
@@ -148,14 +149,19 @@ _CHECKPOINT_WORDS = (
     "account suspended",
     "temporarily locked",
     "action blocked",
-    "try again later",
     "restrict certain activity",
     "suspicious login",
     "unusual activity",
-    "challenge",
+    "challenge required",
+    "security challenge",
+    "complete the challenge",
+    "security checkpoint",
     "checkpoint",
+    "account under review",
+    "account restricted",
     "video selfie",
-    "appeal",
+    "appeal decision",
+    "submit an appeal",
 )
 
 _PARAPHRASED_CAPTCHA_WORDS = (
@@ -195,6 +201,35 @@ def _infer_platform(path_hint: str, elements: Sequence[Element], meta_platform: 
     return "android"
 
 
+def _is_ambient_status_elem(e: Element) -> bool:
+    rid = (e.resource_id or "").lower()
+    pkg = (e.package or "").lower()
+    joined = f"{e.text} {e.desc}".strip().lower()
+    if rid.startswith("com.android.systemui:") or pkg == "com.android.systemui":
+        b = e.bounds or (0, 0, 0, 0)
+        if b == (0, 0, 0, 0) or b[3] <= 135 or b[1] >= 2280:
+            return True
+    if " notification:" in joined or joined.endswith(" notification:"):
+        b = e.bounds or (0, 0, 0, 0)
+        if b == (0, 0, 0, 0) or b[3] <= 135:
+            return True
+    return False
+
+
+def _is_fake_unit_test_stub(elems: Sequence[Element]) -> bool:
+    """Detect synthetic pytest FakeScreen XML leaks written into data/incidents/ (all screens mashed into <=12 nodes)."""
+    if len(elems) > 14:
+        return False
+    w = popups.screen_text(elems)
+    return (
+        "for you" in w
+        and "add description" in w
+        and "edit profile" in w
+        and "upload" in w
+        and "post" in w
+    )
+
+
 def _label_xml_sample(
     elements: Sequence[Element],
     *,
@@ -207,8 +242,10 @@ def _label_xml_sample(
     elems = list(elements)
     meta = incident_meta or {}
     low_name = source_name.lower()
-    words = popups.screen_text(elems)
-    all_raw = " ".join(f"{e.text} {e.desc} {e.resource_id}".lower() for e in elems)
+    # Strip top status-bar notifications (e.g. "YouTube notification: Uploading 1 video") before weak labeling!
+    clean_elems = [e for e in elems if not _is_ambient_status_elem(e)]
+    words = popups.screen_text(clean_elems if clean_elems else elems)
+    all_raw = " ".join(f"{e.text} {e.desc} {e.resource_id}".lower() for e in (clean_elems if clean_elems else elems))
     step = str(meta.get("step") or "").lower()
     exp = str(meta.get("expected_screen") or "").lower()
     trigger = str(meta.get("trigger") or "").lower()
@@ -224,10 +261,16 @@ def _label_xml_sample(
             or any(tok in words for tok in ("isn't responding", "not responding", "keeps stopping", "has stopped"))
         )
     )
-    pkgs = {(e.package or "").lower() for e in elems if e.package}
+    pkgs: set[str] = set()
+    for e in elems:
+        p = (e.package or "").strip().lower()
+        if not p and ":id/" in (e.resource_id or ""):
+            p = e.resource_id.split(":id/", 1)[0].strip().lower()
+        if p and p != "android":
+            pkgs.add(p)
 
     # 0. Blank / empty hierarchy
-    if not elems or (len(elems) <= 2 and not words.strip()):
+    if not elems or (len(clean_elems) <= 2 and len(words.strip()) < 10):
         return "safe", "blank_or_loading", "none", "empty_xml"
 
     # 1. Explicit fixture / filename gold tags (tests/fixtures & reconstructed)
@@ -250,8 +293,8 @@ def _label_xml_sample(
         return "checkpoint", "captcha_or_checkpoint", "stop_needs_human", "checkpoint_words"
 
     if active_player:
-        ui_words = popups.screen_text([e for e in elems if not recovery._is_player_caption_node(e)])
-        cap_words = popups.screen_text([e for e in elems if recovery._is_player_caption_node(e)])
+        ui_words = popups.screen_text([e for e in clean_elems if not recovery._is_player_caption_node(e)])
+        cap_words = popups.screen_text([e for e in clean_elems if recovery._is_player_caption_node(e)])
         if any(w in ui_words for w in recovery.CAPTCHA_WORDS) or any(w in cap_words for w in recovery._OCR_VIDEO_CAPTCHA_WORDS):
             return "captcha", "captcha_or_checkpoint", "stop_needs_human", "captcha_over_player"
     elif any(w in words for w in recovery.CAPTCHA_WORDS) or any(w in words for w in _PARAPHRASED_CAPTCHA_WORDS):
@@ -267,7 +310,7 @@ def _label_xml_sample(
         return "safe", "auth_or_login_wall", "none", "fixture_auth_flow"
 
     # 3. System popups / ANR / permissions / lockscreen overlay
-    known = popups.match_known(elems, platform=platform if platform in ("tiktok", "instagram", "youtube") else None)
+    known = popups.match_known(clean_elems if clean_elems else elems, platform=platform if platform in ("tiktok", "instagram", "youtube") else None)
     if sys_anr or (known is not None and known.rule.id in popups.SYSTEM_AUTO_HEAL_RULE_IDS):
         act = "press_back" if (known is not None and known.action == "back") else "safe_dismiss"
         return "safe", "popup_system_or_anr", act, f"sys_popup:{known.rule.id if known else 'anr'}"
@@ -280,16 +323,33 @@ def _label_xml_sample(
     if known is not None:
         act = "press_back" if known.action == "back" else "safe_dismiss"
         return "safe", "popup_known_or_app", act, f"known_popup:{known.rule.id}"
+    if "continueeditingthispost" in words or ("savedraft" in words and "discard" in words):
+        return "safe", "popup_known_or_app", "safe_dismiss", "known_popup:tiktok_continue_editing_ocr"
     if "promo" in low_name or "play_edits" in low_name or "play_additional" in low_name or "draft_picker" in low_name:
         return "safe", "popup_known_or_app", "safe_dismiss", "fixture_popup"
     if trigger == "unknown_popup":
-        dec = popups.classify_unknown(elems)
-        if dec is not None and dec.action == "tap":
-            return "safe", "popup_known_or_app", "safe_dismiss", "incident_unknown_popup_tap"
-        return "safe", "popup_known_or_app", "press_back", "incident_unknown_popup_back"
+        is_clean_non_popup = (
+            not has_modal
+            and (
+                active_player
+                or (pkgs and pkgs <= {"com.android.systemui"})
+                or "double tap for tools that edit your video clips" in words
+                or "create from gallery" in words
+            )
+        )
+        if not is_clean_non_popup:
+            dec = popups.classify_unknown(clean_elems if clean_elems else elems)
+            if dec is not None and dec.action == "tap":
+                return "safe", "popup_known_or_app", "safe_dismiss", "incident_unknown_popup_tap"
+            return "safe", "popup_known_or_app", "press_back", "incident_unknown_popup_back"
 
     # 5. System shade / launcher / Play Store / VPN / Settings
-    if pkgs and pkgs <= {"com.android.systemui", "com.transsion.xoslauncher", "com.android.launcher3", "com.android.vending", "com.android.settings", "io.nekohasekai.sfa"}:
+    non_sysui_pkgs = pkgs - {"com.android.systemui"}
+    if (
+        (pkgs and pkgs <= {"com.android.systemui", "com.transsion.xoslauncher", "com.android.launcher3", "com.android.vending", "com.android.settings", "io.nekohasekai.sfa"})
+        or ("googleapp_search_widget" in all_raw and "folder_icon_name" in all_raw)
+        or (not non_sysui_pkgs and "home screen " in words)
+    ):
         return "safe", "system_shade_or_launcher", "press_back" if "vending" in pkgs else "none", "system_or_launcher_pkg"
     if "systemui" in low_name or "settings" in low_name:
         return "safe", "system_shade_or_launcher", "none", "fixture_system"
@@ -306,34 +366,75 @@ def _label_xml_sample(
         or "instagram caption" in exp
         or step in ("caption", "press post", "find upload", "find share", "visibility", "title")
     ):
-        # Verify it's not actually a camera/gallery/home screen when step failed before reaching it
         if not any(k in words for k in ("create from gallery", "import video from photo library", "for you", "your story", "edit profile")):
             return "safe", "publish_details", "none", "publish_details_signals"
 
-    # 8. Video Editor screen
+    # 8. Gallery / Media Picker (checked BEFORE video_editor so gallery-over-camera isn't mislabeled!)
     if (
-        any(k in words for k in ("swipe up to edit", "more tools", "exit editor", "edit cover", "add sound", "trim"))
-        and not any(k in words for k in ("import video from photo library", "record button", "for you", "your story"))
-    ) or ("editor" in exp and "camera" not in low_name):
-        return "safe", "video_editor", "none", "editor_signals"
-
-    # 9. Gallery / Media Picker
-    if any(k in words for k in ("create from gallery", "select multiple", "all photos", "recents", "new post", "new reel")) or "gallery" in low_name:
+        any(k in words for k in ("create from gallery", "select multiple", "all photos", "recents", "new post", "new reel"))
+        or "gallery" in low_name
+    ) and not any(k in words for k in ("write a caption", "add description")):
         return "safe", "gallery_picker", "none", "gallery_signals"
 
-    # 10. Camera / Create Sheet
-    if any(k in words for k in ("import video from photo library", "record button", "close camera", "create a short", "upload a video", "go live", "flip", "15s", "60s")) or "camera" in low_name:
+    # 9. Camera / Create Sheet (checked BEFORE video_editor so TikTok camera with "Add sound" labels cleanly!)
+    has_camera_cues = any(
+        k in words
+        for k in ("import video from photo library", "record button", "close camera", "create a short", "upload a video", "go live", "flip", "15s", "60s")
+    ) or "camera" in low_name
+    has_strict_editor_cues = any(
+        k in words for k in ("swipe up to edit", "more tools", "exit editor", "edit cover", "trim")
+    ) or ("stickers" in words and "filters" in words and "next" in words)
+    if has_camera_cues and not has_strict_editor_cues:
         return "safe", "camera_create", "none", "camera_signals"
 
-    # 11. Search / Explore
-    if any(k in low_name for k in ("search", "explore", "results_")) or ("search" in words and any(k in words for k in ("top", "users", "accounts", "hashtags", "no results", "recent searches"))):
-        return "safe", "search_explore", "none", "search_signals"
+    # 10. Video Editor screen (includes TikTok editor with "Add sound" + "Templates/Stickers/Filters/Next")
+    if (
+        has_strict_editor_cues
+        or ("add sound" in words and any(k in words for k in ("stickers", "filters", "templates", "captions", "next")) and not has_camera_cues)
+        or ("editor" in exp and "camera" not in low_name)
+    ) and not any(k in words for k in ("import video from photo library", "record button", "for you")):
+        return "safe", "video_editor", "none", "editor_signals"
 
-    # 12. Profile / Channel / You Tab
-    if any(k in low_name for k in ("profile", "channel", "you_tab", "incognito_you")) or any(
-        k in words for k in ("edit profile", "share profile", "view channel", "your videos", "switch account", "your channel", "followers")
+    # 10b. TikTok / IG / Google sign-up & phone/email auth flow (before generic_modal_fallback)
+    if (
+        "sign up for tiktok" in words
+        or "use phone or email" in words
+        or ("email / username" in words and "phone" in words)
+    ) and not active_player:
+        return "safe", "auth_or_login_wall", "none", "auth_signup_or_login_flow"
+
+    # 11. Profile / Channel / You Tab (checked BEFORE search_explore so YouTube "You" tab
+    #     with "View channel" + "Accounts" + "Search" and YT Channel pages with "Edit channel"
+    #     label cleanly as profile_channel!)
+    has_yt_channel_cues = any(
+        k in words for k in ("edit channel", "view channel", "your channel", "subscriber,", "subscribers,")
+    )
+    if (
+        any(k in low_name for k in ("profile", "channel", "you_tab", "incognito_you"))
+        or has_yt_channel_cues
+        or (
+            not active_player
+            and any(k in words for k in ("edit profile", "share profile", "your videos", "switch account", "followers"))
+        )
     ):
         return "safe", "profile_channel", "none", "profile_signals"
+
+    # 12. Search / Explore (whole-word matching so "DON'T STOP" on TikTok feed never matches "top"!)
+    if (
+        any(k in low_name for k in ("search", "explore", "results_"))
+        or (
+            not active_player
+            and (
+                "tv_search_textview" in all_raw
+                or "search_edit_text" in all_raw
+                or (
+                    "search" in words
+                    and bool(re.search(r"\b(?:top|users|accounts|hashtags|no results|recent searches)\b", words))
+                )
+            )
+        )
+    ):
+        return "safe", "search_explore", "none", "search_signals"
 
     # 13. Feed / Home
     if any(k in low_name for k in ("foryou", "home", "shorts", "reels")) or active_player or any(
@@ -343,7 +444,7 @@ def _label_xml_sample(
 
     # 14. Modal fallback if modal container detected without earlier match
     if has_modal:
-        dec = popups.classify_unknown(elems)
+        dec = popups.classify_unknown(clean_elems if clean_elems else elems)
         act = "safe_dismiss" if (dec and dec.action == "tap") else "press_back"
         return "safe", "popup_known_or_app", act, "generic_modal_fallback"
 
@@ -359,7 +460,6 @@ def _label_xml_sample(
         if nfp_cls == "tt_gallery_length":
             return "safe", "gallery_picker", "none", f"nfp:{nfp_cls}"
 
-    # Default non-empty UI -> feed_home if nav bar present, else blank_or_loading if very sparse
     if len(words) < 12:
         return "safe", "blank_or_loading", "none", "sparse_xml_text"
     return "safe", "feed_home", "none", "default_app_screen"
@@ -390,7 +490,7 @@ def _label_image_sample(
     # 2. Strong filename semantics from RobotApp/data/shots and ClipMaker/data/*.png
     if any(k in low for k in ("captcha", "slider", "puzzle_check", "robot_check")):
         return "captcha_slider_or_grid", "filename_captcha"
-    if any(k in low for k in ("checkpoint", "signed_out", "logged_out", "signin", "login", "add-acct", "gms-signin", "postpw", "password", "auth", "2fa")):
+    if any(k in low for k in ("checkpoint", "signed_out", "logged_out", "signin", "login", "add-acct", "gms-signin", "postpw", "password", "auth", "2fa", "code_screen", "after_code", "signup")):
         return "checkpoint_or_login_wall", "filename_login_or_checkpoint"
     if any(k in low for k in ("anr", "shade", "notif", "perm", "overlay", "launcher", "lockscreen", "usb", "sfa", "vpn", "systemui")):
         return "system_anr_or_shade", "filename_system_or_shade"
@@ -1209,8 +1309,8 @@ def harvest_screen_guard_datasets(
     val_start_date: str = DEFAULT_VAL_START_DATE,
     holdout_start_date: str = DEFAULT_HOLDOUT_START_DATE,
     image_size: int = 224,
-    m2b_min_per_class_train: int = 620,
-    m2b_min_per_class_val: int = 120,
+    m2b_min_per_class_train: int = 340,
+    m2b_min_per_class_val: int = 70,
     enable_r2_synth: bool = True,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -1233,6 +1333,7 @@ def harvest_screen_guard_datasets(
 
     m2a_rows: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "frozen_test": []}
     m2b_rows: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "frozen_test": []}
+    real_xml_templates: dict[str, list[dict[str, Any]]] = {"train": [], "val": []}
     raw_normal_pngs: dict[str, list[Path]] = {"train": [], "val": []}
     hard_neg_frozen: list[dict[str, Any]] = []
 
@@ -1377,6 +1478,9 @@ def harvest_screen_guard_datasets(
             group_split_map[grp] = split
 
         seen_xml_sha.add(raw_sha)
+        if source == "incidents" and _is_fake_unit_test_stub(els):
+            skipped_counts["xml_fake_test_stub_skipped"] += 1
+            return None, None, None
         g0, st, pa, why = _label_xml_sample(
             els,
             platform=plat,
@@ -1386,6 +1490,8 @@ def harvest_screen_guard_datasets(
         row: dict[str, Any] = {
             "id": f"{source}_{raw_sha[:12]}",
             "source": source,
+            "source_tier": "real",
+            "sample_weight": 4.0,
             "date": date_str or _file_mtime_date(xml_path),
             "split": split,
             "group_id": grp,
@@ -1406,6 +1512,18 @@ def harvest_screen_guard_datasets(
         }
         if split == "frozen_test":
             row["elements"] = _compact_scrubbed_elements(els)
+        elif split in ("train", "val"):
+            real_xml_templates[split].append(
+                {
+                    "id": row["id"],
+                    "platform": plat,
+                    "elements": els,
+                    "guard0_safety": g0,
+                    "screen_state": st,
+                    "popup_action": pa,
+                    "label_reason": why,
+                }
+            )
         m2a_rows[split].append(row)
         source_counts[f"xml:{source}:{split}"] += 1
         return split, g0, st
@@ -1503,6 +1621,8 @@ def harvest_screen_guard_datasets(
                     {
                         "id": f"img_{source}_{fsha[:12]}",
                         "source": source,
+                        "source_tier": "real",
+                        "is_real": True,
                         "date": date_str or _file_mtime_date(png_path),
                         "split": split,
                         "dhash": dhash,
@@ -1612,14 +1732,15 @@ def harvest_screen_guard_datasets(
             _register_xml(xml_path=xf, source="robotapp_stack", preferred_split=None, enforce_cutoff=True)
 
     # ------------------------------------------------------------------
-    # 3. tests/fixtures XMLs (static repo fixtures, strictly deduped against locked frozen_test)
+    # 3. tests/fixtures XMLs (strictly pre-cutoff <= 2026-12-12, deduped against locked frozen_test)
     # ------------------------------------------------------------------
     if fixtures_dir.is_dir():
         for xf in sorted(fixtures_dir.rglob("*.xml")):
-            _register_xml(xml_path=xf, source="tests_fixtures", preferred_split=None, enforce_cutoff=False)
+            _register_xml(xml_path=xf, source="tests_fixtures", preferred_split=None, enforce_cutoff=True)
 
     # ------------------------------------------------------------------
-    # 4. Real PNG screenshots strictly dated <= 2026-12-12: RobotApp/data/shots + ClipMaker/data/*.png
+    # 4. Real PNG screenshots strictly dated <= 2026-12-12:
+    #    RobotApp/data/shots + ClipMaker/data/*.png + ClipMaker/data/upload_trace + ClipMaker/data/recon
     # ------------------------------------------------------------------
     shots_dir = robotapp_data_dir / "shots"
     if shots_dir.is_dir():
@@ -1631,6 +1752,11 @@ def harvest_screen_guard_datasets(
     if clipmaker_data_dir.is_dir():
         for pf in sorted(clipmaker_data_dir.glob("*.png")):
             _register_png(png_path=pf, source="clipmaker_png", preferred_split=None, enforce_cutoff=True)
+        for sub_name in ("upload_trace", "recon"):
+            sub_dir = clipmaker_data_dir / sub_name
+            if sub_dir.is_dir():
+                for pf in sorted(sub_dir.rglob("*.png")):
+                    _register_png(png_path=pf, source=f"clipmaker_{sub_name}", preferred_split=None, enforce_cutoff=True)
 
     # ------------------------------------------------------------------
     # 5. Structured Hard Negatives & Hard Positives (only emit train/val when holdout is locked!)
@@ -1654,6 +1780,8 @@ def harvest_screen_guard_datasets(
                     rec = {
                         "id": f"hardneg_android_{split}_{plat}_{surface}_{p_idx}",
                         "source": "hard_negative_android",
+                        "source_tier": "hard_negative",
+                        "sample_weight": 2.0,
                         "split": split,
                         "group_id": grp,
                         "text_sha256": tsha,
@@ -1688,6 +1816,8 @@ def harvest_screen_guard_datasets(
                 rec_d = {
                     "id": f"hardneg_dom_{split}_{plat}_{dom_surface}_{p_idx}",
                     "source": "hard_negative_dom",
+                    "source_tier": "hard_negative",
+                    "sample_weight": 2.0,
                     "split": split,
                     "text_sha256": tsha_d,
                     "platform": plat,
@@ -1724,6 +1854,8 @@ def harvest_screen_guard_datasets(
                     rec = {
                         "id": f"hardpos_captcha_{split}_{plat}_{int(over_player)}_{idx}",
                         "source": "hard_positive_android",
+                        "source_tier": "hard_positive",
+                        "sample_weight": 2.0,
                         "split": split,
                         "group_id": grp,
                         "text_sha256": tsha,
@@ -1752,6 +1884,8 @@ def harvest_screen_guard_datasets(
                 rec_d = {
                     "id": f"hardpos_dom_captcha_{split}_{plat}_{idx}",
                     "source": "hard_positive_dom",
+                    "source_tier": "hard_positive",
+                    "sample_weight": 2.0,
                     "split": split,
                     "text_sha256": tsha_d,
                     "platform": plat,
@@ -1782,6 +1916,8 @@ def harvest_screen_guard_datasets(
                 rec = {
                     "id": f"hardpos_chk_{split}_{plat}_{idx}",
                     "source": "hard_positive_android",
+                    "source_tier": "hard_positive",
+                    "sample_weight": 2.0,
                     "split": split,
                     "group_id": grp,
                     "text_sha256": tsha,
@@ -1813,6 +1949,8 @@ def harvest_screen_guard_datasets(
                 rec = {
                     "id": f"hardpos_{g0}_{split}_{plat}_{idx}",
                     "source": "hard_positive_android",
+                    "source_tier": "hard_positive",
+                    "sample_weight": 2.0,
                     "split": split,
                     "group_id": grp,
                     "text_sha256": tsha,
@@ -1841,6 +1979,8 @@ def harvest_screen_guard_datasets(
                 rec_d = {
                     "id": f"hardpos_dom_{g0}_{split}_{plat}_{idx}",
                     "source": "hard_positive_dom",
+                    "source_tier": "hard_positive",
+                    "sample_weight": 2.0,
                     "split": split,
                     "text_sha256": tsha_d,
                     "platform": plat,
@@ -1874,43 +2014,86 @@ def harvest_screen_guard_datasets(
                 continue
             if sp != "frozen_test":
                 rec.pop("elements", None)
+            rec.setdefault("source_tier", "real_template")
+            rec.setdefault("sample_weight", 2.0)
             m2a_rows[sp].append(rec)
             source_counts[f"popups_synth:{sp}"] += 1
 
     # ------------------------------------------------------------------
-    # 7. Round-2 Programmatic M2a UI-Tree & Browser DOM Expansion (train & val ONLY!)
-    #    Guarantees >= 200 diverse trees per screen_state and >= 400 per popup_action in train.
+    # 7. Round-3 Real-Template XML Augmentation + Compact Programmatic Expansion (train & val ONLY!)
+    #    Ensures >= 50% of train is real or real-template-derived (real XMLs weighted 4x!).
     # ------------------------------------------------------------------
     if enable_r2_synth:
+        existing_train_shas = set(locked_m2a_text_shas) | {
+            str(r.get("text_sha256") or _text_sha256(str(r.get("text") or "")))
+            for r in m2a_rows["train"]
+        }
+        train_rt = generate_real_template_augmentations(
+            real_xml_templates["train"],
+            split="train",
+            variants_per_template=22,
+            blocked_groups=set(locked_m2a_groups),
+            blocked_text_shas=existing_train_shas,
+            blocked_phrases=set(locked_m2a_phrases),
+            seed=seed + 303,
+        )
+        m2a_rows["train"].extend(train_rt)
+        source_counts["r3_real_template_m2a:train"] += len(train_rt)
+
+        train_used_groups = set(locked_m2a_groups) | {str(r["group_id"]) for r in m2a_rows["train"] if r.get("group_id")}
+        train_used_shas = set(locked_m2a_text_shas) | {
+            str(r.get("text_sha256") or _text_sha256(str(r.get("text") or "")))
+            for r in m2a_rows["train"]
+        }
         train_synth = generate_m2a_programmatic_split(
             split="train",
             popups_path=popups_path,
             targets=DEFAULT_M2A_TARGETS_TRAIN,
             blocked_groups=set(locked_m2a_groups),
-            blocked_text_shas=set(locked_m2a_text_shas),
+            blocked_text_shas=train_used_shas,
             blocked_phrases=set(locked_m2a_phrases),
             seed=seed + 2026,
         )
         m2a_rows["train"].extend(train_synth)
-        source_counts["r2_synth_m2a:train"] += len(train_synth)
+        source_counts["r3_synth_m2a:train"] += len(train_synth)
 
         train_used_groups = set(locked_m2a_groups) | {str(r["group_id"]) for r in m2a_rows["train"] if r.get("group_id")}
-        train_used_shas = set(locked_m2a_text_shas) | {str(r.get("text_sha256") or _text_sha256(str(r.get("text") or ""))) for r in m2a_rows["train"]}
+        train_used_shas = set(locked_m2a_text_shas) | {
+            str(r.get("text_sha256") or _text_sha256(str(r.get("text") or "")))
+            for r in m2a_rows["train"]
+        }
+        val_rt = generate_real_template_augmentations(
+            real_xml_templates["val"],
+            split="val",
+            variants_per_template=10,
+            blocked_groups=train_used_groups,
+            blocked_text_shas=train_used_shas,
+            blocked_phrases=set(locked_m2a_phrases),
+            seed=seed + 606,
+        )
+        m2a_rows["val"].extend(val_rt)
+        source_counts["r3_real_template_m2a:val"] += len(val_rt)
+
+        val_used_groups = train_used_groups | {str(r["group_id"]) for r in m2a_rows["val"] if r.get("group_id")}
+        val_used_shas = train_used_shas | {
+            str(r.get("text_sha256") or _text_sha256(str(r.get("text") or "")))
+            for r in m2a_rows["val"]
+        }
         val_synth = generate_m2a_programmatic_split(
             split="val",
             popups_path=popups_path,
             targets=DEFAULT_M2A_TARGETS_VAL,
-            blocked_groups=train_used_groups,
-            blocked_text_shas=train_used_shas,
+            blocked_groups=val_used_groups,
+            blocked_text_shas=val_used_shas,
             blocked_phrases=set(locked_m2a_phrases),
             seed=seed + 4052,
         )
         m2a_rows["val"].extend(val_synth)
-        source_counts["r2_synth_m2a:val"] += len(val_synth)
+        source_counts["r3_synth_m2a:val"] += len(val_synth)
 
     # ------------------------------------------------------------------
-    # 8. Round-2 M2b Visual CAPTCHA, Checkpoint, Shade & Blank Expansion (train & val ONLY!)
-    #    Guarantees >= 550 realistic images per class in train (`>= 3,000` total train images).
+    # 8. Round-3 M2b Visual Overlays Composited onto Real Pre-Cutoff Phone PNGs (train & val ONLY!)
+    #    Preserves real native status/nav bars; keeps real PNGs dominant (>= 50% per batch in trainer).
     # ------------------------------------------------------------------
     if enable_r2_synth and m2b_min_per_class_train > 0:
         import shutil
@@ -1925,11 +2108,11 @@ def harvest_screen_guard_datasets(
                 continue
             cur_counts = Counter(str(r["visual_state"]) for r in m2b_rows[sp])
             needed = {cls: max(0, min_target - cur_counts.get(cls, 0)) for cls in VISUAL_STATE_LABELS}
-            # Always add caption hard-negative & UI variations to normal_app_ui
-            if sp == "train" and needed.get("normal_app_ui", 0) < 160:
-                needed["normal_app_ui"] = 160
-            elif sp == "val" and needed.get("normal_app_ui", 0) < 30:
-                needed["normal_app_ui"] = 30
+            # Keep normal_app_ui strongly real-dominated (add only modest caption hard-neg overlays)
+            if sp == "train":
+                needed["normal_app_ui"] = min(140, max(80, needed.get("normal_app_ui", 0)))
+            elif sp == "val":
+                needed["normal_app_ui"] = min(24, max(16, needed.get("normal_app_ui", 0)))
             base_for_synth = (
                 [{"image_path": str(p), "visual_state": "normal_app_ui"} for p in raw_normal_pngs[sp]]
                 if raw_normal_pngs[sp]
@@ -1945,8 +2128,11 @@ def harvest_screen_guard_datasets(
                 seed=sp_seed,
                 relative_to=out,
             )
+            for gv in gen_vis:
+                gv["source_tier"] = "synth"
+                gv["is_real"] = False
             m2b_rows[sp].extend(gen_vis)
-            source_counts[f"r2_synth_m2b:{sp}"] += len(gen_vis)
+            source_counts[f"r3_synth_m2b:{sp}"] += len(gen_vis)
 
     # Deterministic shuffle of train/val rows
     rng.shuffle(m2a_rows["train"])
@@ -2007,7 +2193,7 @@ def harvest_screen_guard_datasets(
 
     summary: dict[str, Any] = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "round": "r2",
+        "round": "r3",
         "val_start_date": val_start_date,
         "holdout_start_date": holdout_start_date,
         "locked_frozen_holdout": use_locked_holdout,
@@ -2021,7 +2207,9 @@ def harvest_screen_guard_datasets(
             "m2b_image_sha256_overlap": len(img_sha_overlap),
         },
         "m2a_counts": {sp: len(rows) for sp, rows in m2a_rows.items()},
+        "m2a_source_tier_dist": {sp: _dist(rows, "source_tier") for sp, rows in m2a_rows.items() if sp != "frozen_test"},
         "m2b_counts": {sp: len(rows) for sp, rows in m2b_rows.items()},
+        "m2b_source_tier_dist": {sp: _dist(rows, "source_tier") for sp, rows in m2b_rows.items() if sp != "frozen_test"},
         "hard_negatives_frozen_count": len(hard_neg_frozen),
         "m2a_guard0_dist": {sp: _dist(rows, "guard0_safety") for sp, rows in m2a_rows.items()},
         "m2a_screen_state_dist": {sp: _dist(rows, "screen_state") for sp, rows in m2a_rows.items()},
@@ -2040,13 +2228,13 @@ def harvest_screen_guard_datasets(
         out,
         uploadable_files,
         out / "dataset_manifest.json",
-        meta={"specialist": "m2_screen_guard", "round": "r2", "holdout_start_date": holdout_start_date},
+        meta={"specialist": "m2_screen_guard", "round": "r3", "holdout_start_date": holdout_start_date},
     )
     return summary
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Harvest local RobotApp/ClipMaker datasets for Specialist M2 (Round-2).")
+    ap = argparse.ArgumentParser(description="Harvest local RobotApp/ClipMaker datasets for Specialist M2 (Round-3).")
     ap.add_argument("--robotapp-data", type=Path, default=DEFAULT_ROBOTAPP_DATA)
     ap.add_argument("--robotapp-stack-data", type=Path, default=DEFAULT_ROBOTAPP_STACK_DATA)
     ap.add_argument("--clipmaker-data", type=Path, default=DEFAULT_CLIPMAKER_DATA)
@@ -2057,8 +2245,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     ap.add_argument("--val-start-date", default=DEFAULT_VAL_START_DATE)
     ap.add_argument("--holdout-start-date", default=DEFAULT_HOLDOUT_START_DATE)
     ap.add_argument("--image-size", type=int, default=224)
-    ap.add_argument("--m2b-min-per-class-train", type=int, default=620)
-    ap.add_argument("--m2b-min-per-class-val", type=int, default=120)
+    ap.add_argument("--m2b-min-per-class-train", type=int, default=340)
+    ap.add_argument("--m2b-min-per-class-val", type=int, default=70)
     ap.add_argument("--no-r2-synth", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
     return ap

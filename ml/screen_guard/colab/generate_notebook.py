@@ -84,9 +84,9 @@ def build_m2_notebook() -> dict[str, Any]:
 - **Assigned Account:** `horalixscripts5@gmail.com` (`authuser=3`, 500 CU budget)
 - **Recommended Runtime:** `G4` (`NVIDIA RTX PRO 6000` Blackwell 96 GB) or `A100` (40/80 GB) — **NEVER request `H100`** on this account.
 - **Google Drive Workspace (Isolated):** `MyDrive/ClipMaker_ML/m2_screen_guard/` ONLY.
-- **Models Trained & Exported to Local CPU INT8 ONNX (`< 16 ms` combined):**
-  1. **`M2a` (`m2a_tree_int8.onnx`):** `sentence-transformers/all-MiniLM-L6-v2` (native Rust `tokenizer.json`) over compact role-tagged Android UI-tree & Chameleon browser DOM summaries -> 3 heads (`guard0_safety` 6-class, `screen_state` 14-class, `popup_action` 4-class, `< 8 ms` CPU).
-  2. **`M2b` (`m2b_vision_int8.onnx`):** `MobileNetV3-Small` / `EfficientNet-Lite0` on `224x224` frames -> 5 visual guard classes (`normal_app_ui`, `captcha_slider_or_grid`, `checkpoint_or_login_wall`, `system_anr_or_shade`, `blank_or_loading`, `< 10 ms` CPU).
+- **Models Trained & Exported to Local CPU INT8 ONNX (`< 16 ms` combined — Round 3):**
+  1. **`M2a` (`m2a_tree_int8.onnx`):** `BAAI/bge-large-en-v1.5` GPU teacher distilled into fast `minilm-l3` (`sentence-transformers/paraphrase-MiniLM-L3-v2`, native Rust `tokenizer.json`, `max_length=128`, `< 6 ms` CPU) over structurally-headed Android UI-tree & Chameleon browser DOM summaries -> 3 heads (`guard0_safety` 6-class + `val`-calibrated `guard0_hazard_threshold`, `screen_state` 14-class, `popup_action` 4-class) with `>= 55%` real/real-template batch sampling and `4x` real-XML loss weighting.
+  2. **`M2b` (`m2b_vision_int8.onnx`):** `ConvNeXt-Small` GPU teacher distilled into `MobileNetV3-Small` on `224x224` frames (`< 4 ms` CPU) -> 5 visual guard classes (`normal_app_ui`, `captcha_slider_or_grid`, `checkpoint_or_login_wall`, `system_anr_or_shade`, `blank_or_loading`) with `>= 55%` real phone screenshot batch sampling and `val`-calibrated per-class logit bias.
 - **Anti-Leakage Rule:** `frozen_test/` is strictly excluded from bundles and verified absent before training.""",
         ),
         _code_cell(
@@ -128,8 +128,9 @@ if IN_COLAB:
     if BUNDLE_OVERRIDE:
         candidates = [Path(BUNDLE_OVERRIDE)]
     else:
+        r3_candidates = sorted(drive_bundles.glob("m2_screen_guard_bundle_r3_*.zip"))
         r2_candidates = sorted(drive_bundles.glob("m2_screen_guard_bundle_r2_*.zip"))
-        candidates = r2_candidates or sorted(drive_bundles.glob("m2_screen_guard_bundle_*.zip"))
+        candidates = r3_candidates or r2_candidates or sorted(drive_bundles.glob("m2_screen_guard_bundle_*.zip"))
     if candidates and candidates[-1].is_file():
         latest_bundle = candidates[-1]
         WORKSPACE_CODE_DIR.mkdir(parents=True, exist_ok=True)
@@ -137,7 +138,7 @@ if IN_COLAB:
         with zipfile.ZipFile(latest_bundle, "r") as zf:
             zf.extractall(WORKSPACE_CODE_DIR)
     else:
-        print(f"[Setup] No bundle zip found in {drive_bundles}; upload m2_screen_guard_bundle_r2_*.zip there first.")
+        print(f"[Setup] No bundle zip found in {drive_bundles}; upload m2_screen_guard_bundle_r3_*.zip there first.")
     if str(WORKSPACE_CODE_DIR) not in sys.path:
         sys.path.insert(0, str(WORKSPACE_CODE_DIR))
 
@@ -150,7 +151,7 @@ RUNTIME_TREE = bootstrap_colab_runtime(
     account_label="horalixscripts5_auth3",
     account_cu_budget=500.0,
     drive_root_name=DRIVE_ROOT_NAME,
-    max_seq_len=192,
+    max_seq_len=128,
 )
 print(RUNTIME_TREE.summary_dict())
 ''',
@@ -184,24 +185,30 @@ if ds_manifest.is_file():
         _code_cell(
             name,
             3,
-            '''# Stage 3: Train M2a (MiniLM-L6 Multi-Head UI-Tree/DOM Guard-0 + Screen-State + Popup) -> INT8 ONNX.
+            '''# Stage 3: Train M2a (BGE-Large GPU Teacher -> MiniLM-L3 Fast Rust-Tokenizer Student) -> INT8 ONNX.
 from ml.screen_guard.colab.train_tree_guard import main as run_m2a_trainer
 
 m2a_train = ACTIVE_DATA_DIR / "m2a_train.jsonl"
 m2a_val = ACTIVE_DATA_DIR / "m2a_val.jsonl"
 assert m2a_train.is_file() and m2a_val.is_file(), f"Missing M2a train/val JSONLs in {ACTIVE_DATA_DIR}"
 
-M2A_BACKBONE = os.environ.get("M2A_BACKBONE", "minilm-l6")  # minilm-l6 or bge-small (Rust tokenizer.json)
-M2A_EPOCHS = int(os.environ.get("M2A_EPOCHS", "12"))
-M2A_LR = float(os.environ.get("M2A_LR", "5e-5"))
+M2A_BACKBONE = os.environ.get("M2A_BACKBONE", "minilm-l3")  # minilm-l3, msmarco-minilm-l4, minilm-l6 (Rust tokenizer.json)
+M2A_TEACHER = os.environ.get("M2A_TEACHER", "BAAI/bge-large-en-v1.5")
+M2A_TEACHER_EPOCHS = int(os.environ.get("M2A_TEACHER_EPOCHS", "6"))
+M2A_TEACHER_MAX_LEN = int(os.environ.get("M2A_TEACHER_MAX_LEN", "160"))
+M2A_EPOCHS = int(os.environ.get("M2A_EPOCHS", "14"))
+M2A_LR = float(os.environ.get("M2A_LR", "8e-5"))
 M2A_BATCH_SIZE = int(os.environ.get("M2A_BATCH_SIZE", str(min(64, RUNTIME_TREE.tuning.batch_size))))
-M2A_HAZARD_WEIGHT = float(os.environ.get("M2A_HAZARD_WEIGHT", "2.2"))
+M2A_HAZARD_WEIGHT = float(os.environ.get("M2A_HAZARD_WEIGHT", "2.5"))
 
 m2a_args = [
     "--train-file", str(m2a_train),
     "--val-file", str(m2a_val),
     "--output-dir", str(RUNTIME_TREE.layout.exports_dir),
     "--backbone", M2A_BACKBONE,
+    "--teacher-backbone", M2A_TEACHER,
+    "--teacher-epochs", str(M2A_TEACHER_EPOCHS),
+    "--teacher-max-length", str(M2A_TEACHER_MAX_LEN),
     "--max-length", str(RUNTIME_TREE.tuning.max_seq_len),
     "--epochs", str(M2A_EPOCHS),
     "--batch-size", str(M2A_BATCH_SIZE),
@@ -214,7 +221,7 @@ m2a_args = [
 if RUNTIME_TREE.tuning.precision != "bf16":
     m2a_args.append("--no-bf16")
 
-print(f"[M2a] Running trainer: {m2a_args}")
+print(f"[M2a] Running Round-3 distilled trainer: {m2a_args}")
 rc = run_m2a_trainer(m2a_args)
 assert rc == 0, f"M2a trainer exited with rc={rc}"
 
@@ -223,10 +230,10 @@ RUNTIME_TREE.checkpoint_manager.save_state(
     epoch=M2A_EPOCHS,
     step=1,
     best_metric=1.0,
-    metric_name="m2a_exported",
+    metric_name="m2a_r3_exported",
     latest_checkpoint_path=RUNTIME_TREE.layout.exports_dir / "m2a_meta.json",
     cu_spent_total=snap["total_cu_spent"],
-    extra={"m2a_backbone": M2A_BACKBONE},
+    extra={"round": "r3", "m2a_backbone": M2A_BACKBONE, "m2a_teacher": M2A_TEACHER},
 )
 print("[M2a] Done!", RUNTIME_TREE.cu_tracker.format_status_line(completed_units=1, total_units=2))
 ''',
@@ -234,7 +241,7 @@ print("[M2a] Done!", RUNTIME_TREE.cu_tracker.format_status_line(completed_units=
         _code_cell(
             name,
             4,
-            '''# Stage 4: Train M2b (MobileNetV3-Small / EfficientNet-Lite0 224x224 Visual Guard) -> INT8 ONNX.
+            '''# Stage 4: Train M2b (ConvNeXt-Small GPU Teacher -> MobileNetV3-Small 224x224 Visual Guard) -> INT8 ONNX.
 from ml.screen_guard.colab.env_bootstrap import autotune_training_config
 from ml.screen_guard.colab.train_vision_guard import main as run_m2b_trainer
 
@@ -244,9 +251,11 @@ assert m2b_train.is_file() and m2b_val.is_file(), f"Missing M2b train/val JSONLs
 
 vis_tuning = autotune_training_config(RUNTIME_TREE.gpu, "vision_guard")
 M2B_BACKBONE = os.environ.get("M2B_BACKBONE", "mobilenet_v3_small")
+M2B_TEACHER = os.environ.get("M2B_TEACHER", "convnext_small")
+M2B_TEACHER_EPOCHS = int(os.environ.get("M2B_TEACHER_EPOCHS", "10"))
 M2B_EPOCHS = int(os.environ.get("M2B_EPOCHS", "18"))
 M2B_LR = float(os.environ.get("M2B_LR", "4e-4"))
-M2B_SYNTH_TRAIN = int(os.environ.get("M2B_SYNTH_TRAIN", "180"))
+M2B_SYNTH_TRAIN = int(os.environ.get("M2B_SYNTH_TRAIN", "0"))
 M2B_SYNTH_VAL = int(os.environ.get("M2B_SYNTH_VAL", "0"))
 M2B_FETCH_PUBLIC = os.environ.get("M2B_FETCH_PUBLIC_HF", "0") == "1"
 
@@ -256,6 +265,8 @@ m2b_args = [
     "--output-dir", str(RUNTIME_TREE.layout.exports_dir),
     "--work-dir", "/content/m2b_work_aug" if IN_COLAB else str(WORKSPACE_CODE_DIR / ".m2b_work_aug"),
     "--backbone", M2B_BACKBONE,
+    "--teacher-backbone", M2B_TEACHER,
+    "--teacher-epochs", str(M2B_TEACHER_EPOCHS),
     "--image-size", "224",
     "--epochs", str(M2B_EPOCHS),
     "--batch-size", str(min(64, vis_tuning.batch_size)),
@@ -270,7 +281,7 @@ if M2B_FETCH_PUBLIC:
 if vis_tuning.precision != "bf16":
     m2b_args.append("--no-bf16")
 
-print(f"[M2b] Running trainer: {m2b_args}")
+print(f"[M2b] Running Round-3 distilled trainer: {m2b_args}")
 rc = run_m2b_trainer(m2b_args)
 assert rc == 0, f"M2b trainer exited with rc={rc}"
 
@@ -279,10 +290,10 @@ RUNTIME_TREE.checkpoint_manager.save_state(
     epoch=M2B_EPOCHS,
     step=2,
     best_metric=1.0,
-    metric_name="m2_dual_exported",
+    metric_name="m2_r3_dual_exported",
     latest_checkpoint_path=RUNTIME_TREE.layout.exports_dir / "m2b_meta.json",
     cu_spent_total=snap["total_cu_spent"],
-    extra={"m2b_backbone": M2B_BACKBONE},
+    extra={"round": "r3", "m2b_backbone": M2B_BACKBONE, "m2b_teacher": M2B_TEACHER},
 )
 print("[M2b] Done!", RUNTIME_TREE.cu_tracker.format_status_line(completed_units=2, total_units=2))
 ''',
@@ -325,7 +336,7 @@ for onnx_p in onnx_files:
     print(f"[ONNX] CPU smoke load PASS: {onnx_p.name} ({onnx_p.stat().st_size / (1024 * 1024):.2f} MB) inputs={[i.name for i in sess.get_inputs()]}")
 
 ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-export_zip = export_dir / f"m2_screen_guard_export_{ts}.zip"
+export_zip = export_dir / f"m2_screen_guard_export_r3_{ts}.zip"
 with zipfile.ZipFile(export_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for fpath in artifact_files:
         zf.write(fpath, arcname=fpath.relative_to(export_dir).as_posix())

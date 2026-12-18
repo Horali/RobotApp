@@ -250,6 +250,7 @@ def parse_hierarchy_xml(xml: str) -> list[Element]:
                 clickable=node.get("clickable", "false") == "true",
                 selected=node.get("selected", "false") == "true",
                 checked=node.get("checked", "false") == "true",
+                package=node.get("package", ""),
             )
         )
     return out

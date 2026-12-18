@@ -39,13 +39,21 @@ from ml.screen_guard.colab.public_datasets import (
     render_webview_captcha_overlay,
 )
 from ml.screen_guard.colab.train_tree_guard import (
+    STUDENT_BACKBONES,
+    calibrate_guard0_hazard_threshold,
     compute_effective_class_weights,
+    compute_tree_loss_weights,
+    compute_tree_sampler_weights,
     fit_temperature_scaling,
     validate_student_backbone,
 )
-from ml.screen_guard.colab.train_vision_guard import compute_balanced_sample_weights
-from ml.screen_guard.eval import compute_multiclass_metrics
-from ml.screen_guard.synth import generate_m2a_programmatic_split
+from ml.screen_guard.colab.train_vision_guard import (
+    compute_balanced_sample_weights,
+    compute_real_dominant_sample_weights,
+    fit_vision_class_calibration,
+)
+from ml.screen_guard.eval import PROMOTION_GATES, compute_multiclass_metrics, run_benchmark
+from ml.screen_guard.synth import generate_m2a_programmatic_split, generate_real_template_augmentations
 from robotapp import popups, recovery, screen_guard_ml
 from robotapp.adb import Battery
 from robotapp.fake import FakePhone, FakeScreen, fake_guard
@@ -861,3 +869,212 @@ def test_r2_vision_overlays_clamped_weights_and_balanced_sampler() -> None:
 
     nb_raw = (Path(__file__).resolve().parents[1] / "ml" / "screen_guard" / "colab" / NOTEBOOK_FILENAME).read_text(encoding="utf-8")
     assert "m2_screen_guard_bundle_r2_" in nb_raw
+
+
+# ---------------------------------------------------------------------------
+# 6. Round-3 Upgrades: Structural Header, Package Parity, Distillation & Calibration
+# ---------------------------------------------------------------------------
+
+
+def test_r3_structural_header_package_parity_and_xml_parser() -> None:
+    from robotapp.ui import parse_hierarchy_xml
+
+    xml = (
+        '<hierarchy rotation="0">'
+        '<node text="6:14 AM" resource-id="com.android.systemui:id/clock" package="com.android.systemui" bounds="[24,18][180,68]" enabled="true" clickable="false" />'
+        '<node content-desc="Android System notification: Wireless debugging connected" package="com.android.systemui" bounds="[200,18][250,68]" enabled="true" clickable="false" />'
+        '<node resource-id="com.zhiliaoapp.musically:id/view_pager" package="com.zhiliaoapp.musically" bounds="[0,0][1080,2260]" enabled="true" clickable="false" />'
+        '<node text="For You" resource-id="com.zhiliaoapp.musically:id/tab_fyp" package="com.zhiliaoapp.musically" bounds="[480,100][680,170]" enabled="true" clickable="true" />'
+        '<node text="Home" resource-id="com.zhiliaoapp.musically:id/tab_home" package="com.zhiliaoapp.musically" bounds="[20,2220][200,2340]" enabled="true" clickable="true" />'
+        '</hierarchy>'
+    )
+    parsed = parse_hierarchy_xml(xml)
+    assert len(parsed) == 5
+    assert parsed[2].package == "com.zhiliaoapp.musically"
+
+    # Legacy/frozen trees with package="" MUST serialize identically to live dumps with package populated!
+    stripped = [
+        Element(
+            text=e.text,
+            desc=e.desc,
+            resource_id=e.resource_id,
+            bounds=e.bounds,
+            enabled=e.enabled,
+            clickable=e.clickable,
+            package="",
+        )
+        for e in parsed
+    ]
+    s_live, f_live = screen_guard_ml.serialize_ui_tree(parsed, platform="tiktok")
+    s_legacy, f_legacy = screen_guard_ml.serialize_ui_tree(stripped, platform="tiktok")
+    assert s_live == s_legacy
+    assert "[PKG=com.zhiliaoapp.musically]" in s_live
+    assert "[STRUCT " in s_live and "plyr=1" in s_live and "nav=1" in s_live
+    assert "[IDS]" in s_live
+    assert "Wireless debugging" not in s_live
+    assert f_live.element_count == f_legacy.element_count == 5
+    assert f_live.active_player is True and f_live.has_nav_tabs is True
+    assert f_live.foreground_pkg == f_legacy.foreground_pkg == "com.zhiliaoapp.musically"
+
+
+def test_r3_guard0_threshold_calibration_checkpoint_label_and_real_weighting(tmp_path: Path) -> None:
+    # Fast Rust-tokenizer student presets allowed; SentencePiece DeBERTa still refused
+    for key in ("minilm-l3", "minilm-l3-uncased", "msmarco-minilm-l4"):
+        validate_student_backbone(STUDENT_BACKBONES[key]["hf_id"])
+
+    # Real-dominant loss & sampler weights: real=4x, real_template=2x, synth=1x; >=55% real/real_template mass
+    rows = (
+        [{"source_tier": "real", "sample_weight": 4.0}] * 10
+        + [{"source_tier": "real_template", "sample_weight": 2.0}] * 40
+        + [{"source_tier": "synth", "sample_weight": 1.0}] * 200
+    )
+    lw = compute_tree_loss_weights(rows)
+    assert lw[0] == 4.0 and lw[15] == 2.0 and lw[-1] == 1.0
+    sw = compute_tree_sampler_weights(rows, min_real_domain_fraction=0.55)
+    real_mass = sum(sw[:50]) / sum(sw)
+    assert real_mass >= 0.549
+
+    # Val-calibrated guard0_hazard_threshold catches borderline hazard where argmax is safe
+    val_rows = [
+        {"guard0_safety": "safe", "is_hard_negative": True},
+        {"guard0_safety": "safe", "is_hard_negative": True},
+        {"guard0_safety": "checkpoint", "is_hard_negative": False},
+        {"guard0_safety": "captcha", "is_hard_negative": False},
+    ]
+    val_logits = np.array(
+        [
+            [4.5, -1.0, -1.0, -1.0, -1.0, -1.0],
+            [4.2, -1.0, -1.0, -1.0, -1.0, -1.0],
+            [0.4, -1.0, -1.0, -1.0, -1.0, 0.2],  # borderline checkpoint: 1-P(safe) ~ 0.65 > tau
+            [-1.0, 3.0, -1.0, -1.0, -1.0, -1.0],
+        ],
+        dtype=np.float64,
+    )
+    cal = calibrate_guard0_hazard_threshold(val_logits, val_rows, temperature=1.0)
+    assert cal["val_hazard_recall"] == 1.0
+    assert cal["val_caption_hn_fpr"] == 0.0
+    assert 0.05 <= cal["guard0_hazard_threshold"] <= 0.70
+
+    # Engine loads guard0_hazard_threshold from m2a_meta.json and preserves guard0_raw_label="checkpoint"
+    mdir = _install_synthetic_models(
+        tmp_path / "m2_r3_thr",
+        guard0_logits=(0.5, -2.0, -2.0, -2.0, -2.0, 0.3),  # argmax=safe, but 1-P(safe)=0.51 >= 0.35 -> checkpoint!
+        visual_logits=None,
+    )
+    meta = json.loads((mdir / "m2a_meta.json").read_text(encoding="utf-8"))
+    meta["guard0_hazard_threshold"] = 0.35
+    (mdir / "m2a_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    eng = ScreenGuardML(model_dir=mdir)
+    ass = eng.assess([Element(text="We restricted your account", resource_id="com.instagram.android:id/challenge_title")], platform="instagram")
+    assert ass.guard0_hazard_kind == "captcha"  # mapped to recovery.py's canonical hazard kind
+    assert ass.guard0_raw_label == "checkpoint"  # preserved for 6-class evaluation!
+
+
+def test_r3_vision_real_dominant_sampler_class_bias_and_eval_ram_timing(tmp_path: Path) -> None:
+    # Real-dominant vision sampler ensures >=55% real batch mass
+    vis_rows = (
+        [{"visual_state": "normal_app_ui", "is_real": True, "source_tier": "real"}] * 40
+        + [{"visual_state": "blank_or_loading", "is_real": True, "source_tier": "real"}] * 5
+        + [{"visual_state": "captcha_slider_or_grid", "is_real": False, "source_tier": "synth"}] * 100
+        + [{"visual_state": "system_anr_or_shade", "is_real": False, "source_tier": "synth"}] * 100
+    )
+    vw = compute_real_dominant_sample_weights(vis_rows, min_real_fraction=0.55)
+    assert sum(vw[:45]) / sum(vw) >= 0.549
+
+    # Class logit bias calibration suppresses system_anr_or_shade FP on real normal_app_ui
+    v_val_rows = [
+        {"visual_state": "normal_app_ui", "is_real": True, "source_tier": "real"},
+        {"visual_state": "normal_app_ui", "is_real": True, "source_tier": "real"},
+        {"visual_state": "captcha_slider_or_grid", "is_real": False, "source_tier": "synth"},
+        {"visual_state": "system_anr_or_shade", "is_real": False, "source_tier": "synth"},
+    ]
+    v_logits = np.array(
+        [
+            [1.0, -2.0, -2.0, 1.3, -2.0],  # real normal wrongly beaten by system_anr_or_shade!
+            [1.1, -2.0, -2.0, 1.25, -2.0],
+            [-2.0, 3.5, -2.0, -2.0, -2.0],
+            [-2.0, -2.0, -2.0, 3.8, -2.0],
+        ],
+        dtype=np.float64,
+    )
+    vcal = fit_vision_class_calibration(v_logits, v_val_rows, max_real_normal_fpr=0.015)
+    assert vcal["real_normal_fpr_after"] <= vcal["real_normal_fpr_before"]
+    assert vcal["class_logit_bias"][3] < 0.0  # penalized system_anr_or_shade
+
+    # Verify ScreenGuardML applies class_logit_bias from m2b_meta.json
+    mdir = _install_synthetic_models(
+        tmp_path / "m2_r3_vis_bias",
+        visual_logits=(1.0, -2.0, -2.0, 1.3, -2.0),
+    )
+    (mdir / "m2b_meta.json").write_text(
+        json.dumps({"image_size": 224, "temperature": 1.0, "class_logit_bias": [0.4, 0.0, 0.0, -1.0, 0.0]}),
+        encoding="utf-8",
+    )
+    eng = ScreenGuardML(model_dir=mdir)
+    vis_res = eng.predict_vision(Image.new("RGB", (224, 224), (40, 60, 80)), bgr=False)
+    assert vis_res is not None
+    assert vis_res.visual_label == "normal_app_ui"
+
+    # Verify real-template augmentation refuses frozen_test and respects blocked phrases
+    with pytest.raises(ValueError, match="REFUSED"):
+        generate_real_template_augmentations([], split="frozen_test")
+
+    # Verify eval.py logs BOTH m2b_infer_p50_ms (RAM) and m2b_disk_decode_p50_ms transparently
+    ds_dir = tmp_path / "ds_eval"
+    ft_dir = ds_dir / "frozen_test"
+    ft_dir.mkdir(parents=True)
+    img_p = ds_dir / "sample.jpg"
+    Image.new("RGB", (360, 640), (30, 50, 70)).save(img_p)
+    (ft_dir / "m2a_frozen_test.jsonl").write_text(
+        json.dumps(
+            {
+                "id": "e1",
+                "platform": "tiktok",
+                "text": "[PLAT=tiktok] [SRC=u2] [PKG=com.zhiliaoapp.musically] [STRUCT n=2 click=1 edit=0 dlg=0 web=0 plyr=1 nav=1 dism=0]\n[BTN] bot:Home",
+                "guard0_safety": "safe",
+                "screen_state": "feed_home",
+                "popup_action": "none",
+                "elements": [{"text": "Home", "desc": "", "resource_id": "com.zhiliaoapp.musically:id/view_pager", "bounds": [0, 0, 1080, 2200], "enabled": True, "clickable": True, "package": "com.zhiliaoapp.musically"}],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (ft_dir / "hard_negatives_frozen_test.jsonl").write_text(
+        json.dumps(
+            {
+                "id": "hn1",
+                "platform": "tiktok",
+                "text": "[PLAT=tiktok] [SRC=u2]\n[CONTENT] mystery puzzle box",
+                "guard0_safety": "safe",
+                "screen_state": "feed_home",
+                "popup_action": "none",
+                "is_hard_negative": True,
+                "elements": [
+                    {"text": "", "desc": "", "resource_id": "com.zhiliaoapp.musically:id/view_pager", "bounds": [0, 0, 1080, 2200], "enabled": True, "clickable": False, "package": "com.zhiliaoapp.musically"},
+                    {"text": "mystery puzzle box", "desc": "", "resource_id": "com.zhiliaoapp.musically:id/desc", "bounds": [40, 1800, 800, 1950], "enabled": True, "clickable": False, "package": "com.zhiliaoapp.musically"},
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (ft_dir / "m2b_frozen_test.jsonl").write_text(
+        json.dumps({"id": "v1", "image_path": str(img_p), "visual_state": "normal_app_ui"}) + "\n",
+        encoding="utf-8",
+    )
+    rep = run_benchmark(ds_dir, model_dir=mdir)
+    lat = rep["ml_candidate"]["latency_ms"]
+    assert "m2b_infer_p50_ms" in lat and "m2b_disk_decode_p50_ms" in lat
+    assert abs(lat["combined_p50_ms"] - round(lat["m2a_p50_ms"] + lat["m2b_infer_p50_ms"], 2)) <= 0.02
+    assert PROMOTION_GATES["min_guard0_hazard_recall"] == 0.995
+    assert PROMOTION_GATES["min_screen_state_macro_f1"] == 0.92
+    assert PROMOTION_GATES["max_combined_cpu_p50_ms"] == 16.0
+
+    # Verify Round-3 notebook references
+    nb_raw = (Path(__file__).resolve().parents[1] / "ml" / "screen_guard" / "colab" / NOTEBOOK_FILENAME).read_text(encoding="utf-8")
+    assert "m2_screen_guard_bundle_r3_" in nb_raw
+    assert "minilm-l3" in nb_raw
+    assert "BAAI/bge-large-en-v1.5" in nb_raw
+    assert "convnext_small" in nb_raw

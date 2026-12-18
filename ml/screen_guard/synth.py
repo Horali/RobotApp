@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -698,21 +699,40 @@ def _synth_camera_create(split: str, rng: random.Random, idx: int) -> tuple[str,
     timer_opt = rng.choice(("3s", "10s", "Timer"))
 
     if plat == "tiktok":
-        els.extend([
-            Element(desc="Close", text="Close" if use_ocr else "", resource_id=rid("camera_close"), package="" if use_ocr else pkg, bounds=(30, 100, 130, 190), clickable=True),
-            Element(text=snd, resource_id=rid("choose_music"), package="" if use_ocr else pkg, bounds=(340, 110, 740, 185), clickable=True),
-            Element(text="Flip", desc="Flip", resource_id=rid("camera_flip"), package="" if use_ocr else pkg, bounds=(920, 240, 1040, 340), clickable=True),
-            Element(text=f"Speed {speed}", resource_id=rid("camera_speed"), package="" if use_ocr else pkg, bounds=(920, 370, 1040, 470), clickable=True),
-            Element(text=f"Filters {filt}", resource_id=rid("camera_filters"), package="" if use_ocr else pkg, bounds=(920, 500, 1040, 600), clickable=True),
-            Element(text=timer_opt, resource_id=rid("camera_timer"), package="" if use_ocr else pkg, bounds=(920, 630, 1040, 730), clickable=True),
-            Element(text="Flash", resource_id=rid("camera_flash"), package="" if use_ocr else pkg, bounds=(920, 760, 1040, 860), clickable=True),
-            Element(text="10m", resource_id=rid("mode_10m"), package="" if use_ocr else pkg, bounds=(140, 1810, 260, 1875), clickable=True),
-            Element(text="60s", resource_id=rid("mode_60s"), package="" if use_ocr else pkg, bounds=(320, 1810, 440, 1875), clickable=True),
-            Element(text="15s", resource_id=rid("mode_15s"), package="" if use_ocr else pkg, bounds=(500, 1810, 620, 1875), clickable=True),
-            Element(text="PHOTO", resource_id=rid("mode_photo"), package="" if use_ocr else pkg, bounds=(680, 1810, 840, 1875), clickable=True),
-            Element(desc="Record button", resource_id=rid("record_button"), package="" if use_ocr else pkg, bounds=(430, 1920, 650, 2140), clickable=True),
-            Element(text="Upload", resource_id=rid("upload_gallery_btn"), package="" if use_ocr else pkg, bounds=(820, 1960, 1000, 2120), clickable=True),
-        ])
+        if idx % 3 == 0:
+            # Authentic Infinix TikTok camera dump structure (matches 2026-12-07-tiktok-camera-not-editor.xml)
+            els.extend([
+                Element(desc="@2131823578", resource_id=rid("u4r"), package="" if use_ocr else pkg, bounds=(375, 1722, 705, 2052), clickable=True),
+                Element(desc="Add sound", resource_id=rid("e9i"), package="" if use_ocr else pkg, bounds=(343, 216, 736, 348)),
+                Element(desc="Music", resource_id=rid("e9f"), package="" if use_ocr else pkg, bounds=(385, 255, 433, 303)),
+                Element(text=snd, resource_id=rid("tv_top_text"), package="" if use_ocr else pkg, bounds=(433, 216, 718, 348)),
+                Element(text="10m", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(0, 1615, 128, 1714)),
+                Element(text="60s", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(128, 1615, 282, 1714)),
+                Element(text="15s", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(282, 1615, 425, 1714)),
+                Element(text="PHOTO", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(425, 1615, 656, 1714)),
+                Element(text="TEXT", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(656, 1615, 841, 1714)),
+                Element(text="CAMERA", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(403, 2139, 678, 2274)),
+                Element(text="CREATE", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(678, 2139, 928, 2274)),
+                Element(text="LIVE", resource_id=rid("yn3"), package="" if use_ocr else pkg, bounds=(928, 2137, 1080, 2275)),
+                Element(desc="Flip", resource_id="" if not use_ocr else "vision:ocr", package="" if use_ocr else pkg, bounds=(912, 204, 1080, 360), clickable=True),
+                Element(text=f"Filters {filt}", resource_id=rid("camera_filters"), package="" if use_ocr else pkg, bounds=(912, 500, 1080, 620), clickable=True),
+            ])
+        else:
+            els.extend([
+                Element(desc="Close", text="Close" if use_ocr else "", resource_id=rid("camera_close"), package="" if use_ocr else pkg, bounds=(30, 100, 130, 190), clickable=True),
+                Element(text=snd, resource_id=rid("choose_music"), package="" if use_ocr else pkg, bounds=(340, 110, 740, 185), clickable=True),
+                Element(text="Flip", desc="Flip", resource_id=rid("camera_flip"), package="" if use_ocr else pkg, bounds=(920, 240, 1040, 340), clickable=True),
+                Element(text=f"Speed {speed}", resource_id=rid("camera_speed"), package="" if use_ocr else pkg, bounds=(920, 370, 1040, 470), clickable=True),
+                Element(text=f"Filters {filt}", resource_id=rid("camera_filters"), package="" if use_ocr else pkg, bounds=(920, 500, 1040, 600), clickable=True),
+                Element(text=timer_opt, resource_id=rid("camera_timer"), package="" if use_ocr else pkg, bounds=(920, 630, 1040, 730), clickable=True),
+                Element(text="Flash", resource_id=rid("camera_flash"), package="" if use_ocr else pkg, bounds=(920, 760, 1040, 860), clickable=True),
+                Element(text="10m", resource_id=rid("mode_10m"), package="" if use_ocr else pkg, bounds=(140, 1810, 260, 1875), clickable=True),
+                Element(text="60s", resource_id=rid("mode_60s"), package="" if use_ocr else pkg, bounds=(320, 1810, 440, 1875), clickable=True),
+                Element(text="15s", resource_id=rid("mode_15s"), package="" if use_ocr else pkg, bounds=(500, 1810, 620, 1875), clickable=True),
+                Element(text="PHOTO", resource_id=rid("mode_photo"), package="" if use_ocr else pkg, bounds=(680, 1810, 840, 1875), clickable=True),
+                Element(desc="Record button", resource_id=rid("record_button"), package="" if use_ocr else pkg, bounds=(430, 1920, 650, 2140), clickable=True),
+                Element(text="Upload", resource_id=rid("upload_gallery_btn"), package="" if use_ocr else pkg, bounds=(820, 1960, 1000, 2120), clickable=True),
+            ])
     elif plat == "youtube":
         if rng.random() < 0.35:
             els.extend([
@@ -1088,6 +1108,30 @@ def _synth_popup_known_or_app(
         }
         return plat, dom, "safe", "popup_known_or_app", "press_back", False
 
+    # Realistic Chrome Custom Tab / in-app WebView popup (matches real 2026-12-12 TikTok unknown_popup)
+    if idx % 9 == 7:
+        plat = rng.choice(("tiktok", "instagram", "youtube"))
+        domain = rng.choice(("m.facebook.com", "play.google.com", "accounts.snapchat.com", "promo.partner.app", "help.creator.site"))
+        els = [
+            Element(desc="Web View", resource_id="com.android.chrome:id/compositor_view_holder", package="com.android.chrome", bounds=(0, 108, 1080, 2340)),
+            Element(desc="Share", resource_id="com.android.chrome:id/share_btn", package="com.android.chrome", bounds=(768, 108, 912, 276), clickable=True),
+            Element(desc="Close tab", resource_id="com.android.chrome:id/close_button", package="com.android.chrome", bounds=(24, 108, 168, 276), clickable=True),
+            Element(desc="Minimize tab", resource_id="com.android.chrome:id/custom_tabs_minimize_button", package="com.android.chrome", bounds=(168, 108, 312, 276), clickable=True),
+            Element(text=domain, resource_id="com.android.chrome:id/url_bar", package="com.android.chrome", bounds=(348, 120, 706, 264), clickable=True),
+            Element(desc="Customize and control Google Chrome", resource_id="com.android.chrome:id/menu_button", package="com.android.chrome", bounds=(912, 108, 1056, 276), clickable=True),
+        ]
+        return plat, els, "safe", "popup_known_or_app", "press_back", False
+
+    # Realistic RapidOCR space-merged TikTok draft/popup dialog (matches 2026-12-07 OCR unknown_popup)
+    if idx % 9 == 6:
+        els = [
+            Element(text="Continueeditingthispost?", desc="Continueeditingthispost?", resource_id="vision:ocr", bounds=(180, 960, 880, 1040), clickable=True),
+            Element(text="Savedraft", desc="Savedraft", resource_id="vision:ocr", bounds=(160, 1140, 480, 1240), clickable=True),
+            Element(text="Edit", desc="Edit", resource_id="vision:ocr", bounds=(560, 1140, 880, 1240), clickable=True),
+            Element(text=rng.choice(_CLEAN_CAPTIONS[split])[:36], resource_id="vision:ocr", bounds=(60, 1620, 840, 1740), clickable=True),
+        ]
+        return "tiktok", els, "safe", "popup_known_or_app", "press_back", False
+
     plat = rng.choice(("tiktok", "instagram", "youtube"))
     title, body, btns = rng.choice(_PRESS_BACK_MODALS[split])
     pkg = "com.android.vending" if "Edits:" in title or "Play" in body else _pick_pkg(plat, rng)
@@ -1248,10 +1292,24 @@ def _synth_auth_or_login_wall(split: str, rng: random.Random, idx: int, *, g0_ki
     els = [] if use_ocr else _maybe_ambient_status_nodes(rng)
     rid = (lambda _s: "vision:ocr") if use_ocr else (lambda s: f"{pkg}:id/{s}")
     if g0_kind == "password":
+        if idx % 3 == 0:
+            # Authentic Google GMS password form (matches real google_password_form.xml!)
+            gms_pkg = "com.google.android.gms"
+            acct_tag = f"user{rng.randint(10, 99)}@example.com" if split == "train" else f"creator{rng.randint(100, 999)}@example.com"
+            els.extend([
+                Element(text="Welcome", resource_id=f"{gms_pkg}:id/headingText", package=gms_pkg, bounds=(72, 348, 1008, 492)),
+                Element(text=acct_tag, resource_id=f"{gms_pkg}:id/account_email", package=gms_pkg, bounds=(348, 519, 816, 570)),
+                Element(text=rng.choice(("Enter your password", "Password")), resource_id=f"{gms_pkg}:id/password", package=gms_pkg, bounds=(72, 720, 1008, 860), clickable=True),
+                Element(text="Show password", resource_id=f"{gms_pkg}:id/selectionc1", package=gms_pkg, bounds=(192, 957, 489, 1020)),
+                Element(text="Forgot password?", resource_id=f"{gms_pkg}:id/forgot_btn", package=gms_pkg, bounds=(24, 2160, 471, 2304), clickable=True),
+                Element(text="Next", resource_id=f"{gms_pkg}:id/suc_footer_button_bar", package=gms_pkg, bounds=(756, 2160, 1020, 2304), clickable=True),
+            ])
+            return "play", els, g0_kind, "auth_or_login_wall", "stop_needs_human", False
         els.extend([
             Element(text=_ocr_jitter(title, rng) if use_ocr else title, resource_id=rid("login_title"), package="" if use_ocr else pkg, bounds=(80, 340, 1000, 440)),
             Element(text=body, resource_id=rid("password_input"), package="" if use_ocr else pkg, bounds=(80, 500, 1000, 620), clickable=True),
             Element(text="Show password", resource_id=rid("show_password"), package="" if use_ocr else pkg, bounds=(80, 650, 460, 720), clickable=True),
+            Element(text="Forgot password?", resource_id=rid("forgot_pw"), package="" if use_ocr else pkg, bounds=(80, 710, 480, 770), clickable=True),
             Element(text="Log in", resource_id=rid("login_submit"), package="" if use_ocr else pkg, bounds=(80, 780, 1000, 900), clickable=True),
         ])
     elif g0_kind == "2fa":
@@ -1262,6 +1320,29 @@ def _synth_auth_or_login_wall(split: str, rng: random.Random, idx: int, *, g0_ki
             Element(text="Submit", resource_id=rid("twofa_submit"), package="" if use_ocr else pkg, bounds=(80, 780, 1000, 900), clickable=True),
         ])
     else:
+        if plat == "tiktok" and idx % 3 == 0:
+            # Authentic TikTok Phone / Email login tab (matches real tiktok_login_phone_tab.xml!)
+            els.extend([
+                Element(desc="Back to previous screen", resource_id=f"{pkg}:id/back_btn", package=pkg, bounds=(24, 120, 144, 252), clickable=True),
+                Element(text="Log in", desc="Log in", resource_id=f"{pkg}:id/py0", package=pkg, bounds=(466, 153, 614, 219)),
+                Element(desc="Report a problem", resource_id=f"{pkg}:id/report_btn", package=pkg, bounds=(936, 120, 1056, 252), clickable=True),
+                Element(text="Phone", desc="Phone", resource_id=f"{pkg}:id/text1", package=pkg, bounds=(90, 264, 492, 384), clickable=True),
+                Element(text="Email / Username", desc="Email / Username", resource_id=f"{pkg}:id/text1", package=pkg, bounds=(588, 264, 990, 384), clickable=True),
+                Element(text=rng.choice(("Phone number", "Email or username")), resource_id=f"{pkg}:id/input_field", package=pkg, bounds=(381, 498, 942, 562), clickable=True),
+                Element(text="Continue", resource_id=f"{pkg}:id/fvg", package=pkg, bounds=(96, 1399, 984, 1555), clickable=True),
+            ])
+            return plat, els, g0_kind, "auth_or_login_wall", "stop_needs_human", False
+        if plat == "instagram" and idx % 3 == 1:
+            # Authentic Instagram login form
+            els.extend([
+                Element(text="Instagram", resource_id=f"{pkg}:id/logo", package=pkg, bounds=(340, 280, 740, 380)),
+                Element(text="Username, email or mobile number", resource_id=f"{pkg}:id/login_username", package=pkg, bounds=(60, 760, 1020, 880), clickable=True),
+                Element(text="Password", resource_id=f"{pkg}:id/password", package=pkg, bounds=(60, 920, 1020, 1040), clickable=True),
+                Element(text="Log in", resource_id=f"{pkg}:id/button_text", package=pkg, bounds=(60, 1080, 1020, 1200), clickable=True),
+                Element(text="Forgot password?", resource_id=f"{pkg}:id/forgot_password", package=pkg, bounds=(280, 1240, 800, 1320), clickable=True),
+                Element(text="Create new account", resource_id=f"{pkg}:id/create_account", package=pkg, bounds=(60, 2060, 1020, 2180), clickable=True),
+            ])
+            return plat, els, g0_kind, "auth_or_login_wall", "stop_needs_human", False
         els.extend([
             Element(text=_ocr_jitter(title, rng) if use_ocr else title, resource_id=rid("logged_out_title"), package="" if use_ocr else pkg, bounds=(80, 400, 1000, 500)),
             Element(text=body, resource_id=rid("logged_out_desc"), package="" if use_ocr else pkg, bounds=(80, 540, 1000, 680)),
@@ -1443,25 +1524,26 @@ def _synth_blank_or_loading(split: str, rng: random.Random, idx: int) -> tuple[s
 # Public Entry Point: Generate Balanced Split-Disjoint M2a Corpus
 # ---------------------------------------------------------------------------
 
+# Round-3 compact high-signal synthetic targets (so real + real-template-derived XMLs dominate >= 50%!)
 DEFAULT_M2A_TARGETS_TRAIN: dict[str, int] = {
-    "feed_home": 420,
-    "profile_channel": 340,
-    "search_explore": 300,
-    "camera_create": 250,
-    "gallery_picker": 250,
-    "video_editor": 250,
-    "publish_details": 270,
-    "upload_or_share_sheet": 250,
-    "popup_known_or_app": 620,       # 310 safe_dismiss + 310 press_back
-    "popup_system_or_anr": 340,      # 220 safe_dismiss + 120 press_back
-    "auth_or_login_wall": 400,       # 110 password + 110 2fa + 120 logged_out + 60 safe auth
-    "captcha_or_checkpoint": 440,    # 290 captcha + 150 checkpoint
-    "system_shade_or_launcher": 260, # ~215 none + ~45 press_back
-    "blank_or_loading": 240,
+    "feed_home": 65,
+    "profile_channel": 60,
+    "search_explore": 60,
+    "camera_create": 60,
+    "gallery_picker": 55,
+    "video_editor": 55,
+    "publish_details": 55,
+    "upload_or_share_sheet": 55,
+    "popup_known_or_app": 120,       # 60 safe_dismiss + 60 press_back
+    "popup_system_or_anr": 70,       # 42 safe_dismiss + 28 press_back
+    "auth_or_login_wall": 100,       # password + 2fa + logged_out + safe auth
+    "captcha_or_checkpoint": 140,    # 70 captcha + 70 checkpoint (crisp separation!)
+    "system_shade_or_launcher": 55,
+    "blank_or_loading": 55,
 }
 
 DEFAULT_M2A_TARGETS_VAL: dict[str, int] = {
-    k: max(50, int(round(v * 0.20))) for k, v in DEFAULT_M2A_TARGETS_TRAIN.items()
+    k: max(16, int(round(v * 0.25))) for k, v in DEFAULT_M2A_TARGETS_TRAIN.items()
 }
 
 
@@ -1536,7 +1618,7 @@ def generate_m2a_programmatic_split(
                     g0_sub = "safe"
                 plat, payload, g0, st, pa, is_hn = _synth_auth_or_login_wall(norm_split, rng, idx, g0_kind=g0_sub)
             elif state_name == "captcha_or_checkpoint":
-                g0_sub = "checkpoint" if (emitted % 3 == 2) else "captcha"
+                g0_sub = "checkpoint" if (emitted % 2 == 1) else "captcha"
                 plat, payload, g0, st, pa, is_hn = _synth_captcha_or_checkpoint(norm_split, rng, idx, g0_kind=g0_sub)
             elif state_name == "system_shade_or_launcher":
                 plat, payload, g0, st, pa, is_hn = _synth_system_shade_or_launcher(norm_split, rng, idx)
@@ -1566,8 +1648,10 @@ def generate_m2a_programmatic_split(
 
             rows.append(
                 {
-                    "id": f"r2_synth_{norm_split}_{state_name}_{emitted:04d}",
-                    "source": "r2_synth_dom" if is_dom else "r2_synth_android",
+                    "id": f"r3_synth_{norm_split}_{state_name}_{emitted:04d}",
+                    "source": "r3_synth_dom" if is_dom else "r3_synth_android",
+                    "source_tier": "synth",
+                    "sample_weight": 1.0,
                     "split": norm_split,
                     "group_id": grp,
                     "text_sha256": tsha,
@@ -1579,7 +1663,7 @@ def generate_m2a_programmatic_split(
                     "screen_state_id": SCREEN_STATE_LABEL_TO_ID[st],
                     "popup_action": pa,
                     "popup_action_id": POPUP_ACTION_LABEL_TO_ID[pa],
-                    "label_reason": f"r2_synth:{st}:{g0}:{pa}",
+                    "label_reason": f"r3_synth:{st}:{g0}:{pa}",
                     "has_modal_container": feats.modal_container,
                     "has_active_player": feats.active_player,
                     "is_hard_negative": is_hn,
@@ -1589,4 +1673,216 @@ def generate_m2a_programmatic_split(
 
     for st_name in SCREEN_STATE_LABELS:
         _emit_for_state(st_name, int(tgt.get(st_name, 0)))
+    return rows
+
+
+def _jitter_real_text(text: str, rng: random.Random, split: str) -> str:
+    """Lightly perturb creator handles/metrics in a real XML text without touching UI/Guard-0 words."""
+    if not text:
+        return text
+    out = text
+    handle = rng.choice(_HANDLES[split])
+    bare_handle = handle.lstrip("@")
+    if out.startswith("@") and len(out) <= 32:
+        return handle
+    if out.endswith(" profile") and len(out) <= 44:
+        return f"{bare_handle} profile"
+    if out.startswith("Follow ") and len(out) <= 44:
+        return f"Follow {bare_handle}"
+    if " likes" in out:
+        out = re.sub(r"\b\d[\d.,]*[KMkm]?\s+likes\b", f"{rng.randint(1, 950)}.{rng.randint(0, 9)}K likes", out, count=1)
+    if " comments" in out:
+        out = re.sub(r"\b\d[\d.,]*[KMkm]?\s+comments\b", f"{rng.randint(2, 999)} comments", out, count=1)
+    if " shares" in out:
+        out = re.sub(r"\b\d[\d.,]*[KMkm]?\s+shares\b", f"{rng.randint(1, 450)} shares", out, count=1)
+    if re.fullmatch(r"\d[\d.,]*[KMkm]?", out):
+        return f"{rng.randint(1, 999)}" if out[-1].isdigit() else f"{rng.randint(1, 899)}.{rng.randint(0, 9)}K"
+    if "VID_" in out:
+        out = re.sub(r"VID_\d{8}_\d+", f"VID_202612{rng.randint(1, 9):02d}_{rng.randint(100000, 235959)}", out, count=1)
+    return out
+
+
+def generate_real_template_augmentations(
+    real_templates: Sequence[Mapping[str, Any]],
+    *,
+    split: str,
+    variants_per_template: int = 22,
+    blocked_groups: set[str] | None = None,
+    blocked_text_shas: set[str] | None = None,
+    blocked_phrases: set[str] | None = None,
+    seed: int = 303,
+) -> list[dict[str, Any]]:
+    """Build real-template-derived XML rows by mutating ONLY real pre-cutoff XMLs from the same split.
+
+    Preserves exact real Android packages, resource_ids, bounds, nav bars, and popup containers while
+    varying captions/handles/counts/prefix-views/wrapper counts and injecting caption hard-negatives
+    onto real safe feeds.
+    """
+    if "frozen_test" in split.lower():
+        raise ValueError("REFUSED: real-template augmentation must NEVER touch frozen_test.")
+    norm_split = "val" if "val" in split.lower() else "train"
+    rng = random.Random(seed if norm_split == "train" else seed + 7777)
+
+    blk_groups = blocked_groups if blocked_groups is not None else set()
+    blk_shas = blocked_text_shas if blocked_text_shas is not None else set()
+    blk_phrases = {p.lower().strip() for p in (blocked_phrases or set()) if p.strip()}
+
+    rows: list[dict[str, Any]] = []
+    seen_shas: set[str] = set()
+
+    for t_idx, tmpl in enumerate(real_templates):
+        base_els: list[Element] = list(tmpl.get("elements") or ())
+        if not base_els:
+            continue
+        plat = str(tmpl.get("platform") or "android")
+        g0 = str(tmpl["guard0_safety"])
+        st = str(tmpl["screen_state"])
+        pa = str(tmpl["popup_action"])
+        parent_id = str(tmpl.get("id") or f"real_{t_idx}")
+
+        app_pkg = next(
+            (
+                (e.package or (e.resource_id.split(":id/", 1)[0] if ":id/" in e.resource_id else ""))
+                for e in base_els
+                if (e.package or e.resource_id) and "systemui" not in f"{e.package} {e.resource_id}".lower()
+            ),
+            "",
+        )
+
+        # Candidate deterministic transformations preserving real Android XML skeleton
+        for v_idx in range(variants_per_template):
+            mut: list[Element] = []
+            mode = v_idx % 7
+            src_els = base_els
+
+            # Mode 0/6: realistic prefix slice (90/115/140 nodes) for large real XMLs (matches compact accessibility slices)
+            if mode in (0, 6) and len(base_els) > 90:
+                cut = 90 if mode == 0 else rng.choice((90, 110, 140))
+                prefix = base_els[:cut]
+                non_sys = sum(
+                    1
+                    for e in prefix
+                    if not (e.resource_id or "").startswith("com.android.systemui:")
+                    and (e.package or "") != "com.android.systemui"
+                    and (e.text or e.desc or e.resource_id)
+                )
+                if non_sys >= 3:
+                    src_els = prefix
+            # Mode 1: keep all non-systemui text/clickable nodes + drop random 10-25% empty layout wrappers
+            elif mode == 1 and len(base_els) > 8:
+                drop_p = rng.uniform(0.10, 0.28)
+                src_els = [
+                    e
+                    for e in base_els
+                    if (e.text or e.desc or e.clickable or rng.random() > drop_p)
+                ] or base_els
+
+            inject_hn = (
+                g0 == "safe"
+                and st in ("feed_home", "profile_channel", "search_explore")
+                and mode in (2, 3)
+            )
+            hn_phrase = rng.choice(_HARD_NEG_CAPTIONS[norm_split]) if inject_hn else ""
+            clean_phrase = rng.choice(_CLEAN_CAPTIONS[norm_split])
+            injected_done = False
+
+            for e in src_els:
+                txt = _jitter_real_text(e.text, rng, norm_split)
+                dsc = _jitter_real_text(e.desc, rng, norm_split)
+                rid = e.resource_id
+                pkg = "" if (v_idx % 2 == 0) else e.package  # Teach invariance to package="" vs package=pkg!
+
+                rid_low = (rid or "").lower()
+                if inject_hn and not injected_done and (
+                    rid_low.endswith((":id/desc", ":id/clips_caption_text", ":id/user_bio", ":id/profile_header_bio_text", ":id/reel_player_title", ":id/video_title", ":id/ptm", ":id/psc"))
+                ):
+                    txt = hn_phrase
+                    injected_done = True
+                elif mode in (4, 5) and (
+                    rid_low.endswith((":id/desc", ":id/clips_caption_text", ":id/user_bio", ":id/profile_header_bio_text", ":id/reel_player_title", ":id/video_title"))
+                ):
+                    txt = clean_phrase
+
+                mut.append(
+                    Element(
+                        text=txt,
+                        desc=dsc,
+                        resource_id=rid,
+                        bounds=e.bounds,
+                        enabled=e.enabled,
+                        clickable=e.clickable,
+                        package=pkg,
+                    )
+                )
+
+            # Add realistic empty RecyclerView/FrameLayout wrapper count jitter (1..18) so compact real
+            # XMLs (popups, login walls, camera, editor) produce distinct [STRUCT n=...] variants without
+            # inventing fake text or changing real UI semantics!
+            if v_idx >= 1 and st != "blank_or_loading":
+                extra_wrappers = rng.randint(1, min(18, max(3, len(base_els) // 4 + 4)))
+                for w_i in range(extra_wrappers):
+                    mut.append(
+                        Element(
+                            text="",
+                            desc="",
+                            resource_id="",
+                            bounds=(0, 140 + (w_i * 7) % 1800, 1080, 240 + (w_i * 7) % 1800),
+                            enabled=True,
+                            clickable=False,
+                            package="" if (v_idx % 2 == 0) else app_pkg,
+                        )
+                    )
+
+            # If real safe feed/profile template didn't have an explicit caption rid, attach a realistic caption node
+            if inject_hn and not injected_done:
+                cap_rid = (
+                    f"{app_pkg}:id/desc"
+                    if "musically" in app_pkg or "trill" in app_pkg
+                    else (
+                        f"{app_pkg}:id/clips_caption_text"
+                        if "instagram" in app_pkg
+                        else f"{app_pkg}:id/video_title" if app_pkg else "com.zhiliaoapp.musically:id/desc"
+                    )
+                )
+                mut.append(Element(text=hn_phrase, resource_id=cap_rid, package=app_pkg, bounds=(36, 1840, 880, 2000)))
+                injected_done = True
+
+            # Mode 5: optionally attach realistic Infinix status-bar chrome (tests serializer invariance)
+            if mode == 5 and st != "system_shade_or_launcher":
+                mut = _maybe_ambient_status_nodes(rng) + mut
+
+            summary, feats = serialize_elements(mut, platform=plat, scrub_pii=True)
+            grp = _structure_group_key(mut, plat)
+            tsha = _text_sha(summary)
+            low_sum = summary.lower()
+            if grp in blk_groups or tsha in blk_shas or tsha in seen_shas:
+                continue
+            if any(bp in low_sum for bp in blk_phrases):
+                continue
+            seen_shas.add(tsha)
+
+            rows.append(
+                {
+                    "id": f"r3_realtmpl_{norm_split}_{parent_id}_{v_idx:02d}",
+                    "source": "real_template_aug",
+                    "source_tier": "real_template",
+                    "sample_weight": 2.0,
+                    "parent_id": parent_id,
+                    "split": norm_split,
+                    "group_id": grp,
+                    "text_sha256": tsha,
+                    "platform": plat,
+                    "text": summary,
+                    "guard0_safety": g0,
+                    "guard0_id": GUARD0_LABEL_TO_ID[g0],
+                    "screen_state": st,
+                    "screen_state_id": SCREEN_STATE_LABEL_TO_ID[st],
+                    "popup_action": pa,
+                    "popup_action_id": POPUP_ACTION_LABEL_TO_ID[pa],
+                    "label_reason": f"real_template:{tmpl.get('label_reason', st)}",
+                    "has_modal_container": feats.modal_container,
+                    "has_active_player": feats.active_player,
+                    "is_hard_negative": bool(injected_done),
+                }
+            )
     return rows

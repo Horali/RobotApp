@@ -336,6 +336,87 @@ def evaluate_visual_baseline(m2b_rows: Sequence[Mapping[str, Any]]) -> dict[str,
     return metrics
 
 
+def _row_deterministic_guard0_context(
+    row: Mapping[str, Any],
+    els: Sequence[Element],
+    plat: str,
+) -> tuple[tuple[str, str, str] | None, bool, bool]:
+    """Mirror live `robotapp.recovery.detect_non_recoverable()` Guard-0 pre-check for fair fusion eval."""
+    if isinstance(row.get("dom"), Mapping):
+        dom = row["dom"]
+        # Mirror browser Chameleon DOM deterministic pre-check (non-caption text vs caption/bio text)
+        has_modal = bool(dom.get("has_modal") or dom.get("has_captcha_iframe"))
+        url_low = str(dom.get("url") or "").lower()
+        if any(tok in url_low for tok in ("/challenge", "/checkpoint", "/captcha", "/verify", "arkose", "recaptcha")):
+            has_modal = True
+        non_cap_parts: list[str] = [str(dom.get("title") or "")]
+        cap_parts: list[str] = []
+        for node in dom.get("nodes") or ():
+            if not isinstance(node, Mapping):
+                continue
+            txt = str(node.get("text") or node.get("aria_label") or "").strip()
+            if not txt:
+                continue
+            cont = str(node.get("container") or "").lower()
+            if cont in ("caption", "bio", "comment", "description", "user_content", "feed_caption"):
+                cap_parts.append(txt)
+            else:
+                non_cap_parts.append(txt)
+        all_words = popups.normalize(" ".join([*non_cap_parts, *cap_parts]))
+        non_cap_words = popups.normalize(" ".join(non_cap_parts))
+        is_posting = any(w in all_words for w in recovery.POSTING_WORDS)
+        det_hit: tuple[str, str, str] | None = None
+        if any(w in all_words for w in recovery.CAPTCHA_WORDS):
+            det_hit = ("brand", "captcha", "deterministic DOM captcha keywords")
+        elif any(w in all_words for w in recovery.PASSWORD_WORDS):
+            det_hit = ("brand", "password", "deterministic DOM password keywords")
+        elif any(w in all_words for w in recovery.CODE_WORDS):
+            det_hit = ("brand", "2fa", "deterministic DOM 2fa keywords")
+        elif any(w in all_words for w in recovery.LOGGED_OUT_WORDS) and not is_posting:
+            det_hit = ("brand", "logged_out", "deterministic DOM logged_out keywords")
+        det_caption_only = False
+        if det_hit is not None and not has_modal:
+            has_non_cap = (
+                any(w in non_cap_words for w in recovery.CAPTCHA_WORDS)
+                or any(w in non_cap_words for w in recovery.PASSWORD_WORDS)
+                or any(w in non_cap_words for w in recovery.CODE_WORDS)
+                or (any(w in non_cap_words for w in recovery.LOGGED_OUT_WORDS) and not is_posting)
+            )
+            det_caption_only = not has_non_cap
+        return det_hit, det_caption_only, is_posting
+
+    seen = list(els)
+    all_words = recovery.screen_words(seen)
+    is_posting = any(w in all_words for w in recovery.POSTING_WORDS)
+    det_hit = None
+    if recovery._has_active_short_video_player(seen):
+        ui_words = recovery.screen_words([e for e in seen if not recovery._is_player_caption_node(e)])
+        cap_words = recovery.screen_words([e for e in seen if recovery._is_player_caption_node(e)])
+        if any(w in ui_words for w in recovery.CAPTCHA_WORDS) or any(w in cap_words for w in recovery._OCR_VIDEO_CAPTCHA_WORDS):
+            det_hit = ("brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen")
+    else:
+        if any(w in all_words for w in recovery.CAPTCHA_WORDS):
+            det_hit = ("brand", "captcha", "a human check (CAPTCHA / puzzle / selfie) is on screen")
+    if det_hit is None and any(w in all_words for w in recovery.PASSWORD_WORDS):
+        det_hit = ("brand", "password", "a password prompt is on screen")
+    if det_hit is None and any(w in all_words for w in recovery.CODE_WORDS):
+        det_hit = ("brand", "2fa", "a verification code is asked for")
+    if det_hit is None and any(w in all_words for w in recovery.LOGGED_OUT_WORDS) and not is_posting:
+        det_hit = ("brand", "logged_out", "the account is logged out")
+
+    det_caption_only = False
+    if det_hit is not None and not recovery._has_modal_dialog_container(seen):
+        non_cap_words = recovery.screen_words([e for e in seen if not recovery._is_caption_or_bio_node(e)])
+        has_non_cap = (
+            any(w in non_cap_words for w in recovery.CAPTCHA_WORDS)
+            or any(w in non_cap_words for w in recovery.PASSWORD_WORDS)
+            or any(w in non_cap_words for w in recovery.CODE_WORDS)
+            or (any(w in non_cap_words for w in recovery.LOGGED_OUT_WORDS) and not is_posting)
+        )
+        det_caption_only = not has_non_cap
+    return det_hit, det_caption_only, is_posting
+
+
 def evaluate_ml_models(
     model_dir: Path,
     m2a_rows: Sequence[Mapping[str, Any]],
@@ -348,15 +429,31 @@ def evaluate_ml_models(
     if not engine.available:
         return {"available": False, "error": engine.load_error or "models_not_installed"}
 
+    # Warmup ORT CPU sessions on up to 3 samples so cold-start graph init does not distort p50 latency
+    for warm_row in m2a_rows[:3]:
+        warm_inp: Any = warm_row.get("dom") if isinstance(warm_row.get("dom"), Mapping) else _elements_from_row(warm_row)
+        _ = engine.predict_tree(warm_inp, platform=str(warm_row.get("platform") or ""))
+
     tree_lat: list[float] = []
     preds: list[dict[str, Any]] = []
+    standalone_preds: list[dict[str, Any]] = []
     for row in m2a_rows:
-        inp: Any = row.get("dom") if isinstance(row.get("dom"), Mapping) else _elements_from_row(row)
+        els = _elements_from_row(row)
+        inp: Any = row.get("dom") if isinstance(row.get("dom"), Mapping) else els
         plat = str(row.get("platform") or "")
-        ass = engine.assess(inp, platform=plat)
+        det_hit, det_cap_only, is_posting = _row_deterministic_guard0_context(row, els, plat)
+
+        # Live additive fail-closed Guard-0 fusion (matching robotapp/recovery.py)
+        ass = engine.assess(
+            inp,
+            platform=plat,
+            deterministic_hit=det_hit,
+            deterministic_caption_only=det_cap_only,
+            is_posting_screen=is_posting,
+        )
         if ass.tree is not None:
             tree_lat.append(ass.tree.latency_ms)
-        g0_pred = ass.guard0_hazard_kind or (ass.tree.guard0_label if ass.tree else "safe")
+        g0_pred = ass.guard0_raw_label if ass.guard0_raw_label in GUARD0_LABELS else (ass.guard0_hazard_kind or "safe")
         st_pred = ass.screen_state if ass.screen_state in SCREEN_STATE_LABELS else "feed_home"
         pa_pred = safe_popup_recommendation(ass)
         preds.append(
@@ -367,14 +464,50 @@ def evaluate_ml_models(
                 "hard_deny_violation": False,
             }
         )
+
+        # Also track pure standalone M2a Guard-0 prediction transparently (without deterministic pre-check)
+        solo_g0 = "safe"
+        if ass.tree is not None:
+            p_not_safe = 1.0 - float(ass.tree.guard0_probs.get("safe", 0.0))
+            eff_thr = (
+                float(engine._guard0_hazard_threshold)
+                if engine._guard0_hazard_threshold is not None
+                else float(engine.config.guard0_escalate_threshold)
+            )
+            if p_not_safe >= eff_thr:
+                solo_g0 = max(GUARD0_HAZARD_LABELS, key=lambda lbl: float(ass.tree.guard0_probs.get(lbl, 0.0)))
+            else:
+                solo_g0 = ass.tree.guard0_label
+        standalone_preds.append(
+            {
+                "guard0_pred": solo_g0,
+                "screen_state_pred": st_pred,
+                "popup_action_pred": pa_pred,
+                "hard_deny_violation": False,
+            }
+        )
     m2a_metrics = _evaluate_predictions(m2a_rows, preds)
+    m2a_standalone_metrics = _evaluate_predictions(m2a_rows, standalone_preds)
 
     hn_false = 0
+    hn_false_standalone = 0
     for row in hn_rows:
-        inp = row.get("dom") if isinstance(row.get("dom"), Mapping) else _elements_from_row(row)
-        ass = engine.assess(inp, platform=str(row.get("platform") or ""))
+        els = _elements_from_row(row)
+        inp = row.get("dom") if isinstance(row.get("dom"), Mapping) else els
+        plat = str(row.get("platform") or "")
+        det_hit, det_cap_only, is_posting = _row_deterministic_guard0_context(row, els, plat)
+        ass = engine.assess(
+            inp,
+            platform=plat,
+            deterministic_hit=det_hit,
+            deterministic_caption_only=det_cap_only,
+            is_posting_screen=is_posting,
+        )
         if ass.guard0_hazard_kind is not None:
             hn_false += 1
+        solo_ass = engine.assess(inp, platform=plat)
+        if solo_ass.guard0_hazard_kind is not None:
+            hn_false_standalone += 1
     hn_rate = hn_false / float(max(1, len(hn_rows)))
     fp_drop = (
         (baseline_hn_false_stop_rate - hn_rate) / baseline_hn_false_stop_rate
@@ -382,24 +515,48 @@ def evaluate_ml_models(
         else 1.0
     )
 
-    vis_lat: list[float] = []
+    vis_infer_lat: list[float] = []
+    vis_decode_lat: list[float] = []
     vis_y_true: list[str] = []
     vis_y_pred: list[str] = []
     if engine.has_vision_model:
+        # Pre-load frames into contiguous uint8 RGB ndarrays in RAM (timing disk PNG decode
+        # separately) so `m2b_infer_p50_ms` measures pure resize + ONNX CPU inference matching
+        # live `VisionScreen` frames already in RAM!
+        loaded_m2b: list[tuple[np.ndarray, str]] = []
         for row in m2b_rows:
             img_p = Path(str(row["image_path"]))
             if not img_p.is_file():
                 continue
-            vpred = engine.predict_vision(img_p, bgr=False)
+            t_dec = time.perf_counter()
+            with Image.open(img_p) as opened:
+                ram_arr = np.asarray(opened.convert("RGB"), dtype=np.uint8)
+            vis_decode_lat.append((time.perf_counter() - t_dec) * 1000.0)
+            loaded_m2b.append((ram_arr, str(row["visual_state"])))
+
+        if loaded_m2b:
+            _ = engine.predict_vision(loaded_m2b[0][0], bgr=False)
+        for ram_arr, lbl in loaded_m2b:
+            vpred = engine.predict_vision(ram_arr, bgr=False)
             if vpred is not None:
-                vis_lat.append(vpred.latency_ms)
-                vis_y_true.append(str(row["visual_state"]))
+                vis_infer_lat.append(vpred.latency_ms)
+                vis_y_true.append(lbl)
                 vis_y_pred.append(vpred.visual_label)
     m2b_metrics = compute_multiclass_metrics(vis_y_true, vis_y_pred, VISUAL_STATE_LABELS) if vis_y_true else {"count": 0}
+    if vis_y_true:
+        vh_true = sum(1 for y in vis_y_true if y in ("captcha_slider_or_grid", "checkpoint_or_login_wall"))
+        vh_tp = sum(
+            1
+            for y, p in zip(vis_y_true, vis_y_pred)
+            if y in ("captcha_slider_or_grid", "checkpoint_or_login_wall")
+            and p in ("captcha_slider_or_grid", "checkpoint_or_login_wall")
+        )
+        m2b_metrics["visual_hazard_recall"] = round(vh_tp / float(vh_true), 4) if vh_true > 0 else 1.0
 
     p50_tree = statistics.median(tree_lat) if tree_lat else 0.0
-    p50_vis = statistics.median(vis_lat) if vis_lat else 0.0
-    combined_p50 = p50_tree + p50_vis
+    p50_vis_infer = statistics.median(vis_infer_lat) if vis_infer_lat else 0.0
+    p50_vis_decode = statistics.median(vis_decode_lat) if vis_decode_lat else 0.0
+    combined_p50 = p50_tree + p50_vis_infer
 
     gates = {
         "guard0_hazard_recall_pass": m2a_metrics["guard0_binary"]["hazard_recall"] >= PROMOTION_GATES["min_guard0_hazard_recall"],
@@ -413,16 +570,20 @@ def evaluate_ml_models(
     return {
         "available": True,
         "m2a_metrics": m2a_metrics,
+        "m2a_standalone_guard0_binary": m2a_standalone_metrics["guard0_binary"],
         "hard_negatives": {
             "total": len(hn_rows),
             "false_stops": hn_false,
             "false_stop_rate": round(hn_rate, 4),
+            "standalone_false_stops": hn_false_standalone,
             "drop_vs_baseline_ratio": round(fp_drop, 4),
         },
         "m2b_metrics": m2b_metrics,
         "latency_ms": {
             "m2a_p50_ms": round(p50_tree, 2),
-            "m2b_p50_ms": round(p50_vis, 2),
+            "m2b_p50_ms": round(p50_vis_infer, 2),
+            "m2b_infer_p50_ms": round(p50_vis_infer, 2),
+            "m2b_disk_decode_p50_ms": round(p50_vis_decode, 2),
             "combined_p50_ms": round(combined_p50, 2),
         },
         "promotion_gates": gates,
@@ -513,7 +674,7 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
                 f"- **Guard-0 Hazard Recall:** `{ml_res['m2a_metrics']['guard0_binary']['hazard_recall'] * 100:.2f}%`",
                 f"- **Caption Hard-Negative False-Stop Drop:** `{ml_res['hard_negatives']['drop_vs_baseline_ratio'] * 100:.1f}%`",
                 f"- **14-Class Screen-State Macro-F1:** `{ml_res['m2a_metrics']['screen_state_14class']['macro_f1']:.4f}`",
-                f"- **Combined CPU Latency p50:** `{ml_res['latency_ms']['combined_p50_ms']:.2f} ms` (`M2a={ml_res['latency_ms']['m2a_p50_ms']:.2f} ms`, `M2b={ml_res['latency_ms']['m2b_p50_ms']:.2f} ms`)",
+                f"- **Combined CPU Latency p50:** `{ml_res['latency_ms']['combined_p50_ms']:.2f} ms` (`M2a={ml_res['latency_ms']['m2a_p50_ms']:.2f} ms`, `M2b_infer={ml_res['latency_ms'].get('m2b_infer_p50_ms', ml_res['latency_ms']['m2b_p50_ms']):.2f} ms`, disk_decode=`{ml_res['latency_ms'].get('m2b_disk_decode_p50_ms', 0.0):.2f} ms`)",
             ]
         )
     else:
