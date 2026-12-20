@@ -367,3 +367,36 @@ def test_signin_routes_and_user0_no_proxy_rule(tmp_path: Path) -> None:
     assert bf.signin_email_for(dev, "tiktok") == "tt123@devloop.store"
     assert bf.signin_email_for(dev, "instagram") == "ig456@devloop.store"
     assert bf.signin_email_for(dev, "youtube") == "us.yt@gmail.com"
+
+
+def test_per_device_chameleon_handles_preserve_phone_handle_and_override_laptop(tmp_path: Path) -> None:
+    bf.clear_cache()
+    # Phone always uses platforms.<app>.handle; laptop uses device.chameleon_handles.<app> when set.
+    assert bf.brand_expected_handle(VTUBERS, "instagram", brands_dir=BRANDS_DIR) == "horalixscripts8"
+    assert bf.brand_expected_handle(VTUBERS, "instagram", device="phone", brands_dir=BRANDS_DIR) == "horalixscripts8"
+    assert bf.brand_expected_handle(VTUBERS, "instagram", device="laptop", brands_dir=BRANDS_DIR) == "vtubersclips90"
+    assert bf.brand_expected_handle(VTUBERS, "tiktok", device="laptop", brands_dir=BRANDS_DIR) == "vtubersclips70"
+    assert bf.brand_expected_handle(VTUBERS, "youtube", device="laptop", brands_dir=BRANDS_DIR) == "vtubersclips90"
+    assert {"horalixscripts8", "vtubersclips90", "vtubersclips70"}.issubset(
+        bf.brand_own_handles(VTUBERS, brands_dir=BRANDS_DIR)
+    )
+
+    doc = bf.build_brand_data(
+        brand_id="dual_handle_brand",
+        name="Dual Handle Brand",
+        platforms=["tiktok", "instagram", "youtube"],
+        handles={"tiktok": "tt_same", "instagram": "ig_phone", "youtube": "yt_same"},
+        device_mode="both",
+        phone_space_user=10,
+        chameleon_handles={"instagram": "@ig_laptop"},
+        proxy_id="px-1",
+    )
+    bf.save_brand_file(doc, tmp_path)
+    assert bf.brand_expected_handle("dual_handle_brand", "instagram", device="phone", brands_dir=tmp_path) == "ig_phone"
+    assert bf.brand_expected_handle("dual_handle_brand", "instagram", device="laptop", brands_dir=tmp_path) == "ig_laptop"
+    assert bf.brand_expected_handle("dual_handle_brand", "tiktok", device="laptop", brands_dir=tmp_path) == "tt_same"
+
+    with pytest.raises(bf.BrandFileError, match="unknown platform"):
+        bf.build_brand_data(brand_id="bad_ch_p", name="Bad CH P", chameleon_handles={"snap": "x"})
+    with pytest.raises(bf.BrandFileError, match="secret"):
+        bf.build_brand_data(brand_id="bad_ch_s", name="Bad CH S", chameleon_handles={"instagram": "password=abc"})

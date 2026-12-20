@@ -142,6 +142,15 @@
             "instagram": { "type": "string" },
             "youtube": { "type": "string" }
           }
+        },
+        "chameleon_handles": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tiktok": { "type": "string" },
+            "instagram": { "type": "string" },
+            "youtube": { "type": "string" }
+          }
         }
       }
     },
