@@ -87,7 +87,17 @@ class RecordedPhone:
             return str(self.user)
         if command.startswith("am get-standby-bucket"):
             return self.bucket
+        if "/proc/meminfo" in command:
+            return "MemTotal: 7938048 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+        if "/proc/loadavg" in command:
+            return "1.20 1.10 1.00 1/500 1234\n"
+        if "dumpsys battery" in command:
+            return "level: 85\ntemperature: 350\nstatus: 2\n"
         return ""
+
+    def battery(self):
+        from robotapp.adb import Battery
+        return Battery(85, 35.0, "2")
 
     def settings_get(self, namespace: str, key: str, user: int) -> str:
         return self.shell(f"settings --user {user} get {namespace} {key}")

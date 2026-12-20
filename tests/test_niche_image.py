@@ -241,6 +241,69 @@ def test_brand_scoping_allows_only_vtubers(monkeypatch: pytest.MonkeyPatch) -> N
         assert supports_brand(other) is False
 
 
+def test_legacy_brand_flag_missing_doc_fallback_and_off_limits_union(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
+    assert supports_brand("") is False
+    assert supports_brand("vtubers") is True
+    assert supports_brand("42637bcb") is False
+    assert supports_brand("f3a1aa5a") is False
+    for off in ("a71775cde9e44208b00c71b2be00fdce", "GTA 6 Clips", "gta6"):
+        assert supports_brand(off) is False
+    # When the brand doc is missing, legacy keeps the old VTubers-only fallback.
+    with monkeypatch.context() as mp:
+        mp.setattr(niche_image.brand_files, "find_brand", lambda _raw: None)
+        assert supports_brand("vtubers") is True
+        assert supports_brand("speed") is False
+
+
+def test_m1_vision_independent_of_legacy_flag_and_never_falls_through(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("ROBOTAPP_ML_NICHE", "0")
+    assert supports_brand("42637bcb") is False
+    assert supports_brand("f3a1aa5a") is False
+
+    state = {"ready": True, "available": False, "raise": False}
+
+    class _FakeML:
+        def is_vision_ready(self) -> bool:
+            return state["ready"]
+
+        def score_frame(self, frame, *, brand: str, already_cropped: bool = False):
+            if state["raise"]:
+                raise RuntimeError("ml scoring failed")
+            return SimpleNamespace(available=state["available"])
+
+    monkeypatch.setattr(niche_image.niche_ml, "is_ml_niche_enabled", lambda: True)
+    monkeypatch.setattr(niche_image.niche_ml, "get_ml_niche_classifier", lambda: _FakeML())
+    assert supports_brand("42637bcb") is True
+    assert supports_brand("f3a1aa5a") is True
+    assert supports_brand("a71775cde9e44208b00c71b2be00fdce") is False
+    assert supports_brand("GTA 6 Clips") is False
+
+    legacy_calls: list[str] = []
+
+    def _legacy_spy(self):
+        legacy_calls.append("called")
+        return None
+
+    monkeypatch.setattr(LocalImageNicheClassifier, "_get_stage1", _legacy_spy)
+    clf = LocalImageNicheClassifier(model_dir=tmp_path)
+    res_unavailable = clf.classify_frame(_rich_image(), brand="42637bcb")
+    assert res_unavailable.matched is False
+    assert res_unavailable.stage == "unavailable"
+    state["raise"] = True
+    res_raised = clf.classify_frame(_rich_image(), brand="42637bcb")
+    assert res_raised.matched is False
+    assert res_raised.stage == "unavailable"
+    assert legacy_calls == []
+    # Legacy-enabled VTubers still fail open to CLIP+WD when ML scoring raises.
+    res_vtubers = clf.classify_frame(_rich_image(), brand="vtubers")
+    assert res_vtubers.stage == "unavailable"
+    assert legacy_calls == ["called"]
+
+
 def test_precomputed_clip_prompts_artifact_is_valid() -> None:
     assert PROMPTS_NPZ_PATH.is_file()
     with np.load(PROMPTS_NPZ_PATH) as data:
@@ -2164,6 +2227,24 @@ def test_m_c10_5_first_post_collect_and_low_notes(monkeypatch: pytest.MonkeyPatc
         encoding="utf-8",
     )
     fake_adb_phone = object.__new__(AdbPhone)
+    fake_adb_phone.serial = "fake-adb"
+
+    def _healthy_shell(cmd: str, timeout: float = 20) -> str:
+        if "/proc/meminfo" in cmd:
+            return "MemTotal: 7938048 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+        if "/proc/loadavg" in cmd:
+            return "1.20 1.10 1.00 1/500 1234\n"
+        if "dumpsys battery" in cmd:
+            return "level: 85\ntemperature: 350\nstatus: 2\n"
+        return ""
+
+    from robotapp.adb import Battery
+
+    monkeypatch.setattr(fake_adb_phone, "shell", _healthy_shell)
+    monkeypatch.setattr(fake_adb_phone, "battery", lambda: Battery(85, 35.0, "2"))
+    monkeypatch.setattr(fake_adb_phone, "focused_window", lambda: "")
+    monkeypatch.setattr(fake_adb_phone, "users", lambda: [])
+    monkeypatch.setattr("robotapp.health.batch_shell", lambda *_a, **_kw: None)
 
     class _DoneWorker:
         package = YT_PKG

@@ -6,6 +6,7 @@ import logging
 from difflib import SequenceMatcher
 
 from ..ui import Element, find_exact
+from . import rules
 from .base import SessionCutoff, filter_app_elements, is_already_liked
 from .plan import is_own_account, norm_handle
 
@@ -70,34 +71,76 @@ def _read_live_write_elements(worker, fallback_elements: list[Element], platform
     return cur, False
 
 
-def _extract_live_author(worker, elements: list[Element], platform: str) -> str:
-    """Extract the currently visible creator handle from fresh player elements."""
-    creator = ""
+def _extract_live_authors(worker, elements: list[Element], platform: str) -> list[str]:
+    """Extract normalized live creator identifiers from fresh player elements."""
+    raw_candidates: list[str] = []
     if platform == "youtube":
         if callable(getattr(worker, "_extract_shorts_meta", None)):
             creator, _ = worker._extract_shorts_meta(elements)
+            if creator:
+                raw_candidates.append(creator)
         else:
             for e in elements:
                 txt = (e.text or "").strip()
                 if txt.startswith("@") and len(txt) > 1 and not e.says("Subscribe"):
-                    creator = txt
+                    raw_candidates.append(txt)
                     break
     elif platform == "tiktok":
+        creator = ""
         if callable(getattr(worker, "_extract_meta", None)):
             creator, _ = worker._extract_meta(elements)
+        else:
+            creator = next(
+                (e.text.strip() for e in elements if e.resource_id.endswith(":id/title") and e.text.strip()),
+                "",
+            )
+        from .niche_extract import extract_niche_signals
+
+        sig = extract_niche_signals("tiktok", elements, creator=creator)
+        if sig.primary_handle:
+            raw_candidates.append(sig.primary_handle)
+        if creator:
+            raw_candidates.append(creator)
     elif platform == "instagram":
         from .instagram import reel_metadata
 
         creator, _ = reel_metadata(elements)
-    return norm_handle(creator)
+        if creator:
+            raw_candidates.append(creator)
+    out: list[str] = []
+    for cand in raw_candidates:
+        norm = norm_handle(cand)
+        if norm and norm not in out:
+            out.append(norm)
+    return out
+
+
+def _extract_live_author(worker, elements: list[Element], platform: str) -> str:
+    """Extract the currently visible creator handle from fresh player elements."""
+    authors = _extract_live_authors(worker, elements, platform)
+    return authors[0] if authors else ""
+
+
+def _is_ad_or_live_overlay(worker, elements: list[Element]) -> bool:
+    """True when the active frame is an ad/sponsored promo or LIVE stream that must never be liked/followed."""
+    checker = getattr(worker, "_is_ad_or_live", None)
+    if callable(checker) and checker(elements):
+        return True
+    for el in elements:
+        if (el.resource_id or "").endswith((":id/desc", ":id/clips_caption_text", ":id/caption_text_view")):
+            continue
+        label = f"{el.text} {el.desc}".strip().lower()
+        if label in {"sponsored", "paid partnership", "advertisement", "ad", "live", "live now", "tap to watch live"}:
+            return True
+    return False
 
 
 def _author_matches(expected: str, live: str) -> bool:
-    """Return False only when a live creator handle is visible and disagrees with the watched creator."""
+    """Return True only when both expected and live creator handles are present and match."""
     want = norm_handle(expected)
     got = norm_handle(live)
     if not want or not got:
-        return True
+        return False
     if want == got:
         return True
     if len(want) >= 6 and len(got) >= 6 and SequenceMatcher(None, want, got).ratio() >= 0.88:
@@ -198,6 +241,20 @@ def _find_inline_follow_control(elements: list[Element], platform: str, width: i
     return None
 
 
+def _is_own_driver_handle(driver, worker, handle: str) -> bool:
+    if not (handle or "").strip():
+        return False
+    is_own_fn = getattr(driver, "is_own_handle", None)
+    if callable(is_own_fn):
+        return bool(is_own_fn(handle))
+    own = set(worker.spec.own_handles or ())
+    if worker.spec.account_handle:
+        own.add(worker.spec.account_handle)
+    if getattr(driver, "handle", None):
+        own.add(driver.handle)
+    return is_own_account(handle, own)
+
+
 def maybe_like_current_niche_item(
     worker,
     elements: list[Element],
@@ -205,14 +262,15 @@ def maybe_like_current_niche_item(
     target_id: str,
     author_handle: str,
     caption: str = "",
-    prob: float = 0.65,
+    prob: float | None = None,
 ) -> bool:
     """Like the active watched niche item when target, watch-% gate, and gap rules pass."""
     driver = worker.driver
-    own = set(worker.spec.own_handles or ())
-    if worker.spec.account_handle:
-        own.add(worker.spec.account_handle)
-    if author_handle and is_own_account(author_handle, own):
+    if not getattr(driver, "allow_writes", True):
+        return False
+    if not isinstance(driver.item, dict) or driver.item.get("kind") != "niche":
+        return False
+    if _is_own_driver_handle(driver, worker, author_handle):
         return False
     if not target_id or driver.remaining("likes") <= 0 or driver.has_engaged("like", target_id):
         return False
@@ -221,22 +279,23 @@ def maybe_like_current_niche_item(
         return False
     if not driver.can_write("like"):
         return False
-    if not worker.spec.test_mode and (not vtubers_probe or driver.likes > 0) and driver.rng.random() >= prob:
+    eff_prob = float(rules.rule("niche_inline_like_prob")) if prob is None else float(prob)
+    if not worker.spec.test_mode and (not vtubers_probe or driver.likes > 0) and driver.rng.random() >= eff_prob:
         return False
 
     width, _ = worker.screen.size()
     platform = worker.spec.platform
     cur, _is_live = _read_live_write_elements(worker, elements, platform)
-    if not cur:
+    if not cur or _is_ad_or_live_overlay(worker, cur):
         return False
-    live_author = _extract_live_author(worker, cur, platform)
-    if live_author and is_own_account(live_author, own):
+    live_authors = _extract_live_authors(worker, cur, platform)
+    if any(_is_own_driver_handle(driver, worker, cand) for cand in live_authors):
         return False
-    if not _author_matches(author_handle, live_author):
+    if not any(_author_matches(author_handle, cand) for cand in live_authors):
         log.warning(
             "niche_writes: skipping like on %s because active creator %r != expected %r",
             platform,
-            live_author,
+            live_authors[0] if live_authors else "",
             author_handle,
         )
         return False
@@ -250,6 +309,29 @@ def maybe_like_current_niche_item(
     if not driver.safe_tap(btn):
         return False
     driver.sleep(0.8)
+    if platform == "tiktok" and not worker.spec.test_mode:
+        from ..adb import AdbPhone
+
+        if isinstance(getattr(worker, "phone", None), AdbPhone):
+            chk_els = filter_app_elements(worker.screen.elements())
+            chk_btn, liked_now = _find_like_control(worker, chk_els, platform, width)
+            if not liked_now and chk_btn is not None:
+                live_after = _extract_live_authors(worker, chk_els, platform)
+                if not live_after or any(_author_matches(author_handle, c) for c in live_after):
+                    heart_icon = next(
+                        (e for e in chk_els if e.enabled and e.resource_id.endswith(":id/gfv") and e.bounds[0] >= width * 0.72),
+                        None,
+                    )
+                    driver.safe_tap(heart_icon or chk_btn)
+                    driver.sleep(0.6)
+                    chk_els = filter_app_elements(worker.screen.elements())
+                    chk_btn, liked_now = _find_like_control(worker, chk_els, platform, width)
+            log.info(
+                "tiktok inline like verify: creator=%r liked_now=%s desc=%r",
+                clean_author[:32],
+                liked_now,
+                (chk_btn.desc if chk_btn is not None else "")[:40],
+            )
     if platform == "instagram" and callable(getattr(worker, "_action_blocked", None)):
         after = filter_app_elements(worker.screen.elements())
         if worker._action_blocked(after):
@@ -268,10 +350,7 @@ def maybe_follow_inline_niche_creator(
     """Follow/Subscribe inline on the active watched niche clip without leaving the player."""
     driver = worker.driver
     handle_key = norm_handle(author_handle)
-    own = set(worker.spec.own_handles or ())
-    if worker.spec.account_handle:
-        own.add(worker.spec.account_handle)
-    if not handle_key or is_own_account(handle_key, own):
+    if not handle_key or _is_own_driver_handle(driver, worker, author_handle):
         return False
 
     platform = worker.spec.platform
@@ -294,17 +373,17 @@ def maybe_follow_inline_niche_creator(
 
     width, height = worker.screen.size()
     cur, _is_live = _read_live_write_elements(worker, elements, platform)
-    if not cur:
+    if not cur or _is_ad_or_live_overlay(worker, cur):
         return False
-    live_author = _extract_live_author(worker, cur, platform)
-    if live_author and is_own_account(live_author, own):
+    live_authors = _extract_live_authors(worker, cur, platform)
+    if any(_is_own_driver_handle(driver, worker, cand) for cand in live_authors):
         return False
-    if not _author_matches(author_handle, live_author):
+    if not any(_author_matches(author_handle, cand) for cand in live_authors):
         log.warning(
             "niche_writes: skipping %s on %s because active creator %r != expected %r",
             action,
             platform,
-            live_author,
+            live_authors[0] if live_authors else "",
             author_handle,
         )
         return False

@@ -944,7 +944,7 @@ class CapturedScreen(XmlReplayScreen):
     """
 
     def __init__(self, result: CaseResult, frames: dict[str, list[Element]], clock: SimClock):
-        super().__init__(result.app, clock=clock, own_handle=HANDLES[result.app])
+        super().__init__(result.app, clock=clock, own_handle=HANDLES[result.app], synthesize_you_handle=False)
         self.result = result
         self.frames = frames
         self._size = (1080, 2460)
@@ -1369,7 +1369,7 @@ def run_legacy(name: str, *, sample_feed: int) -> CaseResult:
         app, result=result, clock=clock, start_screen=config["start_screen"],
         expected_seed_handles=config["expected_seed_handles"],
         overlay_sequence=config.get("overlay_sequence"),
-        own_handle="vtubersclips70" if app != "youtube" else HANDLES[app],
+        own_handle=HANDLES[app],
     )
     phone.screen_ref = screen
     driver = ReplayWarmupDriver(build_vtubers_spec(app, queries=config["queries"]), phone, screen, clock)
@@ -1857,14 +1857,41 @@ def daytime_probe():
 
 
 def probe_account(worker) -> str:
+    from . import brand_files as _bf
+
+    brand_id = str(getattr(worker.spec, "brand_id", "") or "").strip()
+    brand_handle = _bf.brand_expected_handle(brand_id, worker.spec.platform) if brand_id else ""
+    want = norm_handle_strict(getattr(worker.spec, "account_handle", "") or brand_handle or "")
+    driver = getattr(worker, "driver", None)
+    emit_fn = getattr(driver, "emit", None)
+
+    def _emit_guard(ok: bool, actual: str | None = None, reason: str = "") -> None:
+        if callable(emit_fn):
+            emit_fn({
+                "t": "guard_ok" if ok else "guard_fail",
+                "brand_id": brand_id,
+                "user": int(getattr(worker.spec, "user", 11)),
+                "app": worker.spec.platform,
+                "platform": worker.spec.platform,
+                "expected_handle": want,
+                "actual_handle": actual,
+                "source": "nichebench",
+                "reason": reason,
+            })
+
+    if not want or (brand_handle and norm_handle_strict(brand_handle) != want):
+        _emit_guard(False, reason="spec_handle_mismatch" if brand_handle else "missing_expected_handle")
+        raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
     if worker.spec.platform == "instagram":
         handle = worker.poster._handle()
     elif worker.spec.platform == "youtube":
         _, handle = worker._read_you_channel_and_handle()
     else:
-        handle = worker.poster._handle(expected=worker.spec.account_handle)
-    if norm_handle_strict(handle or "") != worker.spec.account_handle:
+        handle = worker.poster._handle(expected=want)
+    if norm_handle_strict(handle or "") != want:
+        _emit_guard(False, actual=handle, reason="wrong_account")
         raise SessionCutoff("account_guard", "could not verify the exact vtubers account")
+    _emit_guard(True, actual=str(handle), reason="ok")
     if worker.spec.platform == "tiktok" and hasattr(worker, "_return_to_foryou"):
         worker._return_to_foryou()
     return handle
@@ -2096,6 +2123,7 @@ def _is_ig_comments_sheet(elements: list[Element]) -> bool:
             ":id/row_comment_textview",
             ":id/comment_composer_parent",
             ":id/layout_comment_thread_edittext",
+            ":id/layout_comment_thread_edittext_multiline",
         ))
         for e in elements
     ):
@@ -2134,24 +2162,6 @@ def sample_probe_feed(
         result.checkpoints["feed_positions_read"] = 0
         return
     gate = PhoneGateReader(worker)
-    gate.driver.check_environment()
-    refreshed = False
-    if refresh_feed:
-        refreshed = refresh_feed_tab(worker)
-        result.checkpoints["feed_refreshed"] = refreshed
-    if not refreshed:
-        worker.poster._back_to_feed()
-        height = gate.screen.size()[1]
-
-        def tab_band(element):
-            y = element.center[1]
-            return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
-
-        if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
-            if require_organic_surface:
-                result.checkpoints["organic_feed_confirmed"] = False
-            return
-
     items = []
     positions_read = 0
     feed_niche_watched = 0
@@ -2160,6 +2170,24 @@ def sample_probe_feed(
     watched_feed_ids: set[str] = set()
     min_loop_s = 18.0 if gate.platform == "youtube" else 8.0
     try:
+        gate.driver.check_environment()
+        refreshed = False
+        if refresh_feed:
+            refreshed = refresh_feed_tab(worker)
+            result.checkpoints["feed_refreshed"] = refreshed
+        if not refreshed:
+            worker.poster._back_to_feed()
+            height = gate.screen.size()[1]
+
+            def tab_band(element):
+                y = element.center[1]
+                return 0 < y < height * 0.24 if gate.platform == "tiktok" else y > height * 0.84
+
+            if not gate.tap(FEED_TABS[gate.platform], in_band=tab_band):
+                if require_organic_surface:
+                    result.checkpoints["organic_feed_confirmed"] = False
+                return
+
         for index in range(limit):
             if deadline is not None and (deadline - now()).total_seconds() < min_loop_s:
                 break
@@ -2380,7 +2408,7 @@ def sample_probe_feed(
                             if full:
                                 from .niche_writes import maybe_follow_inline_niche_creator, maybe_like_current_niche_item
 
-                                write_author = creator or creator_ref
+                                write_author = creator_ref or creator
                                 maybe_like_current_niche_item(
                                     worker,
                                     elements,
@@ -2462,7 +2490,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
     adb = sdk if sdk.is_file() else Path(shutil.which("adb") or sdk)
     events = []
     result = CaseResult(f"live_{label}", app, "feed" if is_feed_only else ("search_stream" if search_stream else "seed"))
-    out = _mkdir_with_retry(out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
+    out: Path | None = None
     lock = PhoneLock(holder="nichebench-live", fallback=SHARED_DATA / "phone.lock")
     screen = driver = worker = watch = phone = None
     switched = zone_changed = locked = ledger_snapshotted = False
@@ -2498,6 +2526,7 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         guard = ProbeWindow(now, on_check=lambda _action: check_main_status_idle())
         guard.deadline = initial_deadline
         guard.check("start probe")
+        out = _mkdir_with_retry(out_dir / f"{start:%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
         data_root = WORKTREE_DATA if is_build_probe else SHARED_DATA
         ledger = default_ledger_path(data_root)
         ledger_path_used = ledger
@@ -2564,6 +2593,30 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if battery.temperature_c >= max_start_c or battery.level < 26:
             raise SessionCutoff("startup_limits", f"requires under {max_start_c:g} C and at least 26% battery")
         guard.check("after battery")
+        from ..health import HealthConfig, InRunHealthGuard, preflight_health_check
+
+        health_cfg = HealthConfig.from_env()
+        preflight = preflight_health_check(
+            phone,
+            target_user=USER,
+            config=health_cfg,
+            emit=events.append,
+            sleep=sleep,
+        )
+        result.checkpoints["phone_health"] = preflight.as_dict()
+        if not preflight.ok:
+            raise SessionCutoff("phone_unhealthy", preflight.reason)
+        health_guard = InRunHealthGuard(
+            phone,
+            target_user=USER,
+            config=health_cfg,
+            emit=events.append,
+            sleep=sleep,
+        )
+        try:
+            setattr(phone, "health_guard", health_guard)
+        except Exception:  # noqa: BLE001
+            pass
         active = current_user(phone)
         if active not in {0, USER}:
             raise SessionCutoff("user_guard", "another Android user is active")
@@ -2640,6 +2693,11 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
         if is_build_probe:
             verify_u2_binding(raw_screen, phone, expected_serial=serial)
         screen = GuardedScreen(raw_screen, verify, dump, allow_writes, inspect, forbid_search=is_feed_only)
+        health_guard.attach_screen(raw_screen)
+        try:
+            setattr(screen, "health_guard", health_guard)
+        except Exception:  # noqa: BLE001
+            pass
 
         def recover_vpn():
             verify()
@@ -2773,6 +2831,13 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             result.checkpoints["stop_detail"] = detail
         events.append({"t": "probe_stopped", "reason": reason, **({"detail": detail} if detail else {})})
     finally:
+        if "health_guard" in locals() and locals().get("health_guard") is not None:
+            result.checkpoints["phone_health_summary"] = locals()["health_guard"].summary()
+        if phone is not None and hasattr(phone, "health_guard"):
+            try:
+                setattr(phone, "health_guard", None)
+            except Exception:  # noqa: BLE001
+                pass
         if phone is not None and hasattr(phone, "_vtubers_build_probe"):
             try:
                 delattr(phone, "_vtubers_build_probe")
@@ -2885,6 +2950,8 @@ def run_live(app: str, *, minutes: float, sample_feed: int, label: str, out_dir:
             )
     if cleanup_failed:
         result.reason += "; cleanup error"
+    if out is None:
+        out = _mkdir_with_retry(out_dir / f"{now():%Y%m%d-%H%M%S-%f}-{app}-{label}", sleep=sleep)
     report = {
         "mode": "live", "vtubers_build_probe": is_build_probe,
         "frozen_niche_sha256": digest, "output_dir": str(out),

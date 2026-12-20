@@ -553,8 +553,12 @@ def _tap_point_safe(screen: Any, raw_elements: list[Element], x: int, y: int, ta
 
 
 def _is_optional_tap_guard_cutoff(exc: BaseException) -> bool:
-    """True when GuardedScreen declined an optional expand/collapse coordinate after a UI shift."""
-    return isinstance(exc, SessionCutoff) and getattr(exc, "reason_code", "") in ("write_guard", "search_guard")
+    """True only when GuardedScreen declined an optional expand coordinate that missed a visible target."""
+    return (
+        isinstance(exc, SessionCutoff)
+        and getattr(exc, "reason_code", "") == "write_guard"
+        and "without a visible target" in str(exc).lower()
+    )
 
 
 def _collapse_expanded_caption(
@@ -874,7 +878,7 @@ def enrich_feed_niche(
 
     # Step 2: Safe 1-tap caption expand ("…more" on TT, "…" / "See more" on IG).
     extra_items = max(0, int(remaining_items) - 1)
-    expand_min_s = 10.0 + extra_items * 5.5
+    expand_min_s = 10.0 + min(30.0, extra_items * 1.5)
     if (
         not screen_drifted
         and allow_tap_expand
@@ -982,7 +986,7 @@ def enrich_feed_niche(
                     pass
 
     # Step 3: Selective local RapidOCR pass on unmatched sparse / landscape / high-prior / YT items.
-    ocr_min_s = (18.0 if plat == "youtube" else 12.0) + extra_items * 7.5
+    ocr_min_s = (18.0 if plat == "youtube" else 12.0) + min(30.0, extra_items * 1.5)
     if (
         not screen_drifted
         and allow_ocr

@@ -123,8 +123,9 @@ def test_yt_shorts_prefers_lower_handle_over_in_video_watermark_and_reads_pills(
 
     sig = extract_niche_signals("youtube", els, creator=creator, caption=caption, screen_size=(1080, 2460))
     assert sig.search_topic == "hololive english"
-    assert "Koseki Bijou karaoke night" in sig.extra
-    assert creators.is_niche(sig.text, "vtubers", creator_handle=creator)
+    assert "Koseki Bijou karaoke night" in sig.ocr_text
+    assert "Koseki Bijou karaoke night" not in sig.extra
+    assert creators.is_niche(sig.text, "vtubers", creator_handle=creator, ocr_text=sig.ocr_text)
 
 
 def test_yt_shorts_reads_go_to_channel_japanese_display_name() -> None:

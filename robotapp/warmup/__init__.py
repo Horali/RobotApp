@@ -1,6 +1,7 @@
 """Native Android warmup flows for YouTube, TikTok, and Instagram."""
 
 from .base import SessionCutoff, WarmupResult, WarmupSessionDriver, WarmupSpec
+from .brand_files import BrandFileError, find_brand, load_brands
 from .creators import is_niche, niche_terms, seed_creators
 from .instagram import InstagramWarmup
 from .plan import (
@@ -28,6 +29,7 @@ from .tiktok import TikTokWarmup
 from .youtube import YouTubeWarmup
 
 __all__ = [
+    "BrandFileError",
     "G2G_BRAND_ID",
     "InstagramWarmup",
     "OFF_LIMITS_BRANDS",
@@ -38,10 +40,12 @@ __all__ = [
     "WarmupSpec",
     "YouTubeWarmup",
     "action_probability",
+    "find_brand",
     "is_niche",
     "is_off_niche",
     "is_own_account",
     "likes_owed",
+    "load_brands",
     "niche_keywords",
     "niche_match",
     "niche_terms",

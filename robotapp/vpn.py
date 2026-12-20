@@ -780,8 +780,9 @@ def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
     try:
         if not isinstance(phone, AdbPhone):
             return phone.fore_app()
-        deadline = time.monotonic() + float(timeout)
-        rem = deadline - time.monotonic()
+        cap = float(timeout)
+        deadline = time.monotonic() + cap
+        rem = min(cap, deadline - time.monotonic())
         if rem <= 0:
             return None
         batched = batch_shell(
@@ -799,7 +800,7 @@ def recovery_foreground(phone: Phone, timeout: float) -> tuple[str, int] | None:
             resumed_hit = _parse_focus_window(batched[1])
             if resumed_hit is not None:
                 return resumed_hit
-        rem = deadline - time.monotonic()
+        rem = min(cap, deadline - time.monotonic())
         if rem <= 0:
             return None
         focus = phone.shell("dumpsys window | grep -m1 mCurrentFocus", timeout=min(1.0, rem))

@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "brand_id": "a271b3cbb90546c8af2c937323f58977",
+  "brand_key": "a271b3cb",
+  "name": "Speed Expedia Clips",
+  "aliases": [
+    "speed expedia clips",
+    "ishowspeed",
+    "speed"
+  ],
+  "kind": "clipping",
+  "owner": "queen_hora",
+  "notes": "US brand on Infinix User 10 + Chameleon profiles.",
+  "niche": {
+    "topic": "IShowSpeed",
+    "gaming": true,
+    "keywords": [
+      "ishowspeed",
+      "ishow speed",
+      "speed",
+      "expedia",
+      "speed stream"
+    ],
+    "search_queries": [
+      "IShowSpeed",
+      "IShowSpeed Expedia stream",
+      "IShowSpeed travel",
+      "IShowSpeed funny moments",
+      "Expedia travel deals"
+    ],
+    "anchor_queries": [
+      "IShowSpeed"
+    ],
+    "instagram_start_urls": [],
+    "main_creator": {
+      "name": "IShowSpeed",
+      "handle": "ishowspeed"
+    },
+    "fan_pages": [],
+    "related_creators": [
+      {
+        "name": "Kai Cenat",
+        "handle": "kaicenat"
+      },
+      {
+        "name": "Adin Ross",
+        "handle": "adinross"
+      }
+    ],
+    "compound_roots": [],
+    "fan_handle_patterns": [],
+    "cooccur_groups": [],
+    "ocr_confusable_roots": [],
+    "camel_split_allowed_short": [],
+    "platform_seeds": {},
+    "image_check_enabled": false
+  },
+  "platforms": {
+    "tiktok": {
+      "enabled": true,
+      "handle": "speedexpediacli",
+      "email_type": "gmail",
+      "package": "com.zhiliaoapp.musically"
+    },
+    "instagram": {
+      "enabled": true,
+      "handle": "speedexpediacli90",
+      "email_type": "devloop_alias"
+    },
+    "youtube": {
+      "enabled": true,
+      "handle": "speedexpediacli",
+      "email_type": "gmail"
+    }
+  },
+  "device": {
+    "mode": "both",
+    "phone_space_user": 10,
+    "phone_model": "Infinix_X6815D",
+    "chameleon_folder_id": "",
+    "chameleon_profile_ids": {
+      "youtube": "889b1747-1601-4cfb-a5b8-596024945c68",
+      "tiktok": "a3a0cf89-bad8-47e6-924c-6befd864addb",
+      "instagram": "983e746b-e7db-4a49-8396-475461218dd9"
+    }
+  },
+  "proxy_id": "dbe4201d-8721-48e2-8488-e1c09ab59f3a",
+  "locale": {
+    "language": "English",
+    "region": "US",
+    "target_locale": "en-US",
+    "timezone": "America/New_York"
+  },
+  "caps": {
+    "test_brand": false,
+    "uncapped": false,
+    "warmup_speed": "fast",
+    "max_writes_per_session": null,
+    "max_comments_per_session": null,
+    "max_searches_per_day": null,
+    "posting_per_day": null
+  }
+}

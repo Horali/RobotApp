@@ -126,6 +126,13 @@ _KEYGUARD_POLICY_FALSE_MARKERS = (
     "mshowinglockscreen=false",
 )
 _KEYGUARD_FOCUS_MARKERS = ("keyguard", "lockscreen", "bouncer")
+_SECURE_KEYGUARD_FOCUS_MARKERS = ("bouncer", "keyguardpin", "keyguardpassword", "keyguardpattern")
+
+
+def _is_secure_bouncer_focus(focus_txt: str) -> bool:
+    """True when focused window shows a PIN/password/pattern bouncer that must never be swiped."""
+    low = (focus_txt or "").lower()
+    return any(marker in low for marker in _SECURE_KEYGUARD_FOCUS_MARKERS)
 
 
 def _policy_indicates_keyguard(policy_txt: str) -> bool:
@@ -251,6 +258,14 @@ def wake_screen_stealth(
 
         focus_out, policy_out = batched[idx + 2], batched[idx + 3]
         for _ in range(3):
+            if _is_secure_bouncer_focus(focus_out):
+                from .errors import NonRecoverableStop
+
+                raise NonRecoverableStop(
+                    "screen locked with PIN/pattern/bouncer",
+                    scope="phone",
+                    kind="needs_human",
+                )
             needs_action, _ = _kg_state(focus_out, policy_out)
             if not needs_action:
                 break
@@ -274,6 +289,14 @@ def wake_screen_stealth(
             if recheck is None:
                 break
             focus_out, policy_out = recheck[0], recheck[1]
+            if _is_secure_bouncer_focus(focus_out):
+                from .errors import NonRecoverableStop
+
+                raise NonRecoverableStop(
+                    "screen locked with PIN/pattern/bouncer",
+                    scope="phone",
+                    kind="needs_human",
+                )
             needs_action, is_locked = _kg_state(focus_out, policy_out)
             if not needs_action or not is_locked:
                 break
@@ -332,6 +355,14 @@ def wake_screen_stealth(
         if to is None:
             break
         focus_out, policy_out = _read_keyguard_state(phone, timeout=to)
+        if _is_secure_bouncer_focus(focus_out):
+            from .errors import NonRecoverableStop
+
+            raise NonRecoverableStop(
+                "screen locked with PIN/pattern/bouncer",
+                scope="phone",
+                kind="needs_human",
+            )
         needs_action, _ = _kg_state(focus_out, policy_out)
         if not needs_action:
             break
@@ -348,6 +379,14 @@ def wake_screen_stealth(
         if to is None:
             break
         focus_out, policy_out = _read_keyguard_state(phone, timeout=to)
+        if _is_secure_bouncer_focus(focus_out):
+            from .errors import NonRecoverableStop
+
+            raise NonRecoverableStop(
+                "screen locked with PIN/pattern/bouncer",
+                scope="phone",
+                kind="needs_human",
+            )
         needs_action, is_locked = _kg_state(focus_out, policy_out)
         if not needs_action or not is_locked:
             break

@@ -137,7 +137,7 @@ def stub_home(worker, monkeypatch, called):
     monkeypatch.setattr(worker.poster, "_open", lambda: None)
     monkeypatch.setattr("robotapp.warmup.first_post.refresh_feed_tab", lambda *_a, **_k: False)
     if worker.spec.platform == "youtube":
-        monkeypatch.setattr(worker, "_read_you_channel_and_handle", lambda: ("Test account", None))
+        monkeypatch.setattr(worker, "_read_you_channel_and_handle", lambda: ("Test account", f"@{worker.spec.account_handle}"))
         monkeypatch.setattr(worker, "_return_to_home", lambda: None)
         monkeypatch.setattr(worker, "_shorts_loop", lambda _target: called.append("home"))
     elif worker.spec.platform == "tiktok":
@@ -206,6 +206,8 @@ def test_new_search_waits_for_grid_exhaustion_and_daily_cap(prior_searches, new_
         "tiktok", tmp_path, monkeypatch, {"hololive": [["A"], ["B"]], "vtuber": [["C"]]}, clips,
         advance_at_grid_end=True,
     )
+    # One prior core search today keeps core share >= 60% when moving from core "hololive" to side "vtuber" (2/3).
+    driver.query_memory.record_used(driver.brand_ref(), "tiktok", "hololive", kind="core", now=NOW - timedelta(hours=1))
     for i in range(prior_searches):
         record_live_search("tiktok", "earlier", mode="attempt", ok=False, ledger_path=driver.search_ledger_path,
                            now=NOW - timedelta(minutes=(prior_searches - i) * 20))

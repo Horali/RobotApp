@@ -104,6 +104,88 @@ class Registry:
     def set_brand_state(self, brand_id: str, state: str) -> None:
         self.db.execute("UPDATE brands SET state = ?, updated_at = ? WHERE brand_id = ?", (state, _now(), brand_id))
 
+    def link_account_email(
+        self,
+        brand_id: str,
+        *,
+        platform: str,
+        email_account_id: str,
+        email: str,
+        profile_id: str = "",
+        handle: str = "",
+        email_type: str = "",
+    ) -> Brand:
+        """Attach an email account id and address to a brand's platform entry without touching other platforms."""
+        brand = self.brand(brand_id)
+        if brand is None:
+            raise KeyError(f"brand not found in registry: {brand_id}")
+        accounts = [dict(a) for a in brand.accounts]
+        target = None
+        if profile_id:
+            target = next(
+                (item for item in accounts if item.get("platform") == platform and item.get("profile_id") == profile_id),
+                None,
+            )
+            if target is None:
+                target = next(
+                    (item for item in accounts if item.get("platform") == platform and not item.get("profile_id")),
+                    None,
+                )
+        else:
+            target = next((item for item in accounts if item.get("platform") == platform), None)
+        norm_type = email_type.strip().lower()
+        if target is not None:
+            target["email_account_id"] = email_account_id
+            target["email"] = email
+            if profile_id and not target.get("profile_id"):
+                target["profile_id"] = profile_id
+            if handle:
+                target["handle"] = handle
+            if norm_type:
+                target["email_type"] = norm_type
+        else:
+            entry: dict[str, object] = {
+                "platform": platform,
+                "profile_id": profile_id,
+                "email_account_id": email_account_id,
+                "email": email,
+                "handle": handle,
+            }
+            if norm_type:
+                entry["email_type"] = norm_type
+            accounts.append(entry)
+        self.db.execute(
+            "UPDATE brands SET accounts = ?, updated_at = ? WHERE brand_id = ?",
+            (json.dumps(accounts), _now(), brand_id),
+        )
+        return self.brand(brand_id)  # type: ignore[return-value]
+
+    def find_account_record(
+        self,
+        *,
+        platform: str,
+        email: str = "",
+        profile_id: str = "",
+    ) -> dict | None:
+        """Look up a saved brand account entry by ``platform`` plus ``profile_id`` or ``email``."""
+        plat = (platform or "").strip().lower()
+        pid = (profile_id or "").strip()
+        addr = (email or "").strip().lower()
+        if not plat or (not pid and not addr):
+            return None
+        email_match: dict | None = None
+        for brand in self.brands():
+            for raw in brand.accounts:
+                if not isinstance(raw, dict):
+                    continue
+                if str(raw.get("platform") or "").strip().lower() != plat:
+                    continue
+                if pid and str(raw.get("profile_id") or "").strip() == pid:
+                    return dict(raw)
+                if addr and str(raw.get("email") or "").strip().lower() == addr and email_match is None:
+                    email_match = dict(raw)
+        return email_match
+
     # -- spaces ------------------------------------------------------------------------------------
     def _space(self, user_id: int, name: str, state: str, brand_id: str | None) -> None:
         self.db.execute(

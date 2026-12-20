@@ -11,6 +11,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .health import HealthConfig
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ADB = Path(r"C:\Users\child\AppData\Local\Android\Sdk\platform-tools\adb.exe")
 DEFAULT_SERIAL = "192.168.1.8:5555"
@@ -77,6 +79,10 @@ class Settings:
     usb_serial: str = ""  # the robot phone's USB serial, so the cable fallback never touches another phone
     chameleon_url: str = DEFAULT_CHAMELEON
     chameleon_token: str = ""
+    devloop_url: str = ""
+    devloop_token: str = ""
+    bridge_url: str = ""
+    bridge_token: str = ""
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
     screen_backend: str = "u2"
     adb_persistent_socket: bool = False
@@ -92,10 +98,12 @@ class Settings:
     window_start: str = "06:00"
     window_end: str = "10:00"
     no_post_after: str = "09:55"
+    health: HealthConfig = field(default_factory=HealthConfig)
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
-        env_file = env_file or _default_env_file()
+        env_override = os.environ.get("ROBOTAPP_ENV_FILE", "").strip()
+        env_file = env_file or (Path(env_override) if env_override else _default_env_file())
         file_values = load_dotenv(env_file)
 
         def get(name: str, default: str | None = None) -> str | None:
@@ -111,6 +119,10 @@ class Settings:
             usb_serial=get("PHONE_USB_SERIAL") or "",
             chameleon_url=(get("CHAMELEON_API_URL") or DEFAULT_CHAMELEON).rstrip("/"),
             chameleon_token=get("CHAMELEON_TOKEN") or "",
+            devloop_url=(get("DEVLOOP_API_URL") or "").strip().rstrip("/"),
+            devloop_token=(get("DEVLOOP_API_TOKEN") or "").strip(),
+            bridge_url=(get("CLIPMAKER_BRIDGE_URL") or get("BRIDGE_URL") or "").strip().rstrip("/"),
+            bridge_token=(get("CLIPMAKER_BRIDGE_TOKEN") or get("BRIDGE_TOKEN") or "").strip(),
             data_dir=Path(data) if data else REPO_ROOT / "data",
             screen_backend=backend,
             adb_persistent_socket=_env_bool(get("ROBOTAPP_ADB_PERSISTENT_SOCKET"), False),
@@ -120,6 +132,7 @@ class Settings:
             youtube_chrome_link_fallback=_env_bool(get("ROBOTAPP_YOUTUBE_CHROME_LINK_FALLBACK"), False),
             batched_upload_probe=_env_bool(get("ROBOTAPP_BATCHED_UPLOAD_PROBE"), False),
             skip_screen_check_between_posts=_env_bool(get("ROBOTAPP_SKIP_SCREEN_CHECK_BETWEEN_POSTS"), False),
+            health=HealthConfig.from_env(get),
         )
 
     @property
@@ -134,6 +147,18 @@ class Settings:
     def db_path(self) -> Path:
         return self.data_dir / "robot.db"
 
+    @property
+    def bridge_outbox_path(self) -> Path:
+        return self.data_dir / "bridge_outbox.jsonl"
+
+    @property
+    def query_memory_path(self) -> Path:
+        return self.data_dir / "query_memory.json"
+
+    @property
+    def watched_memory_path(self) -> Path:
+        return self.data_dir / "watched_videos.json"
+
     def ensure_dirs(self) -> None:
         for path in (self.data_dir, self.logs_dir, self.shots_dir):
             path.mkdir(parents=True, exist_ok=True)
@@ -145,6 +170,10 @@ class Settings:
             "serial": self.serial,
             "chameleon_url": self.chameleon_url,
             "chameleon_token": "set" if self.chameleon_token else "missing",
+            "devloop_url": self.devloop_url,
+            "devloop_token": "set" if self.devloop_token else "missing",
+            "bridge_url": self.bridge_url,
+            "bridge_token": "set" if self.bridge_token else "missing",
             "data_dir": str(self.data_dir),
             "adb_persistent_socket": self.adb_persistent_socket,
             "skip_poster_engage_with_post_stay": self.skip_poster_engage_with_post_stay,
@@ -154,4 +183,5 @@ class Settings:
             "batched_upload_probe": self.batched_upload_probe,
             "skip_screen_check_between_posts": self.skip_screen_check_between_posts,
             "window": f"{self.window_start}-{self.window_end} Asia/Jakarta",
+            "health": self.health.as_dict(),
         }

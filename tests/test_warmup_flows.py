@@ -36,7 +36,7 @@ def _spec(platform: str, **overrides) -> WarmupSpec:
         "proxy_id": "7d8a1a48-e530-474b-8ba3-632dbf879ff9",
         "profile_id": f"prof-{platform}",
         "platform": platform,
-        "account_handle": "vtubersclips70" if platform == "tiktok" else ("vtubersclips90" if platform == "instagram" else "HoraliCript"),
+        "account_handle": "vtubersclips70" if platform == "tiktok" else ("horalixscripts8" if platform == "instagram" else "vtubersclips90"),
         "day_index": 1,
         "targets": {
             "watch_time_s": 40,
@@ -373,6 +373,8 @@ def test_youtube_extract_handle_ignores_email_and_separates_channel_name() -> No
 
     spec = _spec(
         "youtube",
+        brand="TestYT",
+        brand_id="",
         account_handle="HoraliCript",
         targets={"watch_time_s": 0, "likes": 0, "saves": 0, "subscribes": 0, "comments": 0},
     )
@@ -564,6 +566,9 @@ def test_off_niche_streak_five_triggers_mid_session_research() -> None:
 
     assert res.ok is True
     searches = [ev for ev in events if ev.get("t") == "search" and not ev.get("off_niche")]
-    # Initial search ("vtuber clips") + mid-session re-search after 5 off-niche items ("hololive funny moments")
+    # Initial search ("vtuber clips") + mid-session re-search after 5 off-niche items.
+    # Per RT-056 & search-plan-contract.md (>=60% core share on every prefix), search #2 on a
+    # 1-core/1-side plan stays core ("vtuber clips") instead of dropping to 50% core share.
     assert len(searches) >= 2
-    assert searches[1]["query"] == "hololive funny moments"
+    assert searches[0]["query"] == "vtuber clips"
+    assert searches[1]["query"] == "vtuber clips"

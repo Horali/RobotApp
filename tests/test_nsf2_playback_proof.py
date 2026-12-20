@@ -586,7 +586,15 @@ def test_run_live_vtubers_build_probe_integrates_nsf2_metrics_and_evidence_file(
             guard=guard,
             serial="0953925324001286",
             expected_model=bench.MODEL,
-            shell=lambda command: str(active_user[0]) if command == "am get-current-user" else "30000",
+            shell=lambda command, timeout=60: (
+                str(active_user[0])
+                if command == "am get-current-user"
+                else (
+                    "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+                    if "/proc/meminfo" in command
+                    else ("1.85 1.42 1.18 2/1120 14820\n" if "/proc/loadavg" in command else "30000")
+                )
+            ),
             switch_user=lambda u: active_user.__setitem__(0, int(u)),
             stop_user=lambda _u: None,
             battery=lambda: SimpleNamespace(temperature_c=36.0, level=90),

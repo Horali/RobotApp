@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 
@@ -34,20 +34,33 @@ from .adb import AdbLinkLostError, AdbPhone
 from .apk import ApkRejected, install as install_apk, install_bundle, verify as verify_apk
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
-from .fake import FakePhone, fake_account_guard, fake_guard, fake_warmup_guard
+from .fake import FakePhone, fake_account_guard, fake_guard, fake_swap_guard, fake_warmup_guard
+from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, preflight_health_check, reclaim_space_idle_bloat
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import (
+    DevloopCodeReader,
     account_in_space,
     check_account_allowed,
+    is_devloop_email,
+    normalize_auth_method,
+    require_google_account_in_space,
     resolve_gmail_secret,
     resolve_secret,
+    resolve_tiktok_auth_method,
 )
 from .media import find_media_uri, push_video, video_length
 from .post.base import FAILED, PostResult, PostSpec, split_caption
 from .post.tiktok import TikTokPoster, tiktok_package
 from .secrets import Chameleon, ChameleonError
-from .spaces import SPACE_PACKAGES, Spaces, restore_stock_ime, silence_bloatware, wake_screen_stealth
+from .spaces import (
+    SPACE_PACKAGES,
+    Spaces,
+    restore_screen_timeout,
+    restore_stock_ime,
+    silence_bloatware,
+    wake_screen_stealth,
+)
 from .ui import U2Screen
 from .vpn import Proxy, always_on, build_config, import_profile, serve_once, vpn_state
 from .window import (
@@ -59,12 +72,14 @@ from .window import (
     build_mode,
     describe,
     describe_account,
+    describe_swap,
     describe_warmup,
     in_account_window,
     in_warmup_window,
     in_window,
     prep_mode,
     seconds_left,
+    swap_window_allowed,
     warmup_seconds_left,
 )
 
@@ -157,6 +172,8 @@ def build(args: argparse.Namespace, settings: Settings, *, mode: str = "post", s
             guard = fake_warmup_guard()
         elif mode == "account":
             guard = fake_account_guard()
+        elif mode == "swap":
+            guard = fake_swap_guard()
         else:
             guard = fake_guard()
         phone = FakePhone(guard=guard)
@@ -216,6 +233,10 @@ def _close_popups(phone) -> None:
         if closed:
             log.info("closed system pop-ups with adb: %s", closed)
     except Exception as exc:  # noqa: BLE001 - best effort, never stop a sitting for it
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
         log.warning("could not close system pop-ups: %s", exc)
 
 
@@ -233,6 +254,12 @@ def require_window(mode: str = "post") -> None:
             return
         raise OutsideWindow(
             f"it is {datetime.now().strftime('%H:%M')} WIB and warmup only works 00:00-05:00 ({describe_warmup()})"
+        )
+    if mode == "swap":
+        if swap_window_allowed():
+            return
+        raise OutsideWindow(
+            f"it is {datetime.now().strftime('%H:%M')} WIB and slot swap is blocked during 05:30-10:00 WIB ({describe_swap()})"
         )
     if mode == "account":
         if in_account_window():
@@ -553,12 +580,184 @@ def _cool_screen_off(
         _wake_screen(phone)
 
 
+def _close_preflight_resources(*, phone=None, screen=None, journal: Journal | None = None) -> None:
+    """Close screen, phone, and journal cleanly when preflight health skips before entering a space."""
+    if screen is not None:
+        closer = getattr(screen, "close", None) or getattr(screen, "detach", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:  # noqa: BLE001
+                pass
+    if phone is not None:
+        phone_close = getattr(phone, "close", None)
+        if callable(phone_close):
+            try:
+                phone_close()
+            except Exception:  # noqa: BLE001
+                pass
+    if journal is not None:
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _journal_upload_protection(
+    settings: Settings,
+    *,
+    journal: Journal | None = None,
+    exclude_job_id: str = "",
+) -> tuple[set[str], set[int]]:
+    """Query the journal for active or `unsure_after_post` uploads so self-heal never kills them."""
+    if journal is not None:
+        try:
+            return journal.active_upload_protection(exclude_job_id=exclude_job_id)
+        except Exception:  # noqa: BLE001
+            return set(), set()
+    db_path = getattr(settings, "db_path", None)
+    if db_path is None or not Path(db_path).exists():
+        return set(), set()
+    tmp_journal: Journal | None = None
+    try:
+        tmp_journal = Journal(Path(db_path))
+        return tmp_journal.active_upload_protection(exclude_job_id=exclude_job_id)
+    except Exception:  # noqa: BLE001
+        return set(), set()
+    finally:
+        if tmp_journal is not None:
+            try:
+                tmp_journal.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # -- commands --------------------------------------------------------------------------------------
+def _run_preflight_health(
+    phone,
+    settings: Settings,
+    *,
+    target_user: int | None,
+    emit_fn=emit,
+    screen=None,
+    journal: Journal | None = None,
+    job_id: str = "",
+    brand: str = "",
+    platform: str = "",
+    profile_id: str = "",
+    is_fake: bool = False,
+) -> PreflightResult:
+    """Run preflight phone health guard before a run; emit a `needs` event if unhealthy."""
+    cfg = getattr(settings, "health", None) or HealthConfig()
+    if (
+        isinstance(phone, FakePhone)
+        and not phone.responses
+        and not phone.focus
+        and (phone.battery_temp / 10.0) < cfg.max_temp_c
+        and phone.battery_level >= cfg.min_battery_pct
+    ):
+        from .health import HealthSnapshot
+
+        snap = HealthSnapshot(
+            temperature_c=phone.battery_temp / 10.0,
+            battery_level=phone.battery_level,
+            healthy=True,
+            thresholds=cfg.as_dict(),
+        )
+        return PreflightResult(
+            ok=True,
+            attempts=1,
+            snapshot=snap,
+            initial_snapshot=snap,
+            thresholds=cfg.as_dict(),
+        )
+    prot_pkgs, prot_users = _journal_upload_protection(settings, journal=journal, exclude_job_id=job_id)
+    res = preflight_health_check(
+        phone,
+        target_user=target_user,
+        config=cfg,
+        screen=screen,
+        emit=emit_fn,
+        sleep=(lambda _s: None) if is_fake else time.sleep,
+        protected_packages=prot_pkgs,
+        protected_users=prot_users,
+    )
+    if not res.ok:
+        event: dict[str, object] = {
+            "t": "needs",
+            "kind": "human",
+            "scope": "phone",
+            "stop_kind": "phone_unhealthy",
+            "reason_code": "phone_unhealthy",
+            "why": res.reason,
+            "needs_owner": res.needs_owner,
+            "reboot_suggested": res.reboot_suggested,
+            "reboot_note": res.reboot_note,
+            "thresholds": res.thresholds,
+            "user": target_user,
+        }
+        if brand:
+            event["brand"] = brand
+        if platform:
+            event["platform"] = platform
+        if profile_id:
+            event["profile_id"] = profile_id
+        emit_fn(event)
+        if journal is not None and job_id:
+            try:
+                journal.set_state(job_id, "needs_human")
+            except Exception:  # noqa: BLE001
+                pass
+    return res
+
+
+def cmd_health(args: argparse.Namespace, settings: Settings) -> int:
+    """Read-only phone health preflight report (or opt-in robot-space self-heal with --heal)."""
+    if getattr(args, "warmup", False):
+        mode = "warmup"
+    elif getattr(args, "account", False):
+        mode = "account"
+    else:
+        mode = "post"
+    phone, _ = build(args, settings, mode=mode, sync_wifi=False)
+    try:
+        is_fake = isinstance(phone, FakePhone)
+        cfg = getattr(settings, "health", None) or HealthConfig()
+        allow_heal = bool(getattr(args, "heal", False))
+        prot_pkgs: set[str] = set()
+        prot_users: set[int] = set()
+        if allow_heal:
+            prot_pkgs, prot_users = _journal_upload_protection(settings)
+        res = preflight_health_check(
+            phone,
+            target_user=getattr(args, "user", None),
+            config=cfg,
+            emit=None,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+            protected_packages=prot_pkgs,
+            protected_users=prot_users,
+            allow_heal=allow_heal,
+            readonly=not allow_heal,
+        )
+        if args.json:
+            emit({"t": "health_preflight", **res.as_dict()})
+        else:
+            print(res.format_report())
+        return EXIT_OK if res.ok else EXIT_NEEDS
+    finally:
+        phone_close = getattr(phone, "close", None)
+        if callable(phone_close):
+            try:
+                phone_close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
     mode = "warmup" if getattr(args, "warmup", False) else "post"
     phone, _ = build(args, settings, mode=mode)
     apps = doctor.OWNER_APPS if args.owner else doctor.SPACE_APPS
-    report = doctor.check(phone, apps, mode=mode)
+    report = doctor.check(phone, apps, mode=mode, health_config=getattr(settings, "health", None))
     if args.json:
         emit(report.as_dict())
     else:
@@ -1109,7 +1308,8 @@ def cmd_brands(args: argparse.Namespace, settings: Settings) -> int:
     registry = Registry(settings.db_path)
     try:
         if args.action == "add":
-            body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+            raw_text = Path(args.file).read_text(encoding="utf-8-sig") if args.file else sys.stdin.read().lstrip("\ufeff")
+            body = json.loads(raw_text)
             brand = registry.add_brand(
                 str(body["brand_id"]), str(body.get("name") or body["brand_id"]),
                 body.get("network") or {"home": "ID"}, body.get("accounts") or [],
@@ -1181,6 +1381,36 @@ def cmd_release(args: argparse.Namespace, settings: Settings) -> int:
         registry.close()
 
 
+def _lookup_registry_account_record(
+    db_path: Path,
+    *,
+    platform: str,
+    email: str = "",
+    profile_id: str = "",
+) -> dict | None:
+    """Best-effort read of a brand's saved account record (e.g. ``email_type='google-signin'``)."""
+    if not db_path.is_file():
+        return None
+    from .registry import Registry
+
+    reg = Registry(db_path)
+    try:
+        return reg.find_account_record(platform=platform, email=email, profile_id=profile_id)
+    except sqlite3.Error:
+        return None
+    finally:
+        reg.close()
+
+
+def _lookup_chameleon_email_item(chameleon: Chameleon | None, email: str) -> dict | None:
+    if chameleon is None or not email or not hasattr(chameleon, "email_account_by_address"):
+        return None
+    try:
+        return chameleon.email_account_by_address(email)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
     from . import login_policy
 
@@ -1189,6 +1419,15 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     journal = Journal(settings.db_path)
     job_id = args.job or f"login-{uuid.uuid4().hex[:8]}"
+
+    try:
+        requested_method = normalize_auth_method(getattr(args, "method", "auto"))
+    except RobotError as exc:
+        emit({"t": "error", "reason": str(exc)})
+        return EXIT_ERROR
+    if args.platform == "instagram" and requested_method == "google":
+        emit({"t": "error", "reason": "Instagram does not support Google sign-in (Facebook/email/phone only); use --method email"})
+        return EXIT_ERROR
 
     # The login name comes from Chameleon (the email assigned to the profile) unless given.
     # Look it up before entering the space so a Chameleon error never strands the phone in a secondary space.
@@ -1204,11 +1443,46 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
             return EXIT_ERROR
         emit({"t": "info", "name": "login name", "email": email})
         args.email = email
+    if args.platform == "youtube" and is_devloop_email(email):
+        journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
+        emit({"t": "error", "reason": "YouTube login requires a Google/Gmail account, not @devloop.store"})
+        journal.set_state(job_id, "failed")
+        return EXIT_ERROR
     if args.platform == "youtube" and not account_id:
         journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
         emit({"t": "error", "reason": "no Gmail account assigned to this YouTube profile in Chameleon"})
         journal.set_state(job_id, "failed")
         return EXIT_ERROR
+
+    tiktok_method = "email"
+    if args.platform == "tiktok":
+        acct_rec = (
+            _lookup_registry_account_record(settings.db_path, platform="tiktok", email=email, profile_id=args.profile_id)
+            if requested_method == "auto"
+            else None
+        )
+        cham_item = _lookup_chameleon_email_item(chameleon, email) if requested_method == "auto" else None
+        tiktok_method = resolve_tiktok_auth_method(
+            requested_method,
+            email=email,
+            account_record=acct_rec,
+            chameleon_email_item=cham_item,
+            profile_id=args.profile_id,
+        )
+        if tiktok_method == "google" and is_devloop_email(email):
+            journal.start_job(job_id, "login", payload={"platform": args.platform, "user": args.user, "profile": args.profile_id})
+            emit({"t": "error", "reason": "TikTok Google sign-in requires a Google/Gmail account, not @devloop.store"})
+            journal.set_state(job_id, "failed")
+            return EXIT_ERROR
+        if tiktok_method == "google":
+            try:
+                require_google_account_in_space(phone, args.user, email)
+            except NeedsHuman as exc:
+                emit(exc.as_event())
+                return EXIT_NEEDS
+            except RobotError as exc:
+                emit({"t": "error", "reason": str(exc)})
+                return EXIT_ERROR
 
     device_id = login_policy.phone_device_id(phone)
     try:
@@ -1237,111 +1511,150 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
         },
     )
 
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        screen=screen,
+        journal=journal,
+        job_id=job_id,
+        platform=args.platform,
+        profile_id=args.profile_id,
+        is_fake=isinstance(phone, FakePhone),
+    )
+    if not preflight.ok:
+        _close_preflight_resources(phone=phone, screen=screen, journal=journal)
+        return EXIT_NEEDS
+
     enter_space(phone, args.user)
     leave = True
     try:
-        def code_provider() -> str:
-            if args.code:
-                return args.code
-            if args.code_file:
-                # A manual run in the background: the code arrives after TikTok has sent it, so the
-                # robot polls a file - the person writes the code into it when they read the email.
-                path = Path(args.code_file)
-                emit({"t": "needs", "kind": "email_code", "platform": args.platform,
-                      "note": f"type the 6-digit code into {path}; the robot waits (5 min)"})
-                deadline = time.monotonic() + 300
-                while time.monotonic() < deadline:
-                    try:
-                        if path.is_file():
-                            value = path.read_text(encoding="utf-8").strip()
-                            if value:
-                                return value
-                    except OSError:
-                        pass
-                    time.sleep(5.0)
-                print("the code file never appeared; giving up", file=sys.stderr, flush=True)
-                return ""
-            if not sys.stdin.isatty():
-                return _poll_gmail_notification_code(phone, emit)
-            emit({"t": "needs", "kind": "email_code", "platform": args.platform})
-            print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
-            return sys.stdin.readline().strip()
+        with attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if isinstance(phone, FakePhone) else time.sleep,
+        ):
+            if is_devloop_email(email):
+                DevloopCodeReader.snapshot_existing(phone, app=args.platform, email=email)
 
-        if args.platform == "youtube":
-            # The Google sign-in (PLAN section 5.6): the brand's Gmail goes into the space's settings,
-            # and YouTube's avatar is checked to be the brand's channel. The email and its account id
-            # were looked up above, the same way as the other platforms.
-            from .login.google import GoogleLogin
+            def code_provider() -> str:
+                if args.code:
+                    return args.code
+                if args.code_file:
+                    # A manual run in the background: the code arrives after TikTok has sent it, so the
+                    # robot polls a file - the person writes the code into it when they read the email.
+                    path = Path(args.code_file)
+                    emit({"t": "needs", "kind": "email_code", "platform": args.platform,
+                          "note": f"type the 6-digit code into {path}; the robot waits (5 min)"})
+                    deadline = time.monotonic() + 300
+                    while time.monotonic() < deadline:
+                        try:
+                            if path.is_file():
+                                value = path.read_text(encoding="utf-8").strip()
+                                if value:
+                                    return value
+                        except OSError:
+                            pass
+                        time.sleep(5.0)
+                    print("the code file never appeared; giving up", file=sys.stderr, flush=True)
+                    return ""
+                if is_devloop_email(email):
+                    return DevloopCodeReader.poll_fresh_code(
+                        phone,
+                        user=args.user,
+                        email=email,
+                        app=args.platform,
+                        existing=set(),
+                        wait_s=75.0,
+                        emit=emit,
+                    )
+                elif not sys.stdin.isatty():
+                    return _poll_gmail_notification_code(phone, emit)
+                emit({"t": "needs", "kind": "email_code", "platform": args.platform})
+                print("Type the 6-digit code from the account's email and press Enter:", file=sys.stderr, flush=True)
+                return sys.stdin.readline().strip()
 
-            login = GoogleLogin(
-                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider
-            )
-        elif args.platform == "tiktok":
-            from .login.tiktok import TikTokLogin
-
-            if not args.package:
-                args.package = tiktok_package(args.user)     # trill for G2G's owner user, musically in a space
-            login = TikTokLogin(
-                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
-                user=args.user,
-            )
-        else:
-            from .login.instagram import InstagramLogin
-            from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE
-
-            if not args.package:
-                args.package = INSTAGRAM_PACKAGE
-            login = InstagramLogin(
-                phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
-                user=args.user,
-            )
-        try:
-            if args.user > 0:
-                _ensure_vpn_up(phone, screen, args.user, emit)
             if args.platform == "youtube":
-                result = login.login(args.email, account_id, args.user)
+                # The Google sign-in (PLAN section 5.6): the brand's Gmail goes into the space's settings,
+                # and YouTube's avatar is checked to be the brand's channel. The email and its account id
+                # were looked up above, the same way as the other platforms.
+                from .login.google import GoogleLogin
+
+                login = GoogleLogin(
+                    phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider
+                )
+            elif args.platform == "tiktok":
+                from .login.tiktok import TikTokLogin
+
+                if not args.package:
+                    args.package = tiktok_package(args.user)     # trill for G2G's owner user, musically in a space
+                login = TikTokLogin(
+                    phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
+                    user=args.user,
+                )
             else:
-                result = login.login(args.profile_id, args.email, args.package)
-        except NeedsHuman as exc:
-            if "captcha" in str(getattr(exc, "kind", "") or "").lower() or "captcha" in (exc.why or "").lower():
-                login_policy.record_captcha_stop(
+                from .login.instagram import InstagramLogin
+                from .post.instagram import INSTAGRAM as INSTAGRAM_PACKAGE
+
+                if not args.package:
+                    args.package = INSTAGRAM_PACKAGE
+                login = InstagramLogin(
+                    phone, screen, chameleon, emit=emit, shots_dir=settings.shots_dir, code_provider=code_provider,
+                    user=args.user,
+                )
+            try:
+                if args.user > 0:
+                    _ensure_vpn_up(phone, screen, args.user, emit)
+                if args.platform == "youtube":
+                    result = login.login(args.email, account_id, args.user)
+                elif args.platform == "tiktok" and tiktok_method == "google":
+                    result = login.login(args.profile_id, args.email, args.package, method="google")
+                else:
+                    result = login.login(args.profile_id, args.email, args.package)
+            except NeedsHuman as exc:
+                if "captcha" in str(getattr(exc, "kind", "") or "").lower() or "captcha" in (exc.why or "").lower():
+                    login_policy.record_captcha_stop(
+                        journal,
+                        job_id,
+                        platform=args.platform,
+                        user=args.user,
+                        profile_id=args.profile_id,
+                        why=exc.why,
+                    )
+                emit(exc.as_event())
+                journal.set_state(job_id, "needs_human")
+                if getattr(args, "keep_space", False):
+                    leave = False
+                return EXIT_NEEDS
+            except NeedsCode as exc:
+                emit(exc.as_event())
+                journal.set_state(job_id, "needs_code")
+                if getattr(args, "keep_space", False):
+                    leave = False
+                return EXIT_NEEDS
+            except Exception as exc:
+                # A flow that dies (a screen that never came, a phone that dropped) must not leave the job
+                # "running": the next session reads that state to decide whether a login is already happening.
+                journal.set_state(job_id, "failed")
+                emit({"t": "error", "job": job_id, "reason": f"{type(exc).__name__}: {exc}"})
+                raise
+            if result.logged_in:
+                login_policy.record_device_binding(
                     journal,
-                    job_id,
                     platform=args.platform,
+                    device_id=device_id,
                     user=args.user,
                     profile_id=args.profile_id,
-                    why=exc.why,
+                    email=email,
                 )
-            emit(exc.as_event())
-            journal.set_state(job_id, "needs_human")
-            if getattr(args, "keep_space", False):
-                leave = False
-            return EXIT_NEEDS
-        except NeedsCode as exc:
-            emit(exc.as_event())
-            journal.set_state(job_id, "needs_code")
-            if getattr(args, "keep_space", False):
-                leave = False
-            return EXIT_NEEDS
-        except Exception as exc:
-            # A flow that dies (a screen that never came, a phone that dropped) must not leave the job
-            # "running": the next session reads that state to decide whether a login is already happening.
-            journal.set_state(job_id, "failed")
-            emit({"t": "error", "job": job_id, "reason": f"{type(exc).__name__}: {exc}"})
-            raise
-        if result.logged_in:
-            login_policy.record_device_binding(
-                journal,
-                platform=args.platform,
-                device_id=device_id,
-                user=args.user,
-                profile_id=args.profile_id,
-                email=email,
-            )
-        journal.set_state(job_id, "done" if result.logged_in else "failed")
-        handle = result.channel if args.platform == "youtube" else result.handle
-        emit({"t": "done", "job": job_id, "handle": handle, "logged_in": result.logged_in})
-        return EXIT_OK if result.logged_in else EXIT_ERROR
+            journal.set_state(job_id, "done" if result.logged_in else "failed")
+            handle = result.channel if args.platform == "youtube" else result.handle
+            emit({"t": "done", "job": job_id, "handle": handle, "logged_in": result.logged_in})
+            return EXIT_OK if result.logged_in else EXIT_ERROR
     finally:
         if leave:
             _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=True)
@@ -1350,9 +1663,80 @@ def cmd_login(args: argparse.Namespace, settings: Settings) -> int:
 _BLOCKED_PROFILE_ID = "a71775cde9e44208b00c71b2be00fdce"
 
 
+def _cmd_account_make_alias(args: argparse.Namespace, settings: Settings) -> int:
+    """Create a random unrelated @devloop.store alias, save it, and link it to a brand."""
+    from .devloop_alias import create_and_link_alias
+    from .registry import Registry
+    from .warmup.plan import OFF_LIMITS_BRANDS
+
+    platform_arg = str(getattr(args, "platform", "") or "").strip().lower()
+    platforms = ("tiktok", "instagram") if platform_arg == "both" else (platform_arg,)
+    brand_id = (getattr(args, "brand_id", "") or "").strip()
+    brand_name = (getattr(args, "brand_name", "") or "").strip()
+    no_chameleon = bool(getattr(args, "no_chameleon", False))
+    single_pid = (getattr(args, "profile_id", "") or "").strip()
+    tt_pid = (getattr(args, "tiktok_profile_id", "") or "").strip()
+    ig_pid = (getattr(args, "instagram_profile_id", "") or "").strip()
+
+    try:
+        if brand_id:
+            bid_low = brand_id.lower()
+            if bid_low in OFF_LIMITS_BRANDS or any(bid_low == b[:8] for b in OFF_LIMITS_BRANDS):
+                raise RobotError(f"refusing protected GTA 6 Clips brand {brand_id}")
+            check_account_allowed(profile_id=brand_id)
+        for pid in (single_pid, tt_pid, ig_pid):
+            if pid:
+                check_account_allowed(profile_id=pid)
+    except RobotError as exc:
+        emit({"t": "error", "reason": str(exc)})
+        return EXIT_ERROR
+
+    profile_ids: dict[str, str] = {}
+    if single_pid and len(platforms) > 1:
+        emit({"t": "error", "reason": "use --tiktok-profile-id and/or --instagram-profile-id with --platform both (not --profile-id)"})
+        return EXIT_ERROR
+    if single_pid and len(platforms) == 1:
+        profile_ids[platforms[0]] = single_pid
+    if tt_pid:
+        profile_ids["tiktok"] = tt_pid
+    if ig_pid:
+        profile_ids["instagram"] = ig_pid
+
+    if not no_chameleon and not settings.chameleon_token:
+        emit({"t": "error", "reason": "CHAMELEON_TOKEN is not set in environment or .env (or pass --no-chameleon)"})
+        return EXIT_ERROR
+
+    chameleon = None if no_chameleon else Chameleon(settings.chameleon_url, settings.chameleon_token)
+    registry = Registry(settings.db_path)
+    try:
+        if brand_id and registry.brand(brand_id) is None:
+            emit({"t": "error", "reason": f"brand {brand_id} not found in RobotApp registry"})
+            return EXIT_ERROR
+        try:
+            result = create_and_link_alias(
+                chameleon=chameleon,
+                registry=registry,
+                brand_id=brand_id,
+                brand_name=brand_name,
+                platforms=platforms,
+                profile_ids=profile_ids,
+                handle=(getattr(args, "handle", "") or "").strip(),
+                notes=(getattr(args, "notes", "") or "").strip(),
+            )
+        except RobotError as exc:
+            emit({"t": "error", "reason": str(exc)})
+            return EXIT_ERROR
+        emit({"t": "alias", "ok": True, "registry_linked": bool(brand_id), **result})
+        return EXIT_OK
+    finally:
+        registry.close()
+
+
 def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     """Manage Google / YouTube / TikTok / Instagram accounts inside a secondary space."""
     action = args.account_action
+    if action == "make-alias":
+        return _cmd_account_make_alias(args, settings)
     app_arg = "google" if action == "google-add" else args.app
     profile_id = getattr(args, "profile_id", "") or ""
     email = (getattr(args, "email", "") or "").strip()
@@ -1371,6 +1755,14 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     use_fallback_phone = bool(getattr(args, "use_fallback_phone", False))
     ensure_gmail = bool(getattr(args, "ensure_gmail", True))
     password_env = getattr(args, "password_env", "ROBOT_TEST_PASSWORD")
+    try:
+        requested_method = normalize_auth_method(getattr(args, "method", "auto"))
+    except RobotError as exc:
+        emit({"t": "error", "reason": str(exc)})
+        return EXIT_ERROR
+    if app_arg == "instagram" and requested_method == "google":
+        emit({"t": "error", "reason": "Instagram does not support Google sign-in (Facebook/email/phone only); use --method email"})
+        return EXIT_ERROR
     target_apps = ("youtube", "tiktok", "instagram") if (action == "switch" and app_arg == "all") else (app_arg,)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token) if (profile_id or settings.chameleon_token) else None
     journal = Journal(settings.db_path)
@@ -1398,6 +1790,31 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         except RobotError as exc:
             emit({"t": "error", "reason": str(exc)})
             return EXIT_ERROR
+        if t_app in ("youtube", "google") and is_devloop_email(t_email):
+            emit({"t": "error", "reason": f"{t_app} requires a Google/Gmail account, not @devloop.store"})
+            return EXIT_ERROR
+
+        t_method = "email"
+        if t_app == "tiktok" and action in ("login", "signup", "switch"):
+            acct_rec = (
+                _lookup_registry_account_record(settings.db_path, platform="tiktok", email=t_email, profile_id=t_pid)
+                if requested_method == "auto"
+                else None
+            )
+            cham_item = _lookup_chameleon_email_item(chameleon, t_email) if requested_method == "auto" else None
+            t_method = resolve_tiktok_auth_method(
+                requested_method,
+                email=t_email,
+                account_record=acct_rec,
+                chameleon_email_item=cham_item,
+                profile_id=t_pid,
+            )
+            if t_method == "google" and is_devloop_email(t_email):
+                emit({"t": "error", "reason": "TikTok Google sign-in requires a Google/Gmail account, not @devloop.store"})
+                return EXIT_ERROR
+        elif t_app == "instagram" and requested_method == "google":
+            emit({"t": "info", "name": "auth_method", "app": "instagram", "method": "email", "note": "Instagram has no Google sign-in; keeping email + code"})
+
         if action in ("login", "signup", "switch") and not dry_run:
             tries = journal.account_tries_today(t_app, args.user)
             if tries >= 3:
@@ -1413,7 +1830,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                 )
                 return EXIT_ERROR
         t_secret = None
-        if action in ("login", "signup", "google-add", "switch"):
+        if action in ("login", "signup", "google-add", "switch") and not (t_app == "tiktok" and t_method == "google"):
             t_secret = resolve_secret(
                 chameleon,
                 profile_id=t_pid,
@@ -1421,7 +1838,7 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                 account_id=t_acct_id,
                 password_env=password_env,
             )
-        resolved_plan.append((t_app, t_email, t_acct_id, t_pid, t_secret))
+        resolved_plan.append((t_app, t_email, t_acct_id, t_pid, t_secret, t_method))
 
     phone, _ = build(args, settings, mode="account")
     base_job_id = (getattr(args, "job", "") or "").strip()
@@ -1445,6 +1862,18 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                 time.sleep(3.0)
         return ""
 
+    # Read-only pre-check for TikTok Google sign-in before waking screen, switching spaces, or launching apps.
+    for t_app, t_email, _, _, _, t_method in resolved_plan:
+        if t_app == "tiktok" and t_method == "google" and action in ("login", "signup", "switch"):
+            try:
+                require_google_account_in_space(phone, args.user, t_email)
+            except NeedsHuman as exc:
+                emit(exc.as_event())
+                return EXIT_NEEDS
+            except RobotError as exc:
+                emit({"t": "error", "reason": str(exc)})
+                return EXIT_ERROR
+
     capture_dir = (
         (REPO_ROOT / "tests" / "fixtures" / "accounts")
         if getattr(args, "capture_fixtures", False)
@@ -1454,11 +1883,40 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
     before_flow = True
     current_app = target_apps[0]
     current_job_id = ""
+    prev_timeout: str | None = None
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        journal=journal,
+        platform=current_app,
+        profile_id=profile_id,
+        is_fake=isinstance(phone, FakePhone),
+    )
+    if not preflight.ok:
+        _close_preflight_resources(phone=phone, journal=journal)
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_guard = health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            None,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if isinstance(phone, FakePhone) else time.sleep,
+        )
+    )
     try:
         _wake_screen(phone)
         enter_space(phone, args.user)
-        _wake_screen(phone)
+        try:
+            prev_timeout = wake_screen_stealth(phone, user_id=args.user, extend_timeout_ms=300000)
+        except Exception:  # noqa: BLE001
+            _wake_screen(phone)
         screen = screen_for(phone, settings)
+        health_guard.attach_screen(screen)
         timezone.to_us(phone)
         _ensure_vpn_up(phone, screen, args.user, emit)
         if not isinstance(phone, FakePhone):
@@ -1472,9 +1930,11 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         if action in ("login", "switch") and not dry_run and ensure_gmail:
             from .login.google import GoogleLogin
 
-            for _, t_email, t_acct_id, _, _ in resolved_plan:
+            for t_app, t_email, t_acct_id, _, _, t_method in resolved_plan:
+                if t_app == "tiktok" and t_method == "google":
+                    continue  # Gmail for TikTok Google sign-in is added by hand; never auto-type Gmail password
                 lower_em = t_email.lower()
-                if not lower_em.endswith("@gmail.com") or lower_em in ensured_gmails:
+                if is_devloop_email(lower_em) or not lower_em.endswith("@gmail.com") or lower_em in ensured_gmails:
                     continue
                 ensured_gmails.add(lower_em)
                 if not account_in_space(phone, args.user, t_email):
@@ -1500,17 +1960,20 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                         )
 
         all_ok = True
-        for t_app, t_email, t_acct_id, t_pid, t_secret in resolved_plan:
+        for t_app, t_email, t_acct_id, t_pid, t_secret, t_method in resolved_plan:
             current_app = t_app
             if len(resolved_plan) == 1:
                 current_job_id = base_job_id or f"acct-{action}-{uuid.uuid4().hex[:8]}"
             else:
                 current_job_id = f"{base_job_id}-{t_app}" if base_job_id else f"acct-{action}-{t_app}-{uuid.uuid4().hex[:8]}"
             job_kind = "account_login" if action in ("login", "switch") else f"account_{action.replace('-', '_')}"
+            job_payload: dict[str, object] = {"platform": t_app, "user": args.user, "email": t_email, "dry_run": dry_run}
+            if t_app == "tiktok":
+                job_payload["method"] = t_method
             journal.start_job(
                 current_job_id,
                 job_kind,
-                payload={"platform": t_app, "user": args.user, "email": t_email, "dry_run": dry_run},
+                payload=job_payload,
             )
 
             if action == "google-add":
@@ -1586,33 +2049,33 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
                 if action == "logout":
                     res = tt.logout_account(pkg, email=t_email, dry_run=dry_run, job_id=current_job_id)
                 elif action in ("login", "switch"):
-                    res = tt.login_account(
-                        t_email,
-                        t_secret,
-                        pkg,
-                        profile_id=t_pid,
-                        dry_run=dry_run,
-                        switch=use_switch,
-                        expected_handle=expected_handle,
-                        job_id=current_job_id,
-                    )
+                    login_kwargs: dict[str, object] = {
+                        "profile_id": t_pid,
+                        "dry_run": dry_run,
+                        "switch": use_switch,
+                        "expected_handle": expected_handle,
+                        "job_id": current_job_id,
+                    }
+                    if t_method == "google":
+                        login_kwargs["method"] = "google"
+                    res = tt.login_account(t_email, t_secret, pkg, **login_kwargs)
                 else:
                     by, bm, bd = _resolve_signup_dob(args)
-                    res = tt.signup_account(
-                        t_email,
-                        t_secret,
-                        pkg,
-                        profile_id=t_pid,
-                        dry_run=dry_run,
-                        username=getattr(args, "username", ""),
-                        display_name=getattr(args, "display_name", ""),
-                        birth_year=by,
-                        birth_month=bm,
-                        birth_day=bd,
-                        use_fallback_phone=use_fallback_phone,
-                        capture_dir=capture_dir,
-                        job_id=current_job_id,
-                    )
+                    signup_kwargs: dict[str, object] = {
+                        "profile_id": t_pid,
+                        "dry_run": dry_run,
+                        "username": getattr(args, "username", ""),
+                        "display_name": getattr(args, "display_name", ""),
+                        "birth_year": by,
+                        "birth_month": bm,
+                        "birth_day": bd,
+                        "use_fallback_phone": use_fallback_phone,
+                        "capture_dir": capture_dir,
+                        "job_id": current_job_id,
+                    }
+                    if t_method == "google":
+                        signup_kwargs["method"] = "google"
+                    res = tt.signup_account(t_email, t_secret, pkg, **signup_kwargs)
             else:
                 from .login.instagram import INSTAGRAM as INSTAGRAM_PACKAGE, InstagramLogin
 
@@ -1683,6 +2146,12 @@ def cmd_account(args: argparse.Namespace, settings: Settings) -> int:
         emit({"t": "error", "job": current_job_id, "app": current_app, "action": action, "reason": f"{type(exc).__name__}: {exc}"})
         raise
     finally:
+        if prev_timeout is not None:
+            try:
+                restore_screen_timeout(phone, args.user, prev_timeout)
+            except Exception:  # noqa: BLE001
+                pass
+        health_stack.close()
         _cleanup_space(phone, screen=locals().get("screen"), restore_tz=True, allow_relink_past_limit=True)
 
 
@@ -1726,8 +2195,11 @@ def _ensure_vpn_up(phone, screen, user: int, emit, wait_s: float = 30.0) -> None
         if screen is not None:
             try:
                 _tap_start_if_present(screen, emit, phone=phone, user=user)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
         time.sleep(2.0)
     raise RobotError(f"VPN for user {user} did not wake up under lockdown")
 
@@ -1784,12 +2256,38 @@ def _poll_gmail_notification_code(phone, emit, wait_s: float = 45.0) -> str:
 
 def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings)
+    is_fake = isinstance(phone, FakePhone)
     screen = screen_for(phone, settings)
     journal = Journal(settings.db_path)
     job_id = args.job or f"post-{uuid.uuid4().hex[:8]}"
     journal.start_job(job_id, "post", payload={"user": args.user, "video": str(args.video)})
-    enter_space(phone, args.user)
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        screen=screen,
+        journal=journal,
+        job_id=job_id,
+        platform=args.platform,
+        is_fake=is_fake,
+    )
+    if not preflight.ok:
+        _close_preflight_resources(phone=phone, screen=screen, journal=journal)
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    )
     try:
+        enter_space(phone, args.user)
         if args.leakcheck:
             from .leakcheck import check_g2g, check_us
 
@@ -1809,7 +2307,7 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
 
         caption_text = args.caption
         if args.caption_file:
-            caption_text = Path(args.caption_file).read_text(encoding="utf-8")
+            caption_text = Path(args.caption_file).read_text(encoding="utf-8-sig")
         caption, tags = split_caption(caption_text)
         if args.hashtags:
             tags = [t.strip() for t in args.hashtags.split(",") if t.strip()]
@@ -1843,17 +2341,21 @@ def cmd_post(args: argparse.Namespace, settings: Settings) -> int:
                 phone, screen, journal, job_id, package=args.package or YOUTUBE_PACKAGE, user=args.user,
                 emit=emit, shots_dir=settings.shots_dir,
             )
-        try:
-            result = poster.post(spec, dry_run=args.dry_run)
-        except NeedsHuman as exc:
-            emit(exc.as_event())
-            journal.set_state(job_id, "needs_human")
-            return EXIT_NEEDS
+        result = poster.post(spec, dry_run=args.dry_run)
         journal.set_state(job_id, "done" if result.ok else result.outcome)
         emit(result.as_event())
         return EXIT_OK if result.ok or result.outcome == "dry_run" else EXIT_ERROR
+    except NeedsHuman as exc:
+        emit(exc.as_event())
+        journal.set_state(job_id, "needs_human")
+        return EXIT_NEEDS
     finally:
+        health_stack.close()
         _cleanup_space(phone, screen=locals().get("screen"), restore_tz=False, allow_relink_past_limit=False)
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def cmd_screen(args: argparse.Namespace, settings: Settings) -> int:
@@ -2153,7 +2655,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     from .g2g import G2GSitting
     from .sitting import Sitting, ensure_live_upload_sandwich, run as run_sitting
 
-    body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+    raw_sitting = Path(args.file).read_text(encoding="utf-8-sig") if args.file else sys.stdin.read().lstrip("\ufeff")
+    body = json.loads(raw_sitting)
     sitting = Sitting.from_json(body)
     if not getattr(args, "fake", False) and not getattr(args, "dry_run", False):
         ensure_live_upload_sandwich(sitting, body)
@@ -2175,6 +2678,35 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
     log.info("sitting start: screen attached (%.1fs)", time.monotonic() - started)
     chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token)
     journal = Journal(settings.db_path)
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=sitting.user,
+        emit_fn=emit,
+        screen=screen,
+        journal=journal,
+        job_id=sitting.job_id,
+        brand=sitting.brand,
+        is_fake=is_fake or isinstance(phone, FakePhone),
+    )
+    if not preflight.ok:
+        _cleanup_space(phone, screen=screen, restore_tz=False)
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_guard = health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=sitting.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if (is_fake or isinstance(phone, FakePhone)) else time.sleep,
+        )
+    )
     try:
         if sitting.user != 0:
             for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
@@ -2189,6 +2721,8 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 log.warning("sitting: could not set timezone %s: %s", target_tz, exc)
         if sitting.user is not None:
             enter_space(phone, sitting.user)
+            if not is_fake and not isinstance(phone, FakePhone) and sitting.user > 0:
+                reclaim_space_idle_bloat(phone, sitting.user, config=getattr(settings, "health", None))
             log.info("sitting start: in space %s (%.1fs)", sitting.user, time.monotonic() - started)
         def reattach():
             nonlocal screen
@@ -2200,6 +2734,7 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
                 except Exception:  # noqa: BLE001
                     pass
             screen = screen_for(phone, settings, input_driver=existing_driver)
+            health_guard.attach_screen(screen)
             return screen
 
         if sitting.user == 0:
@@ -2313,6 +2848,13 @@ def cmd_sitting(args: argparse.Namespace, settings: Settings) -> int:
             emit(stop.as_event())
         return EXIT_NEEDS
     finally:
+        if (
+            health_guard.system_anr_count > 0
+            or health_guard.healed_actions
+            or (health_guard.last_snapshot is not None and health_guard.last_snapshot.has_telemetry())
+        ):
+            emit({"t": "health_summary", **health_guard.summary()})
+        health_stack.close()
         _cleanup_space(phone, screen=screen, restore_tz=sitting.user != 0)
     return EXIT_OK if all(r.ok or r.outcome == "dry_run" for r in results) else EXIT_ERROR
 
@@ -2404,6 +2946,7 @@ def cmd_flush_space(args: argparse.Namespace, settings: Settings) -> int:
 
 def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     """Run one native Android account warmup session inside 00:00-05:00 WIB (never posts)."""
+    from .bridge_events import BridgeClient, WarmupBridgeSink
     from .vpn import ensure_standby_active, whitelist_doze
     from .warmup import InstagramWarmup, TikTokWarmup, WarmupSessionDriver, WarmupSpec, YouTubeWarmup
     from .warmup import creators
@@ -2417,7 +2960,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     )
     from .warmup.search_budget import default_ledger_path
 
-    body = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read())
+    raw_warmup = Path(args.file).read_text(encoding="utf-8-sig") if args.file else sys.stdin.read().lstrip("\ufeff")
+    body = json.loads(raw_warmup)
     as_day = getattr(args, "as_day", None)
     if as_day is not None:
         if int(as_day) < 1:
@@ -2456,7 +3000,51 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             elif event["t"] in seed_event_types:
                 seed_events.append(event)
 
+    outbox_path = None if (is_fake and settings.data_dir == REPO_ROOT / "data" and not settings.bridge_url) else settings.bridge_outbox_path
+    bridge_client = BridgeClient(settings.bridge_url, settings.bridge_token, outbox_path=outbox_path)
+    bridge_sink = WarmupBridgeSink(
+        bridge_client,
+        brand_id=spec.brand_id or spec.brand,
+        user=spec.user,
+        app=spec.platform,
+        job_id=spec.job_id,
+        profile_id=spec.profile_id,
+        day_index=spec.day_index,
+        target_watch_s=int(spec.targets.get("watch_time_s") or 0) or None,
+    )
     package = ""
+    driver = None
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=spec.user,
+        emit_fn=warmup_emit,
+        screen=screen,
+        journal=journal,
+        job_id=spec.job_id,
+        brand=spec.brand,
+        platform=spec.platform,
+        profile_id=spec.profile_id,
+        is_fake=is_fake,
+    )
+    if not preflight.ok:
+        _cleanup_space(phone, screen=screen, restore_tz=False, allow_relink_past_limit=True)
+        try:
+            journal.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=spec.user,
+            config=getattr(settings, "health", None),
+            emit=warmup_emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    )
     try:
         if spec.user != 0:
             for pkg in ("com.ss.android.ugc.trill", "com.google.android.youtube"):
@@ -2470,6 +3058,8 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         _wake_screen(phone)
         enter_space(phone, spec.user)
         if not is_fake:
+            if spec.user > 0:
+                reclaim_space_idle_bloat(phone, spec.user, config=getattr(settings, "health", None))
             restore_stock_ime(phone, spec.user)
         if spec.user == 0:
             if not is_fake and vpn_state(phone, 0).get("up"):
@@ -2514,8 +3104,15 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
             ensure_vpn=vpn_ok,
             shots_dir=settings.shots_dir,
             search_ledger_path=ledger_path,
+            query_memory_path=spec.query_memory_path or (None if is_fake else settings.query_memory_path),
+            watched_memory_path=spec.watched_memory_path or (None if is_fake else settings.watched_memory_path),
+            bridge_url=spec.bridge_url or ("" if is_fake else settings.bridge_url),
+            bridge_token="" if is_fake else settings.bridge_token,
+            bridge_outbox_path=spec.bridge_outbox_path or (None if is_fake else settings.bridge_outbox_path),
             sleep=(lambda _s: None) if is_fake else time.sleep,
+            bridge_sink=bridge_sink,
         )
+        bridge_sink.session_start(expected_handle=spec.account_handle)
         if spec.platform == "tiktok":
             worker = TikTokWarmup(driver, journal=journal)
         elif spec.platform == "instagram":
@@ -2589,23 +3186,52 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         if evidence is not None:
             event["first_post_evidence"] = evidence
         warmup_emit(event)
+        bridge_sink.on_runner_event(event)
         return EXIT_OK if result.ok else EXIT_ERROR
     except NeedsHuman as stop:
+        reason_code = getattr(stop, "kind", "needs_human") or "needs_human"
         emit({
             **stop.as_event(),
-            "reason_code": getattr(stop, "kind", "needs_human"),
+            "reason_code": reason_code,
             "profile_id": spec.profile_id,
             "platform": spec.platform,
             "brand": spec.brand,
         })
+        bridge_sink.session_end(
+            outcome="guard_fail" if reason_code in ("account_guard", "wrong_account", "needs_signup") else "needs_human",
+            watch_s=int(getattr(driver, "watch_s", 0) or 0),
+            videos_seen=int(getattr(driver, "videos_seen", 0) or 0),
+            likes=int(getattr(driver, "likes", 0) or 0),
+            saves=int(getattr(driver, "saves", 0) or 0),
+            follows=int(getattr(driver, "follows", 0) or 0),
+            subscribes=int(getattr(driver, "subscribes", 0) or 0),
+            comments=int(getattr(driver, "comments", 0) or 0),
+            off_niche_videos=int(getattr(driver, "off_niche_videos", 0) or 0),
+            handle=getattr(driver, "handle", None),
+            reason=str(stop),
+            reason_code=reason_code,
+            temp_c=getattr(driver, "last_battery_temp_c", None),
+        )
         journal.set_state(spec.job_id, "needs_human")
         return EXIT_NEEDS
+    except Exception as exc:
+        bridge_sink.session_end(
+            outcome="failed",
+            watch_s=int(getattr(driver, "watch_s", 0) or 0),
+            videos_seen=int(getattr(driver, "videos_seen", 0) or 0),
+            handle=getattr(driver, "handle", None),
+            reason=f"{type(exc).__name__}: {exc}",
+            reason_code="error",
+            temp_c=getattr(driver, "last_battery_temp_c", None),
+        )
+        raise
     finally:
         if seed_events:
             try:
                 journal.mark(spec.job_id, "warmup_seed_evidence", platform=spec.platform, detail={"events": seed_events})
             except sqlite3.Error:
                 log.warning("warmup: seed evidence could not be saved for %s", spec.job_id)
+        health_stack.close()
         _cleanup_space(
             phone,
             screen=screen,
@@ -2616,15 +3242,241 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
         )
 
 
+def cmd_swap_jobs(args: argparse.Namespace, settings: Settings) -> int:
+    """Poll ClipMaker bridge for queued slot-swap jobs (or run one explicit job) and switch accounts."""
+    from .bridge_events import BridgeClient, BridgeError
+    from .slot_swap import SWAP_APP_ORDER, run_queued_swap_jobs, run_swap_job
+    from .warmup import brand_files
+
+    bridge_url = (getattr(args, "bridge_url", "") or settings.bridge_url or "").strip()
+    bridge_token = (getattr(args, "bridge_token", "") or settings.bridge_token or "").strip()
+    is_fake = bool(getattr(args, "fake", False))
+    outbox_path = None if (is_fake and settings.data_dir == REPO_ROOT / "data" and not bridge_url) else settings.bridge_outbox_path
+    bridge = BridgeClient(bridge_url, bridge_token, outbox_path=outbox_path)
+    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token) if settings.chameleon_token else None
+
+    raw_app = (getattr(args, "app", "") or "all").strip().lower()
+    requested_apps: tuple[str, ...] | None = None
+    if raw_app and raw_app != "all":
+        requested_apps = tuple(a.strip() for a in raw_app.split(",") if a.strip())
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    lock_wait_s = float(getattr(args, "wait_lock", 60.0) or 60.0)
+    password_env = str(getattr(args, "password_env", "") or "").strip()
+
+    def _phone_factory():
+        phone, _ = build(args, settings, mode="swap")
+        scr = screen_for(phone, settings)
+        return phone, scr
+
+    local_file = (getattr(args, "file", "") or "").strip()
+    local_brand = (getattr(args, "brand", "") or "").strip()
+    if local_file or local_brand:
+        require_window("swap")
+        if local_file:
+            job = json.loads(Path(local_file).read_text(encoding="utf-8"))
+        else:
+            doc = brand_files.find_brand(local_brand)
+            if doc is None:
+                emit({"t": "error", "reason": f"brand file not found for {local_brand!r}"})
+                return EXIT_ERROR
+            user_val = getattr(args, "user", None)
+            if user_val is None:
+                user_val = (doc.get("device") or {}).get("phone_space_user")
+            job = {
+                "job_id": (getattr(args, "job_id", "") or f"swap-local-{uuid.uuid4().hex[:8]}"),
+                "brand_id": doc["brand_id"],
+                "user": user_val,
+            }
+        lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
+        try:
+            lock.acquire(wait_s=lock_wait_s)
+        except LockHeld as exc:
+            emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
+            return EXIT_LOCKED
+        journal: Journal | None = None
+        try:
+            try:
+                write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "running", "pid": os.getpid()})
+            except OSError as exc:
+                log.warning("could not write running status.json: %s", exc)
+            phone, scr = _phone_factory()
+            journal = Journal(settings.db_path)
+            outcome = run_swap_job(
+                job,
+                phone=phone,
+                screen=scr,
+                settings=settings,
+                journal=journal,
+                chameleon=chameleon,
+                bridge=bridge,
+                emit=emit,
+                requested_apps=requested_apps,
+                dry_run=dry_run,
+                report_to_bridge=bool(local_file and job.get("job_id") and bridge.configured),
+                password_env=password_env,
+                sleep=(lambda _s: None) if is_fake else time.sleep,
+            )
+            emit(outcome.as_event())
+            if outcome.state == "needs_you":
+                return EXIT_NEEDS
+            if outcome.state == "failed":
+                return EXIT_ERROR
+            return EXIT_OK
+        finally:
+            if journal is not None:
+                try:
+                    journal.close()
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("could not close swap journal: %s", exc)
+            try:
+                lock.release()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not release phone lock: %s", exc)
+            try:
+                write_status(settings.data_dir / "status.json", {"job": "swap-jobs", "state": "idle"})
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not write idle status.json: %s", exc)
+
+    if not bridge.configured:
+        emit({"t": "error", "reason": "CLIPMAKER_BRIDGE_URL is not configured (or pass --bridge-url / --brand / --file)"})
+        return EXIT_ERROR
+
+    try:
+        outcomes = run_queued_swap_jobs(
+            settings=settings,
+            bridge=bridge,
+            phone_factory=_phone_factory,
+            chameleon=chameleon,
+            emit=emit,
+            requested_apps=requested_apps,
+            job_id_filter=(getattr(args, "job_id", "") or "").strip(),
+            dry_run=dry_run,
+            lock_wait_s=lock_wait_s,
+            password_env=password_env,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    except LockHeld as exc:
+        emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
+        return EXIT_LOCKED
+    except BridgeError as exc:
+        emit({"t": "error", "reason_code": "bridge_unreachable", "reason": str(exc)})
+        return EXIT_ERROR
+
+    if any(o.state == "failed" for o in outcomes):
+        return EXIT_ERROR
+    if any(o.state == "needs_you" for o in outcomes):
+        return EXIT_NEEDS
+    return EXIT_OK
+
+
+def cmd_guard_check(args: argparse.Namespace, settings: Settings) -> int:
+    """Read-only phone account guard check across TikTok, Instagram, and YouTube for one brand."""
+    from .bridge_events import BridgeClient
+    from .slot_swap import SWAP_APP_ORDER, run_guard_check
+
+    bridge_url = (getattr(args, "bridge_url", "") or settings.bridge_url or "").strip()
+    bridge_token = (getattr(args, "bridge_token", "") or settings.bridge_token or "").strip()
+    is_fake = bool(getattr(args, "fake", False))
+    outbox_path = None if (is_fake and settings.data_dir == REPO_ROOT / "data" and not bridge_url) else settings.bridge_outbox_path
+    bridge = BridgeClient(bridge_url, bridge_token, outbox_path=outbox_path)
+    chameleon = Chameleon(settings.chameleon_url, settings.chameleon_token) if settings.chameleon_token else None
+
+    raw_app = (getattr(args, "app", "") or "all").strip().lower()
+    apps = SWAP_APP_ORDER if raw_app in ("", "all") else tuple(a.strip() for a in raw_app.split(",") if a.strip())
+
+    phone, _ = build(args, settings, mode="swap")
+    scr = screen_for(phone, settings)
+    try:
+        results = run_guard_check(
+            brand_ref=args.brand,
+            user=getattr(args, "user", None),
+            apps=apps,
+            phone=phone,
+            screen=scr,
+            settings=settings,
+            chameleon=chameleon,
+            bridge=bridge,
+            emit=emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
+    except NonRecoverableStop as stop:
+        emit(stop.as_event())
+        return EXIT_NEEDS
+    except NeedsHuman as nh:
+        emit(nh.as_event())
+        return EXIT_NEEDS
+    all_ok = bool(results) and all(r.ok for r in results)
+    emit({
+        "t": "guard_check_done",
+        "brand": args.brand,
+        "ok": all_ok,
+        "results": [
+            {
+                "app": r.platform,
+                "user": r.user,
+                "ok": r.ok,
+                "expected_handle": r.expected_handle,
+                "actual_handle": r.actual_handle,
+                "reason": r.reason,
+                "detail": r.detail,
+            }
+            for r in results
+        ],
+    })
+    return EXIT_OK if all_ok else EXIT_NEEDS
+
+
+def cmd_flush_outbox(args: argparse.Namespace, settings: Settings) -> int:
+    """Deliver queued events from data/bridge_outbox.jsonl to ClipMaker bridge (no phone, any time)."""
+    from .bridge_events import BridgeClient
+
+    bridge_url = (getattr(args, "bridge_url", "") or settings.bridge_url or "").strip()
+    bridge_token = (getattr(args, "bridge_token", "") or settings.bridge_token or "").strip()
+    bridge = BridgeClient(bridge_url, bridge_token, outbox_path=settings.bridge_outbox_path)
+    sent, remaining = bridge.flush_outbox()
+    emit({
+        "t": "bridge_outbox",
+        "configured": bridge.configured,
+        "sent": sent,
+        "remaining": remaining,
+    })
+    return EXIT_OK if remaining == 0 else EXIT_ERROR
+
+
 def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
     """Read a post's views from its own profile (PLAN section 6.8): the newest tile's play count."""
     from .views import read_views
 
     phone, _ = build(args, settings)
+    is_fake = isinstance(phone, FakePhone)
     _wake_screen(phone)
     screen = screen_for(phone, settings)
     package = tiktok_package(args.user) if args.platform == "tiktok" else (
         "com.instagram.android" if args.platform == "instagram" else ""
+    )
+    preflight = _run_preflight_health(
+        phone,
+        settings,
+        target_user=args.user,
+        emit_fn=emit,
+        screen=screen,
+        platform=args.platform,
+        is_fake=is_fake,
+    )
+    if not preflight.ok:
+        _cleanup_space(phone, screen=screen, restore_tz=False, allow_relink_past_limit=True)
+        return EXIT_NEEDS
+    health_stack = ExitStack()
+    health_stack.enter_context(
+        attach_in_run_health_guard(
+            phone,
+            screen,
+            target_user=args.user,
+            config=getattr(settings, "health", None),
+            emit=emit,
+            sleep=(lambda _s: None) if is_fake else time.sleep,
+        )
     )
     try:
         if args.user != 0:
@@ -2641,7 +3493,11 @@ def cmd_views(args: argparse.Namespace, settings: Settings) -> int:
                 emit({"t": "views", "upload_id": args.upload_id, "views": None, "reason": str(exc)})
                 return EXIT_ERROR
         views = read_views(phone, screen, args.platform, args.user)
+    except NeedsHuman as stop:
+        emit(stop.as_event())
+        return EXIT_NEEDS
     finally:
+        health_stack.close()
         _cleanup_space(
             phone,
             screen=screen,
@@ -2768,6 +3624,14 @@ def parser() -> argparse.ArgumentParser:
     d.add_argument("--warmup", action="store_true", help="check against the 00:00-05:00 WIB warmup window")
     d.set_defaults(func=cmd_doctor)
 
+    hl = sub.add_parser("health", help="read-only phone health preflight (RAM, swap, loadavg, uptime, top CPU, ANR, temp)")
+    hl.add_argument("--user", type=int, default=None, help="optional target robot user (10-12) for opt-in --heal")
+    hl.add_argument("--heal", action="store_true", help="allow safe robot-space self-heal + cool-down retries (never touches User 0)")
+    hl.add_argument("--warmup", action="store_true", help="check against the 00:00-05:00 WIB warmup window")
+    hl.add_argument("--account", action="store_true", help="check against the 10:00-23:30 WIB account window")
+    hl.add_argument("--no-lock", action="store_true", help="skip taking PhoneLock (caller already holds the lock)")
+    hl.set_defaults(func=cmd_health)
+
     w = sub.add_parser("window", help="is the robot inside 06:00-10:00 WIB?")
     w.add_argument("--warmup", action="store_true", help="check the 00:00-05:00 WIB warmup window instead")
     w.set_defaults(func=cmd_window)
@@ -2822,6 +3686,12 @@ def parser() -> argparse.ArgumentParser:
     lo.add_argument("--profile-id", required=True)
     lo.add_argument("--email", default="", help="the login name; Chameleon's assigned email when omitted")
     lo.add_argument("--package", default="", help="the app package; each platform picks its own by default")
+    lo.add_argument(
+        "--method",
+        choices=("auto", "email", "google", "google-signin"),
+        default="auto",
+        help="TikTok sign-in method (auto checks account record for google-signin, else email + code)",
+    )
     lo.add_argument("--code", default="")
     lo.add_argument("--code-file", default="", help="read the 6-digit code from this file when the app asks (it may not exist yet)")
     lo.add_argument("--job", default="")
@@ -2839,6 +3709,12 @@ def parser() -> argparse.ArgumentParser:
     ac_li.add_argument("--profile-id", default="")
     ac_li.add_argument("--password-env", default="ROBOT_TEST_PASSWORD")
     ac_li.add_argument("--package", default="")
+    ac_li.add_argument(
+        "--method",
+        choices=("auto", "email", "google", "google-signin"),
+        default="auto",
+        help="TikTok login method (auto checks account record for google-signin, else email + code)",
+    )
     ac_li.add_argument("--code", default="")
     ac_li.add_argument("--code-file", default="")
     ac_li.add_argument("--switch", action="store_true", help="log out first if another account is active")
@@ -2856,6 +3732,12 @@ def parser() -> argparse.ArgumentParser:
     ac_sw.add_argument("--expected-handle", default="")
     ac_sw.add_argument("--password-env", default="ROBOT_TEST_PASSWORD")
     ac_sw.add_argument("--package", default="")
+    ac_sw.add_argument(
+        "--method",
+        choices=("auto", "email", "google", "google-signin"),
+        default="auto",
+        help="TikTok login method (auto checks account record for google-signin; Instagram keeps email + code)",
+    )
     ac_sw.add_argument("--code", default="")
     ac_sw.add_argument("--code-file", default="")
     ac_sw.add_argument("--no-ensure-gmail", dest="ensure_gmail", action="store_false")
@@ -2876,6 +3758,12 @@ def parser() -> argparse.ArgumentParser:
     ac_su.add_argument("--birth-day", type=int, default=None)
     ac_su.add_argument("--use-fallback-phone", action="store_true", help="fill saved fallback phone number if signup hits a phone wall")
     ac_su.add_argument("--package", default="")
+    ac_su.add_argument(
+        "--method",
+        choices=("auto", "email", "google", "google-signin"),
+        default="auto",
+        help="TikTok signup method (auto checks account record for google-signin, else email + code)",
+    )
     ac_su.add_argument("--code", default="")
     ac_su.add_argument("--code-file", default="")
     ac_su.add_argument("--capture-fixtures", action="store_true")
@@ -2902,6 +3790,18 @@ def parser() -> argparse.ArgumentParser:
     ac_ga.add_argument("--dry-run", action="store_true")
     ac_ga.add_argument("--job", default="")
     ac_ga.set_defaults(func=cmd_account)
+
+    ac_ma = ac_sub.add_parser("make-alias", help="generate a random @devloop.store alias, save it, and link to a brand")
+    ac_ma.add_argument("--platform", choices=("tiktok", "instagram", "both"), required=True)
+    ac_ma.add_argument("--brand-id", default="")
+    ac_ma.add_argument("--brand-name", default="")
+    ac_ma.add_argument("--profile-id", default="", help="platform profile id when --platform is tiktok or instagram")
+    ac_ma.add_argument("--tiktok-profile-id", default="")
+    ac_ma.add_argument("--instagram-profile-id", default="")
+    ac_ma.add_argument("--handle", default="")
+    ac_ma.add_argument("--notes", default="")
+    ac_ma.add_argument("--no-chameleon", action="store_true", help="skip Chameleon HTTP API and link in local registry only")
+    ac_ma.set_defaults(func=cmd_account)
 
     po = sub.add_parser("post", help="post one clip")
     po.add_argument("platform", choices=("tiktok", "instagram", "youtube"))
@@ -2941,6 +3841,32 @@ def parser() -> argparse.ArgumentParser:
     wm.add_argument("--as-day", type=int, default=None, help="run warmup as Day N (allowed ONLY for caps.test_brand=true)")
     wm.add_argument("--sample-feed-niche", action="store_true", help="collect an extra niche sample after a completed warmup")
     wm.set_defaults(func=cmd_warmup)
+
+    sj = sub.add_parser("swap-jobs", help="run queued phone slot swap jobs from ClipMaker bridge (blocked 05:30-10:00 WIB)")
+    sj.add_argument("--bridge-url", default="", help="ClipMaker bridge base URL (defaults to CLIPMAKER_BRIDGE_URL)")
+    sj.add_argument("--bridge-token", default="", help="ClipMaker bridge bearer token (defaults to CLIPMAKER_BRIDGE_TOKEN)")
+    sj.add_argument("--file", default="", help="local swap job JSON file (skips bridge polling)")
+    sj.add_argument("--brand", default="", help="run a local slot swap for this brand_id or alias")
+    sj.add_argument("--user", type=int, default=None, help="Android user id for --brand (defaults to brand file slot)")
+    sj.add_argument("--app", default="all", help="app filter: all, youtube, tiktok, instagram, or comma-separated")
+    sj.add_argument("--job-id", default="", help="optional bridge swap job_id filter")
+    sj.add_argument("--dry-run", action="store_true", help="walk account switches without submitting or mutating bridge")
+    sj.add_argument("--wait-lock", type=float, default=60.0, help="seconds to wait for shared PhoneLock")
+    sj.add_argument("--password-env", default="", help="optional fallback env var name for test passwords")
+    sj.set_defaults(func=cmd_swap_jobs)
+
+    gc = sub.add_parser("guard-check", help="read-only account guard check for a brand in its Android space")
+    gc.add_argument("--brand", required=True, help="brand_id or alias")
+    gc.add_argument("--user", type=int, default=None, help="Android user id (defaults to brand file phone_space_user)")
+    gc.add_argument("--app", default="all", help="all, tiktok, instagram, youtube, or comma-separated")
+    gc.add_argument("--bridge-url", default="", help="ClipMaker bridge base URL")
+    gc.add_argument("--bridge-token", default="", help="ClipMaker bridge bearer token")
+    gc.set_defaults(func=cmd_guard_check)
+
+    fo = sub.add_parser("flush-outbox", help="send queued phone events from data/bridge_outbox.jsonl to ClipMaker bridge")
+    fo.add_argument("--bridge-url", default="", help="ClipMaker bridge base URL")
+    fo.add_argument("--bridge-token", default="", help="ClipMaker bridge bearer token")
+    fo.set_defaults(func=cmd_flush_outbox)
 
     bd = sub.add_parser("brand", help="the robot's own brand/space registry")
     bd.add_argument("action", choices=("add", "list"))
@@ -3003,10 +3929,13 @@ def main(argv: list[str] | None = None) -> int:
     settings.ensure_dirs()
     setup(settings.logs_dir)
 
-    if args.command in ("doctor", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "keyboard-calibrate", "clean-traces"):
+    skip_account_guard = args.command == "account" and getattr(args, "account_action", "") == "make-alias"
+    if args.command in ("doctor", "health", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "zone", "leak", "warmup", "guard-check", "keyboard-calibrate", "clean-traces") and not skip_account_guard:
         if args.command == "warmup" or getattr(args, "warmup", False):
             window_mode = "warmup"
-        elif args.command in ("account", "keyboard-calibrate", "clean-traces"):
+        elif args.command == "guard-check":
+            window_mode = "swap"
+        elif args.command in ("account", "keyboard-calibrate", "clean-traces") or getattr(args, "account", False):
             window_mode = "account"
         else:
             window_mode = "post"
@@ -3019,10 +3948,10 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
     needs_lock = args.command in (
-        "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
-        "setup-next", "release", "zone", "leak", "leave-space", "warmup", "views", "keyboard-calibrate", "clean-traces"
-    )
-    if args.command == "screen" and (
+        "health", "provision", "login", "account", "post", "screen", "sitting", "flush-space", "vpn", "vpn-check",
+        "setup-next", "release", "zone", "leak", "leave-space", "warmup", "guard-check", "views", "keyboard-calibrate", "clean-traces"
+    ) and not skip_account_guard
+    if args.command in ("screen", "health") and (
         getattr(args, "no_lock", False) or os.environ.get("ROBOTAPP_LOCK_HELD", "").strip().lower() in ("1", "true", "yes")
     ):
         needs_lock = False
@@ -3051,6 +3980,10 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", exc)
         emit({"t": "error", "reason_code": "outside_window", "reason": str(exc)})
         return EXIT_OUTSIDE
+    except LockHeld as exc:
+        log.error("%s", exc)
+        emit({"t": "error", "reason_code": "lock_held", "reason": str(exc)})
+        return EXIT_LOCKED
     except Exception as exc:  # noqa: BLE001 - the CLI is the top level: report, never traceback at the user
         log.exception("unexpected error")
         emit({"t": "error", "reason": f"{type(exc).__name__}: {exc}"})

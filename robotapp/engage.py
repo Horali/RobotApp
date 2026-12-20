@@ -126,6 +126,21 @@ def is_popup_overlay_text(text: str) -> bool:
     return bool(low and any(p in low for p in _ENGAGE_POPUP_PHRASES))
 
 
+_SYSTEM_ANR_OVERLAY_RE = re.compile(
+    r"\b(?:process\s+system|system\s*ui|systemui|android\s+system|system_server|system|android)\s+(?:isn't|not)\s+responding\b"
+)
+
+
+def is_system_anr_overlay_text(text: str) -> bool:
+    """True when OCR text shows a system / SystemUI ANR dialog."""
+    low = " ".join((text or "").lower().replace("\u2019", "'").split())
+    if not low or not any(p in low for p in ("isn't responding", "not responding")):
+        return False
+    if _SYSTEM_ANR_OVERLAY_RE.search(low):
+        return True
+    return any(m in low for m in ("process system", "system ui", "systemui", "android system", "system_server"))
+
+
 def _is_distinctive_overlay_text(text: str) -> bool:
     """True when `text` contains real video-specific caption/creator text, not just static nav/chrome words."""
     tokens = [tok for tok in (text or "").lower().split() if len(tok) >= 2 and tok not in _STATIC_CHROME_WORDS]
@@ -609,7 +624,10 @@ def engage_detailed(
             return min(cap_rem, w_rem) if w_rem is not None else cap_rem
 
         # Auto-escape TikTok LIVE screens and blocking system/app popups BEFORE dwelling.
-        _, _, cur_live, cur_popup = _fingerprint_meta(last_fp)
+        health_guard = getattr(phone, "health_guard", None) or getattr(screen, "health_guard", None)
+        if health_guard is not None and callable(getattr(health_guard, "check_periodic", None)):
+            health_guard.check_periodic(allow_heal=(upload_done_fn is None))
+        _, cur_text, cur_live, cur_popup = _fingerprint_meta(last_fp)
         if cur_live:
             escaped = escape_tiktok_live_if_needed(
                 phone,
@@ -629,20 +647,45 @@ def engage_detailed(
                     time.sleep(pause_s)
                 try:
                     last_fp = probe()
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
                     last_fp = None
                 continue
         if cur_popup:
-            log.warning("engage: detected popup/ANR overlay on screen; dismissing with Back")
+            from .health import is_system_anr_focus
+
+            sys_anr = is_system_anr_overlay_text(cur_text)
+            if not sys_anr and health_guard is not None and hasattr(phone, "focused_window"):
+                try:
+                    sys_anr = is_system_anr_focus(phone.focused_window() or "")
+                except Exception as exc:  # noqa: BLE001
+                    from .adb import _is_fatal_adb_guard
+
+                    if _is_fatal_adb_guard(exc):
+                        raise
+                    sys_anr = False
+            log.warning(
+                "engage: detected %s overlay on screen; dismissing safely with Back",
+                "system ANR" if sys_anr else "popup/ANR",
+            )
             _press_back_stealth(phone, screen)
             stats.popup_escapes += 1
             consecutive_stuck = 0
             pause_s = min(_cap_left(), 0.8)
             if pause_s > 0:
                 time.sleep(pause_s)
+            if sys_anr and health_guard is not None and callable(getattr(health_guard, "record_system_anr", None)):
+                health_guard.record_system_anr("engage_popup", cur_text or "system ANR overlay")
             try:
                 last_fp = probe()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 last_fp = None
             continue
 

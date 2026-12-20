@@ -1,0 +1,970 @@
+{
+  "schema_version": 1,
+  "brand_id": "a3fbbea9b9fb493bb1473577aa94ad95",
+  "brand_key": "a3fbbea9",
+  "name": "vtubers Clips",
+  "aliases": [
+    "vtubers clips",
+    "vtubers"
+  ],
+  "kind": "niche",
+  "owner": "queen_hora",
+  "notes": "Test brand on Infinix User 11 + Chameleon profiles; uncapped per owner policy (2026-12-15).",
+  "niche": {
+    "topic": "vtubers",
+    "gaming": false,
+    "keywords": [
+      "vtuber",
+      "vtubers",
+      "hololive",
+      "nijisanji",
+      "vtuber debut",
+      "vtuber clips",
+      "vtubing",
+      "envtuber",
+      "jpvtuber",
+      "idvtuber",
+      "holostars",
+      "holomem",
+      "holomems",
+      "holomyth",
+      "holoadvent",
+      "holojustice",
+      "holopromise",
+      "holocouncil",
+      "holocure",
+      "hologra",
+      "holofes",
+      "holoexpo",
+      "holox",
+      "holoro",
+      "holoen",
+      "holojp",
+      "holoid",
+      "holotori",
+      "hololive production",
+      "hololive english",
+      "hololive indonesia",
+      "hololive gamers",
+      "hololive dev_is",
+      "hololive regloss",
+      "hololive flow glow",
+      "nijien",
+      "nijijp",
+      "vshojo",
+      "phase connect",
+      "phaseconnect",
+      "vspo",
+      "neoporte",
+      "kronies",
+      "ホロライブ",
+      "ホロスタ",
+      "ホロスターズ",
+      "ホロメン",
+      "ホロぐら",
+      "ホロライブ切り抜き",
+      "にじさんじ",
+      "にじさんじ切り抜き",
+      "ぶいすぽ",
+      "ぶいすぽっ",
+      "ぶいすぽ切り抜き",
+      "ネオポルテ",
+      "ブイチューバー",
+      "バーチャルyoutuber",
+      "vチューバー",
+      "vtuber切り抜き",
+      "vチューバー切り抜き",
+      "ホロ切り抜き",
+      "tokino sora",
+      "ときのそら",
+      "robocosan",
+      "ロボ子さん",
+      "sakura miko",
+      "さくらみこ",
+      "hoshimachi suisei",
+      "星街すいせい",
+      "azki",
+      "aki rosenthal",
+      "アキ・ローゼンタール",
+      "akai haato",
+      "赤井はあと",
+      "haachama",
+      "はあちゃま",
+      "shirakami fubuki",
+      "白上フブキ",
+      "natsuiro matsuri",
+      "夏色まつり",
+      "nakiri ayame",
+      "百鬼あやめ",
+      "yuzuki choco",
+      "癒月ちょこ",
+      "oozora subaru",
+      "大空スバル",
+      "ookami mio",
+      "大神ミオ",
+      "nekomata okayu",
+      "okayu nekomata",
+      "猫又おかゆ",
+      "inugami korone",
+      "korone inugami",
+      "戌神ころね",
+      "usada pekora",
+      "兎田ぺこら",
+      "pekora",
+      "shiranui flare",
+      "不知火フレア",
+      "shirogane noel",
+      "白銀ノエル",
+      "houshou marine",
+      "宝鐘マリン",
+      "tsunomaki watame",
+      "角巻わため",
+      "tokoyami towa",
+      "常闇トワ",
+      "himemori luna",
+      "姫森ルーナ",
+      "kiryu coco",
+      "桐生ココ",
+      "amane kanata",
+      "天音かなた",
+      "yukihana lamy",
+      "雪花ラミィ",
+      "momosuzu nene",
+      "桃鈴ねね",
+      "shishiro botan",
+      "獅白ぼたん",
+      "omaru polka",
+      "尾丸ポルカ",
+      "laplus darknesss",
+      "la+ darknesss",
+      "ラプラス・ダークネス",
+      "takane lui",
+      "鷹嶺ルイ",
+      "hakui koyori",
+      "博衣こより",
+      "sakamata chloe",
+      "沙花叉クロヱ",
+      "kazama iroha",
+      "風真いろは",
+      "murasaki shion",
+      "紫咲シオン",
+      "minato aqua",
+      "湊あくあ",
+      "otonose kanade",
+      "音乃瀬奏",
+      "音乃濑奏",
+      "ichijou ririka",
+      "一条莉々華",
+      "juufuutei raden",
+      "儒烏風亭らでん",
+      "todoroki hajime",
+      "轟はじめ",
+      "isaki riona",
+      "響咲リオナ",
+      "koganei niko",
+      "虎金妃笑虎",
+      "mizumiya su",
+      "水宮枢",
+      "rindo chihaya",
+      "輪堂千速",
+      "kikirara vivi",
+      "綺々羅々ヴィヴィ",
+      "suzuna tsuzuri",
+      "鈴鳴つづり",
+      "hyakuto kyoko",
+      "百灯キョーコ",
+      "achichi mela",
+      "熱千めら",
+      "sorashina sopia",
+      "宙科そぴあ",
+      "ayunda risu",
+      "アユンダ・リス",
+      "moona hoshinova",
+      "ムーナ・ホシノヴァ",
+      "airani iofifteen",
+      "アイラニ・イオフィフティーン",
+      "kureiji ollie",
+      "クレイジー・オリー",
+      "anya melfissa",
+      "アーニャ・メルフィッサ",
+      "pavolia reine",
+      "パヴォリア・レイネ",
+      "vestia zeta",
+      "ベスティア・ゼータ",
+      "kaela kovalskia",
+      "カエラ・コヴァルスキア",
+      "kobo kanaeru",
+      "こぼ・かなえる",
+      "mori calliope",
+      "森カリオペ",
+      "takanashi kiara",
+      "小鳥遊キアラ",
+      "ninomae ina'nis",
+      "ninomae inanis",
+      "一伊那尓栖",
+      "gawr gura",
+      "がうる・ぐら",
+      "watson amelia",
+      "ワトソン・アメリア",
+      "ouro kronii",
+      "オーロ・クロニー",
+      "kronii",
+      "hakos baelz",
+      "ハコス・ベールズ",
+      "baelz",
+      "nanashi mumei",
+      "七詩ムメイ",
+      "ceres fauna",
+      "セレス・ファウナ",
+      "shiori novella",
+      "シオリ・ノヴェラ",
+      "koseki bijou",
+      "古石ビジュー",
+      "biboo",
+      "nerissa ravencroft",
+      "ネリッサ・レイヴンクロフト",
+      "fuwawa abyssgard",
+      "フワワ・アビスガード",
+      "mococo abyssgard",
+      "モココ・アビスガード",
+      "fuwamoco",
+      "fuwawa",
+      "mococo",
+      "elizabeth rose bloodflame",
+      "エリザベス・ローズ・ブラッドフレイム",
+      "gigi murin",
+      "ジジ・ムリン",
+      "cecilia immergreen",
+      "セシリア・イマーグリーン",
+      "raora panthera",
+      "ラオーラ・パンテーラ",
+      "raora",
+      "chibidoki",
+      "ironmouse",
+      "dokibird",
+      "zentreya",
+      "filian",
+      "shylily",
+      "bipsquamp",
+      "neuro-sama",
+      "neurosama",
+      "henya the genius",
+      "kson",
+      "mikeneko",
+      "vox akuma",
+      "luca kaneshiro",
+      "ike eveland",
+      "shu yamino",
+      "mysta rias",
+      "elira pendora",
+      "pomu rainpuff",
+      "finana ryugu",
+      "selen tatsuki",
+      "scarle yonaguni",
+      "pekomiko",
+      "okakoro",
+      "takamori",
+      "baerys",
+      "kronmei",
+      "autofister",
+      "oll13k",
+      "fbkfoxhololive",
+      "lizrose_holoen"
+    ],
+    "search_queries": [
+      "vtubers",
+      "vtuber clips funny moments",
+      "vtuber karaoke stream",
+      "new vtuber debut",
+      "vtuber gaming highlights"
+    ],
+    "anchor_queries": [
+      "vtubers"
+    ],
+    "instagram_start_urls": [],
+    "main_creator": {
+      "name": "vtubers",
+      "handle": ""
+    },
+    "fan_pages": [
+      {
+        "name": "Momenzu",
+        "handle": "momenzuvt"
+      },
+      {
+        "name": "PebbleSonaa",
+        "handle": "pebblesonaa"
+      },
+      {
+        "name": "SimpostingCh",
+        "handle": "simpostingch"
+      },
+      {
+        "name": "Takopon Clips",
+        "handle": "takoponclips"
+      },
+      {
+        "name": "Kowkarot",
+        "handle": "Kowkarot"
+      },
+      {
+        "name": "Sushi Clips",
+        "handle": "SushiHololiveClips"
+      },
+      {
+        "name": "Vtube Tengoku",
+        "handle": "VTengoku"
+      },
+      {
+        "name": "Ahoy VTuber",
+        "handle": "AhoyVTuber"
+      },
+      {
+        "name": "Sashimi Clips",
+        "handle": "SashimiClips"
+      }
+    ],
+    "related_creators": [
+      {
+        "name": "hololive",
+        "handle": ""
+      },
+      {
+        "name": "NIJISANJI",
+        "handle": ""
+      }
+    ],
+    "compound_roots": [
+      "vtuber",
+      "vtubing",
+      "hololive",
+      "nijisanji",
+      "holostars",
+      "vshojo",
+      "phaseconnect",
+      "holocure",
+      "fuwamoco",
+      "fuwawa",
+      "mococo",
+      "pekora",
+      "kronii",
+      "biboo",
+      "chibidoki",
+      "ironmouse",
+      "dokibird",
+      "zentreya",
+      "shylily",
+      "haachama",
+      "mikeneko",
+      "bipsquamp",
+      "kosekibijou",
+      "moricalliope",
+      "gawrgura",
+      "ourokronii",
+      "hakosbaelz",
+      "takanashikiara",
+      "ninomaeinanis",
+      "shiorinovella",
+      "nerissaravencroft",
+      "elizabethrosebloodflame",
+      "erbloodflame",
+      "gigimurin",
+      "ceciliaimmergreen",
+      "raorapanthera",
+      "kobokanaeru",
+      "kureijiollie",
+      "vestiazeta",
+      "kaelakovalskia",
+      "moonahoshinova",
+      "ayundarisu",
+      "airaniiofifteen",
+      "pavoliareine",
+      "anyamelfissa",
+      "hoshimachisuisei",
+      "usadapekora",
+      "houshoumarine",
+      "sakuramiko",
+      "shirakamifubuki",
+      "nekomataokayu",
+      "inugamikorone",
+      "sakamatachloe",
+      "robocosan",
+      "momosuzunene",
+      "oozorasubaru",
+      "hakuikoyori",
+      "takanelui",
+      "kazamairoha",
+      "yukihanalamy",
+      "shishirobotan",
+      "omarupolka",
+      "tsunomakiwatame",
+      "tokoyamitowa",
+      "himemoriluna",
+      "nakiriayame",
+      "ookamimio",
+      "tokinosora",
+      "suzunatsuzuri",
+      "rindochihaya",
+      "otonosekanade",
+      "juufuuteiraden",
+      "kikiraravivi",
+      "isakiriona",
+      "koganeiniko",
+      "mizumiyasu",
+      "ichijouririka",
+      "todorokihajime",
+      "momenzuvt",
+      "pebblesonaa",
+      "simpostingch",
+      "hiodoshiao",
+      "tsukumosana",
+      "samekosaba",
+      "niminightmare",
+      "dooby3d",
+      "mintfantome",
+      "v4mirai",
+      "pipkinpippa",
+      "rinpenrose",
+      "shigureui",
+      "kizunaai",
+      "vedal987",
+      "holoflowglow",
+      "holodevis",
+      "irysholoen"
+    ],
+    "fan_handle_patterns": [
+      "(?<![a-z0-9])holo(?:clips?|shorts?|shortclips?|fans?|live|stars?|mems?|memes?|cure|fes|expo|myth|advent|justice|promise|council|gamers|regloss|flowglow|devis|earth|tori|daily|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+      "(?<![a-z0-9])holocuts?(?![a-z])",
+      "(?<![a-z0-9])hologra(?![a-z])",
+      "holo(?:en|jp|id|pro|prod|x|ch|tl)(?:clips?|fans?|official|vt)?[0-9]*$",
+      "(?<![a-z0-9])niji(?:clips?|shorts?|fans?|sanji|live|daily|moments?|news|edits?|subs?|highlights?)[a-z0-9]*",
+      "(?<![a-z0-9])nijicuts?(?![a-z])",
+      "niji(?:en|jp|id|tl)(?:clips?|fans?|official|vt)?[0-9]*$"
+    ],
+    "cooccur_groups": [
+      [
+        "ina",
+        "kiara",
+        "calli",
+        "calliope",
+        "gura",
+        "irys",
+        "kronii",
+        "baelz",
+        "mumei",
+        "fauna",
+        "shiori",
+        "biboo",
+        "bijou",
+        "nerissa",
+        "fuwawa",
+        "mococo",
+        "raora",
+        "gigi",
+        "murin",
+        "cecilia",
+        "bloodflame"
+      ],
+      [
+        "risu",
+        "moona",
+        "iofi",
+        "ollie",
+        "zeta",
+        "kaela",
+        "kobo"
+      ],
+      [
+        "pekora",
+        "miko",
+        "suisei",
+        "fubuki",
+        "mio",
+        "okayu",
+        "korone",
+        "watame",
+        "towa",
+        "lamy",
+        "botan",
+        "polka",
+        "laplus",
+        "koyori",
+        "iroha",
+        "ayame",
+        "haachama",
+        "raden",
+        "chihaya",
+        "tsuzuri",
+        "roboco",
+        "shion",
+        "kanata",
+        "nene",
+        "kanade",
+        "ririka",
+        "hajime",
+        "riona"
+      ]
+    ],
+    "ocr_confusable_roots": [
+      "hololive",
+      "vtuber",
+      "vtubers",
+      "nijisanji",
+      "biboo",
+      "pekora",
+      "kronii",
+      "fuwawa",
+      "mococo",
+      "fuwamoco",
+      "baelz",
+      "raora",
+      "chibidoki",
+      "ironmouse",
+      "dokibird",
+      "robocosan",
+      "bipsquamp"
+    ],
+    "camel_split_allowed_short": [
+      "baelz",
+      "biboo",
+      "fuwawa",
+      "kronii",
+      "mococo",
+      "pekora",
+      "raora"
+    ],
+    "platform_seeds": {
+      "tiktok": [
+        {
+          "name": "hololive",
+          "handle": "suisei_hosimati_hololive",
+          "role": "related",
+          "alternate_handles": [
+            "hololive_official",
+            "hololive_en",
+            "hololiveid_official",
+            "houshoumarine_hololivejp",
+            "nekomataokayu_hololive",
+            "fbkfoxhololive",
+            "sakamatachloe_hololive",
+            "azki_hololive"
+          ]
+        },
+        {
+          "name": "hololive",
+          "handle": "hololive_official",
+          "role": "related"
+        },
+        {
+          "name": "hololive English",
+          "handle": "hololive_en"
+        },
+        {
+          "name": "hololive Indonesia",
+          "handle": "hololiveid_official"
+        },
+        {
+          "name": "Houshou Marine",
+          "handle": "houshoumarine_hololivejp"
+        },
+        {
+          "name": "Nekomata Okayu",
+          "handle": "nekomataokayu_hololive"
+        },
+        {
+          "name": "Shirakami Fubuki",
+          "handle": "fbkfoxhololive"
+        },
+        {
+          "name": "Sakamata Chloe",
+          "handle": "sakamatachloe_hololive"
+        },
+        {
+          "name": "AZKi",
+          "handle": "azki_hololive"
+        },
+        {
+          "name": "Kobo Kanaeru",
+          "handle": "kobokanaeru"
+        },
+        {
+          "name": "Kureiji Ollie",
+          "handle": "oll13k"
+        },
+        {
+          "name": "Vestia Zeta",
+          "handle": "vestiazeta"
+        },
+        {
+          "name": "Kaela Kovalskia",
+          "handle": "kaelakovalskia"
+        },
+        {
+          "name": "Moona Hoshinova",
+          "handle": "moonahoshinova_holoid"
+        },
+        {
+          "name": "Ayunda Risu",
+          "handle": "ayundarisuch"
+        },
+        {
+          "name": "Pavolia Reine",
+          "handle": "pavoliareine_holoid"
+        },
+        {
+          "name": "Mori Calliope",
+          "handle": "moricalliope"
+        },
+        {
+          "name": "Gawr Gura",
+          "handle": "gawrgura"
+        },
+        {
+          "name": "Koseki Bijou",
+          "handle": "kosekibijou"
+        },
+        {
+          "name": "Ouro Kronii",
+          "handle": "ourokronii_holoen"
+        },
+        {
+          "name": "Hakos Baelz",
+          "handle": "hakosbaelz_holoen"
+        },
+        {
+          "name": "NIJISANJI",
+          "handle": "nijisanji_official"
+        }
+      ],
+      "youtube": [
+        {
+          "name": "hololive",
+          "handle": "hololive",
+          "role": "related",
+          "verified_title": "hololive ホロライブ - VTuber Group",
+          "alternate_handles": [
+            "hololiveEnglish",
+            "hololiveIndonesia"
+          ],
+          "legacy_alternate_handles": [
+            "hololiveEnglish"
+          ]
+        },
+        {
+          "name": "hololive English",
+          "handle": "hololiveEnglish",
+          "verified_title": "hololive English"
+        },
+        {
+          "name": "hololive Indonesia",
+          "handle": "hololiveIndonesia",
+          "verified_title": "hololive Indonesia"
+        },
+        {
+          "name": "Mori Calliope",
+          "handle": "MoriCalliope",
+          "verified_title": "Mori Calliope Ch. hololive-EN"
+        },
+        {
+          "name": "Koseki Bijou",
+          "handle": "KosekiBijou",
+          "verified_title": "Koseki Bijou Ch. hololive-EN"
+        },
+        {
+          "name": "FUWAMOCO",
+          "handle": "FUWAMOCOch",
+          "verified_title": "FUWAMOCO Ch. hololive-EN"
+        },
+        {
+          "name": "Nerissa Ravencroft",
+          "handle": "NerissaRavencroft",
+          "verified_title": "Nerissa Ravencroft Ch. hololive-EN"
+        },
+        {
+          "name": "Ouro Kronii",
+          "handle": "OuroKronii",
+          "verified_title": "Ouro Kronii Ch. hololive-EN"
+        },
+        {
+          "name": "Hakos Baelz",
+          "handle": "HakosBaelz",
+          "verified_title": "Hakos Baelz Ch. hololive-EN"
+        },
+        {
+          "name": "Takanashi Kiara",
+          "handle": "TakanashiKiara",
+          "verified_title": "Takanashi Kiara Ch. hololive-EN"
+        },
+        {
+          "name": "Gawr Gura",
+          "handle": "gawrgura",
+          "verified_title": "Gawr Gura Ch. hololive-EN"
+        },
+        {
+          "name": "IRyS",
+          "handle": "IRyS",
+          "verified_title": "IRyS Ch. hololive-EN"
+        },
+        {
+          "name": "Ninomae Ina'nis",
+          "handle": "NinomaeInanis",
+          "verified_title": "Ninomae Ina'nis Ch. hololive-EN"
+        },
+        {
+          "name": "Shiori Novella",
+          "handle": "ShioriNovella",
+          "verified_title": "Shiori Novella Ch. hololive-EN"
+        },
+        {
+          "name": "Elizabeth Rose Bloodflame",
+          "handle": "ElizabethRoseBloodflame",
+          "verified_title": "Elizabeth Rose Bloodflame Ch. hololive-EN"
+        },
+        {
+          "name": "Gigi Murin",
+          "handle": "GigiMurin",
+          "verified_title": "Gigi Murin Ch. hololive-EN"
+        },
+        {
+          "name": "Raora Panthera",
+          "handle": "RaoraPanthera",
+          "verified_title": "Raora Panthera Ch. hololive-EN"
+        },
+        {
+          "name": "Kobo Kanaeru",
+          "handle": "KoboKanaeru",
+          "verified_title": "Kobo Kanaeru Ch. hololive-ID"
+        },
+        {
+          "name": "Kureiji Ollie",
+          "handle": "KureijiOllie",
+          "verified_title": "Kureiji Ollie Ch. hololive-ID"
+        },
+        {
+          "name": "Vestia Zeta",
+          "handle": "VestiaZeta",
+          "verified_title": "Vestia Zeta Ch. hololive-ID"
+        },
+        {
+          "name": "Kaela Kovalskia",
+          "handle": "KaelaKovalskia",
+          "verified_title": "Kaela Kovalskia Ch. hololive-ID"
+        },
+        {
+          "name": "Moona Hoshinova",
+          "handle": "MoonaHoshinova",
+          "verified_title": "Moona Hoshinova hololive-ID"
+        },
+        {
+          "name": "Ayunda Risu",
+          "handle": "ayunda_risu",
+          "verified_title": "Ayunda Risu Ch. hololive-ID"
+        },
+        {
+          "name": "Hoshimachi Suisei",
+          "handle": "HoshimachiSuisei",
+          "verified_title": "Suisei Channel"
+        },
+        {
+          "name": "Usada Pekora",
+          "handle": "UsadaPekora",
+          "verified_title": "Pekora Ch. 兎田ぺこら"
+        },
+        {
+          "name": "Houshou Marine",
+          "handle": "HoushouMarine",
+          "verified_title": "Marine Ch. 宝鐘マリン"
+        },
+        {
+          "name": "Sakura Miko",
+          "handle": "SakuraMiko",
+          "verified_title": "Miko Ch. さくらみこ"
+        },
+        {
+          "name": "Shirakami Fubuki",
+          "handle": "ShirakamiFubuki",
+          "verified_title": "フブキCh。白上フブキ"
+        },
+        {
+          "name": "Takopon Clips",
+          "handle": "takoponclips",
+          "role": "fan_page",
+          "verified_title": "Takopon Clips"
+        },
+        {
+          "name": "Kowkarot",
+          "handle": "Kowkarot",
+          "role": "fan_page",
+          "verified_title": "Kowkarot"
+        },
+        {
+          "name": "Sushi Clips",
+          "handle": "SushiHololiveClips",
+          "role": "fan_page",
+          "verified_title": "Sushi Clips"
+        },
+        {
+          "name": "Vtube Tengoku",
+          "handle": "VTengoku",
+          "role": "fan_page",
+          "verified_title": "Vtube Tengoku"
+        },
+        {
+          "name": "Ahoy VTuber",
+          "handle": "AhoyVTuber",
+          "role": "fan_page",
+          "verified_title": "Ahoy VTuber Ch."
+        },
+        {
+          "name": "Sashimi Clips",
+          "handle": "SashimiClips",
+          "role": "fan_page",
+          "verified_title": "Sashimi Clips"
+        }
+      ],
+      "instagram": [
+        {
+          "name": "hololive",
+          "handle": "hololiveproduction_en",
+          "role": "related",
+          "alternate_handles": [
+            "hololiveid_official",
+            "kureijiollie",
+            "robocosan_hololive",
+            "momosuzunene_hololive",
+            "ayunda_risu",
+            "airani_iofifteen",
+            "hololiverecords",
+            "hololive_official"
+          ]
+        },
+        {
+          "name": "Kureiji Ollie",
+          "handle": "kureijiollie"
+        },
+        {
+          "name": "Kobo Kanaeru",
+          "handle": "kobokanaeru"
+        },
+        {
+          "name": "Moona Hoshinova",
+          "handle": "moonahoshinova"
+        },
+        {
+          "name": "Vestia Zeta",
+          "handle": "vestiazeta"
+        },
+        {
+          "name": "Kaela Kovalskia",
+          "handle": "kaelakovalskia"
+        },
+        {
+          "name": "Ayunda Risu",
+          "handle": "ayunda_risu"
+        },
+        {
+          "name": "Airani Iofifteen",
+          "handle": "airani_iofifteen"
+        },
+        {
+          "name": "Pavolia Reine",
+          "handle": "pavoliareine"
+        },
+        {
+          "name": "Anya Melfissa",
+          "handle": "anyamelfissa"
+        },
+        {
+          "name": "Mori Calliope",
+          "handle": "moricalliope_official"
+        },
+        {
+          "name": "Elizabeth Rose Bloodflame",
+          "handle": "lizrose_holoen"
+        },
+        {
+          "name": "Nerissa Ravencroft",
+          "handle": "nerissa_ravencroft"
+        },
+        {
+          "name": "Raora Panthera",
+          "handle": "raorapanthera_hololiveen"
+        },
+        {
+          "name": "Robocosan",
+          "handle": "robocosan_hololive"
+        },
+        {
+          "name": "Momosuzu Nene",
+          "handle": "momosuzunene_hololive"
+        },
+        {
+          "name": "Hoshimachi Suisei",
+          "handle": "hoshimachisuisei_official"
+        },
+        {
+          "name": "Oozora Subaru",
+          "handle": "oozorasubaru"
+        },
+        {
+          "name": "hololive Indonesia",
+          "handle": "hololiveid_official"
+        },
+        {
+          "name": "hololive Records",
+          "handle": "hololiverecords"
+        },
+        {
+          "name": "NIJISANJI EN",
+          "handle": "nijisanji_en"
+        }
+      ]
+    },
+    "image_check_enabled": true
+  },
+  "platforms": {
+    "tiktok": {
+      "enabled": true,
+      "handle": "vtubersclips70",
+      "email_type": "google_signin",
+      "package": "com.zhiliaoapp.musically"
+    },
+    "instagram": {
+      "enabled": true,
+      "handle": "horalixscripts8",
+      "email_type": "devloop_alias"
+    },
+    "youtube": {
+      "enabled": true,
+      "handle": "vtubersclips90",
+      "email_type": "gmail"
+    }
+  },
+  "device": {
+    "mode": "both",
+    "phone_space_user": 11,
+    "phone_model": "Infinix_X6815D",
+    "chameleon_folder_id": "",
+    "chameleon_profile_ids": {
+      "youtube": "9e2426be-b12f-4926-8c00-eb63f9ddb402",
+      "tiktok": "6e1be5de-9641-45ad-be1d-6d0eb779b4a4",
+      "instagram": "499b269e-a0d8-4ce6-8f1a-eb3de59fa8aa"
+    }
+  },
+  "proxy_id": "dbe4201d-8721-48e2-8488-e1c09ab59f3a",
+  "locale": {
+    "language": "English",
+    "region": "US",
+    "target_locale": "en-US",
+    "timezone": "America/New_York"
+  },
+  "caps": {
+    "test_brand": true,
+    "uncapped": true,
+    "warmup_speed": "fast",
+    "max_writes_per_session": null,
+    "max_comments_per_session": null,
+    "max_searches_per_day": null,
+    "posting_per_day": null
+  }
+}

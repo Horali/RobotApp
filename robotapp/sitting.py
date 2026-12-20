@@ -24,6 +24,7 @@ from .browse_surface import OLD as BROWSE_OLD, BrowseConfig, start_browse
 from .config import Settings
 from .engage import engage
 from .errors import NeedsHuman, NonRecoverableStop, RobotError
+from .health import attach_in_run_health_guard
 from .incidents import save_incident
 from .journal import Journal
 from .media import (
@@ -91,6 +92,7 @@ class Sitting:
     budget_minutes: float | None = None
     budget_info: dict = field(default_factory=dict)
     browse_raw: dict = field(default_factory=dict)  # `upload_sandwich.browse_surface` / `browse_niche_skip` (S5 switches)
+    brand_file: str = ""  # optional path to presets/brands/<brand_id>.json for runtime registration
 
     @classmethod
     def from_json(cls, body: dict) -> "Sitting":
@@ -149,6 +151,21 @@ class Sitting:
         budget_minutes = float(raw_budget) if isinstance(raw_budget, (int, float)) and raw_budget > 0 else None
         raw_budget_info = body.get("budget_info")
         budget_info = dict(raw_budget_info) if isinstance(raw_budget_info, dict) else {}
+        from .warmup import brand_files
+
+        brand_name = str(body.get("brand") or "").strip()
+        brand_id_raw = str(body.get("brand_id") or "").strip()
+        if brand_files.is_off_limits_ref(brand_name) or brand_files.is_off_limits_ref(brand_id_raw):
+            raise RobotError(f"refusing sitting for off-limits brand {brand_id_raw or brand_name!r}")
+        brand_file = str(body.get("brand_file") or "").strip()
+        if brand_file:
+            bf_path = Path(brand_file)
+            if not bf_path.is_file():
+                raise RobotError(f"brand_file not found: {bf_path}")
+            try:
+                brand_files.register_brand_file(bf_path)
+            except brand_files.BrandFileError as exc:
+                raise RobotError(f"invalid brand_file {bf_path}: {exc}") from exc
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
@@ -175,6 +192,7 @@ class Sitting:
             budget_minutes=budget_minutes,
             budget_info=budget_info,
             browse_raw=browse_raw,
+            brand_file=brand_file,
         )
 
 
@@ -226,7 +244,12 @@ def run(
     the posts that were never pressed get no `done` event (ClipMaker puts them back on the line), and
     the stop is re-raised for `cmd_sitting` to answer with `EXIT_NEEDS`.
     """
-    journal.start_job(sitting.job_id, "sitting", brand=sitting.brand, payload={"posts": len(sitting.posts)})
+    journal.start_job(
+        sitting.job_id,
+        "sitting",
+        brand=sitting.brand,
+        payload={"posts": len(sitting.posts), "user": sitting.user},
+    )
     results: list[PostResult] = []
     inc_dir = incidents_dir or ((shots_dir.parent / "incidents") if shots_dir else Path("data") / "incidents")
     user = sitting.user if sitting.user is not None else _user_of(phone)
@@ -329,20 +352,31 @@ def run(
         raise RobotError(str(exc)) from exc
 
     try:
+        from contextlib import nullcontext
+
         if skip_poster_engage_with_post_stay is None or reuse_prebrowse_app is None:
             loaded_settings = Settings.load()
             if skip_poster_engage_with_post_stay is None:
                 skip_poster_engage_with_post_stay = loaded_settings.skip_poster_engage_with_post_stay
             if reuse_prebrowse_app is None:
                 reuse_prebrowse_app = loaded_settings.reuse_prebrowse_app
-        return _run_posts(
-            sitting, phone, screen, journal, chameleon, emit,
-            shots_dir=shots_dir, dry_run=dry_run, vpn_ok=vpn_ok, inc_dir=inc_dir,
-            reconnect_screen=reconnect_screen, cool_space=cool_space, user=user, results=results,
-            sanitize_futures=sanitize_futures,
-            skip_poster_engage_with_post_stay=bool(skip_poster_engage_with_post_stay),
-            reuse_prebrowse_app=bool(reuse_prebrowse_app),
+        existing_guard = getattr(phone, "health_guard", None)
+        guard_cm = (
+            nullcontext(existing_guard)
+            if existing_guard is not None
+            else attach_in_run_health_guard(phone, screen, target_user=user, emit=emit)
         )
+        with guard_cm as active_guard:
+            if active_guard is not None:
+                active_guard.attach_screen(screen)
+            return _run_posts(
+                sitting, phone, screen, journal, chameleon, emit,
+                shots_dir=shots_dir, dry_run=dry_run, vpn_ok=vpn_ok, inc_dir=inc_dir,
+                reconnect_screen=reconnect_screen, cool_space=cool_space, user=user, results=results,
+                sanitize_futures=sanitize_futures,
+                skip_poster_engage_with_post_stay=bool(skip_poster_engage_with_post_stay),
+                reuse_prebrowse_app=bool(reuse_prebrowse_app),
+            )
     finally:
         if sanitize_executor is not None:
             sanitize_executor.shutdown(wait=False)
@@ -799,6 +833,9 @@ def _run_posts(
             # Propagate any rebound U2Screen from this poster to subsequent posts in the same sitting.
             if getattr(poster, "screen", None) is not None:
                 screen = poster.screen
+                hg = getattr(phone, "health_guard", None)
+                if hg is not None and callable(getattr(hg, "attach_screen", None)):
+                    hg.attach_screen(screen)
             if dry_run and not getattr(phone, "link_dead_exceeded", lambda: False)():
                 try:
                     phone.force_stop(package, user)
@@ -821,6 +858,9 @@ def _run_posts(
             if package:
                 publish_latch.add(package)
                 stopped_pkgs.discard(package)
+                hg = getattr(phone, "health_guard", None)
+                if hg is not None and hasattr(hg, "protected_packages"):
+                    hg.protected_packages.add(package)
         if result.outcome == POSTED and package and package not in posted_pkgs:
             posted_pkgs.append(package)
         if result.outcome == UNSURE and package and package not in unsure_pkgs:
@@ -949,6 +989,14 @@ def _run_posts(
                     from .adb import _is_fatal_adb_guard
 
                     if _is_fatal_adb_guard(exc):
+                        emit(result.as_event())
+                        results.append(result)
+                        journal.set_state(
+                            sitting.job_id,
+                            "needs_human"
+                            if isinstance(exc, NeedsHuman)
+                            else ("done" if all(r.ok for r in results) else "finished_with_failures"),
+                        )
                         raise
                     log.warning("sitting: post_stay ended early (%s)", exc)
         if not dry_run and package:
@@ -1062,6 +1110,9 @@ def _guard_phone(phone: Phone, spec: PostSpec, inc_dir: Path, emit, *, battery=N
     check_screen = not gates.enabled("skip_screen_check_between_posts")
     found = detect_non_recoverable(phone, [], spec.platform, battery=battery, check_screen=check_screen)
     if found is None:
+        health_guard = getattr(phone, "health_guard", None)
+        if health_guard is not None and callable(getattr(health_guard, "check_periodic", None)):
+            health_guard.check_periodic(battery=battery, allow_heal=True)
         return
     scope, kind, why = found
     if scope != "phone":   # a human wall is the poster's to find: it has the screen
@@ -1164,7 +1215,11 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
         if phone is not None and hasattr(phone, "online"):
             try:
                 is_online = bool(phone.online())
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 is_online = False
             if is_online:
                 link_dead_since = None
@@ -1185,10 +1240,18 @@ def hold(sitting: Sitting, emit, vpn_ok=None, clock=time.monotonic, sleep=time.s
                     emit({**stop.as_event(), "brand": sitting.brand})
                     stop._emitted = True
                     raise stop
+        if phone is not None:
+            health_guard = getattr(phone, "health_guard", None)
+            if health_guard is not None and callable(getattr(health_guard, "check_periodic", None)):
+                health_guard.check_periodic(allow_heal=False)
         if progress is not None:
             try:
                 snap = progress() or {}
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                from .adb import _is_fatal_adb_guard
+
+                if _is_fatal_adb_guard(exc):
+                    raise
                 snap = {}
             if snap.get("moving"):
                 last_moved = now_t

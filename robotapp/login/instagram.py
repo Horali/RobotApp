@@ -25,8 +25,11 @@ from ..secrets import Chameleon
 from ..ui import Element, Screen, ScreenTimeout, Signature, find, find_exact, wait_for
 from .common import (
     AccountResult,
+    DevloopCodeReader,
     GmailCodeReader,
+    code_reader_for_email,
     derive_signup_identity,
+    is_devloop_email,
     non_system_elements,
     sanitize_hierarchy_xml,
     stop_with_dump,
@@ -115,6 +118,9 @@ class InstagramLogin:
 
     def login(self, profile_id: str, username: str, package: str) -> LoginResult:
         from ..post.permissions import grant_all
+
+        if is_devloop_email(username):
+            DevloopCodeReader.snapshot_existing(self.phone, app="instagram", email=username)
 
         grant_all(self.phone, package, self.user)
         self.phone.force_stop(package, self.user)
@@ -386,16 +392,13 @@ class InstagramLogin:
         t0 = time.monotonic()
         act_name = "switch" if switch else "login"
         sec_strings = (secret.reveal(),) if secret is not None else ()
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="instagram")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="instagram", email=email)
 
         self._clean_launch(package)
         elements = self._wait_launch(package, timeout_s=60.0, step="login_launch", secrets=sec_strings, job_id=job_id)
 
         if HOME.matches(elements) and not self._is_logged_out(elements):
-            cur_handle = (
-                next((e.text.strip() for e in elements if (e.text or "").startswith("@")), None)
-                or self._read_handle()
-            )
+            cur_handle = self._read_handle()
             if expected_handle and cur_handle and cur_handle.lstrip("@").lower() == expected_handle.lstrip("@").lower():
                 return AccountResult(
                     ok=True,
@@ -573,7 +576,7 @@ class InstagramLogin:
             birth_day=birth_day,
         )
         sec_strings = (secret.reveal(),) if secret is not None else ()
-        existing_codes = GmailCodeReader.snapshot_existing(self.phone, app="instagram")
+        existing_codes = code_reader_for_email(email).snapshot_existing(self.phone, app="instagram", email=email)
 
         self._clean_launch(package)
         elements = self._wait_launch(package, timeout_s=60.0, step="signup_launch", secrets=sec_strings, job_id=job_id)
@@ -702,34 +705,48 @@ class InstagramLogin:
             if "confirmation code" in txt or "enter the confirmation code" in txt or CODE_FORM.matches(els):
                 if capture_dir is not None:
                     self._save_clean_fixture(capture_dir / "instagram_signup_code_form.xml", sec_strings)
-                if not code_entered:
-                    code = GmailCodeReader.poll_fresh_code(
+                if dry_run:
+                    code_reader_for_email(email).poll_fresh_code(
                         self.phone,
                         user=self.user,
                         email=email,
                         app="instagram",
                         existing=existing_codes,
-                        dry_run=dry_run,
+                        dry_run=True,
+                        wait_s=3.0,
+                        emit=self.emit,
+                        code_provider=self.code_provider,
+                        screen=self.screen,
+                        return_package=package,
+                    )
+                    self.phone.force_stop(package, self.user)
+                    return AccountResult(
+                        ok=True,
+                        action="signup",
+                        app="instagram",
+                        user=self.user,
+                        email=email,
+                        logged_in=False,
+                        dry_run=True,
+                        stopped_on="instagram_signup_code_form",
+                        elapsed_s=time.monotonic() - t0,
+                    )
+                if not code_entered:
+                    code = code_reader_for_email(email).poll_fresh_code(
+                        self.phone,
+                        user=self.user,
+                        email=email,
+                        app="instagram",
+                        existing=existing_codes,
+                        dry_run=False,
                         wait_s=75.0,
                         emit=self.emit,
                         code_provider=self.code_provider,
                         screen=self.screen,
                         return_package=package,
                     )
-                    digits = re.sub(r"\D", "", code)
-                    if dry_run and len(digits) != 6:
-                        self.phone.force_stop(package, self.user)
-                        return AccountResult(
-                            ok=True,
-                            action="signup",
-                            app="instagram",
-                            user=self.user,
-                            email=email,
-                            logged_in=False,
-                            dry_run=True,
-                            stopped_on="instagram_signup_code_form",
-                            elapsed_s=time.monotonic() - t0,
-                        )
+                    raw_code = (code or "").strip()
+                    digits = raw_code if re.fullmatch(r"\d{6}", raw_code) else ""
                     if len(digits) != 6:
                         raise NeedsCode("instagram")
                     field = find(els, "Confirmation code") or find(els, "code")
@@ -1325,7 +1342,7 @@ class InstagramLogin:
 
             if CODE_FORM.matches(els):
                 if not entered_code:
-                    code = GmailCodeReader.poll_fresh_code(
+                    code = code_reader_for_email(email).poll_fresh_code(
                         self.phone,
                         user=self.user,
                         email=email,
@@ -1338,7 +1355,8 @@ class InstagramLogin:
                         screen=self.screen,
                         return_package=package,
                     )
-                    digits = re.sub(r"\D", "", code)
+                    raw_code = (code or "").strip()
+                    digits = raw_code if re.fullmatch(r"\d{6}", raw_code) else ""
                     if len(digits) != 6:
                         raise NeedsCode("instagram")
                     field = find(els, "code") or find(els, "Code")

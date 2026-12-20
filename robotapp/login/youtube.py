@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..adb import Phone
+from ..errors import RobotError
 from ..log import Secret
 from ..secrets import Chameleon
 from ..ui import Element, Screen, find, find_exact
@@ -20,6 +21,7 @@ from .common import (
     sanitize_hierarchy_xml,
     stop_with_dump,
 )
+from .devloop import is_devloop_email
 from .google import GoogleLogin
 
 log = logging.getLogger("robotapp")
@@ -59,6 +61,8 @@ class YouTubeAccount:
         switch: bool = False,
         job_id: str = "",
     ) -> AccountResult:
+        if is_devloop_email(email):
+            raise RobotError(f"YouTube {'switch' if switch else 'login'} requires a Google/Gmail account, not @devloop.store ({email})")
         t0 = time.monotonic()
         act_name = "switch" if switch else "login"
         if not account_in_space(self.phone, user, email):
@@ -306,6 +310,8 @@ class YouTubeAccount:
         capture_dir: Path | None = None,
         job_id: str = "",
     ) -> AccountResult:
+        if is_devloop_email(email):
+            raise RobotError(f"YouTube signup requires a Google/Gmail account, not @devloop.store ({email})")
         t0 = time.monotonic()
         if not account_in_space(self.phone, user, email):
             if dry_run:
@@ -633,19 +639,90 @@ class YouTubeAccount:
 
     @staticmethod
     def _sheet_handle(elements: list[Element]) -> str | None:
-        for e in elements:
+        """Read the ACTIVE account's handle from YouTube's Accounts sheet (never inactive rows below)."""
+        app_els = non_system_elements(elements)
+
+        # 1. Explicit "Selected account:" container or selection_checkmark/highlight row (real YouTube Accounts sheet)
+        selected_rows = [
+            e for e in app_els
+            if (e.desc or "").strip().lower().startswith("selected account:")
+        ]
+        if selected_rows:
+            sel = selected_rows[0]
+            y1, y2 = sel.bounds[1], sel.bounds[3]
+            in_row = [
+                e for e in app_els
+                if e.bounds != (0, 0, 0, 0) and e.bounds[1] >= y1 and e.bounds[3] <= y2
+            ]
+            for e in in_row:
+                if e.resource_id == "com.google.android.youtube:id/channel_handle":
+                    txt = (e.text or "").strip()
+                    if txt.startswith("@") and " " not in txt and len(txt) > 1:
+                        return txt
+            for e in in_row:
+                txt = (e.text or "").strip()
+                if txt.startswith("@") and " " not in txt and len(txt) > 1:
+                    return txt
+            m = re.search(r"(?<![A-Za-z0-9._%+-])(@[A-Za-z0-9._-]{2,40})", sel.desc or "")
+            if m:
+                return m.group(1)
+            return None
+
+        checkmarks = [
+            e for e in app_els
+            if e.resource_id in (
+                "com.google.android.youtube:id/selection_checkmark",
+                "com.google.android.youtube:id/selection_highlight",
+            )
+            and e.bounds != (0, 0, 0, 0)
+        ]
+        if checkmarks:
+            ck = checkmarks[0]
+            y1, y2 = ck.bounds[1] - 40, ck.bounds[3] + 40
+            in_row = [
+                e for e in app_els
+                if e.bounds != (0, 0, 0, 0) and e.bounds[1] < y2 and e.bounds[3] > y1
+            ]
+            for e in in_row:
+                if e.resource_id == "com.google.android.youtube:id/channel_handle":
+                    txt = (e.text or "").strip()
+                    if txt.startswith("@") and " " not in txt and len(txt) > 1:
+                        return txt
+            for e in in_row:
+                txt = (e.text or "").strip()
+                if txt.startswith("@") and " " not in txt and len(txt) > 1:
+                    return txt
+            return None
+
+        # 2. If account_list is present, restrict strictly to the active header ABOVE account_list
+        #    (never read handles from inactive accounts inside account_list!).
+        acc_list = next(
+            (e for e in app_els if e.resource_id == "com.google.android.youtube:id/account_list" and e.bounds != (0, 0, 0, 0)),
+            None,
+        )
+        if acc_list is not None:
+            pool = [e for e in app_els if e.bounds == (0, 0, 0, 0) or e.bounds[3] <= acc_list.bounds[1]]
+        else:
+            # No account_list container: if 2+ emails exist, only allow elements above the 2nd email.
+            email_nodes = sorted(
+                (e for e in app_els if e.resource_id == "com.google.android.youtube:id/email" and e.bounds != (0, 0, 0, 0)),
+                key=lambda e: e.bounds[1],
+            )
+            cutoff_y = email_nodes[1].bounds[1] if len(email_nodes) >= 2 else None
+            pool = [
+                e for e in app_els
+                if cutoff_y is None or e.bounds == (0, 0, 0, 0) or e.bounds[3] <= cutoff_y
+            ]
+
+        for e in pool:
             if e.resource_id == "com.google.android.youtube:id/channel_handle":
                 txt = (e.text or "").strip()
-                if txt.startswith("@"):
+                if txt.startswith("@") and " " not in txt and len(txt) > 1:
                     return txt
-        for e in elements:
+        for e in pool:
             txt = (e.text or "").strip()
             if txt.startswith("@") and " " not in txt and len(txt) > 1:
                 return txt
-        for e in elements:
-            if e.resource_id == "com.google.android.youtube:id/name" and (e.text or "").strip():
-                if e.bounds[1] >= 800:
-                    return e.text.strip()
         return None
 
     def _scroll_accounts_list(self, elements: list[Element]) -> int:
@@ -673,6 +750,15 @@ class YouTubeAccount:
             "com.google.android.youtube:id/footer_text",
             "com.google.android.youtube:id/manage_account_footer",
         )
+        from .common import extract_email_tokens
+
+        def _matches_exact_email(elem: Element) -> bool:
+            if not elem.enabled:
+                return False
+            combined = f"{elem.text or ''} {elem.desc or ''}"
+            tokens = set(extract_email_tokens(combined))
+            return tokens == {needle}
+
         for scroll_try in range(4):
             els = self.screen.elements()
             acc_list = next(
@@ -680,10 +766,7 @@ class YouTubeAccount:
                 None,
             )
             list_y2 = acc_list.bounds[3] if acc_list is not None else 1252
-            matches = [
-                e for e in non_system_elements(els)
-                if e.enabled and (needle == (e.text or "").strip().lower() or needle in (e.desc or "").lower())
-            ]
+            matches = [e for e in non_system_elements(els) if _matches_exact_email(e)]
             # Skip active header email on first view only when it belongs to the currently selected account
             filtered = [
                 e for e in matches
@@ -707,10 +790,7 @@ class YouTubeAccount:
                         None,
                     )
                     list_y2 = acc_list.bounds[3] if acc_list is not None else 1252
-                    re_matches = [
-                        e for e in non_system_elements(els)
-                        if e.enabled and (needle == (e.text or "").strip().lower() or needle in (e.desc or "").lower())
-                    ]
+                    re_matches = [e for e in non_system_elements(els) if _matches_exact_email(e)]
                     if re_matches:
                         first = re_matches[-1]
                         if first.clickable:

@@ -720,7 +720,13 @@ def test_c10_tiktok_and_instagram_propagate_fatal_stops(exc_factory) -> None:
         def type_text(self, _text: str, index: int = 0):
             raise exc_factory()
 
-    drv_tt = _make_driver("tiktok", phone=phone, screen=_FatalTypeScreen())
+    drv_tt = _make_driver(
+        "tiktok",
+        phone=phone,
+        screen=_FatalTypeScreen(),
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        account_handle="vtubersclips70",
+    )
     tt = TikTokWarmup(drv_tt)
     with pytest.raises(type(exc_factory())):
         tt._enter_search_and_submit("hololive")
@@ -736,7 +742,11 @@ def test_c10_tiktok_and_instagram_propagate_fatal_stops(exc_factory) -> None:
     with pytest.raises(type(exc_factory())):
         tt.run()
 
-    drv_ig = _make_driver("instagram")
+    drv_ig = _make_driver(
+        "instagram",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        account_handle="horalixscripts8",
+    )
     ig = InstagramWarmup(drv_ig)
     ig.poster._open = lambda: (_ for _ in ()).throw(exc_factory())  # type: ignore[method-assign]
     with pytest.raises(type(exc_factory())):
@@ -880,26 +890,49 @@ def test_c11_youtube_blank_grid_recovery_emits_seed_profile_and_only_seed_watch(
 def test_c12_youtube_run_verifies_account_handle_and_fails_closed_on_wrong_or_unreadable_adb(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1) Wrong handle read -> SessionCutoff("wrong_account") -> partial with reason_code="wrong_account"
-    drv1 = _make_driver("youtube", account_handle="vtubersclips90", watch_time_s=60, test_mode=True)
+    # 1) Wrong handle read -> fail-closed NonRecoverableStop(kind="wrong_account") with 0 watch_s
+    drv1 = _make_driver(
+        "youtube",
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        account_handle="vtubersclips90",
+        watch_time_s=60,
+        test_mode=True,
+    )
+    drv1.phone.active_user = 11
     yt1 = YouTubeWarmup(drv1)
     monkeypatch.setattr(yt1.poster, "_open", lambda: None)
     monkeypatch.setattr(yt1, "_read_you_channel_and_handle", lambda: ("Wrong Channel", "@wrongaccount"))
-    res1 = yt1.run()
-    assert res1.outcome == "partial" and res1.reason_code == "wrong_account"
-    assert res1.watch_s == 0
+    with pytest.raises(NonRecoverableStop) as exc1:
+        yt1.run()
+    assert exc1.value.kind == "wrong_account"
+    assert drv1.watch_s == 0
 
     # 2) Unreadable handle + non-matching channel on real AdbPhone -> fail closed with wrong_account!
-    drv2 = _make_driver("youtube", phone=_StubAdbPhone(), account_handle="vtubersclips90", watch_time_s=60, test_mode=True)
+    drv2 = _make_driver(
+        "youtube",
+        phone=_StubAdbPhone(shell_map={"get-current-user": "11"}),
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        account_handle="vtubersclips90",
+        watch_time_s=60,
+        test_mode=True,
+    )
     yt2 = YouTubeWarmup(drv2)
     monkeypatch.setattr(yt2.poster, "_open", lambda: None)
     monkeypatch.setattr(yt2, "_read_you_channel_and_handle", lambda: ("Random Other Channel", None))
-    res2 = yt2.run()
-    assert res2.outcome == "partial" and res2.reason_code == "wrong_account"
-    assert res2.watch_s == 0
+    with pytest.raises(NonRecoverableStop) as exc2:
+        yt2.run()
+    assert exc2.value.kind == "wrong_account"
+    assert drv2.watch_s == 0
 
     # 3) Matching handle -> succeeds cleanly (watch_time_s=0 fast path).
-    drv3 = _make_driver("youtube", phone=_StubAdbPhone(), account_handle="vtubersclips90", watch_time_s=0, test_mode=True)
+    drv3 = _make_driver(
+        "youtube",
+        phone=_StubAdbPhone(shell_map={"get-current-user": "11"}),
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        account_handle="vtubersclips90",
+        watch_time_s=0,
+        test_mode=True,
+    )
     yt3 = YouTubeWarmup(drv3)
     monkeypatch.setattr(yt3.poster, "_open", lambda: None)
     monkeypatch.setattr(yt3, "_read_you_channel_and_handle", lambda: ("VTubers Clips", "@vtubersclips90"))
@@ -1036,12 +1069,20 @@ def test_c12_read_you_channel_never_overwrites_confirmed_wrong_handle_and_adb_re
     assert handle == "@wrongaccount"
 
     # 2. On live AdbPhone, unreadable yt_handle=None MUST fail closed even if display channel name equals want_h.
-    drv_adb = _make_driver("youtube", phone=_StubAdbPhone(), account_handle="vtubersclips90", watch_time_s=0, test_mode=True)
+    drv_adb = _make_driver(
+        "youtube",
+        phone=_StubAdbPhone(shell_map={"get-current-user": "11"}),
+        brand_id="a3fbbea9b9fb493bb1473577aa94ad95",
+        account_handle="vtubersclips90",
+        watch_time_s=0,
+        test_mode=True,
+    )
     yt_adb = YouTubeWarmup(drv_adb)
     monkeypatch.setattr(yt_adb.poster, "_open", lambda: None)
     monkeypatch.setattr(yt_adb, "_read_you_channel_and_handle", lambda: ("vtubersclips90", None))
-    res = yt_adb.run()
-    assert res.outcome == "partial" and res.reason_code == "wrong_account"
+    with pytest.raises(NonRecoverableStop) as exc_adb:
+        yt_adb.run()
+    assert exc_adb.value.kind == "wrong_account"
 
 
 def test_h_c17_1_search_stream_passes_unfiltered_raw_elements_to_check_environment() -> None:

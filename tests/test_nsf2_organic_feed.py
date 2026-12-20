@@ -47,9 +47,17 @@ class _Phone:
 
     def shell(self, command: str, timeout: float = 20) -> str:
         self.calls.append(("shell", command))
+        if "/proc/meminfo" in command:
+            return "MemTotal: 7938048 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+        if "/proc/loadavg" in command:
+            return "1.20 1.10 1.00 1/500 1234\n"
         if "dumpsys battery" in command:
-            return "temperature: 340\nlevel: 82\n"
+            return "temperature: 340\nlevel: 82\nstatus: 2\n"
         return ""
+
+    def battery(self):
+        from robotapp.adb import Battery
+        return Battery(82, 34.0, "2")
 
     def current_user(self) -> int:
         return self.user

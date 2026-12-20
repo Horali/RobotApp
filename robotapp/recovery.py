@@ -397,6 +397,9 @@ class RecoveryEngine:
                                        min_battery=self.ctx.min_battery, max_temp_c=self.ctx.max_temp_c,
                                        frame=last_frame)
         if found is None:
+            health_guard = getattr(self.ctx.phone, "health_guard", None) or getattr(self.ctx.screen, "health_guard", None)
+            if health_guard is not None and callable(getattr(health_guard, "check_periodic", None)):
+                health_guard.check_periodic(allow_heal=not self.ctx.pressed())
             return
         scope, kind, why = found
         step = getattr(self, "step", None)

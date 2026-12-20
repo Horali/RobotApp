@@ -156,8 +156,18 @@ def test_cmd_sitting_skips_brand_and_emits_needs_when_vpn_stays_slow(tmp_path: P
     class _RealLikePhone:
         serial = "127.0.0.1:5555"
 
-        def shell(self, *a, **k):
+        def shell(self, cmd="", *a, **k):
+            if "/proc/meminfo" in str(cmd):
+                return "MemTotal: 7938048 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+            if "/proc/loadavg" in str(cmd):
+                return "1.20 1.10 1.00 1/500 1234\n"
+            if "dumpsys battery" in str(cmd):
+                return "level: 85\ntemperature: 350\nstatus: 2\n"
             return ""
+
+        def battery(self):
+            from robotapp.adb import Battery
+            return Battery(85, 35.0, "2")
 
         def force_stop(self, *a, **k):
             return ""

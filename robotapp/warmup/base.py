@@ -18,17 +18,24 @@ from typing import Any, Callable
 from ..adb import ABORT_TEMP_C, MAX_TEMP_C, AdbLinkLostError, AdbPhone, Phone
 from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
+from ..health import InRunHealthGuard
 from ..human import Humanizer
 from ..play_sheet import close_play_sheet
 from ..recovery import detect_non_recoverable
 from ..recovery_flags import RecoveryFlag, read_recovery_flag, scale_cap
 from ..ui import Element, Screen, is_system_nav
 from ..window import LockHeld, OutsideWindow, WIB, build_mode, warmup_active_allowed, warmup_seconds_left
-from . import rules
+from . import brand_files, rules
 from .clip_length import LiveClipLengthTracker, find_seekbar_info
 from .creators import is_niche as brand_is_niche
 from .creators import known_brand, niche_reason, niche_terms
 from .learned_creators import DEFAULT_LEARNED_CREATORS_PATH, load_learned_handles, observe_matched_clip
+from .niche_core import (
+    GAMING_WORDS,
+    brand_entry,
+    is_off_limits_brand,
+    own_keywords,
+)
 from .plan import (
     G2G_BRAND_ID,
     OFF_LIMITS_BRANDS,
@@ -189,6 +196,11 @@ class WarmupSpec:
     light: bool = False
     recovery_flag_path: Path | None = None
     search_stream: bool = False
+    brand_file: Path | None = None
+    bridge_url: str = ""
+    query_memory_path: Path | None = None
+    watched_memory_path: Path | None = None
+    bridge_outbox_path: Path | None = None
 
     @classmethod
     def from_json(cls, body: dict[str, Any], *, force_test_mode: bool = False) -> "WarmupSpec":
@@ -207,10 +219,31 @@ class WarmupSpec:
             raise RobotError("warmup spec missing user (Android space id): refusing to guess")
         user = int(body["user"])
         brand_id = str(body.get("brand_id") or "").strip()
-        if brand_id in OFF_LIMITS_BRANDS:
-            raise RobotError(f"refusing warmup for off-limits brand {brand_id}")
-        if user == 0 and brand_id != G2G_BRAND_ID:
-            raise RobotError(f"refusing User 0 warmup for non-G2G brand {brand_id!r}")
+        brand_name = str(body.get("brand") or "").strip()
+        if (
+            brand_id in OFF_LIMITS_BRANDS
+            or is_off_limits_brand(brand_id)
+            or is_off_limits_brand(brand_name)
+            or brand_files.is_off_limits_ref(brand_id)
+            or brand_files.is_off_limits_ref(brand_name)
+        ):
+            raise RobotError(f"refusing warmup for off-limits brand {brand_id or brand_name!r}")
+        brand_file_raw = str(body.get("brand_file") or "").strip()
+        brand_file = Path(brand_file_raw) if brand_file_raw else None
+        if brand_file is not None:
+            if not brand_file.is_file():
+                raise RobotError(f"brand_file not found: {brand_file}")
+            try:
+                brand_files.register_brand_file(brand_file)
+            except brand_files.BrandFileError as exc:
+                raise RobotError(f"invalid brand_file {brand_file}: {exc}") from exc
+        brand_doc = brand_files.find_brand(brand_id) if brand_id else None
+        if brand_doc is None and not brand_id:
+            brand_doc = brand_files.find_brand(brand_name)
+        raw_proxy_id = str(body.get("proxy_id") or "").strip()
+        brand_proxy_id = str((brand_doc or {}).get("proxy_id") or "").strip()
+        if user == 0 and brand_id != G2G_BRAND_ID and (raw_proxy_id or brand_proxy_id):
+            raise RobotError(f"refusing User 0 warmup for brand {brand_id!r} with a proxy configured (home Wi-Fi only)")
 
         raw_targets = dict(body.get("targets") or {})
         targets = {
@@ -238,12 +271,18 @@ class WarmupSpec:
             # S2 (2026-12-13): Day-1 write clamps, TT Recipe:85-88 and YT Recipe:370 (TT-WRITE-1, YT-WRITE-1).
             for key, cap in (rules.rule("day1_max").get(platform) or {}).items():
                 targets[key] = min(targets.get(key, 0), int(cap))
+
         queries = [str(q).strip() for q in (body.get("search_queries") or []) if str(q).strip()]
+        if not queries and brand_doc is not None:
+            queries = list(brand_doc["niche"].get("search_queries") or [])
         persona_kw = [str(k).strip() for k in (body.get("niche_keywords") or []) if str(k).strip()]
-        kw = niche_keywords(queries, persona_kw or None)
-        brand_ref = brand_id if known_brand(brand_id) else str(body.get("brand") or "")
-        if known_brand(brand_ref):
+        kw = set(own_keywords(persona_kw, queries))
+        brand_ref = brand_id if known_brand(brand_id) else brand_name
+        entry = brand_entry(brand_ref)
+        if entry is not None:
             # S2: the brand's creator list joins the persona words; generic gaming words only for gaming brands.
+            if entry.get("gaming"):
+                kw |= set(GAMING_WORDS)
             kw = niche_terms(brand_ref, kw)
         own = {norm_handle(str(h)) for h in (body.get("own_handles") or []) if norm_handle(str(h))}
         engaged: dict[str, set[str]] = {}
@@ -264,7 +303,11 @@ class WarmupSpec:
         stop_raw = str(body.get("stop_file") or "").strip()
         stop_file = Path(stop_raw) if stop_raw else None
         raw_tz = str(body.get("time_zone") or "").strip()
-        tz = raw_tz or ("Asia/Jakarta" if user == 0 else "America/New_York")
+        brand_tz = str((brand_doc or {}).get("locale", {}).get("timezone") or "").strip()
+        tz = raw_tz or brand_tz or ("Asia/Jakarta" if user == 0 else "America/New_York")
+        raw_tt_pkg = str(body.get("tiktok_package") or "").strip()
+        brand_tt_pkg = str((brand_doc or {}).get("platforms", {}).get("tiktok", {}).get("package") or "").strip()
+        tiktok_package = raw_tt_pkg or brand_tt_pkg
         stamped = bool(str(body.get("plan_version") or "").strip())
         light = bool(body.get("light"))
         niche_searches: int | None = None
@@ -272,18 +315,20 @@ class WarmupSpec:
             niche_searches = max(0, int(raw_targets["niche_searches"]))
         elif stamped and light:
             niche_searches = 0  # a stamped light visit is passive: the plan gave no search
+        raw_handle = str(body.get("account_handle") or "").strip()
+        brand_handle = str(((brand_doc or {}).get("platforms") or {}).get(platform, {}).get("handle") or "").strip()
         return cls(
             job_id=job_id,
             brand=str(body.get("brand") or ""),
             brand_id=brand_id,
             user=user,
-            proxy_id=str(body.get("proxy_id") or ""),
+            proxy_id=raw_proxy_id or brand_proxy_id,
             profile_id=profile_id,
             platform=platform,
             day_index=day_index,
             targets=targets,
-            account_handle=str(body.get("account_handle") or "").strip(),
-            tiktok_package=str(body.get("tiktok_package") or "").strip(),
+            account_handle=raw_handle or brand_handle,
+            tiktok_package=tiktok_package,
             search_queries=queries,
             anchor_query=str(body.get("anchor_query") or "").strip(),
             off_niche_queries=[str(q).strip() for q in (body.get("off_niche_queries") or []) if str(q).strip()],
@@ -306,6 +351,11 @@ class WarmupSpec:
             light=light,
             recovery_flag_path=Path(str(body["recovery_flag_path"])) if body.get("recovery_flag_path") else None,
             search_stream=body.get("search_stream") is True,
+            brand_file=brand_file,
+            bridge_url=str(body.get("bridge_url") or "").strip().rstrip("/"),
+            query_memory_path=Path(str(body["query_memory_path"])) if body.get("query_memory_path") else None,
+            watched_memory_path=Path(str(body["watched_memory_path"])) if body.get("watched_memory_path") else None,
+            bridge_outbox_path=Path(str(body["bridge_outbox_path"])) if body.get("bridge_outbox_path") else None,
         )
 
 
@@ -340,6 +390,7 @@ class WarmupResult:
     writes_refused: dict[str, int] = field(default_factory=dict)
     watch_stats: dict[str, Any] = field(default_factory=dict)
     feed_niche: dict[str, Any] | None = None
+    health: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -415,11 +466,29 @@ class WarmupSessionDriver:
         rng: random.Random | None = None,
         recovery_flag_path: Path | None = None,
         learned_creators_path: Path | None = None,
+        bridge_sink: Any = None,
+        query_memory_path: Path | None = None,
+        watched_memory_path: Path | None = None,
+        bridge_url: str | None = None,
+        bridge_token: str = "",
+        bridge_outbox_path: Path | None = None,
+        search_plan_client: Any = None,
     ) -> None:
         self.spec = spec
         self.phone = phone
         self.screen = screen
-        self.emit = emit
+        self.bridge_sink = bridge_sink
+        if bridge_sink is not None:
+            def _wrapped_emit(event: dict) -> None:
+                emit(event)
+                try:
+                    bridge_sink.on_runner_event(event)
+                except Exception as exc:  # noqa: BLE001 - bridge telemetry must never break warmup
+                    log.debug("bridge sink failed on %s: %s", event.get("t"), exc)
+
+            self.emit = _wrapped_emit
+        else:
+            self.emit = emit
         self.ensure_vpn = ensure_vpn
         self.vpn_check_interval_s = vpn_check_interval_s
         self.shots_dir = shots_dir
@@ -487,6 +556,242 @@ class WarmupSessionDriver:
             if self._learned_creators_path is not None
             else set()
         )
+        existing_hg = getattr(phone, "health_guard", None) or getattr(screen, "health_guard", None)
+        self.health_guard: InRunHealthGuard = existing_hg or InRunHealthGuard(
+            phone,
+            target_user=spec.user,
+            screen=screen,
+            emit=emit,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
+        if existing_hg is None and screen is not None and getattr(screen, "health_guard", None) is None:
+            self.health_guard.attach_screen(screen)
+        self._init_watch_variety_state(
+            query_memory_path=query_memory_path,
+            watched_memory_path=watched_memory_path,
+            bridge_url=bridge_url,
+            bridge_token=bridge_token,
+            bridge_outbox_path=bridge_outbox_path,
+            search_plan_client=search_plan_client,
+        )
+
+    def _init_watch_variety_state(
+        self,
+        *,
+        query_memory_path: Path | None,
+        watched_memory_path: Path | None,
+        bridge_url: str | None,
+        bridge_token: str,
+        bridge_outbox_path: Path | None,
+        search_plan_client: Any,
+    ) -> None:
+        from ..config import Settings
+        from .discoveries import DiscoveryReporter
+        from .search_plan import QueryMemory, SearchPlanBridgeClient, SessionSearchPlan
+        from .watched_memory import WatchedVideoMemory
+
+        is_adb = isinstance(self.phone, AdbPhone)
+        settings = Settings.load() if is_adb else None
+        qmem_path = (
+            query_memory_path
+            if query_memory_path is not None
+            else (self.spec.query_memory_path or (settings.query_memory_path if settings is not None else None))
+        )
+        wmem_path = (
+            watched_memory_path
+            if watched_memory_path is not None
+            else (self.spec.watched_memory_path or (settings.watched_memory_path if settings is not None else None))
+        )
+        outbox_path = (
+            bridge_outbox_path
+            if bridge_outbox_path is not None
+            else (self.spec.bridge_outbox_path or (settings.bridge_outbox_path if settings is not None else None))
+        )
+        resolved_url = (
+            bridge_url
+            if bridge_url is not None
+            else (self.spec.bridge_url or (settings.bridge_url if settings is not None else ""))
+        )
+        resolved_tok = bridge_token or (settings.bridge_token if settings is not None else "")
+
+        if search_plan_client is not None:
+            client = search_plan_client
+        elif resolved_url or outbox_path is not None:
+            client = SearchPlanBridgeClient(
+                resolved_url,
+                resolved_tok,
+                outbox_path=outbox_path,
+                clock=self.clock,
+            )
+        else:
+            client = None
+
+        self.search_plan_client = client
+        self.query_memory = QueryMemory(qmem_path)
+        self.watched_memory = WatchedVideoMemory(wmem_path)
+        self.skip_watched_in_feed: bool = True
+        self.watch_variety_deep_scroll: bool = True
+        self.variety_rng = (
+            random.Random()
+            if is_adb and not self.spec.test_mode
+            else random.Random(f"{self.spec.job_id}|{self.spec.platform}|{self.spec.brand_id}|watch-variety")
+        )
+        self._allow_brand_file_fallback = is_adb or bool(resolved_url) or (search_plan_client is not None)
+        self._spec_queries_snapshot = (self.spec.anchor_query, tuple(self.spec.search_queries))
+        self.search_plan = SessionSearchPlan.load(
+            brand_id=self.spec.brand_id,
+            brand_name=self.spec.brand,
+            app=self.spec.platform,
+            anchor_query=self.spec.anchor_query,
+            search_queries=self.spec.search_queries,
+            memory=self.query_memory,
+            client=client,
+            wall_clock=self.wall_clock,
+            allow_brand_file_fallback=self._allow_brand_file_fallback,
+        )
+        self.discoveries = DiscoveryReporter(
+            brand_id=self.spec.brand_id,
+            app=self.spec.platform,
+            client=client,
+            emit=self.emit,
+            wall_clock=self.wall_clock,
+        )
+
+    def _sync_fallback_search_plan(self) -> None:
+        snap = (self.spec.anchor_query, tuple(self.spec.search_queries))
+        if snap != self._spec_queries_snapshot:
+            self._spec_queries_snapshot = snap
+            self.search_plan.refresh_fallback_queries(
+                anchor_query=self.spec.anchor_query,
+                search_queries=self.spec.search_queries,
+                allow_brand_file_fallback=self._allow_brand_file_fallback,
+            )
+
+    def planned_queries(self, *, limit: int | None = None) -> list[str]:
+        """Return today's ordered queries from the search plan (no repeated side search today)."""
+        self._sync_fallback_search_plan()
+        return [q.text for q in self.search_plan.ordered_queries(limit=limit)]
+
+    def next_planned_query(self, *, for_re_search: bool = False) -> str | None:
+        """Return the next eligible search-plan query for this session, or None."""
+        self._sync_fallback_search_plan()
+        q = self.search_plan.next_query(for_re_search=for_re_search, advance=for_re_search)
+        return q.text if q is not None else None
+
+    def is_own_handle(self, handle: str) -> bool:
+        """True when ``handle`` matches any of our brand/account/live handles (NFKC-normalized)."""
+        from .plan import is_own_account
+
+        own = set(self.spec.own_handles or ())
+        if self.spec.account_handle:
+            own.add(self.spec.account_handle)
+        if self.handle:
+            own.add(self.handle)
+        return is_own_account(handle, own)
+
+    def watched_brand_key(self) -> str:
+        """Stable non-empty brand key for 5-day watched-video memory."""
+        return (self.spec.brand_id or "").strip() or (self.spec.brand or "").strip()
+
+    def has_watched_video(
+        self,
+        *,
+        video_id: str = "",
+        creator: str = "",
+        title: str = "",
+        card_label: str = "",
+    ) -> bool:
+        """True when this video was already watched for this brand/app within the last 5 days."""
+        return self.watched_memory.has_watched(
+            self.watched_brand_key(),
+            self.spec.platform,
+            video_id=video_id,
+            creator=creator,
+            title=title,
+            card_label=card_label,
+            now=self.wall_clock(),
+        )
+
+    def record_watched_video(
+        self,
+        *,
+        video_id: str = "",
+        creator: str = "",
+        title: str = "",
+        card_label: str = "",
+    ) -> None:
+        """Record a watched video in the 5-day per-brand watched-video memory."""
+        self.watched_memory.record_watched(
+            self.watched_brand_key(),
+            self.spec.platform,
+            video_id=video_id,
+            creator=creator,
+            title=title,
+            card_label=card_label,
+            now=self.wall_clock(),
+        )
+
+    def report_niche_video_discoveries(
+        self,
+        *,
+        creator: str = "",
+        title_or_caption: str = "",
+        search_topic: str = "",
+    ) -> int:
+        """Report close-to-niche discoveries from a niche-verified video (never acted on unvetted)."""
+        from .discoveries import extract_niche_video_discoveries
+
+        own = set(self.spec.own_handles)
+        if self.spec.account_handle:
+            own.add(self.spec.account_handle)
+        if self.handle:
+            own.add(self.handle)
+        cands = extract_niche_video_discoveries(
+            self.spec.platform,
+            creator=creator,
+            title_or_caption=title_or_caption,
+            search_topic=search_topic,
+            own_handles=own,
+        )
+        return self.discoveries.report(cands, query_id=self.search_plan.active_query_id)
+
+    def report_screen_discoveries(
+        self,
+        elements: list[Element],
+        *,
+        current_query: str = "",
+        current_handle: str = "",
+    ) -> int:
+        """Read IG 'Suggested for you' or TT/YT 'Others searched for' from an already-read niche screen."""
+        from .discoveries import extract_ig_suggested_accounts, extract_others_searched
+
+        size = self.screen.size() if hasattr(self.screen, "size") else (1080, 2400)
+        own = set(self.spec.own_handles)
+        if self.spec.account_handle:
+            own.add(self.spec.account_handle)
+        if self.handle:
+            own.add(self.handle)
+        cands = []
+        if self.spec.platform == "instagram" and current_handle:
+            cands.extend(
+                extract_ig_suggested_accounts(
+                    elements,
+                    own_handles=own,
+                    current_handle=current_handle,
+                    screen_size=size,
+                )
+            )
+        if current_query:
+            cands.extend(
+                extract_others_searched(
+                    elements,
+                    platform=self.spec.platform,
+                    current_query=current_query,
+                    screen_size=size,
+                )
+            )
+        return self.discoveries.report(cands, query_id=self.search_plan.active_query_id)
 
     def recovery_flag(self) -> RecoveryFlag:
         return read_recovery_flag(self.spec.profile_id, path=self._recovery_flag_path)
@@ -528,13 +833,32 @@ class WarmupSessionDriver:
         """True only for verified vtubers User 11 build probes (no session write-cap clamp)."""
         if self.spec.brand_id != VTUBERS_BRAND_ID or self.spec.user != VTUBERS_USER:
             return False
+        if not brand_files.is_uncapped_test_brand(self.spec.brand_id):
+            # Fallback if brand file is absent: vtubers on User 11 stays recognized for one release.
+            if brand_files.find_brand(self.spec.brand_id) is not None:
+                return False
         from .seed_steer import _vtubers_build_probe_exempt
 
         exempt, _ = _vtubers_build_probe_exempt(self.phone, self.spec.platform)
         return bool(exempt)
 
+    def _is_uncapped_brand_session(self) -> bool:
+        """True when session write cap is lifted (verified vtubers probe or a non-vtubers uncapped test brand file)."""
+        if self.is_vtubers_test_brand():
+            return True
+        if not self.spec.brand_id or self.spec.brand_id == VTUBERS_BRAND_ID:
+            return False
+        doc = brand_files.find_brand(self.spec.brand_id)
+        if doc is None:
+            return False
+        caps = doc.get("caps") or {}
+        if not (caps.get("test_brand") and caps.get("uncapped")):
+            return False
+        dev_user = (doc.get("device") or {}).get("phone_space_user")
+        return dev_user is not None and int(dev_user) == int(self.spec.user)
+
     def brand_ref(self) -> str:
-        return self.spec.brand_id if known_brand(self.spec.brand_id) else self.spec.brand
+        return self.spec.brand_id if known_brand(self.spec.brand_id) else (self.spec.brand or self.spec.brand_id)
 
     def is_niche_text(self, text: str, *, creator: str = "", ocr_text: str = "") -> bool:
         """Brand creator list + persona keywords + learned creators (``creators.is_niche``)."""
@@ -746,6 +1070,11 @@ class WarmupSessionDriver:
         self.niche_searches_started += 1
         return True
 
+    def release_niche_search(self) -> None:
+        """Refund a niche search slot when a budget/cooldown guard prevented any search from running."""
+        if self.niche_searches_started > 0:
+            self.niche_searches_started -= 1
+
     def can_write(self, action: str) -> bool:
         """True when one more ``action`` (like | save | follow | subscribe | comment | comment_like) is allowed now.
 
@@ -761,11 +1090,19 @@ class WarmupSessionDriver:
         if flag.writes_blocked(now_dt):
             return self._refuse(action, "recovery_blocked")
         factor = flag.factor(now_dt)
-        max_writes = scale_cap(int(rules.rule("max_writes_per_session")), factor)
-        if self.writes >= max_writes and not self.is_vtubers_test_brand():
+        uncapped_ok = factor > 0.0 and self._is_uncapped_brand_session()
+        bcaps = brand_files.brand_caps(self.spec.brand_id) if self.spec.brand_id else {}
+        base_writes = bcaps.get("max_writes_per_session") or int(rules.rule("max_writes_per_session"))
+        max_writes = scale_cap(int(base_writes), factor)
+        if self.writes >= max_writes and not uncapped_ok:
             return self._refuse(action, "session_cap")
-        max_comments = scale_cap(int(rules.rule("max_comments_per_session")), factor)
-        if action == "comment" and self.comments >= max_comments:
+        base_comments = (
+            bcaps["max_comments_per_session"]
+            if bcaps.get("max_comments_per_session") is not None
+            else int(rules.rule("max_comments_per_session"))
+        )
+        max_comments = scale_cap(int(base_comments), factor)
+        if action == "comment" and self.comments >= max_comments and not uncapped_ok:
             return self._refuse(action, "comment_cap")
         if action == "save" and self.saves + 1 > math.floor(self.likes * float(rules.rule("save_like_ratio"))):
             return self._refuse(action, "save_ratio")
@@ -776,6 +1113,8 @@ class WarmupSessionDriver:
         need = float(rules.per_platform("min_watch_pct_before_write", self.spec.platform))
         if item is None or item.get("mode") == "quick_skip":
             return self._refuse(action, "watch_pct")
+        if item.get("kind") != "niche":
+            return self._refuse(action, "non_niche")
         if self.effective_item_pct() < need:
             floor_s = float(rules.rule("long_form_min_watch_s_before_write"))
             if not (item.get("long_form") and not self.spec.test_mode and item["watched_s"] >= floor_s):
@@ -822,6 +1161,7 @@ class WarmupSessionDriver:
             raise SessionCutoff("window_cutoff", "warmup deadline reached")
 
         now_mono = self.clock()
+        bat = None
         if elements is not None or now_mono - self._last_battery >= 15.0:
             self._last_battery = now_mono
             try:
@@ -847,6 +1187,9 @@ class WarmupSessionDriver:
                 if found is not None:
                     scope, kind, why = found
                     raise NonRecoverableStop(why, scope=scope, kind=kind)
+
+        if self.health_guard is not None:
+            self.health_guard.check_periodic(battery=bat, allow_heal=True)
 
         if (self.spec.user != 0 and self.ensure_vpn is not None
                 and now_mono - self._last_vpn >= self.vpn_check_interval_s):
@@ -926,7 +1269,11 @@ class WarmupSessionDriver:
             (rid := e.resource_id or "").startswith(
                 ("com.android.settings:", "com.android.systemui:", "com.transsion.", "android:id/")
             )
-            and rid != "android:id/content"
+            and rid not in (
+                "android:id/content",
+                "android:id/statusBarBackground",
+                "android:id/navigationBarBackground",
+            )
             for e in elements
         )
         has_sfa_id = any((e.resource_id or "").startswith("io.nekohasekai.sfa:") for e in elements)
@@ -1023,7 +1370,10 @@ class WarmupSessionDriver:
             self._last_focus_check = now
             try:
                 if hasattr(self.phone, "focused_window"):
-                    focus = self.phone.focused_window() or ""
+                    try:
+                        focus = self.phone.focused_window(timeout=5.0) or ""
+                    except TypeError:
+                        focus = self.phone.focused_window() or ""
                 else:
                     focus = self.phone.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedWindow'", timeout=3.0)
             except Exception as exc:  # noqa: BLE001
@@ -1115,6 +1465,14 @@ class WarmupSessionDriver:
                         except Exception as exc:  # noqa: BLE001
                             if _is_fatal_stop(exc):
                                 raise
+                    try:
+                        after_second = self.screen.elements()
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_fatal_stop(exc):
+                            raise
+                        after_second = []
+                    if any((e.resource_id or "").startswith("com.google.android.gms:id/gh_") for e in after_second):
+                        return False
         elif trigger == "notification_shade":
             win_rem = self._remaining_window_s()
             if win_rem is not None and win_rem <= 0.0:
@@ -1156,8 +1514,15 @@ class WarmupSessionDriver:
                 if _is_fatal_stop(exc):
                     raise
             if isinstance(self.phone, AdbPhone):
+                win_rem_kg = self._remaining_window_s()
+                if win_rem_kg is not None and win_rem_kg <= 0.0:
+                    raise SessionCutoff("window_cutoff", "warmup deadline or window cutoff reached before keyguard recheck")
+                kg_timeout = min(10.0, win_rem_kg) if win_rem_kg is not None else 10.0
                 try:
-                    still_locked = _keyguard_showing(self.phone)
+                    try:
+                        still_locked = _keyguard_showing(self.phone, timeout=kg_timeout)
+                    except TypeError:
+                        still_locked = _keyguard_showing(self.phone)
                 except Exception as exc:  # noqa: BLE001
                     if _is_fatal_stop(exc):
                         raise
@@ -1588,7 +1953,11 @@ class WarmupSessionDriver:
         image_reason: str = "",
     ) -> tuple[float, bool]:
         """Watch one niche short clip for 70-130% of its UI or live-measured length."""
-        texts = [f"{e.text} {e.desc}" for e in elements]
+        texts = [
+            f"{e.text} {e.desc}"
+            for e in elements
+            if not (e.resource_id or "").lower().endswith((":id/desc", ":id/clips_caption_text", ":id/title"))
+        ]
         est_len_s, len_src = estimate_clip_len_s(texts, self.spec.platform, test_mode=self.spec.test_mode)
         if (
             self.spec.platform == "tiktok"
@@ -1884,11 +2253,28 @@ class WarmupSessionDriver:
             }
         )
 
-    def emit_search(self, query: str, *, ok: bool = True, off_niche: bool = False) -> None:
+    def emit_search(
+        self,
+        query: str,
+        *,
+        ok: bool = True,
+        off_niche: bool = False,
+        kind: str | None = None,
+        preserve_active_source: bool = False,
+    ) -> None:
         """Emit a search event for ``warmup_actions`` logging."""
         self.end_item()
-        if not off_niche and ok:
-            self.searches += 1
+        if not off_niche:
+            self.search_plan.mark_query_used(
+                query,
+                ok=ok,
+                kind=kind,
+                preserve_active_source=preserve_active_source,
+            )
+            if ok:
+                self.searches += 1
+        else:
+            self.search_plan.clear_active_query()
         self.emit(
             {
                 "t": "search",
@@ -1969,6 +2355,7 @@ class WarmupSessionDriver:
             writes=self.writes,
             writes_refused=dict(self.writes_refused),
             watch_stats=stats,
+            health=self.health_guard.summary() if self.health_guard is not None else None,
         )
 
     def shot(self, name: str) -> None:

@@ -849,13 +849,13 @@ def test_leave_space_retries_stop_user_and_fails_if_secondary_remains_running(tm
 def test_adb_close_system_dialogs_never_sends_deprecated_broadcast(monkeypatch) -> None:
     phone = AdbPhone(Path("adb"), "192.168.1.52:5555", guard=fake_guard())
     focuses = [
-        "mCurrentFocus=Window{111 u0 NotificationShade}",
-        "mCurrentFocus=Window{222 u0 Application Error: com.transsion.XOSLauncher}",
-        "mCurrentFocus=Window{333 u0 com.google.android.youtube/MainActivity}",
+        "mCurrentFocus=Window{111 u11 NotificationShade}",
+        "mCurrentFocus=Window{222 u11 Application Error: com.transsion.XOSLauncher}",
+        "mCurrentFocus=Window{333 u11 com.google.android.youtube/MainActivity}",
     ]
     cmds: list[str] = []
-    monkeypatch.setattr(phone, "focused_window", lambda: focuses.pop(0) if focuses else "mCurrentFocus=Window{333 u0 com.google.android.youtube/MainActivity}")
-    monkeypatch.setattr(phone, "current_user", lambda: 0)
+    monkeypatch.setattr(phone, "focused_window", lambda: focuses.pop(0) if focuses else "mCurrentFocus=Window{333 u11 com.google.android.youtube/MainActivity}")
+    monkeypatch.setattr(phone, "current_user", lambda: 11)
     monkeypatch.setattr(phone, "shell", lambda cmd, timeout=60: cmds.append(cmd) or "")
     monkeypatch.setattr("robotapp.adb.time.sleep", lambda _s: None)
 
@@ -863,5 +863,17 @@ def test_adb_close_system_dialogs_never_sends_deprecated_broadcast(monkeypatch) 
     assert "NotificationShade" in closed and "Application Error" in closed
     assert not any("CLOSE_SYSTEM_DIALOGS" in c for c in cmds)
     assert "cmd statusbar collapse" in cmds
-    assert f"am force-stop --user 0 {XOS_LAUNCHER_PACKAGE}" in cmds
+    assert f"am force-stop --user 11 {XOS_LAUNCHER_PACKAGE}" in cmds
+    assert "input keyevent KEYCODE_BACK" in cmds
+
+    # Owner user (User 0) must NEVER have XOS Launcher force-stopped (RT-065 hard safety boundary).
+    cmds.clear()
+    owner_focuses = [
+        "mCurrentFocus=Window{222 u0 Application Error: com.transsion.XOSLauncher}",
+        "mCurrentFocus=Window{333 u0 com.google.android.youtube/MainActivity}",
+    ]
+    monkeypatch.setattr(phone, "focused_window", lambda: owner_focuses.pop(0) if owner_focuses else "")
+    monkeypatch.setattr(phone, "current_user", lambda: 0)
+    phone.close_system_dialogs()
+    assert not any("am force-stop --user 0" in c for c in cmds)
     assert "input keyevent KEYCODE_BACK" in cmds

@@ -69,9 +69,13 @@ def _setup_live_fakes(
         def _stop(u):
             events.append(("stop", int(u)))
 
-        def _shell(cmd):
+        def _shell(cmd, timeout=60):
             if cmd == "am get-current-user":
                 return current_u[0]
+            if "/proc/meminfo" in cmd:
+                return "MemTotal: 7938048 kB\nMemFree: 612352 kB\nMemAvailable: 3891200 kB\nSwapTotal: 3145724 kB\nSwapFree: 2621440 kB\n"
+            if "/proc/loadavg" in cmd:
+                return "1.85 1.42 1.18 2/1120 14820\n"
             return "30000"
 
         return SimpleNamespace(

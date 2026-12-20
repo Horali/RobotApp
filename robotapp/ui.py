@@ -74,18 +74,19 @@ class Signature:
     none_of: tuple[str, ...] = ()
 
     def matches(self, elements: list[Element]) -> bool:
-        haystack = " \u241f ".join(f"{e.text} \u241f {e.desc}" for e in elements).lower()
+        app_elements = [e for e in elements if not is_system_ui(e)]
+        haystack = " \u241f ".join(f"{e.text} \u241f {e.desc}" for e in app_elements).lower()
         if self.all_of and not all(needle.lower() in haystack for needle in self.all_of):
             return False
         if self.any_of and not any(needle.lower() in haystack for needle in self.any_of):
             return False
-        if self.none_of and self._shows_other_screen(elements):
+        if self.none_of and self._shows_other_screen(app_elements):
             return False
         return True
 
     def _shows_other_screen(self, elements: list[Element]) -> bool:
         for element in elements:
-            if (element.resource_id or "").startswith("com.android.systemui:"):
+            if is_system_ui(element):
                 continue
             if any(element.says(label) for label in self.none_of):
                 return True
@@ -148,6 +149,17 @@ def is_system_nav(e: Element) -> bool:
     return (e.desc or "").strip().lower() in _NAV_BUTTONS and not (e.text or "").strip()
 
 
+def is_system_ui(e: Element) -> bool:
+    """True for Android SystemUI chrome and status-bar notification icons (never app screen content)."""
+    if (e.package or "") == "com.android.systemui":
+        return True
+    if (e.resource_id or "").startswith("com.android.systemui:"):
+        return True
+    if " notification:" in f"{e.text} {e.desc}".lower():
+        return True
+    return is_system_nav(e)
+
+
 ATTACH_TIMEOUT = 60.0   # one uiautomator2 attach; a healthy one takes 2-10 s
 DUMP_TIMEOUT = 45.0     # one screen read; a healthy one takes under 3 s
 ACTION_TIMEOUT = 30.0   # one UI RPC (tap, type, swipe, screenshot); prevents indefinite hangs
@@ -197,17 +209,20 @@ def _close_popups_adb(serial: str, *, guard: WindowGuard | None = None, phone=No
                 configured_serial=settings.serial,
             )
         phone.close_system_dialogs()
-    except Exception:  # noqa: BLE001 - best effort; the next attach tells whether it helped
-        pass
+    except Exception as exc:  # noqa: BLE001 - best effort; the next attach tells whether it helped
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
 
 
 def _force_stop_xos_launcher(serial: str, *, guard: WindowGuard | None = None, phone=None) -> None:
-    """Best-effort force-stop of Infinix XOS Launcher in the active user so ANR dialogs stop looping."""
+    """Best-effort force-stop of Infinix XOS Launcher in a secondary robot space (never User 0 or 999)."""
     try:
         if phone is None:
             if not serial or serial.startswith("fake"):
                 return
-            from .adb import AdbPhone, XOS_LAUNCHER_PACKAGE
+            from .adb import AdbPhone, XOS_LAUNCHER_PACKAGE, _read_active_user
             from .config import Settings
 
             settings = Settings.load()
@@ -219,11 +234,16 @@ def _force_stop_xos_launcher(serial: str, *, guard: WindowGuard | None = None, p
                 configured_serial=settings.serial,
             )
         else:
-            from .adb import XOS_LAUNCHER_PACKAGE
-        cur_user = phone.current_user()
+            from .adb import XOS_LAUNCHER_PACKAGE, _read_active_user
+        cur_user = _read_active_user(phone)
+        if cur_user is None or cur_user <= 0 or cur_user == 999:
+            return
         phone.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=10)
-    except Exception:  # noqa: BLE001 - best effort only
-        pass
+    except Exception as exc:  # noqa: BLE001 - best effort only
+        from .adb import _is_fatal_adb_guard
+
+        if _is_fatal_adb_guard(exc):
+            raise
 
 
 _BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
@@ -937,15 +957,17 @@ class U2Screen:
                 if right > left and bottom > top:
                     self.tap_xy((left + right) // 2, (top + bottom) // 2, target_w=float(right - left))
                     return True
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_guard_error(exc):
+                raise
         click_fn = getattr(field, "click", None)
         if callable(click_fn):
             try:
                 _within(ACTION_TIMEOUT, click_fn, "focus text field")
                 return True
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if _is_fatal_guard_error(exc):
+                    raise
         return False
 
     def _recover_text_focus(self, index: int = 0):
@@ -1063,19 +1085,14 @@ class U2Screen:
             _within(ACTION_TIMEOUT, lambda: self.device.send_keys(text), f"send {label} keys")
         except TimeoutError:
             # A late system ANR popup can block FastInputIME/send_keys; dismiss popups and retry one atomic set_text.
-            from .adb import AdbLinkLostError
-            from .errors import NeedsHuman, NonRecoverableStop
-            from .window import LockHeld, OutsideWindow
-
             recovered_after = self._recover_text_focus(index)
             if recovered_after is not None:
                 try:
                     _within(ACTION_TIMEOUT, lambda tf=recovered_after: tf.set_text(text), f"set {label}")
                     return
-                except (OutsideWindow, LockHeld, NeedsHuman, NonRecoverableStop, AdbLinkLostError):
-                    raise
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    if _is_fatal_guard_error(exc):
+                        raise
             raise
         except Exception as exc:  # noqa: BLE001
             if _is_focus_error(exc):

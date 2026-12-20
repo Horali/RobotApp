@@ -201,17 +201,24 @@ class PhoneGateReader:
         self.driver.check_environment()
         self.worker.poster._back_to_feed()
         height = self.screen.size()[1]
+        repair_ig = self.platform == "instagram" and self._gate_repairs
+        live_enrich = isinstance(getattr(self.worker, "phone", None), AdbPhone) and not getattr(
+            self.worker.spec, "test_mode", False
+        )
         if self.platform == "tiktok":
             band = lambda e: 0 < e.center[1] < height * 0.24
         else:
             band = lambda e: e.center[1] > height * 0.84
         if not self.tap(FEED_TABS[self.platform], in_band=band):
-            return []
-
-        repair_ig = self.platform == "instagram" and self._gate_repairs
-        live_enrich = isinstance(getattr(self.worker, "phone", None), AdbPhone) and not getattr(
-            self.worker.spec, "test_mode", False
-        )
+            if not (
+                self.platform == "youtube"
+                and live_enrich
+                and any(
+                    e.resource_id.endswith((":id/reel_watch_fragment_root", ":id/reel_watch_player"))
+                    for e in self.read()
+                )
+            ):
+                return []
         brand_ref = self.driver.brand_ref() if hasattr(self.driver, "brand_ref") else ""
         extra_kw = getattr(self.worker.spec, "niche_keywords", None)
         learned_handles = getattr(self.driver, "_learned_handles", None)
@@ -281,6 +288,12 @@ class PhoneGateReader:
                 }
             if self.platform == "youtube":
                 raw_creator, raw_caption = self.worker._extract_shorts_meta(elements)
+                if (not raw_creator or not raw_caption) and live_enrich and callable(
+                    getattr(self.worker, "_extract_shorts_meta_with_ocr", None)
+                ):
+                    ocr_creator, ocr_caption = self.worker._extract_shorts_meta_with_ocr(elements)
+                    raw_creator = raw_creator or ocr_creator
+                    raw_caption = raw_caption or ocr_caption
             else:
                 raw_creator, raw_caption = self.worker._extract_meta(elements)
             if not raw_creator or (own_handles and is_own_account(raw_creator, own_handles)):
@@ -337,6 +350,10 @@ class PhoneGateReader:
             return feed_sample(
                 read_item, advance, retries=3, pause=lambda: self.driver.sleep(0.65), retry_advance=2,
             )
+        if self.platform == "youtube" and live_enrich:
+            return feed_sample(
+                read_item, advance, retries=2, pause=lambda: self.driver.sleep(0.75), retry_advance=1,
+            )
         return feed_sample(read_item, advance)
 
     def metadata(self, elements) -> tuple[str, str]:
@@ -364,16 +381,48 @@ class PhoneGateReader:
             return {}
 
         elements = self.read()
+        if self.platform == "tiktok":
+            _, height = self.screen.size()
+            for _ in range(2):
+                if any(e.says(text) for e in elements for text in EMPTY_LIKES[self.platform]):
+                    break
+                liked_selected = any(
+                    e.selected and any(k in f"{e.text} {e.desc}".lower() for k in ("liked videos", "liked posts", "likes tab"))
+                    for e in elements
+                )
+                other_selected = any(
+                    e.selected
+                    and e.bounds[1] >= int(height * 0.25)
+                    and e.bounds[3] <= int(height * 0.60)
+                    and any(k in f"{e.text} {e.desc}".lower() for k in ("videos", "posts", "private videos", "favorites", "ai theater"))
+                    for e in elements
+                )
+                if liked_selected or not other_selected:
+                    break
+                if not self.tap("Liked videos", "Liked", "Likes tab"):
+                    break
+                elements = self.read()
         if any(e.says(text) for e in elements for text in EMPTY_LIKES[self.platform]):
             return {"empty": True}
         # Inspect only clearly identified video tiles. Missing metadata or deeper tiles need a person.
+        use_profile_tiles = False
         tiles = sorted({e.bounds for e in elements if e.enabled and e.clickable and e.area > 0
                         and any(VIDEO_TILE.search(value.strip()) for value in (e.text, e.desc))},
                        key=lambda b: (b[1], b[0]))
+        if not tiles and self.platform == "tiktok" and callable(getattr(self.worker, "_profile_tiles", None)):
+            width, height = self.screen.size()
+            ptiles = self.worker._profile_tiles(elements, width, height)
+            tiles = sorted({e.bounds for e in ptiles}, key=lambda b: (b[1], b[0]))
+            use_profile_tiles = bool(tiles)
         found = set()
         for bounds in tiles[:8]:
-            tile = next((e for e in self.read() if e.bounds == bounds and e.clickable
-                         and any(VIDEO_TILE.search(value.strip()) for value in (e.text, e.desc))), None)
+            cur_grid = self.read()
+            if use_profile_tiles and callable(getattr(self.worker, "_profile_tiles", None)):
+                width, height = self.screen.size()
+                tile = next((e for e in self.worker._profile_tiles(cur_grid, width, height) if e.bounds == bounds), None)
+            else:
+                tile = next((e for e in cur_grid if e.bounds == bounds and e.clickable
+                             and any(VIDEO_TILE.search(value.strip()) for value in (e.text, e.desc))), None)
             if tile is None or not self.driver.safe_tap(tile):
                 break
             self.driver.pause(1.2)

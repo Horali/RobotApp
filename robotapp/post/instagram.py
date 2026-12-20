@@ -524,9 +524,7 @@ class InstagramPoster(PosterFlowMixin):
             next_button = self._find_next(elements)
             if next_button is None:
                 if self._is_play_install_sheet(elements):
-                    log.info("instagram: closing Google Play sheet with Back")
-                    self.screen.press_back()
-                    time.sleep(0.35)
+                    self._dismiss_play_install_sheet(elements, attempt=1)
                     continue
                 if any((e.text or "").strip().lower().startswith("processing") for e in elements):
                     # [NFP] 2026-12-14 bench: "Processing..." lasts up to ~45 s over the VPN; the old 0.7 s wait left
@@ -590,7 +588,7 @@ class InstagramPoster(PosterFlowMixin):
             raise AbortPost("trending audio is required but could not be added")
         log.warning("instagram: no audio could be added; posting without it")
 
-    def _open(self) -> None:
+    def _open(self, *, allow_saved_chooser: bool = True) -> None:
         from .base import dismiss_system_shade_or_keyguard, wake_if_asleep
         from .permissions import grant_all
 
@@ -646,7 +644,10 @@ class InstagramPoster(PosterFlowMixin):
                     focus_low = ""
                 if "challengeactivity" in focus_low or "checkpoint" in focus_low:
                     raise NonRecoverableStop("app challenge/checkpoint screen is in front", scope="brand", kind="captcha")
-            if self._handle_saved_profile_chooser(elements):
+            if not allow_saved_chooser:
+                if self._is_saved_profile_chooser(elements):
+                    raise AbortPost("Instagram is on saved-profile chooser (treated as logged out in read-only check)")
+            elif self._handle_saved_profile_chooser(elements):
                 stable = 0
                 step_idx = 0
                 continue
@@ -704,6 +705,15 @@ class InstagramPoster(PosterFlowMixin):
         self._shot("instagram-open")
         raise ScreenTimeout("Instagram did not reach its home screen in 90 s")
 
+    @staticmethod
+    def _is_saved_profile_chooser(elements: list[Element]) -> bool:
+        markers = ("Use another profile", "Log into another account", "Log in to another account")
+        return any(find(elements, m) is not None for m in markers) or (
+            find(elements, "Create new account") is not None
+            and not LOGIN.matches(elements)
+            and find(elements, "Password") is None
+        )
+
     def _handle_saved_profile_chooser(self, elements: list[Element]) -> bool:
         """Auto-continue past Meta's one-tap saved profile chooser when it matches the expected handle.
 
@@ -711,13 +721,7 @@ class InstagramPoster(PosterFlowMixin):
         Create new account' (neither HOME nor LOGIN). Over the US proxy, Meta Bloks swaps 'Continue'
         for a spinner while keeping the other links visible, so never fail just because Continue is absent.
         """
-        markers = ("Use another profile", "Log into another account", "Log in to another account")
-        has_marker = any(find(elements, m) is not None for m in markers) or (
-            find(elements, "Create new account") is not None
-            and not LOGIN.matches(elements)
-            and find(elements, "Password") is None
-        )
-        if not has_marker:
+        if not self._is_saved_profile_chooser(elements):
             return False
         btn = (
             next((e for e in elements if e.enabled and e.clickable and e.says("Continue")), None)
@@ -738,6 +742,9 @@ class InstagramPoster(PosterFlowMixin):
             return False
         expected = (getattr(self, "_expect_handle", "") or "").strip().lstrip("@").lower()
         if expected:
+            from ..warmup.seed_steer import norm_handle_strict
+
+            want = norm_handle_strict(expected)
             ignore = {
                 "", "continue", "use another profile", "create new account",
                 "log into another account", "log in to another account", "meta",
@@ -762,9 +769,10 @@ class InstagramPoster(PosterFlowMixin):
                         continue
                     if 2 <= len(s) <= 40:
                         cands.append(s)
-            if cands and not any(expected in c.lower().lstrip("@") for c in cands):
+            if not cands or not any(norm_handle_strict(c) == want for c in cands):
+                shown = repr(cands[0]) if cands else "no visible handle"
                 raise NonRecoverableStop(
-                    f"Instagram chooser shows {cands[0]!r}, expected @{expected}",
+                    f"Instagram chooser shows {shown}, expected @{want}",
                     scope="brand",
                     kind="logged_out",
                 )
@@ -907,6 +915,10 @@ class InstagramPoster(PosterFlowMixin):
             home_els = None
         if home_els is None:
             home_els = self.screen.elements()
+        if any(e.says("Edit profile") or e.says("Share profile") for e in home_els):
+            if self._tap_nav("Home"):
+                time.sleep(0.8)
+                home_els = self.screen.elements()
         width, height = self.screen.size()
         create = None
         for element in home_els:
@@ -915,8 +927,13 @@ class InstagramPoster(PosterFlowMixin):
             if not element.enabled:
                 continue
             top_or_bottom = element.bounds[1] < height * 0.25 or element.bounds[1] >= height * 0.85
-            if top_or_bottom and (desc.startswith("Create a post, story, reel") or desc == "Create"
-                                  or text == "Create" or text == "+"):
+            if top_or_bottom and (
+                desc.startswith("Create a post, story, reel")
+                or desc.lower() in ("create", "create new")
+                or text.lower() in ("create", "create new")
+                or text == "+"
+                or element.resource_id.endswith(":id/profile_header_create_button")
+            ):
                 create = element
                 break
         if create is None:
@@ -936,7 +953,11 @@ class InstagramPoster(PosterFlowMixin):
                 time.sleep(0.3)
                 step_idx = 0
                 continue
-            reel = find_exact(elements, "REEL") or find(elements, "Reel")
+            sheet_els = [
+                e for e in elements
+                if not e.resource_id.endswith((":id/clips_tab", ":id/profile_tab_icon_view"))
+            ]
+            reel = find_exact(sheet_els, "REEL") or find(sheet_els, "Reel")
             if reel is not None and reel.bounds[1] > height * 0.5:
                 self.screen.tap(reel)
                 return
@@ -1085,9 +1106,70 @@ class InstagramPoster(PosterFlowMixin):
                 return
 
     # Instagram throws one-time sheets over the share screen on this build ("Video posts are now shared
-    # as reels" with OK; "Others can now download and share your reels" with Continue). Their buttons
-    # are what has to be tapped before the caption field exists (measured 2026-11-21).
-    _INFO_BUTTONS = ("OK", "Got it", "Continue", "Not now")
+    # as reels" with OK; "Others can now download and share your reels" with Continue). Put "Not now"
+    # BEFORE "Continue"/"OK" so an "Edits" promo offering both Continue and Not now never launches Play
+    # Store in a loop (Bug #23, 2026-12-17).
+    _INFO_BUTTONS = ("Not now", "Got it", "OK", "Continue")
+    _EDITS_PROMO_DISMISS = ("Not now", "No thanks", "Dismiss", "Close", "Cancel")
+
+    def _is_edits_promo_sheet(self, elements: list[Element]) -> bool:
+        """True on an in-app Instagram promo sheet pushing Meta's 'Edits' app (never on caption/home)."""
+        if CAPTION.matches(elements) or HOME.matches(elements):
+            return False
+        own_parts = [
+            f"{e.text} {e.desc}".lower()
+            for e in elements
+            if not (e.resource_id or "").startswith("com.android.systemui:")
+            and " notification:" not in (e.desc or "").lower()
+            and " notification:" not in (e.text or "").lower()
+        ]
+        text = " ".join(own_parts)
+        return bool(
+            re.search(r"\b(?:try edits|get edits|download edits|edits app|open in edits|continue in edits|edits: video editor)\b", text)
+            or (re.search(r"\bedits\b", text) and any(k in text for k in ("app", "install", "download", "video editor", "meta")))
+        )
+
+    def _dismiss_play_install_sheet(self, elements: list[Element], *, attempt: int) -> None:
+        """Dismiss Google Play's 'Edits: Video Editor' sheet: Back -> Close/Close sheet -> force-stop Play."""
+        if attempt == 0:
+            log.info("instagram: closing Google Play sheet with Back")
+            self.screen.press_back()
+            time.sleep(0.5)
+            return
+        if attempt == 1:
+            close_btn = (
+                find_exact(elements, "Close")
+                or find_exact(elements, "Close sheet")
+                or next(
+                    (
+                        e for e in elements
+                        if e.enabled
+                        and not (e.resource_id or "").startswith("com.android.systemui:")
+                        and ((e.desc or "").strip().lower() in ("close", "close sheet")
+                             or (e.text or "").strip().lower() in ("close", "close sheet"))
+                    ),
+                    None,
+                )
+            )
+            if close_btn is not None:
+                log.info("instagram: closing Google Play sheet by tapping %r", close_btn.desc or close_btn.text)
+                self.screen.tap(close_btn)
+                time.sleep(0.5)
+                return
+            log.info("instagram: closing Google Play sheet with Back (retry)")
+            self.screen.press_back()
+            time.sleep(0.5)
+            return
+        log.info("instagram: Play sheet persisted after Back/Close; stopping com.android.vending and resuming Instagram")
+        try:
+            self.phone.force_stop("com.android.vending", self.user)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.phone.start_app(self.package, self.user)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.8)
 
     def _is_play_install_sheet(self, elements: list[Element]) -> bool:
         """True when Google Play's 'Edits: Video Editor' install promo covers Instagram (2026-12-03)."""
@@ -1122,10 +1204,34 @@ class InstagramPoster(PosterFlowMixin):
         """The screen's elements after tapping away any one-time info sheet that covers it."""
         deadline = time.monotonic() + timeout_s
         elements = list(initial_elements) if initial_elements is not None else self.screen.elements()
+        play_attempts = 0
+        last_info_label: str | None = None
+        blocked_info_labels: set[str] = set()
         while time.monotonic() < deadline:
             if self._is_play_install_sheet(elements):
-                log.info("instagram: closing Google Play sheet with Back")
-                self.screen.press_back()
+                if last_info_label is not None:
+                    log.warning("instagram: info button %r opened Google Play; blocking it on this screen", last_info_label)
+                    blocked_info_labels.add(last_info_label)
+                    last_info_label = None
+                if play_attempts >= 4:
+                    log.warning("instagram: Google Play sheet persisted after %d attempts; returning", play_attempts)
+                    return elements
+                self._dismiss_play_install_sheet(elements, attempt=play_attempts)
+                play_attempts += 1
+                elements = self.screen.elements()
+                continue
+            last_info_label = None
+            if self._is_edits_promo_sheet(elements):
+                dismiss = next(
+                    (b for b in (find_exact(elements, t) for t in self._EDITS_PROMO_DISMISS) if b is not None),
+                    None,
+                )
+                if dismiss is not None:
+                    log.info("instagram: dismissing Edits promo sheet with %r", dismiss.text or dismiss.desc)
+                    self.screen.tap(dismiss)
+                else:
+                    log.info("instagram: dismissing Edits promo sheet with Back")
+                    self.screen.press_back()
                 time.sleep(0.35)
                 elements = self.screen.elements()
                 continue
@@ -1133,9 +1239,19 @@ class InstagramPoster(PosterFlowMixin):
                               allow_unknown_dismiss=False) is not None:
                 elements = self.screen.elements()
                 continue
-            button = next((b for b in (find_exact(elements, t) for t in self._INFO_BUTTONS) if b is not None), None)
+            button = next(
+                (
+                    b for t in self._INFO_BUTTONS
+                    if t not in blocked_info_labels
+                    and (b := find_exact(elements, t)) is not None
+                ),
+                None,
+            )
             if button is None:
                 return elements
+            label = (button.text or button.desc or "").strip()
+            last_info_label = label
+            log.info("instagram: tapping one-time sheet button %r", label)
             self.screen.tap(button)
             time.sleep(0.25)
             elements = self.screen.elements()
@@ -1799,14 +1915,23 @@ class InstagramPoster(PosterFlowMixin):
 
     @staticmethod
     def _find_next(elements: list[Element]) -> Element | None:
-        """The screen's Next button: exact "Next", or this build's "Next →"."""
+        """The screen's Next button: known Instagram Next IDs, exact 'Next', or 'Next →'."""
+        for rid_suffix in (":id/clips_right_action_button", ":id/next_button_textview"):
+            by_id = next(
+                (e for e in elements if e.enabled and (e.resource_id or "").endswith(rid_suffix)),
+                None,
+            )
+            if by_id is not None:
+                return by_id
         exact = find_exact(elements, "Next")
         if exact is not None:
             return exact
         for element in elements:
+            if not element.enabled:
+                continue
             for part in (element.text, element.desc):
                 label = (part or "").strip()
-                if label.lower().startswith("next") and len(label) <= 12:
+                if re.fullmatch(r"next(?:\s*[\u2192\u2794\u279c>])?", label, re.I):
                     return element
         return None
 

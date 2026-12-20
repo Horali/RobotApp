@@ -1607,7 +1607,8 @@ def test_ig_multinode_caption_and_phase2_zero_hash_vtuber_additions() -> None:
     assert "See less" not in joined
 
     assert creators.niche_terms("vtubers") == set(seedbench.FROZEN_VTUBERS_TERMS)
-    assert seedbench.FROZEN_VTUBERS_SHA256 == "8b57d8da3dc9aed256c1e5d89b114932e4c546f68fe6dfce75e6ea19b1310679"
+    assert seedbench.FROZEN_VTUBERS_SHA256 == "7b2ecf93da5944e64751a3dc0131c414b74e672f92aa867ee75f58155fc6af87"
+    assert "holo" not in creators.niche_terms("vtubers")
     for pos in ("hologra", "holoearth", "holotori", "holoflowglow", "samekosaba", "niminightmare", "dooby3d", "mintfantome", "shigureui"):
         assert creators.is_niche(pos, "vtubers", creator_handle=pos), pos
     for trap in (

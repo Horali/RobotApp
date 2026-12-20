@@ -33,21 +33,27 @@ class Chameleon:
         self._token = token
         self.timeout = timeout
 
-    def _get(self, path: str) -> dict:
+    def _request(self, method: str, path: str, body: dict | None = None) -> dict:
         if not self._token:
             raise ChameleonError("CHAMELEON_TOKEN is not set in .env: the robot cannot read any secret")
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
         request = urllib.request.Request(
             f"{self.base_url}{path}",
-            headers={"Authorization": f"Bearer {self._token}", "Accept": "application/json"},
+            data=data,
+            headers=headers,
+            method=method,
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return json.loads(response.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")
+            raw = exc.read().decode("utf-8", "replace")
             message = ""
             try:
-                message = str(json.loads(body).get("error", ""))
+                message = str(json.loads(raw).get("error", ""))
             except ValueError:
                 pass
             if exc.code == 404:
@@ -55,6 +61,9 @@ class Chameleon:
             raise ChameleonError(f"Chameleon answered {exc.code}: {message or 'no message'}") from None
         except urllib.error.URLError as exc:
             raise ChameleonError(f"Chameleon is not reachable at {self.base_url} ({exc.reason})") from None
+
+    def _get(self, path: str) -> dict:
+        return self._request("GET", path)
 
     # -- what the robot needs ----------------------------------------------------------------------
     def platform_password(self, profile_id: str, platform: str) -> Secret:
@@ -142,6 +151,44 @@ class Chameleon:
                     matched_profile = str(assignment["brand_profile_id"])
                     break
         return (email or str(item.get("address") or ""), acct_id, matched_profile)
+
+    def list_email_accounts(self) -> list[dict]:
+        """Return all email account records saved in Chameleon."""
+        return list(self._get("/v1/email-accounts").get("items") or [])
+
+    def create_email_account(
+        self,
+        address: str,
+        *,
+        provider: str = "devloop",
+        health: str = "ok",
+        notes: str = "",
+    ) -> dict:
+        """Register a new email account in Chameleon, falling back if an older daemon rejects ``provider``."""
+        payload: dict[str, object] = {"address": address.strip().lower(), "health": health}
+        if provider:
+            payload["provider"] = provider
+        if notes:
+            payload["notes"] = notes
+        try:
+            return self._request("POST", "/v1/email-accounts", payload)
+        except ChameleonError as exc:
+            if provider and "400" in str(exc) and "provider" in str(exc).lower():
+                payload.pop("provider", None)
+                return self._request("POST", "/v1/email-accounts", payload)
+            raise
+
+    def assign_email_account(self, email_account_id: str, brand_profile_id: str, platform: str) -> dict:
+        """Link an email account to a brand platform profile in Chameleon."""
+        return self._request(
+            "POST",
+            "/v1/email-assignments",
+            {
+                "email_account_id": email_account_id,
+                "brand_profile_id": brand_profile_id,
+                "platform": platform,
+            },
+        )
 
     def health(self) -> dict:
         return self._get("/v1/health")

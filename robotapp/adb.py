@@ -282,14 +282,35 @@ def _phone_supports_batch_shell(phone) -> bool:
     return supported
 
 
+def _read_active_user(phone) -> int | None:
+    """Read active foreground Android user without falling back to Owner (0) on unreadable ADB output."""
+    if phone is None:
+        return None
+    inst_dict = getattr(phone, "__dict__", {})
+    if "read_current_user" in inst_dict or (
+        hasattr(phone, "read_current_user") and "current_user" not in inst_dict
+    ):
+        val = phone.read_current_user()
+        return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
+    if hasattr(phone, "current_user"):
+        val = phone.current_user()
+        return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
+    return None
+
+
 def batch_shell(phone, commands: list[str], timeout: int = 20) -> list[str] | None:
     """Run multiple shell commands in ONE ADB round-trip delimited by markers, or None if unsupported."""
     if phone is None or not commands or not _phone_supports_batch_shell(phone):
         return None
     if len(commands) == 1:
-        return [phone.shell(commands[0], timeout=timeout) or ""]
+        try:
+            return [phone.shell(commands[0], timeout=timeout) or ""]
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
+            return None
     markers = [f"__RB_BSEP_{i}__" for i in range(len(commands))]
-    joined = " ; ".join(p for cmd, m in zip(commands, markers) for p in (cmd, f"echo {m}"))
+    joined = " ; ".join(p for cmd, m in zip(commands, markers) for p in (cmd, f"echo {m}:$?"))
     try:
         raw = phone.shell(joined, timeout=timeout) or ""
     except Exception as exc:  # noqa: BLE001
@@ -298,12 +319,25 @@ def batch_shell(phone, commands: list[str], timeout: int = 20) -> list[str] | No
         return None
     out: list[str] = []
     rest = raw
-    for marker in markers:
-        idx = rest.find(marker)
-        if idx < 0:
+    for cmd, marker in zip(commands, markers):
+        # Match marker only on its own line so a command like `top`/`ps` printing the parent
+        # `sh -c "... echo __RB_BSEP_i__:$? ..."` command line cannot split output mid-row.
+        match = re.search(rf"(?:^|\r?\n){re.escape(marker)}(?::([^\r\n]*))?(?:\r?\n|$)", rest)
+        if match is None:
             return None
-        out.append(rest[:idx].strip())
-        rest = rest[idx + len(marker):]
+        chunk = rest[:match.start()].strip()
+        rc_tok = match.group(1)
+        if rc_tok is not None and rc_tok != "$?":
+            rc_clean = rc_tok.strip()
+            if not rc_clean.isdigit():
+                return None
+            rc = int(rc_clean)
+            if rc != 0:
+                is_empty_grep = rc == 1 and bool(re.search(r"\bgrep\b", cmd)) and not chunk
+                if not is_empty_grep:
+                    return None
+        out.append(chunk)
+        rest = rest[match.end():]
     return out
 
 
@@ -1120,17 +1154,21 @@ class AdbPhone:
         Android 12; timed out after 20 s on Android 13 and prevented KEYCODE_BACK from running).
         """
         self.guard.check("close system pop-ups")
+        from .health import is_system_anr_focus
+
         closed: list[str] = []
         for _ in range(4):
             focus = self.focused_window()
-            if not SYSTEM_POPUP.search(focus):
+            sys_anr = is_system_anr_focus(focus)
+            if not (SYSTEM_POPUP.search(focus) or sys_anr):
                 break
             closed.append(focus[:120])
             low_focus = focus.lower()
-            if "xoslauncher" in low_focus:
+            if "xoslauncher" in low_focus and not sys_anr:
                 try:
-                    cur_user = self.current_user()
-                    self.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=15)
+                    cur_user = _read_active_user(self)
+                    if cur_user is not None and cur_user > 0 and cur_user != 999:
+                        self.shell(f"am force-stop --user {cur_user} {XOS_LAUNCHER_PACKAGE}", timeout=15)
                 except Exception as exc:  # noqa: BLE001 - best effort; still send dialog dismiss below
                     if _is_fatal_adb_guard(exc):
                         raise
@@ -1146,6 +1184,11 @@ class AdbPhone:
                 if _is_fatal_adb_guard(exc):
                     raise
             time.sleep(1.0)
+            if sys_anr:
+                health_guard = getattr(self, "health_guard", None)
+                recorder = getattr(health_guard, "record_system_anr", None)
+                if callable(recorder):
+                    recorder("adb_focus", focus[:120])
         return "; ".join(closed)
 
     def force_stop(self, package: str, user: int = 0) -> str:

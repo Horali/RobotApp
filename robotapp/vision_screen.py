@@ -500,6 +500,13 @@ _OCR_EXACT_MAP: dict[str, str] = {
     "turnon": "Turn on",
     "connectionrequest": "Connection request",
     "connectionrefused": "Connection refused",
+    "processsystem": "Process system",
+    "systemui": "System UI",
+    "androidsystem": "Android System",
+    "processsystemisn'tresponding": "Process system isn't responding",
+    "processsystemisntresponding": "Process system isn't responding",
+    "systemuiisn'tresponding": "System UI isn't responding",
+    "systemuiisntresponding": "System UI isn't responding",
 }
 
 _OCR_PHRASE_RESTORE: tuple[tuple[str, str], ...] = (
@@ -539,6 +546,9 @@ _OCR_PHRASE_RESTORE: tuple[tuple[str, str], ...] = (
     ("keepsstopping", "keeps stopping"),
     ("hasstopped", "has stopped"),
     ("xoslauncher", "XOS Launcher"),
+    ("processsystem", "Process system"),
+    ("systemui", "System UI"),
+    ("androidsystem", "Android System"),
     ("closeapp", "Close app"),
     ("displayanoverlay", "display an overlay"),
     ("overlayonthelockscreen", "overlay on the lock screen"),

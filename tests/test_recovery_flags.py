@@ -40,7 +40,7 @@ def _warmup_spec(platform: str, flag_path: Path, profile_id: str = "prof-1", **e
         "proxy_id": "7d8a1a48-e530-474b-8ba3-632dbf879ff9",
         "profile_id": profile_id,
         "platform": platform,
-        "account_handle": "vtubersclips90",
+        "account_handle": "vtubersclips70" if platform == "tiktok" else ("horalixscripts8" if platform == "instagram" else "vtubersclips90"),
         "day_index": 3,
         "targets": {
             "watch_time_s": 30,

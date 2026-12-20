@@ -16,11 +16,27 @@ from ..config import REPO_ROOT, load_dotenv
 from ..errors import NeedsHuman, RobotError
 from ..log import Secret
 from ..secrets import Chameleon
-from ..ui import Element, Screen, find, find_exact, is_system_nav
+from ..ui import Element, Screen, find, find_exact, is_system_nav, is_system_ui
+from .devloop import DEVLOOP_DOMAIN, DevloopCodeReader, code_reader_for_email, is_devloop_email
 
 _PASSWORD_SCRUB_RE = re.compile(r"\b\d{6}\b")
 _OTP_SIX_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 _OTP_SPLIT_RE = re.compile(r"(?<!\d)(\d{3})\s(\d{3})(?!\d)")
+_GOOGLE_ACCOUNT_RE = re.compile(
+    r"account\s*\{\s*name\s*=\s*([^,}]+?)\s*,\s*type\s*=\s*com\.google\s*\}",
+    re.IGNORECASE,
+)
+_ACCOUNTS_SECTION_STOP_PREFIXES = (
+    "accountid,",
+    "active sessions:",
+    "registeredservicescache:",
+    "token cache:",
+    "account visibility:",
+    "previous accounts:",
+)
+_GOOGLE_METHOD_ALIASES = frozenset({"google", "google-signin", "google_signin"})
+_EMAIL_METHOD_ALIASES = frozenset({"email", "gmail", "devloop", "password", "code"})
+_RECORD_GOOGLE_VALUES = frozenset({"google-signin", "google_signin"})
 _YEAR_MIN = 1920
 _GMAIL_PKG = "com.google.android.gm"
 
@@ -39,7 +55,7 @@ BLOCKED_EMAILS = frozenset({
 def check_account_allowed(*, profile_id: str = "", email: str = "") -> None:
     """Reject protected GTA 6 Clips profile IDs and email addresses."""
     pid = profile_id.strip()
-    if pid and pid in BLOCKED_PROFILE_IDS:
+    if pid and pid.lower() in BLOCKED_PROFILE_IDS:
         raise RobotError(f"refusing protected GTA 6 Clips profile {pid}")
     addr = email.strip().lower()
     if addr and addr in BLOCKED_EMAILS:
@@ -315,22 +331,146 @@ def stop_with_dump(
     return err
 
 
-def account_in_space(phone: Any, user: int, email: str) -> bool:
-    """True when `email` is signed into Android's AccountManager for `user`."""
+def _read_google_accounts_in_space(phone: Any, user: int) -> tuple[list[str], bool]:
+    """Read signed-in ``com.google`` account emails for ``user`` from ``dumpsys account``."""
     try:
         out = phone.shell("dumpsys account", timeout=20)
     except Exception:  # noqa: BLE001
-        return False
+        return [], False
+    if out is None:
+        return [], False
     in_user = False
-    needle = f"account {{name={email.lower()}, type=com.google}}"
-    for raw in out.splitlines():
+    in_accounts_block = False
+    accounts: list[str] = []
+    seen: set[str] = set()
+    user_prefix = f"User UserInfo{{{user}:"
+    for raw in str(out).splitlines():
         stripped = raw.strip()
         if stripped.startswith("User UserInfo{"):
-            in_user = stripped.startswith(f"User UserInfo{{{user}:")
+            in_user = stripped.startswith(user_prefix)
+            in_accounts_block = in_user
             continue
-        if in_user and needle in stripped.lower():
-            return True
-    return False
+        if not in_user or not in_accounts_block:
+            continue
+        low = stripped.lower()
+        if any(low.startswith(prefix) for prefix in _ACCOUNTS_SECTION_STOP_PREFIXES):
+            in_accounts_block = False
+            continue
+        m = _GOOGLE_ACCOUNT_RE.search(stripped)
+        if m:
+            addr = m.group(1).strip().lower()
+            if addr and addr not in seen:
+                seen.add(addr)
+                accounts.append(addr)
+    return accounts, True
+
+
+def google_accounts_in_space(phone: Any, user: int) -> list[str]:
+    """Return deduplicated lowercase Google emails signed into Android AccountManager for ``user``."""
+    accounts, _ = _read_google_accounts_in_space(phone, user)
+    return accounts
+
+
+def account_in_space(phone: Any, user: int, email: str) -> bool:
+    """True when `email` is signed into Android's AccountManager for `user`."""
+    addr = (email or "").strip().lower()
+    if not addr:
+        return False
+    return addr in google_accounts_in_space(phone, user)
+
+
+def require_google_account_in_space(phone: Any, user: int, email: str) -> list[str]:
+    """Verify ``email`` is signed into Android ``user`` (read-only) before TikTok Google sign-in.
+
+    Returns the list of Google accounts present in ``user`` when verified; otherwise raises
+    ``RobotError`` for invalid/disallowed addresses or ``NeedsHuman(before_submit=True)`` with
+    instructions to add the Gmail by hand in ``Settings > Accounts of user N``.
+    """
+    addr = (email or "").strip()
+    check_account_allowed(email=addr)
+    if not addr or "@" not in addr:
+        raise RobotError("TikTok Google sign-in requires a target Google email address")
+    if is_devloop_email(addr):
+        raise RobotError("TikTok Google sign-in requires a Google/Gmail account, not @devloop.store")
+
+    present, dump_ok = _read_google_accounts_in_space(phone, user)
+    if not dump_ok:
+        err = NeedsHuman(
+            f"Could not read Android accounts for user {user} (dumpsys account failed); "
+            f"add the Gmail by hand in Settings > Accounts of user {user}"
+        )
+        err.before_submit = True  # type: ignore[attr-defined]
+        raise err
+    if addr.lower() not in present:
+        found = ", ".join(present) if present else "none"
+        err = NeedsHuman(
+            f"Google account {addr} is missing in user {user} (found: {found}); "
+            f"add the Gmail by hand in Settings > Accounts of user {user}"
+        )
+        err.before_submit = True  # type: ignore[attr-defined]
+        raise err
+    return present
+
+
+def normalize_auth_method(raw: str | None) -> str:
+    """Normalize an explicit or optional auth method flag to ``auto``, ``email``, or ``google``."""
+    val = (raw or "").strip().lower()
+    if not val or val == "auto":
+        return "auto"
+    if val in _GOOGLE_METHOD_ALIASES:
+        return "google"
+    if val in _EMAIL_METHOD_ALIASES:
+        return "email"
+    raise RobotError(f"unsupported auth method {raw!r}; expected auto, email, or google")
+
+
+def resolve_tiktok_auth_method(
+    method: str = "auto",
+    *,
+    email: str = "",
+    account_record: dict[str, Any] | None = None,
+    chameleon_email_item: dict[str, Any] | None = None,
+    profile_id: str = "",
+) -> str:
+    """Resolve TikTok auth method to ``google`` or ``email`` from CLI flag or account records.
+
+    Explicit ``--method google`` / ``--method email`` always wins. Under ``auto``, only explicit
+    ``google-signin`` metadata in the Registry/brand account record or Chameleon email record
+    enables Google sign-in; plain Gmail and ``@devloop.store`` stay on ``email``.
+    """
+    del email
+    explicit = normalize_auth_method(method)
+    if explicit in ("google", "email"):
+        return explicit
+
+    if isinstance(account_record, dict):
+        for key in ("email_type", "auth_method", "login_method", "method", "signin_method"):
+            val = str(account_record.get(key) or "").strip().lower()
+            if not val:
+                continue
+            if val in _GOOGLE_METHOD_ALIASES:
+                return "google"
+            if val in _EMAIL_METHOD_ALIASES:
+                return "email"
+
+    if isinstance(chameleon_email_item, dict):
+        assignments = [a for a in (chameleon_email_item.get("assignments") or []) if isinstance(a, dict)]
+        for assignment in assignments:
+            if str(assignment.get("platform") or "").strip().lower() != "tiktok":
+                continue
+            if profile_id and str(assignment.get("brand_profile_id") or "").strip() not in ("", profile_id):
+                continue
+            for key in ("email_type", "auth_method", "login_method", "method", "signin_method"):
+                val = str(assignment.get(key) or "").strip().lower()
+                if val in _GOOGLE_METHOD_ALIASES:
+                    return "google"
+                if val in _EMAIL_METHOD_ALIASES:
+                    return "email"
+        for key in ("email_type", "auth_method", "login_method", "method", "signin_method", "provider"):
+            val = str(chameleon_email_item.get(key) or "").strip().lower()
+            if val in _RECORD_GOOGLE_VALUES:
+                return "google"
+    return "email"
 
 
 def _extract_codes_from_text(text: str) -> list[str]:
@@ -353,6 +493,48 @@ def _top_resumed_component(phone: Any) -> str:
     return m.group(1) if m else ""
 
 
+_EMAIL_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?![A-Za-z0-9._%+-])"
+)
+
+
+def extract_email_tokens(text: str) -> list[str]:
+    """Return lowercased full email tokens found in ``text`` (never partial substrings)."""
+    return [m.group(1).strip().lower() for m in _EMAIL_TOKEN_RE.finditer(text or "")]
+
+
+def text_has_exact_email(text: str, email: str) -> bool:
+    """True when ``email`` appears as an exact standalone email token in ``text``."""
+    target = (email or "").strip().lower()
+    return bool(target) and target in extract_email_tokens(text)
+
+
+def _find_exact_email_row(elements: list[Element], email: str) -> Element | None:
+    """Return the picker row matching ``email`` as its sole exact email token, never a substring match."""
+    target = (email or "").strip().lower()
+    if not target:
+        return None
+    exact: list[Element] = []
+    token_only: list[Element] = []
+    for elem in non_system_elements(elements):
+        if not elem.enabled:
+            continue
+        combined = f"{elem.text or ''} {elem.desc or ''}"
+        tokens = set(extract_email_tokens(combined))
+        if tokens != {target}:
+            continue
+        if (elem.text or "").strip().lower() == target or (elem.desc or "").strip().lower() == target:
+            exact.append(elem)
+        else:
+            token_only.append(elem)
+    for pool in (exact, token_only):
+        if not pool:
+            continue
+        clickable = next((e for e in pool if e.clickable), None)
+        return clickable if clickable is not None else pool[0]
+    return None
+
+
 def sync_gmail_inbox(
     phone: Any,
     screen: Any,
@@ -363,6 +545,9 @@ def sync_gmail_inbox(
     sleep: Callable[[float], None] | None = None,
 ) -> list[Element]:
     """Open Gmail in `user`, exit open threads, switch to `email`, and pull-to-refresh Inbox."""
+    addr = (email or "").strip().lower()
+    if addr and (addr in BLOCKED_EMAILS or is_devloop_email(addr)):
+        raise RobotError(f"refusing to open Gmail inbox for {addr}")
     sleep_fn = time.sleep if sleep is None else sleep
     phone.start_app(_GMAIL_PKG, user)
     elements: list[Element] = []
@@ -388,7 +573,7 @@ def sync_gmail_inbox(
             break
         txt = " ".join((e.text or "") + " " + (e.desc or "") for e in elements).lower()
         if any(k in txt for k in ("primary", "inbox", "search in mail", "compose")) or (
-            email and email.lower() in txt and "take me to gmail" not in txt
+            email and text_has_exact_email(txt, email) and "take me to gmail" not in txt
         ):
             break
 
@@ -407,13 +592,13 @@ def sync_gmail_inbox(
         ),
         None,
     )
-    if avatar is not None and email and email.lower() not in (avatar.desc or "").lower():
+    if avatar is not None and email and not text_has_exact_email(avatar.desc or "", email):
         screen.tap(avatar)
         pick_deadline = time.monotonic() + 6.0
         while time.monotonic() < pick_deadline:
             sleep_fn(1.5)
             p_els = screen.elements()
-            row = find(p_els, email)
+            row = _find_exact_email_row(p_els, email)
             if row is not None and row.enabled:
                 screen.tap(row)
                 sleep_fn(3.0)
@@ -521,7 +706,9 @@ class GmailCodeReader:
         return codes
 
     @classmethod
-    def snapshot_existing(cls, phone: Any, app: str | None = None) -> set[str]:
+    def snapshot_existing(cls, phone: Any, app: str | None = None, *, email: str = "") -> set[str]:
+        if is_devloop_email(email):
+            return DevloopCodeReader.snapshot_existing(phone, app=app, email=email)
         try:
             dump = phone.shell("dumpsys notification --noredact", timeout=20)
         except Exception:  # noqa: BLE001
@@ -529,10 +716,11 @@ class GmailCodeReader:
         return set(cls.extract_all_gmail_codes(dump, app=app))
 
     @classmethod
-    def _first_fresh(cls, candidates: Iterable[str], existing: set[str]) -> str:
+    def _first_fresh(cls, candidates: Iterable[str], existing: set[str], *, consume: bool = True) -> str:
         for code in candidates:
             if code and code not in existing and code not in cls._CONSUMED_CODES:
-                cls._CONSUMED_CODES.add(code)
+                if consume:
+                    cls._CONSUMED_CODES.add(code)
                 return code
         return ""
 
@@ -620,12 +808,28 @@ class GmailCodeReader:
         screen: Any = None,
         return_package: str = "",
     ) -> str:
+        if is_devloop_email(email):
+            return DevloopCodeReader.poll_fresh_code(
+                phone,
+                user=user,
+                email=email,
+                app=app,
+                existing=existing,
+                dry_run=dry_run,
+                wait_s=wait_s,
+                emit=emit,
+                code_provider=code_provider,
+                sleep=sleep,
+                screen=screen,
+                return_package=return_package,
+            )
         sleep_fn = time.sleep if sleep is None else sleep
         if code_provider is not None:
             raw = (code_provider() or "").strip()
-            digits = re.sub(r"\D", "", raw)
+            digits = raw if re.fullmatch(r"\d{6}", raw) else ""
             if len(digits) == 6:
-                cls._CONSUMED_CODES.add(digits)
+                if not dry_run:
+                    cls._CONSUMED_CODES.add(digits)
                 return digits
             if dry_run:
                 return ""
@@ -644,7 +848,7 @@ class GmailCodeReader:
         while time.monotonic() < notif_deadline:
             try:
                 dump = phone.shell("dumpsys notification --noredact", timeout=20)
-                code = cls._first_fresh(cls.extract_all_gmail_codes(dump, app=app), existing)
+                code = cls._first_fresh(cls.extract_all_gmail_codes(dump, app=app), existing, consume=not dry_run)
                 if code:
                     if emit:
                         emit({"t": "info", "name": "code", "source": "gmail_notification"})
@@ -681,4 +885,4 @@ class GmailCodeReader:
 
 
 def non_system_elements(elements: list[Element]) -> list[Element]:
-    return [e for e in elements if not e.resource_id.startswith("com.android.systemui:") and not is_system_nav(e)]
+    return [e for e in elements if not is_system_ui(e)]

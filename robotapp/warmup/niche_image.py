@@ -48,7 +48,7 @@ from ..errors import NeedsHuman, NonRecoverableStop, RobotError
 from ..fake import FakePhone
 from ..recovery import CAPTCHA_WORDS, CODE_WORDS, LOGGED_OUT_WORDS, PASSWORD_WORDS, POSTING_WORDS, screen_words
 from ..window import WIB, LockHeld, OutsideWindow
-from . import creators, niche_ml
+from . import brand_files, creators, niche_ml
 from .base import SessionCutoff, filter_app_elements
 from .plan import OFF_LIMITS_BRANDS
 from .seed_steer import is_real_video_player
@@ -378,17 +378,36 @@ def resolve_model_dir(model_dir: Path | str | None = None) -> Path:
     return DEFAULT_MODEL_DIR
 
 
-def supports_brand(brand: str) -> bool:
-    """True only for the ``vtubers`` brand (never other brands or off-limits brands)."""
+def _legacy_image_check_enabled(brand: str) -> bool:
+    """True when the legacy CLIP+WD classifier is enabled for ``brand``.
+
+    Brand files own ``niche.image_check_enabled``. If no brand doc exists, keep the
+    historical VTubers-only fallback.
+    """
     raw = (brand or "").strip().lower()
     if not raw:
         return False
-    if any(off in raw for off in OFF_LIMITS_BRANDS) or niche_ml.is_off_limits_brand(raw):
-        return False
+    doc = brand_files.find_brand(raw)
+    if doc is not None:
+        return bool((doc.get("niche") or {}).get("image_check_enabled"))
     if raw.startswith(_VTUBERS_BRAND_KEY) or raw in {"vtubers", "vtubers clips"}:
         return True
     entry = creators._brand_entry(brand)
-    if entry is creators.BRANDS.get(_VTUBERS_BRAND_KEY):
+    return entry is creators.BRANDS.get(_VTUBERS_BRAND_KEY)
+
+
+def supports_brand(brand: str) -> bool:
+    """True for legacy-enabled brands or ready M1 vision support (never off-limits brands)."""
+    raw = (brand or "").strip().lower()
+    if not raw:
+        return False
+    if (
+        any(off in raw for off in OFF_LIMITS_BRANDS)
+        or brand_files.is_off_limits_ref(raw)
+        or niche_ml.is_off_limits_brand(raw)
+    ):
+        return False
+    if _legacy_image_check_enabled(brand):
         return True
     if niche_ml.is_ml_niche_enabled() and niche_ml.get_ml_niche_classifier().is_vision_ready():
         return True
@@ -419,7 +438,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _vtuber_exact_bases() -> frozenset[str]:
-    entry = creators.BRANDS.get(_VTUBERS_BRAND_KEY) or {}
+    entry = creators._brand_entry(_VTUBERS_BRAND_KEY) or {}
     from_creators = {
         kw.lower().replace(" ", "_")
         for kw in entry.get("keywords", ())
@@ -954,6 +973,16 @@ class LocalImageNicheClassifier:
                         )
             except Exception:  # noqa: BLE001 - fail open to legacy CLIP+WD cascade
                 pass
+
+        # A brand with legacy disabled (e.g. M1-only Timmy/G2G) must never fall through to CLIP+WD.
+        if not _legacy_image_check_enabled(brand):
+            return ImageCheckResult(
+                matched=False,
+                stage="unavailable",
+                latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                frames_checked=1,
+                frame_dhash=frame_dhash,
+            )
 
         # Preserve monkeypatchability of _ensure_stage1/_ensure_stage2 while snapshotting state against close().
         if type(self)._ensure_stage1 is not LocalImageNicheClassifier._ensure_stage1 or "_ensure_stage1" in self.__dict__:

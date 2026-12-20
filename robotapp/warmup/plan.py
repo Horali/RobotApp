@@ -6,71 +6,32 @@ Ports the core pacing, niche gating, skip guard, and watch-distribution math fro
 
 from __future__ import annotations
 
-import hashlib
 import random
 import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..human import Humanizer, _clamp
 from . import rules
 from .clip_length import parse_ui_clip_len_s
-
-G2G_BRAND_ID = "f3a1aa5ae667442fb1f2b799ccad30c7"
-OFF_LIMITS_BRANDS: frozenset[str] = frozenset({"a71775cde9e44208b00c71b2be00fdce"})
-
-GAMING_WORDS: frozenset[str] = frozenset(
-    {
-        "gaming",
-        "gamer",
-        "gamers",
-        "gameplay",
-        "twitch",
-        "streamer",
-        "streamers",
-        "stream",
-        "fps",
-        "r6",
-        "siege",
-        "rainbow six",
-        "valorant",
-        "fortnite",
-        "warzone",
-        "apex",
-        "csgo",
-        "cs2",
-        "minecraft",
-        "roblox",
-        "esports",
-        "clutch",
-        "ranked",
-        "jynxzi",
-        "kai cenat",
-        "kaicenat",
-        "ishowspeed",
-        "xqc",
-        "adin ross",
-        "pokimane",
-        "mrbeast",
-    }
-)
-GENERIC_QUERY_WORDS: frozenset[str] = frozenset(
-    {"best", "funny", "moments", "moment", "highlights", "clips", "clip", "top", "the", "and", "of", "streamer", "twitch"}
-)
-COMMON_WORDS: frozenset[str] = frozenset(
-    {
-        "only", "challenge", "with", "from", "this", "that", "these", "those", "your", "you", "what", "when",
-        "where", "which", "why", "how", "who", "will", "just", "like", "love", "more", "most", "much", "very",
-        "really", "into", "over", "about", "after", "before", "then", "than", "them", "they", "their", "there",
-        "here", "have", "has", "had", "been", "being", "were", "was", "are", "not", "but", "all", "any", "some",
-        "every", "each", "one", "two", "three", "first", "last", "next", "new", "old", "good", "great", "big",
-        "small", "full", "part", "time", "times", "day", "days", "week", "year", "today", "live", "video",
-        "videos", "reel", "reels", "shorts", "short", "post", "watch", "watching", "react", "reaction",
-        "reactions", "edit", "edits", "viral", "trending", "fyp", "foryou", "compilation", "epic", "insane",
-        "crazy", "wild", "fail", "fails", "win", "wins", "vs", "versus", "official", "channel", "account",
-        "fan", "fans", "life", "world", "people", "make", "made", "get", "got", "go", "going",
-    }
+from .niche_core import (  # noqa: F401
+    COMMON_WORDS,
+    G2G_BRAND_ID,
+    GAMING_WORDS,
+    GENERIC_QUERY_WORDS,
+    OFF_LIMITS_BRANDS,
+    _CAMEL_SPLIT_RE,
+    _INVISIBLE_RE,
+    _clean_words,
+    _usable_word,
+    is_off_niche,
+    is_own_account,
+    niche_keywords,
+    niche_match,
+    norm_handle,
+    normalize_niche_text,
+    split_camel_text,
+    stable_target_id,
 )
 
 OFF_NICHE_QUERIES: tuple[str, ...] = (
@@ -90,91 +51,6 @@ READ_COMMENTS_CHANCE = 1.0 / 8.0
 READ_COMMENTS_S = (5.0, 15.0)
 SAVE_AFTER_LIKE_S = (2.0, 14.0)
 AVG_FEED_ITEM_S = 35.0
-
-
-def norm_handle(value: str) -> str:
-    """Normalize ``@User``, ``/@User?x=1``, or ``handle:@user`` to lowercase ``user``."""
-    v = (value or "").strip().split("?")[0].split("#")[0].rstrip("/")
-    if v.lower().startswith("handle:"):
-        v = v[len("handle:") :]
-    if "/" in v:
-        v = v.rsplit("/", 1)[-1]
-    return v.lstrip("@").lower()
-
-
-def is_own_account(creator: str, own_handles: set[str] | frozenset[str]) -> bool:
-    """True when ``creator`` matches any of our own brand handles (never cross-engage)."""
-    c = norm_handle(creator)
-    if not c:
-        return False
-    normalized = {norm_handle(h) for h in own_handles if norm_handle(h)}
-    return c in normalized
-
-
-def _clean_words(items: list[str] | None) -> list[str]:
-    out: list[str] = []
-    for item in items or []:
-        if not isinstance(item, str):
-            continue
-        for part in item.split(","):
-            p = " ".join(part.lower().split())
-            if p:
-                out.append(p)
-    return out
-
-
-def _usable_word(w: str, min_len: int = 4) -> bool:
-    return len(w) >= min_len and w not in GENERIC_QUERY_WORDS and w not in COMMON_WORDS
-
-
-def niche_keywords(queries: list[str], persona_keywords: list[str] | None = None) -> set[str]:
-    """Keywords for the niche gate, matching ClipMaker's ``niche_keywords``."""
-    kw = set(GAMING_WORDS)
-    own = _clean_words(persona_keywords)
-    for k in own:
-        if " " in k or _usable_word(k, 3) or (len(k) >= 2 and any(c.isdigit() for c in k)):
-            kw.add(k)
-    for q in _clean_words(queries):
-        words = q.split()
-        if len(words) <= 3:
-            kw.add(q)
-        if not own:
-            kw.update(w for w in words if _usable_word(w))
-    return {k for k in kw if k not in COMMON_WORDS}
-
-
-_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
-_CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-
-
-def split_camel_text(text: str) -> str:
-    """Insert spaces at ASCII camelCase boundaries without altering non-ASCII text."""
-    return _CAMEL_SPLIT_RE.sub(" ", text or "")
-
-
-def normalize_niche_text(text: str) -> str:
-    """NFKC-normalize, strip invisible/bidi marks, lowercase, and separate hashtag/handle delimiters."""
-    cleaned = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text or ""))
-    for sep in ("#", "_", ".", "\u30fb", "\u00b7"):
-        cleaned = cleaned.replace(sep, " ")
-    return " ".join(cleaned.lower().split())
-
-
-def niche_match(text: str, keywords: set[str]) -> str:
-    """Return the longest matching niche keyword/phrase in ``text``, else empty string."""
-    t = normalize_niche_text(text)
-    if not t:
-        return ""
-    for kw in sorted(keywords, key=len, reverse=True):
-        norm_kw = normalize_niche_text(kw)
-        if norm_kw and re.search(rf"(?<![a-z0-9]){re.escape(norm_kw)}(?![a-z0-9])", t):
-            return kw
-    return ""
-
-
-def is_off_niche(text: str, keywords: set[str]) -> bool:
-    """True when readable ``text`` does not match any niche keyword."""
-    return bool(keywords) and bool((text or "").strip()) and not niche_match(text, keywords)
 
 
 def off_niche_quota(day_index: int, rng: random.Random, test_mode: bool = False) -> int:
@@ -281,7 +157,8 @@ def plan_niche_watch_s(
     max_s: float = 180.0,
 ) -> tuple[float, float]:
     """Plan a 70-130% niche watch duration around the estimated or measured clip length."""
-    factor = rng.uniform(0.85, 1.15) if test_mode else rng.uniform(0.70, 1.30)
+    lo, hi = rules.rule("niche_watch_factor_test" if test_mode else "niche_watch_factor")
+    factor = rng.uniform(lo, hi)
     dwell = max(min_s, min(max_s, max(1.0, float(est_len_s)) * factor))
     return round(dwell, 2), round(factor, 3)
 
@@ -397,21 +274,6 @@ def parse_duration_s(text: str) -> float | None:
     return None
 
 
-def stable_target_id(platform: str, creator: str, caption: str, explicit_id: str = "") -> str:
-    """Deterministic ledger key for ``content_targets`` and ``engagement_ledger`` (empty when unidentifiable)."""
-    clean_id = (explicit_id or "").strip()
-    if clean_id:
-        return clean_id
-    author = norm_handle(creator)
-    norm_cap = " ".join((caption or "").lower().split())[:160]
-    if not author and not norm_cap:
-        return ""
-    prefix = (platform or "xx").lower()[:2]
-    author_part = author or "anon"
-    digest = hashlib.sha1(f"{prefix}|{author_part}|{norm_cap}".encode("utf-8")).hexdigest()[:12]
-    return f"{prefix}:{author_part}:{digest}"
-
-
 def evaluate_like_stick(expected_hints: list[str], liked_tab_texts: list[str]) -> dict[str, object]:
     """Evaluate TikTok Like-Stick Check (点赞留存测试, Phase 2.2):
     Verify at least one previously liked video hint still appears in the Liked tab (or the Liked
@@ -455,13 +317,13 @@ def evaluate_fyp_niche_ratio(
     """Evaluate TikTok FYP >= 60% niche saturation gate before allowing Post #1."""
     readable = [t.strip() for t in seen_texts if (t or "").strip()]
     if not readable or (not keywords and matcher is None):
-        return {"samples": len(readable), "matched": 0, "ratio": 1.0, "min_ratio": min_ratio, "ok": True}
+        return {"samples": len(readable), "matched": 0, "ratio": 0.0, "min_ratio": min_ratio, "ok": False}
     if matcher is not None:
         matched = sum(1 for txt in readable if matcher(txt))
     else:
         matched = sum(1 for txt in readable if niche_match(txt, keywords))
     ratio = round(matched / len(readable), 4)
-    ok = True if len(readable) < min_samples else (ratio >= min_ratio)
+    ok = len(readable) >= min_samples and ratio >= min_ratio
     return {
         "samples": len(readable),
         "matched": matched,
