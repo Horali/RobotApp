@@ -148,6 +148,18 @@ def test_saved_crop_reanalysis_z_preserves_motion_stats_and_verdict(tmp_path):
     assert rel_verdict.to_dict() == cap_verdict.to_dict()
 
 
+def test_temp_directory_cannot_authorize_checkout_writes(monkeypatch):
+    from robotapp.warmup import playback_proof as proof
+
+    repo = Path(__file__).resolve().parents[1]
+    for temp in (repo, repo.parent):
+        monkeypatch.setattr(proof.tempfile, "gettempdir", lambda: str(temp))
+        assert not proof._save_path_allowed(repo / "robotapp" / "crop.png")
+        scratch = repo / "pytest-of-test" / "test-crop" / "crop.png"
+        assert proof._save_path_allowed(scratch)
+        assert not proof._save_path_allowed(scratch, live_strict=True)
+
+
 def test_offline_double_retains_temp_dir_but_rejects_tracked_repo_and_escapes(tmp_path):
     source = _colorful_source(1)
     phone = _ExactScreencapPhone([source, source])

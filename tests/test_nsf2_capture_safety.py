@@ -820,6 +820,8 @@ def test_live_crop_path_enforces_worktree_data_nichebench_and_rejects_outside_an
     )
     worktree_root = Path(__file__).resolve().parents[1]
     main_root = worktree_root.with_name("RobotApp")
+    if main_root.resolve(strict=False) == worktree_root.resolve(strict=False):
+        main_root = tmp_path / "RobotApp-mock-sibling"
 
     bad_paths = [
         tmp_path / "playback_crops" / "watch-001-start.png",

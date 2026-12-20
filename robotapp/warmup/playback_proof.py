@@ -442,14 +442,39 @@ def _path_strictly_inside_without_links(save_path: Path, base: Path) -> bool:
     return True
 
 
+def _path_is_within_repo_root(path: Path) -> bool:
+    norm_path = os.path.normcase(str(path.resolve(strict=False)))
+    for root in {_REPO_ROOT.resolve(strict=False), _MAIN_REPO_ROOT.resolve(strict=False)}:
+        norm_root = os.path.normcase(str(root))
+        if norm_path == norm_root or norm_path.startswith(norm_root + os.sep):
+            return True
+    return False
+
+
+def _is_pytest_temp_save_path(save_path: Path) -> bool:
+    for root in {_REPO_ROOT.resolve(strict=False), _MAIN_REPO_ROOT.resolve(strict=False)}:
+        if not _path_strictly_inside_without_links(save_path, root):
+            continue
+        try:
+            rel = save_path.resolve(strict=False).relative_to(root)
+        except ValueError:
+            continue
+        if len(rel.parts) >= 2 and rel.parts[0].lower().startswith("pytest-of-"):
+            return True
+    return False
+
+
 def _save_path_allowed(save_path: Path, *, live_strict: bool = False) -> bool:
     """Force resolved LIVE crops under worktree data/nichebench; retain temp dirs only for offline doubles."""
     if _path_strictly_inside_without_links(save_path, _LIVE_CROP_ROOT):
         return True
     if live_strict:
         return False
-    if _path_strictly_inside_without_links(save_path, Path(tempfile.gettempdir())):
-        return True
+    temp_root = Path(tempfile.gettempdir())
+    if _path_strictly_inside_without_links(save_path, temp_root):
+        # The system temp directory can contain the checkout or fall back to it.
+        if not _path_is_within_repo_root(save_path) or _is_pytest_temp_save_path(save_path):
+            return True
     data_root = (_REPO_ROOT / "data").resolve(strict=False)
     if _path_strictly_inside_without_links(save_path, data_root):
         try:
