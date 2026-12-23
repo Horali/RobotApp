@@ -58,6 +58,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
   and credentials. Unset `ELECTRON_RUN_AS_NODE` before launching Electron.
 
 ## Active tasks
+- New brand wave: `../ClipMaker/handoffs/new-brand-wave.md` (sign-up slot jobs, space proxy check).
 - Custom Colab GPU -> CPU ONNX ML Specialists (`M1` `ml/niche-specialist`, `M2` `ml/screen-guard`; task in ClipMaker): `../ClipMaker/handoffs/ml-colab-specialists.md`, spec `../ClipMaker/docs/ml-specialist-master-plan.md`.
 - 2026-12-17 06:40: NSF2 landed on main (`7dc8a36`, from `explore/nsf2-integration` `c7929af`; 29/29 Tier A closed, 2312/2312 green, Tier A sweep green after merge). Rollback: `git revert -m 1 7dc8a36`. Still to land: `explore/night-dryrun` fixes after 09:00 WIB; Tier B on `fix/nsf2-tier-b`.
 - Watch variety (task in ClipMaker): `../ClipMaker/handoffs/watch-variety.md`, branch `feat/watch-variety`.
