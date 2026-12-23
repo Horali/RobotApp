@@ -5,7 +5,9 @@ Implements ``ClipMaker/docs/brand-setup-contract.md`` Step 2:
 - Enforces hard safety gates: blocked during ``05:30-10:00 WIB`` (never bypassed by build mode),
   shared ``PhoneLock`` (wait, never break), thermal start ``< 43.0 C`` / hard stop ``>= 45.0 C``,
   battery ``>= 25%`` start / ``>= 20%`` run, Infinix only, never GTA 6, User 0 no proxy/VPN,
-  never clears app data or uninstalls apps, never solves CAPTCHAs, never signs up, never posts.
+  never clears app data or uninstalls apps, never solves CAPTCHAs, never posts.
+- Signs up a new account ONLY in a job with ``mode == "signup"``, only for an app whose handle is empty, only in
+  a proxied space (never User 0), and never twice: the journal remembers every account it made.
 - Processes enabled apps in order: ``youtube``, ``tiktok``, ``instagram``.
 - Checks on-screen handle first; skips logout/login (0 daily tries) when already on the brand account.
 - Gmail route: adds Gmail to the Android space first (via ``GoogleLogin.add_account``), then switches
@@ -17,8 +19,10 @@ Implements ``ClipMaker/docs/brand-setup-contract.md`` Step 2:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import random
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -68,6 +72,8 @@ SWAP_HARD_STOP_TEMP_C = 45.0
 SWAP_MIN_START_BATTERY = 25
 SWAP_MIN_RUN_BATTERY = 20
 SWAP_MAX_DAILY_TRIES = 3
+SIGNED_UP = "signed_up"  # bridge detail: "save this handle in the brand file"
+SIGNUP_CREATED = "signup_created"  # journal event: the account exists, never sign up again
 
 _CAPTCHA_TOKENS = (
     "captcha",
@@ -401,6 +407,56 @@ def _safe_bridge_update(
         log.warning("swap: could not report job %s state=%s to bridge: %s", job_id, state, exc)
 
 
+def _prior_signup(journal: Journal, *, brand_id: str, app: str, email: str) -> tuple[bool, str]:
+    """``(made, handle)`` of an account the robot already made for this brand or email; handle may be ""."""
+    rows = journal.db.execute(
+        """
+        SELECT jobs.payload, journal.detail FROM journal JOIN jobs ON jobs.id = journal.job_id
+        WHERE journal.event = ? AND journal.platform = ? ORDER BY journal.id DESC
+        """,
+        (SIGNUP_CREATED, app),
+    ).fetchall()
+    made = False
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+            detail = json.loads(row["detail"] or "{}")
+        except ValueError:
+            continue
+        same_email = bool(email) and str(payload.get("email") or "").lower() == email.lower()
+        if payload.get("brand_id") != brand_id and not same_email:
+            continue
+        made = True
+        handle = norm_handle_strict(str(detail.get("handle") or ""))
+        if handle:
+            return True, handle
+    return made, ""
+
+
+def _handle_owner(handle: str, app: str, *, not_brand: str, brands_dir: Path | str | None) -> str:
+    """Name of ANOTHER brand that already uses ``handle`` on ``app``, or ""."""
+    for doc in brand_files.load_brands(brands_dir).values():
+        if doc["brand_id"] == not_brand:
+            continue
+        for device in ("phone", "laptop"):
+            if norm_handle_strict(brand_files.expected_handle_for(doc, app, device=device)) == handle:
+                return str(doc["name"])
+    return ""
+
+
+def _save_new_handle(
+    bridge: BridgeClient | None, job_id: str, *, app: str, handle: str, report_to_bridge: bool,
+) -> str:
+    """Report a new account's handle so ClipMaker writes it in the brand file. Returns a reason when it did not."""
+    if bridge is None or not report_to_bridge or not bridge.configured:
+        return ""
+    try:
+        bridge.update_swap_job(job_id, state="running", app=app, detail=SIGNED_UP, handle=handle)
+    except BridgeError as exc:
+        return str(exc)[:160]
+    return ""
+
+
 def _emit_swap_event(
     bridge: BridgeClient | None,
     emit: Callable[[dict[str, Any]], None],
@@ -580,6 +636,7 @@ def _prepare_space_for_brand(
                 emit,
                 wait_s=25.0,
                 require_lockdown=True,
+                strict_proxy=True,
             )
             if not ok_vpn:
                 return False, f"space {user} VPN is not up with lockdown; refusing slot operation", prev_timeout
@@ -589,6 +646,14 @@ def _prepare_space_for_brand(
             if not (st.get("up") and st.get("lockdown")):
                 return False, f"space {user} VPN must be up with lockdown enabled (got {st})", prev_timeout
     return True, "", prev_timeout
+
+
+def _logout_then_signup(flow: Any, email: str, secret: Secret | None, pkg: str, *, dry_run: bool, job_id: str, **kw: Any) -> AccountResult:
+    """Sign out the account that is in the app now, then make the new one (the flows refuse a live session)."""
+    out = flow.logout_account(pkg, email=email, dry_run=dry_run, job_id=job_id)
+    if dry_run and out.stopped_on != "already_logged_out":
+        return out  # a dry run keeps the old session, so the sign-up form cannot open
+    return flow.signup_account(email, secret, pkg, dry_run=dry_run, job_id=job_id, **kw)
 
 
 def run_swap_job(
@@ -675,6 +740,19 @@ def run_swap_job(
         return SwapJobOutcome(job_id=job_id, brand_id=brand_id, user=user, state="failed", detail=detail, dry_run=dry_run)
     is_partial_subset = set(target_apps) < set(all_enabled_apps)
 
+    signup_mode = str(job.get("mode") or "swap").strip().lower() == "signup"
+    if signup_mode:
+        why = ""
+        if user == 0:
+            why = "sign-up is not allowed in User 0"
+        elif not str(brand_doc.get("proxy_id") or "").strip():
+            why = f"brand {brand_id} has no proxy; sign-up would use the last brand's network"
+        elif chameleon is None:
+            why = "Chameleon is not reachable; the robot cannot check the brand's proxy"
+        if why:
+            _safe_bridge_update(bridge, job_id, state="failed", detail=why, report_to_bridge=effective_report)
+            return SwapJobOutcome(job_id=job_id, brand_id=brand_id, user=user, state="failed", detail=why, dry_run=dry_run)
+
     # 3. Thermal & battery start check: if too hot or low battery, defer WITHOUT failing the queued job!
     ok_bat, bat_why, temp_c, level = _check_thermal_and_battery(phone, phase="start")
     if not ok_bat:
@@ -752,15 +830,30 @@ def run_swap_job(
             expected_handle = norm_handle_strict(
                 brand_files.brand_expected_handle(brand_id, app, brands_dir=brands_dir)
             )
-            if not expected_handle:
-                detail = f"needs_signup: brand {brand_id} has empty handle for {app}"
+            signing_up = False  # make a new account in this pass
+            new_account = False  # the handle is not in the brand file yet: report it to ClipMaker
+            no_handle_detail = f"needs_signup: brand {brand_id} has empty handle for {app}"
+            if not expected_handle and signup_mode:
+                made, made_handle = _prior_signup(
+                    journal, brand_id=brand_id, app=app, email=(brand_files.signin_email_for(brand_doc, app) or "").strip(),
+                )
+                new_account = True
+                if made_handle:
+                    expected_handle = made_handle
+                elif made:
+                    no_handle_detail = f"needs_signup: the {app} account exists, but its handle is unknown; type it in the brand settings"
+                else:
+                    signing_up = True
+            if not expected_handle and not signing_up:
+                detail = no_handle_detail
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
                 _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
                 continue
 
             # Step A: Read on-screen handle first; skip logout/login when already on the brand's account.
+            # A sign-up has no handle to compare with; its flow signs out the old account in step F.
             try:
-                current_handle, _ = reader(
+                current_handle, _ = (None, None) if signing_up else reader(
                     phone,
                     screen,
                     platform=app,
@@ -789,8 +882,15 @@ def run_swap_job(
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
                 _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                 continue
-            if norm_handle_strict(current_handle or "") == expected_handle:
+            if not signing_up and norm_handle_strict(current_handle or "") == expected_handle:
                 verified = current_handle if str(current_handle).startswith("@") else f"@{expected_handle}"
+                if new_account:
+                    unsaved = _save_new_handle(bridge, job_id, app=app, handle=verified, report_to_bridge=effective_report)
+                    if unsaved:
+                        detail = f"needs_signup: {verified} is signed in, but ClipMaker did not save the handle ({unsaved})"
+                        app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, handle=verified, dry_run=dry_run)
+                        _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, handle=verified, job_id=job_id)
+                        continue
                 app_outcomes[app] = SwapAppOutcome(
                     app=app,
                     ok=True,
@@ -991,11 +1091,11 @@ def run_swap_job(
                     _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                     continue
 
-            # Step F: Execute existing switch=True login flow (never clears app data, never signs up).
+            # Step F: Execute existing switch=True login flow, or the sign-up flow (never clears app data).
             sub_job_id = f"{job_id}-{app}-{uuid.uuid4().hex[:6]}"
             journal.start_job(
                 sub_job_id,
-                "account_login",
+                "account_signup" if signing_up else "account_login",
                 brand=brand_doc["name"],
                 payload={
                     "platform": app,
@@ -1009,8 +1109,15 @@ def run_swap_job(
                     "device_id": device_id,
                 },
             )
-            _safe_bridge_update(bridge, job_id, state="running", app=app, detail="switching", report_to_bridge=effective_report)
+            _safe_bridge_update(bridge, job_id, state="running", app=app, detail="signing_up" if signing_up else "switching", report_to_bridge=effective_report)
             res: AccountResult | None = None
+            signup_kw: dict[str, Any] = {}
+            if signing_up:
+                signup_kw = {"username": brand_doc["name"], "display_name": brand_doc["name"]}
+                if app != "youtube":  # an adult birth date, different for every account
+                    signup_kw.update(
+                        birth_year=random.randint(1995, 2004), birth_month=random.randint(1, 12), birth_day=random.randint(1, 28),
+                    )
             try:
                 if app == "youtube":
                     yt = youtube_cls(
@@ -1022,15 +1129,20 @@ def run_swap_job(
                         incidents_dir=incidents_dir,
                         code_provider=code_provider,
                     )
-                    res = yt.login_account(
-                        email,
-                        app_secret,
-                        user,
-                        email_account_id=email_acct_id,
-                        dry_run=dry_run,
-                        switch=True,
-                        job_id=sub_job_id,
-                    )
+                    if signing_up:
+                        res = yt.signup_account(
+                            email, app_secret, user, email_account_id=email_acct_id, dry_run=dry_run, job_id=sub_job_id, **signup_kw,
+                        )
+                    else:
+                        res = yt.login_account(
+                            email,
+                            app_secret,
+                            user,
+                            email_account_id=email_acct_id,
+                            dry_run=dry_run,
+                            switch=True,
+                            job_id=sub_job_id,
+                        )
                 elif app == "tiktok":
                     tt = tiktok_cls(
                         phone,
@@ -1042,17 +1154,22 @@ def run_swap_job(
                         user=user,
                         incidents_dir=incidents_dir,
                     )
-                    res = tt.login_account(
-                        email,
-                        app_secret,
-                        pkg,
-                        profile_id=profile_id,
-                        dry_run=dry_run,
-                        switch=True,
-                        expected_handle=expected_handle,
-                        method=method,
-                        job_id=sub_job_id,
-                    )
+                    if signing_up:
+                        res = _logout_then_signup(
+                            tt, email, app_secret, pkg, profile_id=profile_id, dry_run=dry_run, method=method, job_id=sub_job_id, **signup_kw,
+                        )
+                    else:
+                        res = tt.login_account(
+                            email,
+                            app_secret,
+                            pkg,
+                            profile_id=profile_id,
+                            dry_run=dry_run,
+                            switch=True,
+                            expected_handle=expected_handle,
+                            method=method,
+                            job_id=sub_job_id,
+                        )
                 else:
                     ig = instagram_cls(
                         phone,
@@ -1064,16 +1181,21 @@ def run_swap_job(
                         user=user,
                         incidents_dir=incidents_dir,
                     )
-                    res = ig.login_account(
-                        email,
-                        app_secret,
-                        pkg,
-                        profile_id=profile_id,
-                        dry_run=dry_run,
-                        switch=True,
-                        expected_handle=expected_handle,
-                        job_id=sub_job_id,
-                    )
+                    if signing_up:
+                        res = _logout_then_signup(
+                            ig, email, app_secret, pkg, profile_id=profile_id, dry_run=dry_run, job_id=sub_job_id, **signup_kw,
+                        )
+                    else:
+                        res = ig.login_account(
+                            email,
+                            app_secret,
+                            pkg,
+                            profile_id=profile_id,
+                            dry_run=dry_run,
+                            switch=True,
+                            expected_handle=expected_handle,
+                            job_id=sub_job_id,
+                        )
             except (OutsideWindow, LockHeld, AdbLinkLostError):
                 journal.set_state(sub_job_id, "failed")
                 raise
@@ -1122,7 +1244,14 @@ def run_swap_job(
                 emit(res.as_event(sub_job_id) if res else {"t": "swap", "app": app, "dry_run": True, "ok": False})
                 continue
 
-            if res is None or not res.ok or not res.logged_in:
+            # A sign-up that reached the feed made the account, even when the handle could not be read.
+            created = signing_up and res is not None and (
+                res.logged_in or str(res.stopped_on).endswith(("_feed", "_missing_handle"))
+            )
+            if created:
+                journal.mark(sub_job_id, SIGNUP_CREATED, platform=app, detail={"handle": res.handle or ""})
+
+            if not created and (res is None or not res.ok or not res.logged_in):
                 det = str((res.reason if res else "") or (res.stopped_on if res else "") or f"{app} login did not complete")
                 journal.set_state(sub_job_id, "failed")
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="failed", detail=det, handle=res.handle if res else None)
@@ -1166,6 +1295,25 @@ def run_swap_job(
                 continue
 
             norm_actual = norm_handle_strict(actual_handle or "")
+            if signing_up:
+                told = norm_handle_strict(res.handle or "")
+                norm_actual = norm_actual or told
+                owner = _handle_owner(norm_actual, app, not_brand=brand_id, brands_dir=brands_dir) if norm_actual else ""
+                detail = ""
+                if not norm_actual:
+                    detail = f"needs_signup: the {app} account exists, but its handle is unknown; type it in the brand settings"
+                elif told and told != norm_actual:
+                    detail = f"wrong_account: sign-up made @{told} on {app}, but the app shows @{norm_actual}"
+                elif owner:
+                    detail = f"wrong_account: @{norm_actual} on {app} already belongs to {owner}"
+                if detail:
+                    journal.set_state(sub_job_id, "needs_human")
+                    app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail)
+                    _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)
+                    continue
+                if not told:
+                    journal.mark(sub_job_id, SIGNUP_CREATED, platform=app, detail={"handle": norm_actual})
+                expected_handle, actual_handle = norm_actual, f"@{norm_actual}"
             if not norm_actual or norm_actual != expected_handle:
                 actual_disp = f"@{norm_actual}" if norm_actual else "unreadable"
                 detail = f"wrong_account: expected @{expected_handle} on {app} in user {user}, got {actual_disp}"
@@ -1212,11 +1360,20 @@ def run_swap_job(
                 email=email,
             )
             journal.set_state(sub_job_id, "done")
+            done_detail = SIGNED_UP if new_account else "switched"
+            unsaved = (
+                _save_new_handle(bridge, job_id, app=app, handle=verified, report_to_bridge=effective_report) if new_account else ""
+            )
+            if unsaved:
+                detail = f"needs_signup: {verified} is signed in, but ClipMaker did not save the handle ({unsaved})"
+                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, handle=verified)
+                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, handle=verified, job_id=job_id)
+                continue
             app_outcomes[app] = SwapAppOutcome(
                 app=app,
                 ok=True,
                 state="ready",
-                detail="switched",
+                detail=done_detail,
                 handle=verified,
             )
             _emit_guard_bridge_event(
@@ -1231,8 +1388,9 @@ def run_swap_job(
                 reason="ok",
                 detail=f"verified {app} switched to {verified} in user {user}",
             )
-            _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="ready", detail="switched", handle=verified, job_id=job_id)
-            _safe_bridge_update(bridge, job_id, state="running", app=app, detail="switched", handle=verified, report_to_bridge=effective_report)
+            _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="ready", detail=done_detail, handle=verified, job_id=job_id)
+            if not new_account:
+                _safe_bridge_update(bridge, job_id, state="running", app=app, detail="switched", handle=verified, report_to_bridge=effective_report)
 
         # Compute terminal job state: NEVER report `ready` unless EVERY enabled app succeeded!
         needs_you_list = [o for o in app_outcomes.values() if o.state == "needs_you"]

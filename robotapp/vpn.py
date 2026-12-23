@@ -680,6 +680,39 @@ def vpn_state(phone: Phone, user: int, *, deadline: float | None = None) -> dict
     }
 
 
+def _space_proxies_path(settings) -> Path | None:
+    data_dir = getattr(settings, "data_dir", None)
+    return Path(data_dir) / "space_proxies.json" if data_dir else None
+
+
+def bound_proxy(settings, user: int) -> str:
+    """The proxy id that Android ``user``'s VPN was last built with, or "" when nothing recorded it."""
+    path = _space_proxies_path(settings)
+    if path is None:
+        return ""
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8")).get(str(int(user))) or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def bind_proxy(settings, user: int, proxy_id: str) -> None:
+    """Record that ``user``'s VPN now runs on ``proxy_id`` (call only after a rebuild came up)."""
+    path = _space_proxies_path(settings)
+    if path is None or not proxy_id:
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    data[str(int(user))] = str(proxy_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
 def vpn_ready(state: dict[str, object]) -> bool:
     """Check the tunnel and the selected user's always-on lockdown intent."""
     return bool(state.get("up") and state.get("lockdown") and state.get("always_on_app") == SFA_PACKAGE

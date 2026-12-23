@@ -62,7 +62,7 @@ from .spaces import (
     wake_screen_stealth,
 )
 from .ui import U2Screen
-from .vpn import Proxy, always_on, build_config, import_profile, serve_once, vpn_state
+from .vpn import Proxy, always_on, bind_proxy, build_config, import_profile, serve_once, vpn_state
 from .window import (
     BUILD_MODE_ENV,
     LockHeld,
@@ -907,7 +907,8 @@ def cmd_provision(args: argparse.Namespace, settings: Settings) -> int:
     try:
         if args.proxy_id:
             screen = screen_for(phone, settings)
-            setup_vpn(phone, screen, chameleon, settings, space_user, args.proxy_id, emit)
+            if setup_vpn(phone, screen, chameleon, settings, space_user, args.proxy_id, emit).get("up"):
+                bind_proxy(settings, space_user, args.proxy_id)
         else:
             screen = None
 
@@ -1233,6 +1234,8 @@ def cmd_vpn(args: argparse.Namespace, settings: Settings) -> int:
             emit,
             protocol=getattr(args, "protocol", None) or None,
         )
+        if state.get("up"):
+            bind_proxy(settings, args.user, args.proxy_id)
     finally:
         _cleanup_space(phone)
     emit({"t": "vpn", **state})
@@ -2531,20 +2534,29 @@ def _recover_vpn_in_run(phone, screen, user: int, emit, *, wait_s: float, clock,
 
 def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emit, rebuild=None,
                wait_s: float | None = None, sleep=time.sleep, *, in_run: bool = False, clock=time.monotonic,
-               require_lockdown: bool = False) -> bool:
+               require_lockdown: bool = False, strict_proxy: bool = False) -> bool:
     """Before a space's first post: the VPN must be up, always-on and locked down. Rebuild it once if not.
+
+    A healthy VPN on ANOTHER proxy is not ready: a space keeps its old tunnel when a brand with a different
+    proxy moves in, so the space is rebuilt when the recorded proxy is not ``proxy_id``. ``strict_proxy``
+    (slot jobs) also rebuilds when nothing recorded which proxy the space uses.
 
     2026-11-30: Speed's space showed "Disconnected from always-on VPN" and Timmy's Instagram upload sat
     73 minutes until the VPN was rebuilt by hand. With lockdown on nothing leaks, but nothing uploads
     either. Returns False when the VPN is still not up (the sitting must not post then).
     """
     from .adb import _is_fatal_adb_guard
-    from .vpn import SFA_PACKAGE, vpn_ready, vpn_state, whitelist_doze
+    from .vpn import SFA_PACKAGE, bound_proxy, vpn_ready, vpn_state, whitelist_doze
 
     if in_run:
         return _recover_vpn_in_run(phone, screen, user, emit, wait_s=10.0 if wait_s is None else wait_s,
                                    clock=clock, sleep=sleep)
     wait_s = 25.0 if wait_s is None else wait_s
+    bound = bound_proxy(settings, user)
+    other_proxy = bool(proxy_id) and bound != proxy_id and (bool(bound) or strict_proxy)
+    if other_proxy:
+        emit({"t": "warning", "name": "vpn on another proxy", "user": user, "bound": bound[:8], "wanted": proxy_id[:8]})
+        wait_s = 0.0
 
     waited = 0.0
     state = vpn_state(phone, user)
@@ -2565,7 +2577,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
     # 2026-12-01: Android stops a space in the background, and its always-on VPN comes back by itself a
     # few seconds after the robot enters the space again. Wait for that (or kick dead SFA awake) before
     # paying for a full profile rebuild.
-    if not vpn_ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
+    if not other_proxy and not vpn_ready(state) and state.get("always_on_app") == SFA_PACKAGE and state.get("lockdown"):
         if state.get("sfa_alive") in (False, None) and phone is not None:
             emit({"t": "warning", "name": "sfa dead, restarting", "user": user})
             try:
@@ -2598,7 +2610,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
                 except Exception as exc:  # noqa: BLE001
                     if _is_fatal_adb_guard(exc):
                         raise
-    if vpn_ready(state):
+    if vpn_ready(state) and not other_proxy:
         emit({"t": "info", "name": "vpn ok", "user": user})
         return True
     emit({"t": "warning", "name": "vpn not ready", "user": user, **state})
@@ -2625,6 +2637,7 @@ def ensure_vpn(phone, screen, chameleon, settings, user: int, proxy_id: str, emi
         log.info("vpn rebuild try %d (user %s): up=%s detail=%s", attempt, user, state.get("up"),
                  state.get("detail") or state.get("reason"))
         if state.get("up") and (not require_lockdown or vpn_ready(vpn_state(phone, user))):
+            bind_proxy(settings, user, proxy_id)
             return True
     return False
 
