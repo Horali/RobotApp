@@ -12,7 +12,7 @@ Repo: github.com/Horali/RobotApp, branch `main`.
 
 ## Hard rules
 - vtubers (user 11) is a TEST brand (owner, 2026-12-15): no search, write or session caps on it, account risk accepted. All other brands keep every limit.
-- Post only 06:00–10:00 WIB; warm up accounts only 00:00–05:00 WIB (`04:45` launch cutoff, `04:55` hard stop). `WindowGuard(mode="warmup")` blocks all posting. `ROBOTAPP_BUILD_MODE=1` only for build/inspection, never posting. One-day exception: only on the owner's order, via the dated `window_override.json` (see ClipMaker `docs/decisions.md` 2026-12-11).
+- Post only 06:00–10:00 WIB; warm up accounts 24 hours a day while `data/phone_all_day.json` is on (owner, 2026-12-24; set it to false before posting starts), else only 00:00–05:00 WIB (`04:45` launch cutoff, `04:55` hard stop). `WindowGuard(mode="warmup")` blocks all posting. `ROBOTAPP_BUILD_MODE=1` only for build/inspection, never posting. One-day exception: only on the owner's order, via the dated `window_override.json` (see ClipMaker `docs/decisions.md` 2026-12-11).
 - Never press Post/Share/Upload twice (journal enforces one claim per upload).
 - Never touch User 0, except G2G (f3a1aa5a): the user allowed User 0 for G2G only (2026-12-02).
   Brand work in Users 10/11/12. Leave phone on User 0, Asia/Jakarta, lock=free.
