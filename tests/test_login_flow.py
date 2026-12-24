@@ -626,3 +626,32 @@ def test_conftest_isolates_default_prod_incidents_dir(tmp_path: Path) -> None:
     out = incidents.save_incident(Path("data/incidents"), platform="tiktok", step="unit_test_check", reason="test")
     assert out.resolve().parent.parent.parent != (REPO_ROOT / "data" / "incidents").resolve()
 
+
+
+def test_play_sheet_over_the_birthday_wheels_is_closed_and_the_dial_goes_on(monkeypatch) -> None:
+    """2026-12-24: Play's "download additional files" sheet came up in the middle of the drags."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    class SheetScreen(BirthdateScreen):
+        sheet = False
+
+        def elements(self) -> list[Element]:
+            if self.sheet:
+                return [el("Download from Play", clickable=True), el(desc="Dismiss update dialog", clickable=True),
+                        el("TikTok needs to download additional files to add features to the app.")]
+            return super().elements()
+
+        def drag(self, *a, **k) -> None:
+            super().drag(*a, **k)
+            if len(self.drags) == 5:
+                self.sheet = True
+
+        def tap(self, element: Element) -> None:
+            super().tap(element)
+            if element.desc == "Dismiss update dialog":
+                self.sheet = False
+
+    screen = SheetScreen()
+    TikTokLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())._birthday()
+    assert screen.year <= 2004 and screen.wall is False
+    assert "Dismiss update dialog" in screen.taps and "Download from Play" not in screen.taps

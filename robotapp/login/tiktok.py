@@ -2149,7 +2149,7 @@ class TikTokLogin:
     def _complete_signup_birthday(self, *, job_id: str = "") -> None:
         """Dial an adult birthday on TikTok's signup birthday gate (supports Continue or Next)."""
         for _ in range(3):
-            elements = self.screen.elements()
+            elements = self._without_play_sheet(self.screen.elements())
             if not _is_birthday_screen(elements):
                 return
             has_wheels = self._wheel(elements, "Month picker") is not None or self._wheel(elements, "Year picker") is not None
@@ -3100,6 +3100,7 @@ class TikTokLogin:
         field - a wheel that does not move stops the login instead of spinning forever."""
         moved = False
         for _ in range(45):
+            elements = self._without_play_sheet(elements)
             before = self._field_year(elements)
             if before is not None and before <= ADULT_YEAR:
                 return True
@@ -3110,11 +3111,17 @@ class TikTokLogin:
             self._drag_wheel(wheel)
             moved = True
             time.sleep(1.2)
-            elements = self.screen.elements()
+            elements = self._without_play_sheet(self.screen.elements())
             after = self._field_year(elements)
             if before is not None and after == before:
                 return False        # the wheel did not move: a stuck wheel is a human's problem
         return False
+
+    def _without_play_sheet(self, elements: list[Element]) -> list[Element]:
+        """The screen without Play's "download additional files" sheet (2026-12-24: it covered the birthday wheels)."""
+        if _says_play_sheet(elements) and self._dismiss_play_sheet(elements=elements):
+            return self.screen.elements()
+        return elements
 
     def _drag_wheel(self, wheel: Element) -> None:
         """A ~200px drag inside the wheel, downward = older (measured: -1 year per drag)."""

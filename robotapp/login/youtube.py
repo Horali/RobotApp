@@ -536,8 +536,15 @@ class YouTubeAccount:
             )
             if you_tab is not None:
                 self.screen.tap(you_tab)
-                time.sleep(2.0)
-                return self.screen.elements()
+                loaded_by = time.monotonic() + 25.0      # a slow proxy shows an empty page first (2026-12-24)
+                while True:
+                    time.sleep(2.0)
+                    elements = self.screen.elements()
+                    if (
+                        any(find_exact(elements, t) is not None for t in ("Accounts", "Switch account", "Turn off Incognito"))
+                        or time.monotonic() >= loaded_by
+                    ):
+                        return elements
             time.sleep(1.2)
         raise stop_with_dump(
             "YouTube bottom 'You' tab not found",
