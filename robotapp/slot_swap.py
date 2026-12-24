@@ -26,10 +26,12 @@ import random
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import login_policy, takeover, timezone
+from . import login_policy, takeover, timezone
+from .incidents import WIB
 from .adb import AdbLinkLostError
 from .account_guard import (
     AccountGuardResult,
@@ -555,6 +557,18 @@ def _emit_guard_bridge_event(
         )
 
 
+def _owner_extra_tries(data_dir: Path, user: int, today: date | None = None) -> int:
+    """More app tries for one space on one WIB day, only on the owner's order: data/extra_tries.json
+    ``{"date": "2026-12-24", "user": 12, "extra": 1}``. The Google sign-in cap never moves."""
+    try:
+        doc = json.loads((data_dir / "extra_tries.json").read_text(encoding="utf-8"))
+        if doc["date"] == (today or datetime.now(WIB).date()).isoformat() and int(doc["user"]) == user:
+            return max(0, min(2, int(doc["extra"])))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 0
+
+
 def _enabled_apps_for_brand(brand_doc: dict[str, Any], requested_apps: tuple[str, ...] | None = None) -> list[str]:
     plats = brand_doc.get("platforms") or {}
     enabled = [app for app in SWAP_APP_ORDER if isinstance(plats.get(app), dict) and plats[app].get("enabled")]
@@ -974,7 +988,7 @@ def run_swap_job(
                     continue
 
                 tries = journal.account_tries_today(app, user)
-                if tries >= SWAP_MAX_DAILY_TRIES:
+                if tries >= SWAP_MAX_DAILY_TRIES + _owner_extra_tries(settings.data_dir, user):
                     detail = f"daily_login_limit: {tries} {app} login attempts already used today in user {user}"
                     app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state="needs_you", detail=detail, dry_run=dry_run)
                     _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state="needs_you", detail=detail, job_id=job_id)

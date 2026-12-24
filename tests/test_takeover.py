@@ -55,3 +55,17 @@ def test_owner_only_buttons_are_refused(tmp_path) -> None:
 def test_off_by_default_and_stops_when_too_hot(tmp_path) -> None:
     assert takeover.hold(None, Screen(), data_dir=tmp_path, app="tiktok", user=11, why="x") is False
     assert run(tmp_path, [{"id": 101, "do": "done"}], may_run=lambda: False)[0] is False
+
+
+def test_owner_extra_try_is_for_one_space_and_one_day(tmp_path):
+    import json
+    from datetime import date
+
+    from robotapp.slot_swap import _owner_extra_tries
+
+    day = date(2026, 12, 24)
+    assert _owner_extra_tries(tmp_path, 12, day) == 0
+    (tmp_path / "extra_tries.json").write_text(json.dumps({"date": "2026-12-24", "user": 12, "extra": 9}), encoding="utf-8")
+    assert _owner_extra_tries(tmp_path, 12, day) == 2
+    assert _owner_extra_tries(tmp_path, 11, day) == 0
+    assert _owner_extra_tries(tmp_path, 12, date(2026, 12, 25)) == 0
