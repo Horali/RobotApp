@@ -525,6 +525,10 @@ class YouTubeAccount:
             if find(elements, "Manage accounts") is not None or find(elements, "Add account") is not None:
                 self._close_sheet()
                 continue
+            if find_exact(elements, "Switch or manage account") is not None:
+                self.screen.press_back()        # YouTube's Settings page, left open by the accounts list
+                time.sleep(1.2)
+                continue
             if find(elements, "Accounts") is not None and find(elements, "Settings") is not None:
                 return elements
             if find_exact(elements, "Turn off Incognito") is not None and find(elements, "Accounts") is not None:
@@ -621,6 +625,9 @@ class YouTubeAccount:
                     self.screen.tap(re_btn)
                     last_tap = time.monotonic()
             time.sleep(1.2)
+        sheet = self._open_accounts_from_settings(user, job_id=job_id)
+        if sheet is not None:
+            return sheet
         raise stop_with_dump(
             "YouTube Accounts sheet did not open",
             incidents_dir=self.incidents_dir,
@@ -632,6 +639,36 @@ class YouTubeAccount:
             job_id=job_id,
             before_submit=True,
         )
+
+    def _open_accounts_from_settings(self, user: int, *, job_id: str = "") -> list[Element] | None:
+        """Settings -> "Switch or manage account": the full accounts list, with e-mails.
+
+        Newer YouTube opens a small menu from "Accounts" (2026-12-24). It is not in the UI dump and shows only
+        names, so it cannot prove which Google account is which.
+        """
+        self.screen.press_back()
+        time.sleep(1.2)
+        you_els = self._open_you_tab(user, job_id=job_id)
+        for label in ("Settings", "Switch or manage account"):
+            deadline = time.monotonic() + 15.0
+            button = None
+            while button is None and time.monotonic() < deadline:
+                button = find_exact(you_els, label)
+                if button is None:
+                    time.sleep(1.2)
+                    you_els = self.screen.elements()
+            if button is None:
+                return None
+            self.screen.tap(button)
+            time.sleep(2.5)
+            you_els = self.screen.elements()
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            if find(you_els, "Manage accounts") is not None and self._active_sheet_email(you_els):
+                return you_els
+            time.sleep(1.2)
+            you_els = self.screen.elements()
+        return None
 
     @staticmethod
     def _active_sheet_email(elements: list[Element]) -> str:
