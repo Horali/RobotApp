@@ -3272,6 +3272,13 @@ def cmd_swap_jobs(args: argparse.Namespace, settings: Settings) -> int:
     requested_apps: tuple[str, ...] | None = None
     if raw_app and raw_app != "all":
         requested_apps = tuple(a.strip() for a in raw_app.split(",") if a.strip())
+    else:
+        # The owner can hold an app back (2026-12-24: TikTok waits for the owner): {"apps": ["youtube", "instagram"]}
+        try:
+            only = json.loads((settings.data_dir / "swap_apps.json").read_text(encoding="utf-8")).get("apps")
+            requested_apps = tuple(str(a) for a in only) or None if isinstance(only, list) else None
+        except (OSError, ValueError, AttributeError):
+            requested_apps = None
 
     dry_run = bool(getattr(args, "dry_run", False))
     lock_wait_s = float(getattr(args, "wait_lock", 60.0) or 60.0)
