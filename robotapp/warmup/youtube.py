@@ -79,6 +79,8 @@ def _is_youtube_fatal_stop(exc: BaseException) -> bool:
     return _is_fatal_stop(exc) or isinstance(exc, (AbortPost, RobotError))
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+TOP_BAR_MAX_Y = 400              # px on the 1080x2460 phone: the search field sits at y 100-230
+MAX_UNSEEDED_SKIPS = 15          # quick skips in a row before a session without a seed channel ends
 _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
 _YT_SHORTS_HANDLE_RE = re.compile(r"(?:^|\s)(@(?=[\w.-]*[^\W_])[\w.-]+)")
 _YT_CTA_WATERMARK_RE = re.compile(r"\b(?:subscribe|follow)\s+(?:to\s+)?@[\w.-]+\b", re.I)
@@ -590,7 +592,12 @@ class YouTubeWarmup:
 
     @staticmethod
     def _has_search_input(els: list[Element]) -> bool:
-        return any(e.resource_id.endswith(":id/search_edit_text") or e.says("Search YouTube") for e in els)
+        """True when the search field is open. A new account's empty Home has a "Search YouTube" button in the middle of
+        the page (2026-12-24); only the one in the top bar is the field."""
+        return any(
+            e.resource_id.endswith(":id/search_edit_text") or (e.says("Search YouTube") and e.bounds[1] < TOP_BAR_MAX_Y)
+            for e in els
+        )
 
     def _open_search_edit(self, *, allow_existing_query: bool = False) -> bool:
         _, height = self.screen.size()
@@ -2740,6 +2747,7 @@ class YouTubeWarmup:
         profile_visits = 0
         last_feed_key = ""
         seen_shorts_keys: set[str] = set()
+        unseeded_skips = 0
 
         for _ in range(120):
             if self.driver.watch_s >= total_target_s:
@@ -2858,6 +2866,12 @@ class YouTubeWarmup:
             elif matched:
                 off_streak = 0
             skip_streak = skip_streak + 1 if is_skip else 0
+            unseeded_skips = unseeded_skips + 1 if is_skip and not matched else 0
+            if self.spec.seed_and_steer and not self._seeded and unseeded_skips >= MAX_UNSEEDED_SKIPS:
+                # No seed channel was found, so the feed cannot turn to the niche. Endless 2 s skips look like a bot.
+                log.warning("youtube warmup: %d skips in a row without a seed channel; ending the session", unseeded_skips)
+                self.driver.emit({"t": "info", "name": "unseeded_feed_stop", "app": "youtube", "skips": unseeded_skips})
+                break
 
             if not matched and watch_s <= 3.0:
                 fresh_els = app_els
