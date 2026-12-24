@@ -48,6 +48,7 @@ DONE = Signature(
 CAPTCHA = Signature("captcha", any_of=("Confirm you're human", "Slide to verify", "Verify you are human",
                                        "puzzle", "Rotate the image", "drag the slider"))
 
+APPROVAL_WAIT_S = 300.0  # how long the account's owner gets to tap Yes on their phone
 ADVANCE_WAIT_S = 30.0  # how long Google may load after Next
 
 # Only what the robot can finish alone; anything else asks for the user (section 5.6).
@@ -514,6 +515,10 @@ class GoogleLogin:
                 raise NeedsHuman("Google shows a CAPTCHA", self._shot("google-captcha"))
             if "already exists" in text:
                 return
+            if self._owner_approval(elements) is not None:
+                self._wait_owner_approval()
+                deadline = time.monotonic() + 180
+                continue
             dismiss = (
                 find_exact(elements, "Not now")
                 or find_exact(elements, "Skip")
@@ -543,6 +548,31 @@ class GoogleLogin:
                     self.screen.tap(button)
                     break
         raise NeedsHuman("Google did not finish the sign-in in 180 s", self._shot("google-timeout"))
+
+    @staticmethod
+    def _owner_approval(elements: list[Element]) -> str | None:
+        """What the owner must do on Google's "Check your <phone>" page, or None on any other page."""
+        text = " ".join(e.text or e.desc or "" for e in elements)
+        if not re.search(r"\btap yes\b", text, re.I) or not re.search(r"\bcheck your\b", text, re.I):
+            return None
+        phone = next((m.group(1).strip() for e in elements if (m := re.match(r"Check your (.+)$", e.text or ""))), "phone")
+        number = re.search(r"\btap (\d{1,3})\b", text, re.I)
+        return f"tap Yes on the {phone}" + (f", then tap {number.group(1)}" if number else "")
+
+    def _wait_owner_approval(self) -> None:
+        """Google asks the account's owner to approve on their own phone (2026-12-24). Only they can do it, so show
+        what to tap and wait; the robot never presses "I don't have my phone" or "Resend it"."""
+        shown = None
+        deadline = time.monotonic() + APPROVAL_WAIT_S
+        while time.monotonic() < deadline:
+            todo = self._owner_approval(self.screen.elements())
+            if todo is None:
+                return
+            if todo != shown:
+                shown = todo
+                self.emit({"t": "ask", "name": "google_approval", "todo": todo, "wait_s": int(APPROVAL_WAIT_S)})
+            time.sleep(3.0)
+        raise NeedsHuman(f"approval: Google waited for the owner to {shown}, nobody did", self._shot("google-approval"))
 
     def _code_or_ask(self, elements: list[Element], text: str) -> None:
         """A code screen: only the brand's own Gmail is automatic; anything else asks the user."""

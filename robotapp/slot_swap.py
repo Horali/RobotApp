@@ -1030,11 +1030,18 @@ def run_swap_job(
                     try:
                         emit({"t": "info", "name": "swap_ensure_gmail", "job_id": job_id, "user": user, "app": app, "email": email})
                         _safe_bridge_update(bridge, job_id, state="running", app=app, detail="adding_gmail", report_to_bridge=effective_report)
+
+                        def emit_google(ev: dict[str, Any], app: str = app) -> None:
+                            emit(ev)
+                            if ev.get("name") == "google_approval":     # show it on the slot card while Google waits
+                                _safe_bridge_update(bridge, job_id, state="running", app=app,
+                                                    detail=f"Owner of {email}: {ev['todo']}", report_to_bridge=effective_report)
+
                         g_flow = google_cls(
                             phone,
                             screen,
                             chameleon,  # type: ignore[arg-type]
-                            emit=emit,
+                            emit=emit_google,
                             shots_dir=settings.shots_dir,
                             code_provider=code_provider,
                         )

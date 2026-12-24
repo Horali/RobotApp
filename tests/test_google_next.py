@@ -313,3 +313,28 @@ def test_email_step_reopens_the_window_when_play_services_died(monkeypatch) -> N
     login._enter_google_email("a@gmail.com", user=12)
     assert reopened == [12]
     assert screen.taps == ["Google", "Google", "Email or phone"]
+
+
+def test_owner_approval_is_shown_and_waited_for(monkeypatch) -> None:
+    """2026-12-24: "Check your Galaxy S25+ ... tap 71". The robot waits for the owner and never answers itself."""
+    now = [0.0]
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    ask = [el("71"), el("Check your Galaxy S25+"), el("I don’t have my phone"), el("Resend it"),
+           el("Google sent a notification to your Galaxy S25+. Tap Yes on the notification, then tap 71 on your phone to verify it’s you.")]
+    events: list[dict] = []
+
+    class Approve(Screen):
+        def elements(self):
+            return ask if now[0] < approved_at else [el("Account added")]
+
+    approved_at = 60
+    screen = Approve([])
+    GoogleLogin(phone=None, screen=screen, chameleon=None, emit=events.append)._after_password()
+    assert [e["todo"] for e in events] == ["tap Yes on the Galaxy S25+, then tap 71"] and screen.taps == []
+
+    now[0], approved_at = 0.0, 10_000
+    from robotapp.errors import NeedsHuman
+    with pytest.raises(NeedsHuman, match="approval"):
+        GoogleLogin(phone=None, screen=screen, chameleon=None)._after_password()
+    assert screen.taps == []
