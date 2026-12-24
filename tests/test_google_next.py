@@ -264,3 +264,24 @@ def test_after_password_exits_when_android_returns_to_account_sync_screen() -> N
     screen = Screen([el("Google"), el("horalixscripts6@gmail.com"), el("Account sync"), el("Remove account")])
     GoogleLogin(phone=None, screen=screen, chameleon=None)._after_password()
     assert screen.taps == []
+
+
+def test_advance_waits_for_a_slow_page_and_never_presses_back(monkeypatch) -> None:
+    """2026-12-24: through a proxy the page took longer than 2.5 s, and Back cancelled it five times."""
+    now = [0.0]
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+
+    class Slow(Screen):
+        def elements(self):
+            if self.taps and now[0] >= 14:
+                return [el("Enter your password"), el("Next")]
+            return super().elements()
+
+    class NoKeyboard:
+        def shell(self, *_a, **_k):
+            return "mInputShown=false"
+
+    screen = Slow([el("Email or phone"), el("Next", bounds=(756, 2280, 1020, 2424))])
+    GoogleLogin(phone=NoKeyboard(), screen=screen, chameleon=None)._advance("google email")
+    assert screen.taps == ["Next"]

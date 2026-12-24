@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from ..adb import Phone
+from ..adb import Phone, _is_fatal_adb_guard
 from ..errors import NeedsCode, NeedsHuman, RobotError
 from ..log import Secret
 from ..secrets import Chameleon
@@ -47,6 +47,8 @@ DONE = Signature(
 
 CAPTCHA = Signature("captcha", any_of=("Confirm you're human", "Slide to verify", "Verify you are human",
                                        "puzzle", "Rotate the image", "drag the slider"))
+
+ADVANCE_WAIT_S = 30.0  # how long Google may load after Next
 
 # Only what the robot can finish alone; anything else asks for the user (section 5.6).
 STOP_WORDS = (
@@ -671,31 +673,57 @@ class GoogleLogin:
                         break
             if button is not None:
                 self.screen.tap(button)
-                time.sleep(2.5)
-                after = self.screen.elements()
-                if self._dismiss_keyboard_terms(after):
-                    after = self.screen.elements()
-                after_text = " ".join(e.text + " " + e.desc for e in after).lower()
-                if (
-                    PASSWORD_FORM.matches(after)
-                    or CODE_FORM.matches(after)
-                    or TERMS.matches(after)
-                    or SERVICES.matches(after)
-                    or DONE.matches(after)
-                    or CAPTCHA.matches(after)
-                    or "already exists" in after_text
-                    or any(word in after_text for word in STOP_WORDS)
-                ):
+                if self._moved_on():
                     return
                 # still on the same form: the keyboard most likely ate the tap
-                if attempt < tries - 1:
+                if attempt < tries - 1 and self._ime_shown() is not False:
                     self.screen.press_back()
                     time.sleep(1.5)
             else:
                 if attempt < tries - 1 and self._keyboard_open(elements):
                     self.screen.press_back()
                 time.sleep(1.5)
-        raise ScreenTimeout(f"Google did not move past {where}")
+        shot = None if "password" in where else self._shot("google-stuck")
+        seen = " | ".join(dict.fromkeys(t for e in self.screen.elements() if (t := (e.text or e.desc or "").strip())))
+        raise ScreenTimeout(f"Google did not move past {where}; on screen: {seen[:300] or '(nothing readable)'}"
+                            + (f" (shot: {shot})" if shot else ""))
+
+    def _ime_shown(self) -> bool | None:
+        """Is the keyboard up? None when there is no phone to ask or the answer is not readable."""
+        if self.phone is None:
+            return None
+        try:
+            out = (self.phone.shell("dumpsys input_method | grep -m1 mInputShown", timeout=10) or "").lower()
+        except Exception as exc:  # noqa: BLE001
+            if _is_fatal_adb_guard(exc):
+                raise
+            return None
+        return True if "minputshown=true" in out else False if "minputshown=false" in out else None
+
+    def _moved_on(self) -> bool:
+        """After the tap on Next: True when Google shows its next page.
+
+        Through a proxy Google needs many seconds. Back then cancels the page that is loading (2026-12-24: the
+        e-mail step never ended), and a second Next sends a password twice. So wait up to ADVANCE_WAIT_S, and stop
+        early only when the keyboard is still up, which means that it ate the tap.
+        """
+        t0 = time.monotonic()
+        while True:
+            time.sleep(2.5)
+            after = self.screen.elements()
+            if self._dismiss_keyboard_terms(after):
+                after = self.screen.elements()
+            text = " ".join(e.text + " " + e.desc for e in after).lower()
+            if (
+                any(sig.matches(after) for sig in (PASSWORD_FORM, CODE_FORM, TERMS, SERVICES, DONE, CAPTCHA))
+                or "already exists" in text
+                or any(word in text for word in STOP_WORDS)
+            ):
+                return True
+            waited = time.monotonic() - t0
+            shown = self._ime_shown()
+            if shown is None or (shown and waited >= 6.0) or waited >= ADVANCE_WAIT_S:
+                return False
 
     def _require_typed(self, value: str) -> None:
         """Never submit an empty form: the field (or the page) must show what was typed.
