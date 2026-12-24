@@ -80,6 +80,7 @@ def _is_youtube_fatal_stop(exc: BaseException) -> bool:
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 TOP_BAR_MAX_Y = 400              # px on the 1080x2460 phone: the search field sits at y 100-230
+SLOW_LOAD_READS = 20             # screen reads (about 2 s each) to wait for a page or a Short on a slow line
 MAX_UNSEEDED_SKIPS = 15          # quick skips in a row before a session without a seed channel ends
 _YT_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._-]{3,35})(?![A-Za-z0-9._-])")
 _YT_SHORTS_HANDLE_RE = re.compile(r"(?:^|\s)(@(?=[\w.-]*[^\W_])[\w.-]+)")
@@ -3227,7 +3228,8 @@ class YouTubeWarmup:
     def _search_results(self, query: str) -> list[Element]:
         """Recover a submitted search that left the edit field and suggestions open."""
         expected = strip_bidi(query).casefold()
-        for attempt in range(4):
+        attempt = loading = 0
+        while attempt < 4:
             raw = self.screen.elements()
             self.driver.check_environment(raw)
             if getattr(self.driver, "recovered_focus", False):
@@ -3239,6 +3241,9 @@ class YouTubeWarmup:
                        or any(e.says(label) for label in ("filters", "All", "Videos", "Channels", "More options"))
                        for e in elements):
                     return elements
+                loading += 1          # submitted: the page still loads, which takes long on a slow line
+                if loading > SLOW_LOAD_READS:
+                    break
                 self.driver.pause(0.8)
                 continue
             if attempt == 3:
@@ -3256,6 +3261,7 @@ class YouTubeWarmup:
                 # Use the key event here because the original IME coordinate tap can miss.
                 self.phone.shell("input keyevent 66", timeout=15)
                 self.driver.pause(1.5)
+            attempt += 1
         return []
 
     @staticmethod
@@ -3571,18 +3577,19 @@ class YouTubeWarmup:
         return target.handle if has_channel_tab and has_header else None
 
     def _wait_shorts_ready(self, els: list[Element]) -> list[Element]:
-        """Wait briefly for the YouTube Shorts loading spinner to settle on real devices."""
+        """Wait for the Shorts loading spinner. Never swipe on while a video still loads: on a slow line that is a row of
+        unseen videos (2026-12-24)."""
         if self.spec.test_mode:
             return els
-        for _ in range(3):
+        for _ in range(SLOW_LOAD_READS):
             if not any(
                 e.resource_id.endswith(":id/reel_playback_loading_spinner") or e.says("Please Wait")
                 for e in els
             ):
-                break
+                return els
             self.driver.sleep(1.5)
             els = self._read_checked_elements()
-        return els
+        raise SessionCutoff("feed_stuck", "the internet is too slow: a Short did not load")
 
     @staticmethod
     def _seed_playing(elements: list[Element], *, shorts: bool) -> bool:
