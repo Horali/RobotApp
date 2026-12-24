@@ -41,6 +41,26 @@ ACCOUNT_END = dtime(23, 30)
 SWAP_BLOCKED_START = dtime(5, 30)
 SWAP_BLOCKED_END = dtime(10, 0)
 
+# All-day mode (owner's order, 2026-12-24): while no brand posts, warmup, account work and slot jobs may use the phone
+# at any hour. The switch is the file `data/phone_all_day.json` with {"on": true}; ClipMaker reads the same file.
+# Posting never reads it: `in_window`, `post_allowed` and `check_post` keep their own hours. A session still ends
+# before midnight WIB, because the warmup days and caps are counted per WIB date.
+ALL_DAY_LAST_START = dtime(23, 45)
+ALL_DAY_HARD_STOP = dtime(23, 55)
+
+
+def all_day_path() -> Path:
+    return default_fallback_lock_path().parent / "phone_all_day.json"
+
+
+def all_day() -> bool:
+    """True when the owner opened the phone for warmup, account and slot work at any hour."""
+    try:
+        return json.loads(all_day_path().read_text(encoding="utf-8")).get("on") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 # Build mode: while the robot is being built there is no other script on the phone, so the user allowed it to be
 # used at any hour (2026-11-18). Off unless this variable is set, and every use is logged loudly.
 BUILD_MODE_ENV = "ROBOTAPP_BUILD_MODE"
@@ -190,10 +210,8 @@ def describe(moment: datetime | None = None) -> str:
 def warmup_window_bounds(day: date | None = None) -> tuple[datetime, datetime]:
     """Today's warmup window (00:00-05:00 WIB) as two aware datetimes."""
     day = day or now_wib().date()
-    return (
-        datetime.combine(day, WARMUP_START, WIB),
-        datetime.combine(day, WARMUP_END, WIB),
-    )
+    start = datetime.combine(day, WARMUP_START, WIB)
+    return start, start + timedelta(days=1) if all_day() else datetime.combine(day, WARMUP_END, WIB)
 
 
 def in_warmup_window(moment: datetime | None = None) -> bool:
@@ -206,14 +224,20 @@ def warmup_start_allowed(moment: datetime | None = None) -> bool:
     """New warmup sessions only start during 00:00-04:45 WIB so the phone cools before 06:00."""
     moment = moment or now_wib()
     start, _ = warmup_window_bounds(moment.date())
-    return start <= moment < datetime.combine(moment.date(), NO_WARMUP_START_AFTER, WIB)
+    last = ALL_DAY_LAST_START if all_day() else NO_WARMUP_START_AFTER
+    return start <= moment < datetime.combine(moment.date(), last, WIB)
+
+
+def warmup_hard_stop(day: date) -> datetime:
+    """The moment a running warmup session must end on ``day``."""
+    return datetime.combine(day, ALL_DAY_HARD_STOP if all_day() else WARMUP_HARD_STOP, WIB)
 
 
 def warmup_active_allowed(moment: datetime | None = None) -> bool:
     """Running warmup sessions hard-stop at 04:55 WIB to cool before 06:00."""
     moment = moment or now_wib()
     start, _ = warmup_window_bounds(moment.date())
-    return start <= moment < datetime.combine(moment.date(), WARMUP_HARD_STOP, WIB)
+    return start <= moment < warmup_hard_stop(moment.date())
 
 
 def warmup_seconds_left(moment: datetime | None = None) -> float:
@@ -221,7 +245,7 @@ def warmup_seconds_left(moment: datetime | None = None) -> float:
     moment = moment or now_wib()
     if not warmup_active_allowed(moment):
         return 0.0
-    cutoff = datetime.combine(moment.date(), WARMUP_HARD_STOP, WIB)
+    cutoff = warmup_hard_stop(moment.date())
     return max(0.0, (cutoff - moment).total_seconds())
 
 
@@ -237,6 +261,9 @@ def describe_warmup(moment: datetime | None = None) -> str:
 def account_window_bounds(day: date | None = None) -> tuple[datetime, datetime]:
     """Today's account-management window (10:00-23:30 WIB) as two aware datetimes."""
     day = day or now_wib().date()
+    if all_day():
+        start = datetime.combine(day, dtime(0, 0), WIB)
+        return start, start + timedelta(days=1)
     return (
         datetime.combine(day, ACCOUNT_START, WIB),
         datetime.combine(day, ACCOUNT_END, WIB),
@@ -263,13 +290,16 @@ def describe_account(moment: datetime | None = None) -> str:
 
 def swap_window_allowed(moment: datetime | None = None) -> bool:
     """Slot swaps may run only outside 05:30-10:00 WIB (never during morning posts/prep)."""
-    moment = (moment or now_wib()).astimezone(WIB)
-    t = moment.time()
+    if all_day():
+        return True
+    t = (moment or now_wib()).astimezone(WIB).time()
     return not (SWAP_BLOCKED_START <= t < SWAP_BLOCKED_END)
 
 
 def describe_swap(moment: datetime | None = None) -> str:
     moment = (moment or now_wib()).astimezone(WIB)
+    if all_day():
+        return "slot swap allowed (all-day mode)"
     if swap_window_allowed(moment):
         next_block = datetime.combine(moment.date(), SWAP_BLOCKED_START, WIB)
         if moment >= next_block:

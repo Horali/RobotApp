@@ -206,3 +206,28 @@ def test_window_override_file_moves_one_day_only(monkeypatch, tmp_path) -> None:
     assert post_allowed(at(13, 54)) and not post_allowed(at(13, 56))
     nxt = datetime(2026, 11, 19, 7, 0, tzinfo=WIB)
     assert in_window(nxt)
+
+
+def test_all_day_mode_opens_everything_except_posting() -> None:
+    from robotapp import window as w
+
+    for hour in (5, 7, 12, 20):
+        assert not w.warmup_start_allowed(at(hour, 30))
+    path = w.all_day_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"on": true}', encoding="utf-8")
+    for hour in (0, 5, 7, 12, 23):
+        moment = at(hour, 30)
+        assert w.warmup_start_allowed(moment) and w.in_account_window(moment) and w.swap_window_allowed(moment)
+        for mode in ("warmup", "account", "swap"):
+            guard = WindowGuard(clock=lambda m=moment: m, mode=mode)
+            guard.check("touch the phone")
+            with pytest.raises(OutsideWindow):
+                guard.check_post("press Share")
+    assert not w.warmup_start_allowed(at(23, 50))
+    assert not w.warmup_active_allowed(at(23, 56))
+    assert not w.post_allowed(at(12, 30))
+    with pytest.raises(OutsideWindow):
+        WindowGuard(clock=lambda: at(12, 30)).check_post("press Share")
+    path.write_text("broken", encoding="utf-8")
+    assert not w.all_day()
