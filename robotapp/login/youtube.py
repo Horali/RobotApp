@@ -180,7 +180,14 @@ class YouTubeAccount:
             )
 
         self.screen.tap(target)
+        # The switch takes many seconds behind a proxy; Back on the list cancels it (2026-12-24).
+        switched_by = time.monotonic() + 25.0
         time.sleep(3.5)
+        while time.monotonic() < switched_by:
+            els = self.screen.elements()
+            if find(els, "Manage accounts") is None or self._active_sheet_email(els) == email.lower():
+                break
+            time.sleep(1.5)
         self._dismiss_popups(self.screen.elements())
 
         verify_sheet = self._open_accounts_sheet(user, job_id=job_id)

@@ -797,8 +797,8 @@ class InstagramLogin:
             if "what's your birthday" in txt or "birthday" in txt:
                 if capture_dir is not None:
                     self._save_clean_fixture(capture_dir / "instagram_signup_birthday.xml", sec_strings)
-                self._set_instagram_birthday(int(identity["birth_year"]))
-                self._tap_next_clean(("Next", "Continue"))
+                if self._set_instagram_birthday(int(identity["birth_year"])):
+                    self._tap_next_clean(("Next", "Continue"))
                 last_progress = time.monotonic()
                 continue
 
@@ -1428,8 +1428,12 @@ class InstagramLogin:
             job_id=job_id,
         )
 
-    def _set_instagram_birthday(self, birth_year: int) -> None:
-        """Set an adult birthday (`birth_year <= 2004`) on Instagram's date dialog or inline pickers."""
+    def _set_instagram_birthday(self, birth_year: int) -> bool:
+        """Set an adult birthday (`birth_year <= 2004`) on Instagram's date dialog or inline pickers.
+
+        False when Instagram already shows the next page: behind a slow proxy the page of the last Next arrives
+        while this looks for the wheels (2026-12-24), and a Next here would send an empty name.
+        """
         target = min(int(birth_year), 2004)
         year_re = re.compile(r"\b(19\d\d|20[0-3]\d)\b")
         els = self.screen.elements()
@@ -1450,14 +1454,16 @@ class InstagramLogin:
             txt = " ".join((e.text or "") + " " + (e.desc or "") for e in non_system_elements(els))
             age_m = re.search(r"\b(\d+)\s+years?\s+old\b", txt.lower())
             if age_m and int(age_m.group(1)) >= 18 and find_exact(els, "Set") is None:
-                return
+                return True
+            if "what's your name" in (low := txt.lower().replace("\u2019", "'")) or "create a username" in low:
+                return False
             years = [int(m.group(1)) for m in year_re.finditer(txt) if 1940 <= int(m.group(1)) <= 2026]
             if years and min(years) <= target:
                 set_btn = find_exact(els, "Set")
                 if set_btn is not None:
                     self.screen.tap(set_btn)
                     time.sleep(1.0)
-                return
+                return True
 
             wheel = (
                 next((e for e in non_system_elements(els) if e.enabled and "year" in (e.desc or "").lower()), None)

@@ -2247,9 +2247,23 @@ class TikTokLogin:
                     tap_state["retried"] = True
                     tap_state["at"] = time.monotonic()
 
+            # "Create an account" asks for the birthday first, then shows the choices (2026-12-24).
+            cur = self._wait_until(
+                lambda cur: _find_continue_with_google(cur) is not None or _is_birthday_screen(cur),
+                timeout_s=20.0,
+                step="google_signup_entry",
+                package=package,
+                secrets=(),
+                job_id=job_id,
+                before_submit=True,
+                on_poll=_retry_wb_signup,
+            )
+            if _find_continue_with_google(cur) is not None:
+                return cur
+            self._complete_signup_birthday(job_id=job_id)
             return self._wait_until(
                 lambda cur: _find_continue_with_google(cur) is not None,
-                timeout_s=20.0,
+                timeout_s=30.0,
                 step="google_signup_choice",
                 package=package,
                 secrets=(),
