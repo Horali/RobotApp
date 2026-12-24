@@ -2881,7 +2881,15 @@ class TikTokLogin:
                     last_progress = time.monotonic()
                     continue
 
-            # 6. Post-Google Birthday gate
+            # 6. Post-Google Birthday gate. A sign-up that stopped on the wheels comes back with a box
+            # "Add birthday to enjoy TikTok" (2026-12-24); its button opens the wheels again.
+            add_birthday = find_exact(els, "Add birthday")
+            if add_birthday is not None and action == "signup" and not dry_run:
+                unknown_polls = 0
+                self.screen.tap(add_birthday)
+                last_progress = time.monotonic()
+                time.sleep(2.0)
+                continue
             if _is_birthday_screen(els):
                 unknown_polls = 0
                 if action in ("login", "switch"):
@@ -2901,6 +2909,7 @@ class TikTokLogin:
                     self._save_clean_fixture(capture_dir / "tiktok_google_signup_birthday.xml")
                 self._complete_signup_birthday(job_id=job_id)
                 last_progress = time.monotonic()
+                deadline = max(deadline, last_progress + 90.0)      # ~25 wheel drags use most of the 120 s
                 continue
 
             # 7. Post-Google Nickname / Username creation screen
