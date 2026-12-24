@@ -648,6 +648,8 @@ class InstagramLogin:
         cand_idx = 0
         tried_usernames: set[str] = set()
         last_progress = time.monotonic()
+        email_next_at = last_progress
+        email_next_again = 0
 
         wizard_deadline = time.monotonic() + 240.0
         while time.monotonic() < wizard_deadline:
@@ -671,6 +673,17 @@ class InstagramLogin:
                     stopped_on="instagram_profile" if handle else "instagram_feed",
                     elapsed_s=time.monotonic() - t0,
                 )
+
+            # The first Next can miss the button (2026-12-24: the filled page stayed, no error, no spinner).
+            if (
+                "what's your email" in txt and email.lower() in txt and email_next_again < 2
+                and time.monotonic() - email_next_at >= 9.0
+                and any(e.enabled for e in els if e.says("Next"))
+            ):
+                self._tap_next_clean(("Next",))
+                email_next_again += 1
+                email_next_at = time.monotonic()
+                continue
 
             if "agree to instagram's terms" in txt or ("terms" in txt and find_exact(els, "I agree") is not None):
                 if capture_dir is not None:
