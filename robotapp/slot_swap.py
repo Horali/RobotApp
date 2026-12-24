@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import login_policy, timezone
+from . import login_policy, takeover, timezone
 from .adb import AdbLinkLostError
 from .account_guard import (
     AccountGuardResult,
@@ -788,6 +788,20 @@ def run_swap_job(
     prev_timeout: str | None = None
     space_entered = False
 
+    def hold_stuck(exc: Exception, app: str, secret: Secret | None) -> bool:
+        """Finish a stuck step in place (robotapp/takeover.py). Never for a CAPTCHA, a limit or a dry run."""
+        if dry_run or not signup_mode or isinstance(exc, (OutsideWindow, LockHeld, AdbLinkLostError)):
+            return False
+        if isinstance(exc, NonRecoverableStop) and exc.scope == "phone":
+            return False
+        why = classify_swap_exception(exc, app=app)[1]
+        if why.startswith(("captcha", "daily_login_limit", "phone_number")):
+            return False
+        return takeover.hold(
+            phone, screen, data_dir=settings.data_dir, app=app, user=user, why=why, secret=secret, emit=emit, sleep=sleep,
+            may_run=lambda: swap_window_allowed() and _check_thermal_and_battery(phone, phase="run")[0],
+        )
+
     try:
         ok_space, space_why, prev_timeout = _prepare_space_for_brand(
             phone, screen, chameleon, settings, brand_doc, user, emit,
@@ -1045,15 +1059,19 @@ def run_swap_job(
                             shots_dir=settings.shots_dir,
                             code_provider=code_provider,
                         )
-                        g_flow.add_account(
-                            email,
-                            g_secret,
-                            user,
-                            email_account_id=email_acct_id,
-                            dry_run=dry_run,
-                            incidents_dir=incidents_dir,
-                            job_id=gmail_job_id,
-                        )
+                        try:
+                            g_flow.add_account(
+                                email,
+                                g_secret,
+                                user,
+                                email_account_id=email_acct_id,
+                                dry_run=dry_run,
+                                incidents_dir=incidents_dir,
+                                job_id=gmail_job_id,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            if not (hold_stuck(exc, "google", g_secret) and account_in_space(phone, user, email)):
+                                raise
                         if dry_run:
                             journal.mark(gmail_job_id, ABORTED_BEFORE_SUBMIT, platform="google", detail={"dry_run": True})
                         journal.set_state(gmail_job_id, "done")
@@ -1131,6 +1149,7 @@ def run_swap_job(
             )
             _safe_bridge_update(bridge, job_id, state="running", app=app, detail="signing_up" if signing_up else "switching", report_to_bridge=effective_report)
             res: AccountResult | None = None
+            flow_exc: Exception | None = None
             signup_kw: dict[str, Any] = {}
             if signing_up:
                 signup_kw = {"username": brand_doc["name"], "display_name": brand_doc["name"]}
@@ -1223,21 +1242,18 @@ def run_swap_job(
                 if exc.scope == "phone":
                     journal.set_state(sub_job_id, "failed")
                     raise
-                st, det = classify_swap_exception(exc, app=app)
-                if st == "needs_you" and det.startswith("captcha"):
-                    login_policy.record_captcha_stop(
-                        journal,
-                        sub_job_id,
-                        platform=app,
-                        user=user,
-                        profile_id=profile_id,
-                        why=det,
-                    )
-                journal.set_state(sub_job_id, "needs_human" if st == "needs_you" else "failed")
-                app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
-                _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
-                continue
+                flow_exc = exc
             except (NeedsHuman, NeedsCode, RobotError, ChameleonError, Exception) as exc:  # noqa: BLE001
+                flow_exc = exc
+            if flow_exc is not None and signing_up and hold_stuck(flow_exc, app, app_secret):
+                flow_exc = None      # finished in place; step G reads and checks the new handle as usual
+                res = AccountResult(
+                    ok=True, action="signup", app=app, user=user, email=email, logged_in=True, dry_run=False,
+                    stopped_on=f"{app}_takeover",
+                )
+            app_secret = None
+            if flow_exc is not None:
+                exc = flow_exc
                 st, det = classify_swap_exception(exc, app=app)
                 if st == "needs_you" and det.startswith("captcha"):
                     login_policy.record_captcha_stop(
@@ -1252,8 +1268,6 @@ def run_swap_job(
                 app_outcomes[app] = SwapAppOutcome(app=app, ok=False, state=st, detail=det, dry_run=dry_run)
                 _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                 continue
-            finally:
-                app_secret = None
 
             if dry_run:
                 journal.mark(sub_job_id, ABORTED_BEFORE_SUBMIT, platform=app, detail={"dry_run": True})
