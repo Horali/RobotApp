@@ -824,6 +824,19 @@ def run_swap_job(
 
             _safe_bridge_update(bridge, job_id, state="running", app=app, detail="checking", report_to_bridge=effective_report)
             pkg = tiktok_package(user) if app == "tiktok" else (INSTAGRAM if app == "instagram" else YOUTUBE)
+            # An app that stopped half-way can come back to the front later (2026-12-24: TikTok's "Add birthday"
+            # covered Instagram's sign-up), so close the apps of the steps before this one.
+            for earlier in packages_touched:
+                if earlier != pkg:
+                    try:
+                        phone.force_stop(earlier, user)
+                    except (OutsideWindow, LockHeld, AdbLinkLostError):
+                        raise
+                    except NonRecoverableStop as exc:
+                        if exc.scope == "phone":
+                            raise
+                    except Exception:  # noqa: BLE001
+                        pass
             if pkg not in packages_touched:
                 packages_touched.append(pkg)
 
