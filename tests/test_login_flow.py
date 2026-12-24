@@ -655,3 +655,11 @@ def test_play_sheet_over_the_birthday_wheels_is_closed_and_the_dial_goes_on(monk
     TikTokLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())._birthday()
     assert screen.year <= 2004 and screen.wall is False
     assert "Dismiss update dialog" in screen.taps and "Download from Play" not in screen.taps
+
+
+def test_welcome_back_create_an_account_is_the_signup_entry() -> None:
+    screen = BirthdateScreen()
+    login = TikTokLogin(FakePhone(guard=fake_guard()), screen, FakeChameleon())
+    rows = [el("Welcome back,\ntimmyclips56"), el("Log in"), el("Add another account"), el("Create an account")]
+    assert login._tap_signup_entry(rows) is True
+    assert screen.taps == ["Create an account"]

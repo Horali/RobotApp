@@ -611,8 +611,11 @@ class TikTokLogin:
         return nudged
 
     def _tap_signup_entry(self, elements: list[Element]) -> bool:
-        """Tap 'Sign up' (standalone or right span of 'Don't have an account? Sign up')."""
-        su = find_exact(elements, "Sign up")
+        """Tap 'Sign up' (standalone or right span of 'Don't have an account? Sign up').
+
+        The Welcome back screen calls it "Create an account" (seen 2026-12-24).
+        """
+        su = find_exact(elements, "Sign up") or find_exact(elements, "Create an account")
         if su is not None:
             self.screen.tap(su)
             return True
