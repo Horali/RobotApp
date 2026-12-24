@@ -69,3 +69,13 @@ def test_owner_extra_try_is_for_one_space_and_one_day(tmp_path):
     assert _owner_extra_tries(tmp_path, 12, day) == 2
     assert _owner_extra_tries(tmp_path, 11, day) == 0
     assert _owner_extra_tries(tmp_path, 12, date(2026, 12, 25)) == 0
+
+
+def test_waits_until_android_lists_the_accounts(monkeypatch):
+    from robotapp import slot_swap
+
+    answers = iter([False, False, True])
+    monkeypatch.setattr(slot_swap, "account_in_space", lambda *_a: next(answers))
+    waits = []
+    assert slot_swap._account_shows_up(None, 12, "a@gmail.com", sleep=waits.append)
+    assert waits == [5.0, 5.0]

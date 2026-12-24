@@ -74,6 +74,7 @@ SWAP_HARD_STOP_TEMP_C = 45.0
 SWAP_MIN_START_BATTERY = 25
 SWAP_MIN_RUN_BATTERY = 20
 SWAP_MAX_DAILY_TRIES = 3
+ACCOUNTS_LOAD_WAIT_S = 40.0
 SIGNED_UP = "signed_up"  # bridge detail: "save this handle in the brand file"
 SIGNUP_CREATED = "signup_created"  # journal event: the account exists, never sign up again
 
@@ -557,6 +558,18 @@ def _emit_guard_bridge_event(
         )
 
 
+def _account_shows_up(
+    phone: Any, user: int, email: str, *, sleep: Callable[[float], None] = time.sleep, wait_s: float = 40.0,
+) -> bool:
+    """Android lists a space's accounts some seconds after the first start since a reboot (2026-12-24): an empty list
+    then looked like "not signed in" and led to a needless Google sign-in."""
+    for _ in range(int(wait_s // 5)):
+        if account_in_space(phone, user, email):
+            return True
+        sleep(5.0)
+    return account_in_space(phone, user, email)
+
+
 def _owner_extra_tries(data_dir: Path, user: int, today: date | None = None) -> int:
     """More app tries for one space on one WIB day, only on the owner's order: data/extra_tries.json
     ``{"date": "2026-12-24", "user": 12, "extra": 1}``. The Google sign-in cap never moves."""
@@ -1003,7 +1016,7 @@ def run_swap_job(
                 _emit_swap_event(event_bridge, emit, brand_id=brand_id, user=user, app=app, state=st, detail=det, job_id=job_id)
                 continue
             if needs_gmail_in_space and em_low not in ensured_gmails:
-                if account_in_space(phone, user, email):
+                if _account_shows_up(phone, user, email, sleep=sleep, wait_s=0.0 if dry_run else ACCOUNTS_LOAD_WAIT_S):
                     ensured_gmails.add(em_low)
                 else:
                     gmail_profile_key = email_acct_id or em_low
