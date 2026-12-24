@@ -285,3 +285,31 @@ def test_advance_waits_for_a_slow_page_and_never_presses_back(monkeypatch) -> No
     screen = Slow([el("Email or phone"), el("Next", bounds=(756, 2280, 1020, 2424))])
     GoogleLogin(phone=NoKeyboard(), screen=screen, chameleon=None)._advance("google email")
     assert screen.taps == ["Next"]
+
+
+def test_email_step_reopens_the_window_when_play_services_died(monkeypatch) -> None:
+    """2026-12-24: Play services died 1 s after the pick, and Android went back to Settings."""
+    now = [0.0]
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    screen = Screen([el("Add An Account"), el("Google")])
+    login = GoogleLogin(phone=None, screen=screen, chameleon=None)
+    reopened: list[int] = []
+
+    def tap(element) -> None:
+        screen.taps.append(element.text or "")
+        if element.text == "Google":
+            screen.current = [el("Email or phone")] if reopened else [el("Users & Accounts"), el("Add account"), el("Google")]
+
+    def reopen(user, **_kw) -> None:
+        reopened.append(user)
+        screen.current = [el("Add An Account"), el("Google")]
+
+    monkeypatch.setattr(screen, "tap", tap)
+    monkeypatch.setattr(screen, "type_text", lambda text, **_k: setattr(screen, "current", [el(text)]), raising=False)
+    monkeypatch.setattr(login, "_open_google_account_picker", reopen)
+    monkeypatch.setattr(login, "_require_typed", lambda value: None)
+    monkeypatch.setattr(login, "_advance", lambda where: setattr(screen, "current", [el("Enter your password")]))
+    login._enter_google_email("a@gmail.com", user=12)
+    assert reopened == [12]
+    assert screen.taps == ["Google", "Google", "Email or phone"]

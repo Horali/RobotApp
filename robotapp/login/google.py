@@ -149,7 +149,7 @@ class GoogleLogin:
         time.sleep(1.0)
 
         self._open_google_account_picker(user, incidents_dir=incidents_dir, job_id=job_id)
-        self._enter_google_email(email, incidents_dir=incidents_dir, job_id=job_id)
+        self._enter_google_email(email, user=user, incidents_dir=incidents_dir, job_id=job_id)
         elements = self.screen.elements()
         if CAPTCHA.matches(elements):
             raise stop_with_dump(
@@ -307,6 +307,7 @@ class GoogleLogin:
         self,
         email: str,
         *,
+        user: int = 0,
         incidents_dir: Path | None = None,
         job_id: str = "",
     ) -> None:
@@ -326,6 +327,7 @@ class GoogleLogin:
         self.screen.tap(google)
         last_tap = time.monotonic()
         retried = False
+        reopened = 0
         deadline = time.monotonic() + 60.0
         while time.monotonic() < deadline:
             els = self.screen.elements()
@@ -352,6 +354,20 @@ class GoogleLogin:
                     self.screen.tap(g_again)
                     retried = True
                     last_tap = time.monotonic()
+            # Google Play services can die right after the force-stop in add_account (2026-12-24); Android then
+            # closes the sign-in window and Settings is back. Nothing was sent to Google yet, so open it again.
+            if (
+                reopened < 2 and time.monotonic() - last_tap >= 5.0
+                and find(els, "Add An Account") is None and find_exact(els, "Add account") is not None
+            ):
+                reopened += 1
+                self._open_google_account_picker(user, incidents_dir=incidents_dir, job_id=job_id)
+                picker = self.screen.elements()
+                g_again = find_exact(picker, "Google") or find(picker, "Google")
+                if g_again is not None:
+                    self.screen.tap(g_again)
+                last_tap = time.monotonic()
+                deadline = last_tap + 60.0
             time.sleep(1.5)
         else:
             raise stop_with_dump(
