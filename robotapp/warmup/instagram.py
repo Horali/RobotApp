@@ -846,15 +846,6 @@ class InstagramWarmup:
                     self.driver.search_plan.set_active_source(chosen_pc.id, text=chosen_pc.text, kind="creator")
                 else:
                     self.driver.search_plan.clear_active_query()
-                if not search_ok:
-                    self.driver.emit_search(
-                        query,
-                        ok=True,
-                        off_niche=False,
-                        kind="creator",
-                        preserve_active_source=True,
-                    )
-                    search_ok = True
                 self.driver.report_screen_discoveries(profile, current_handle=chosen)
                 tiles = self._select_profile_reel_tiles(profile, expected_handle=chosen)
                 tiles = select_diverse_candidates(
@@ -885,6 +876,15 @@ class InstagramWarmup:
                         verified_state=verified_state,
                     )
                 if watched:
+                    if not search_ok:
+                        self.driver.emit_search(
+                            query,
+                            ok=True,
+                            off_niche=False,
+                            kind="creator",
+                            preserve_active_source=True,
+                        )
+                        search_ok = True
                     total_watched += watched
                     self._record_seed_history(chosen)
                     self.driver.search_plan.mark_creator_used(chosen, ok=True)

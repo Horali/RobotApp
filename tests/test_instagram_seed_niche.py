@@ -227,6 +227,15 @@ def test_s11_photo_only_profile_uses_the_next_visible_allowlisted_account():
     assert {e["handle"] for e in driver.events if e["t"] == "seed_watch"} == {NENE}
 
 
+def test_photo_only_profile_without_reels_emits_search_ok_false():
+    """Live 2026-12-26: opening a photo-only/wrong handle with 0 Reels must not emit search ok=True."""
+    warmup, screen, driver = _warmup([_row(LAMY, 400)])
+    screen.profiles[LAMY] = _dump("ig-seed-s11d/ig-after-profile.json")
+    assert warmup._seed_creator(SeedTarget("hololive", LAMY), seed_deadline_t=driver.clock() + 120) is False
+    search_events = [e for e in driver.events if e["t"] == "search"]
+    assert search_events and all(e["ok"] is False for e in search_events)
+
+
 def test_s11_playback_accepts_real_reels_and_rejects_profile_grid_and_ads():
     warmup, screen, driver = _warmup()
     player = _dump("ig-feed-s11d/read-002.json")
