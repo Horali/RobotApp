@@ -1491,11 +1491,9 @@ class YouTubeWarmup:
         # All results can have a real channel link nested inside a video result,
         # or already display a featured channel card with Subscribe + View Channel.
         direct = self._channel_result_matches(results, identities, direct_only=True)
-        view_channel_hits = (
-            self._channel_result_matches(results, identities, filtered=True)
-            if not direct
-            else []
-        )
+        # The search for a channel name shows its featured card. Look for its View Channel button also when a
+        # video below has a channel link (2026-12-27: OverSimplified was on screen, but the filter menu was opened).
+        view_channel_hits = self._featured_channel_matches(results, identities)
         expanding_sponsored_tops = [
             e.bounds[1]
             for e in results
@@ -1704,6 +1702,39 @@ class YouTubeWarmup:
             self.driver.sleep(1.0)
         return False
 
+    def _featured_channel_matches(self, els: list[Element], identities: dict[str, str]) -> list[tuple[str, Element]]:
+        """The View Channel button of each wanted channel's featured card.
+
+        Litho can expose the title only on the Subscribe button, so use the View Channel button of the same row.
+        """
+        height = self.screen.size()[1]
+        sponsored = [
+            el.bounds for el in els if el.area
+            and any(label.startswith("sponsored") or label == "install"
+                    for label in (strip_bidi(value).casefold() for value in (el.text, el.desc) if value))
+        ]
+
+        def is_ad(el: Element) -> bool:
+            x, y = el.center
+            return any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in sponsored)
+
+        matches: list[tuple[str, Element]] = []
+        for el in els:
+            label = strip_bidi(el.desc or el.text).casefold()
+            if not label.startswith("subscribe to ") or not el.enabled or is_ad(el):
+                continue
+            title_label = label.removeprefix("subscribe to ").rstrip(".")
+            view = next((e for e in els if e.enabled and e.clickable and e.says("View Channel")
+                         and height * 0.15 <= e.center[1] <= height * 0.85
+                         and abs(e.center[1] - el.center[1]) < height * 0.02
+                         and e.center[0] > el.center[0] and not is_ad(e)), None)
+            if view is None:
+                continue
+            for handle, title in identities.items():
+                if title and title_label in self._verified_title_variants(title) and all(k != handle for k, _ in matches):
+                    matches.append((handle, view))
+        return matches
+
     def _channel_result_matches(
         self, els: list[Element], identities: dict[str, str], *,
         filtered: bool = False, direct_only: bool = False, ocr: bool = False,
@@ -1759,26 +1790,13 @@ class YouTubeWarmup:
             if ranked:
                 matches.append((handle, min(ranked, key=lambda hit: hit[:2])[2]))
         if filtered:
-            # Litho can expose the title only on the Subscribe button. Use the
-            # corresponding View Channel button with the same row bounds.
-            for el in els:
-                label = strip_bidi(el.desc or el.text).casefold()
-                if not label.startswith("subscribe to ") or not el.enabled or inside_sponsored_box(el):
-                    continue
-                title_label = label.removeprefix("subscribe to ")
-                view = next((e for e in els if e.enabled and e.clickable and e.says("View Channel")
-                             and height * 0.15 <= e.center[1] <= height * 0.85
-                             and abs(e.center[1] - el.center[1]) < height * 0.02
-                             and e.center[0] > el.center[0] and not inside_sponsored_box(e)), None)
-                if view is None:
-                    continue
-                for handle, title in identities.items():
-                    if (
-                        title
-                        and title_label.rstrip(".") in self._verified_title_variants(title)
-                        and not any(key == handle for key, _ in matches)
-                    ):
-                        matches.append((handle, view))
+            for handle, view in self._featured_channel_matches(els, identities):
+                old = next((k for k, (key, _) in enumerate(matches) if key == handle), None)
+                if old is None:
+                    matches.append((handle, view))
+                elif any(strip_bidi(label).casefold().startswith("go to channel ")
+                         for label in (matches[old][1].text, matches[old][1].desc) if label):
+                    matches[old] = (handle, view)      # the card's own button, not the small link in a video row
         return matches
 
     def _find_channel_results(
@@ -3278,6 +3296,20 @@ class YouTubeWarmup:
         ]
         return min(candidates, key=lambda e: e.area) if candidates else target
 
+    def _filter_menu_row(self, els: list[Element]) -> Element | None:
+        """The "Search filters" row of the More options menu.
+
+        The chip bar below the search field is also named "filters". Its centre is on the menu's "Help & feedback"
+        row, so a tap there opened Help and ended the seed search (2026-12-27). Skip that full-width bar.
+        """
+        row = next((e for e in els if e.enabled and e.says("Search filters")), None)
+        if row is not None:
+            return row
+        width = self.screen.size()[0]
+        return next((e for e in els if e.enabled and e.says("Filters")
+                     and not e.resource_id.endswith(":id/chip_bar_container")
+                     and e.bounds[2] - e.bounds[0] < width * 0.8), None)
+
     def _open_channel_filter(
         self,
         res_els: list[Element],
@@ -3382,7 +3414,16 @@ class YouTubeWarmup:
                     if more_btn is None:
                         break
                     continue
-                if any(e.enabled and (e.says("Search filters") or e.says("Filters")) for e in menu_els):
+                for _ in range(2):                     # the menu fades in: read again before the next tap
+                    if self._filter_menu_row(menu_els) is not None or not any(
+                        e.resource_id.endswith(":id/search_query") for e in menu_els
+                    ):
+                        break
+                    self.driver.sleep(0.6)
+                    menu_els = _read_filter_els()
+                    if _deadline_hit():
+                        return False
+                if self._filter_menu_row(menu_els) is not None:
                     menu_opened = True
                     break
                 if any(e.resource_id.endswith(":id/search_query") for e in menu_els):
@@ -3414,10 +3455,7 @@ class YouTubeWarmup:
             for attempt in range(2):
                 if _deadline_hit():
                     return False
-                filters_btn = next(
-                    (e for e in menu_els if e.enabled and (e.says("Search filters") or e.says("Filters"))),
-                    None,
-                )
+                filters_btn = self._filter_menu_row(menu_els)
                 if filters_btn is None or not self.driver.safe_tap(self._clickable_enclosing(menu_els, filters_btn)):
                     if attempt == 0 and not any(e.resource_id.endswith(":id/search_query") or e.says("filters") for e in menu_els):
                         self.screen.press_back()
@@ -3432,7 +3470,7 @@ class YouTubeWarmup:
                     return False
                 if _in_filter_dialog(sheet_els):
                     break
-                if any(e.enabled and (e.says("Search filters") or e.says("Filters")) for e in sheet_els):
+                if self._filter_menu_row(sheet_els) is not None:
                     menu_els = sheet_els
                     continue
                 break
