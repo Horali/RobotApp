@@ -1154,7 +1154,7 @@ class AdbPhone:
         Android 12; timed out after 20 s on Android 13 and prevented KEYCODE_BACK from running).
         """
         self.guard.check("close system pop-ups")
-        from .health import is_system_anr_focus
+        from .health import is_system_anr_focus, tap_anr_wait
 
         closed: list[str] = []
         for _ in range(4):
@@ -1179,7 +1179,8 @@ class AdbPhone:
                     if _is_fatal_adb_guard(exc):
                         raise
             try:
-                self.shell("input keyevent KEYCODE_BACK", timeout=10)
+                if not (sys_anr and tap_anr_wait(self)):
+                    self.shell("input keyevent KEYCODE_BACK", timeout=10)
             except Exception as exc:  # noqa: BLE001 - keep checking on the next iteration
                 if _is_fatal_adb_guard(exc):
                     raise

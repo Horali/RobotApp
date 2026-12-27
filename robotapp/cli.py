@@ -758,6 +758,19 @@ def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
     phone, _ = build(args, settings, mode=mode)
     apps = doctor.OWNER_APPS if args.owner else doctor.SPACE_APPS
     report = doctor.check(phone, apps, mode=mode, health_config=getattr(settings, "health", None))
+    if mode == "warmup" and (report.health or {}).get("system_anr_focus"):
+        # A frozen app ("Gmail isn't responding") stopped every session here (2026-12-28): tap Wait, check again.
+        lock = PhoneLock(fallback=settings.data_dir / "phone.lock")
+        try:
+            lock.acquire()
+        except LockHeld:
+            log.info("doctor: a frozen-app window is open, but another job has the phone")
+        else:
+            try:
+                _close_popups(phone)
+                report = doctor.check(phone, apps, mode=mode, health_config=getattr(settings, "health", None))
+            finally:
+                lock.release()
     if args.json:
         emit(report.as_dict())
     else:

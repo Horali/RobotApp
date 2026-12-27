@@ -1200,6 +1200,36 @@ def read_health_snapshot(
 # ---------------------------------------------------------------------------
 # Safe system ANR dismissal & robot-space-only self-healing
 # ---------------------------------------------------------------------------
+_ANR_WAIT_NODE_RE = re.compile(
+    r'<node[^>]*resource-id="android:id/aerr_wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+)
+_CMD_ANR_DUMP = (
+    "uiautomator dump /data/local/tmp/robot_anr.xml >/dev/null 2>&1; "
+    "cat /data/local/tmp/robot_anr.xml; rm -f /data/local/tmp/robot_anr.xml"
+)
+
+
+def tap_anr_wait(phone: Any) -> bool:
+    """Tap the 'Wait' button of a "... isn't responding" window with plain adb. True when it was tapped.
+
+    2026-12-28: BACK does not close this window on Android 13 (tested on the Infinix with a frozen Gmail), so
+    one frozen app stopped every session. Only the button id ``aerr_wait`` is tapped, never "Close app".
+    """
+    if phone is None or not hasattr(phone, "shell"):
+        return False
+    try:
+        found = _ANR_WAIT_NODE_RE.search(str(phone.shell(_CMD_ANR_DUMP, timeout=30) or ""))
+        if found is None:
+            return False
+        x1, y1, x2, y2 = map(int, found.groups())
+        phone.shell(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}", timeout=10)
+        return True
+    except Exception as exc:  # noqa: BLE001 - best effort; BACK is the fallback
+        if _is_fatal_health_exc(exc):
+            raise
+        return False
+
+
 def dismiss_system_anr_safely(phone: Any, screen: Any = None, *, sleep: Callable[[float], None] = time.sleep) -> str:
     """Dismiss a system ANR dialog by tapping 'Wait' (NEVER 'Close app'), falling back to safe Back."""
     if screen is not None and (hasattr(screen, "_read_elements_once") or hasattr(screen, "elements")):
@@ -1241,7 +1271,10 @@ def dismiss_system_anr_safely(phone: Any, screen: Any = None, *, sleep: Callable
                 setattr(screen, "_disable_system_auto_dismiss", prev_disable)
             except Exception:  # noqa: BLE001
                 pass
-    # Never tap Close app on system_server: Back dismisses the Android ANR dialog like Wait.
+    if tap_anr_wait(phone):
+        sleep(1.5)
+        return "wait"
+    # Never tap Close app on system_server. Back is only the last try: Android 13 ignores it here.
     if phone is not None and hasattr(phone, "shell"):
         try:
             phone.shell("input keyevent KEYCODE_BACK", timeout=10)

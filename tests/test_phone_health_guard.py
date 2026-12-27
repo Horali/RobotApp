@@ -552,7 +552,7 @@ def test_adb_close_system_dialogs_counts_u0_android_system_anr(monkeypatch):
             phone.close_system_dialogs()
         assert exc_info.value.kind == "system_anr_limit"
         assert hg.system_anr_count == 2
-        assert cmds[:2] == ["input keyevent KEYCODE_BACK", "input keyevent KEYCODE_BACK"]
+        assert [c for c in cmds if c.startswith("input")] == ["input keyevent KEYCODE_BACK"] * 2
         assert not any("force-stop" in c for c in cmds)
 
 
@@ -1207,3 +1207,34 @@ def test_close_idle_owner_apps_never_stops_a_session():
 
     assert close_idle_owner_apps(_OwnerAppsPhone(fail=True)) == 0
     assert close_idle_owner_apps(None) == 0
+
+
+_ANR_XML = (
+    '<node text="Close app" resource-id="android:id/aerr_close" bounds="[48,1180][1032,1324]" />'
+    '<node text="Wait" resource-id="android:id/aerr_wait" enabled="true" bounds="[48,1324][1032,1468]" />'
+)
+
+
+class _AnrPhone:
+    def __init__(self, xml):
+        self.commands, self.xml = [], xml
+
+    def shell(self, command, timeout=20):
+        self.commands.append(command)
+        return self.xml if "uiautomator dump" in command else ""
+
+
+def test_a_frozen_app_window_is_closed_with_wait_not_back():
+    from robotapp.health import dismiss_system_anr_safely
+
+    phone = _AnrPhone(_ANR_XML)
+    assert dismiss_system_anr_safely(phone, None, sleep=lambda _s: None) == "wait"
+    assert phone.commands[-1] == "input tap 540 1396"
+
+
+def test_no_wait_button_falls_back_to_back_and_never_taps_close():
+    from robotapp.health import dismiss_system_anr_safely
+
+    phone = _AnrPhone(_ANR_XML.split("/>")[0] + "/>")
+    assert dismiss_system_anr_safely(phone, None, sleep=lambda _s: None) == "back"
+    assert not any("input tap" in c for c in phone.commands)
