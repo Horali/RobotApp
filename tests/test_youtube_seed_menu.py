@@ -71,3 +71,20 @@ def test_slow_menu_is_read_again_and_help_is_not_tapped(tmp_path):
     _worker(screen, tmp_path)._open_channel_filter([QUERY, MORE], 2460)
     assert screen.taps[:2] == [MORE, SEARCH_FILTERS]
     assert not any(t.bounds[1] < 324 < t.bounds[3] for t in screen.taps)
+
+
+def test_blank_channel_page_is_read_again(tmp_path):
+    blank = [Element(desc="Navigate up", bounds=(0, 108, 168, 252), clickable=True)]
+    page = [
+        *blank,
+        Element(desc="The Money Guy Show. @MoneyGuyShow", bounds=(36, 500, 900, 640)),
+        Element(desc="Home", bounds=(0, 1100, 200, 1220), clickable=True),
+        Element(desc="Videos", bounds=(200, 1100, 420, 1220), clickable=True),
+    ]
+    screen = _Screen([blank, blank, blank, page])
+    assert _worker(screen, tmp_path)._channel_page() == page
+
+
+def test_channel_page_that_never_loads_ends(tmp_path):
+    blank = [Element(desc="Navigate up", bounds=(0, 108, 168, 252), clickable=True)]
+    assert _worker(_Screen([blank]), tmp_path)._channel_page() == blank

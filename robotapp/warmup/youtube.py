@@ -1878,9 +1878,20 @@ class YouTubeWarmup:
         ))
         self.driver.sleep(1.5)
 
+    def _channel_page(self) -> list[Element]:
+        """The channel page, after it loaded. On a slow line it stays blank for many seconds, and a check of the
+        blank page looked like a wrong channel (2026-12-27: The Money Guy Show)."""
+        height = self.screen.size()[1]
+        for _ in range(SLOW_LOAD_READS):
+            page = filter_app_elements(self.screen.elements())
+            if any((e.text or e.desc) and height * 0.12 <= e.center[1] <= height * 0.88 for e in page):
+                return page
+            self.driver.sleep(0.8)
+        return filter_app_elements(self.screen.elements())
+
     def _verify_seed_channel(self, expected: str, title: str) -> str | None:
         height = self.screen.size()[1]
-        page = filter_app_elements(self.screen.elements())
+        page = self._channel_page()
         profile_tabs = [
             e for e in page if height * 0.08 <= e.bounds[1] <= height * 0.75
             and any(e.says(tab) for tab in ("Home", "Videos", "Shorts", "Live", "Playlists"))
