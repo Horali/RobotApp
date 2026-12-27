@@ -1422,6 +1422,31 @@ def reclaim_space_idle_bloat(
     return actions
 
 
+def close_idle_owner_apps(phone: Any) -> int:
+    """Close the idle background apps of the owner space (User 0) before a session. Returns the number asked.
+
+    The owner allowed this on 2026-12-28: the owner's apps filled the memory, and a second space on top of them
+    stopped the sessions (swap over 3 GB, load over 40). Uses only ``am kill``: Android closes an app only when it
+    is idle in the background. The app on screen, music, calls, VPN and uploads stay open, and logins, data,
+    alarms and push messages stay. Never use force-stop on the owner's apps.
+    """
+    if phone is None or not hasattr(phone, "shell"):
+        return 0
+    try:
+        listed = phone.shell("pm list packages -3 --user 0", timeout=20) or ""
+        pkgs = [line.strip().removeprefix("package:") for line in listed.splitlines() if line.startswith("package:")]
+        pkgs = [p for p in pkgs if _PKG_NAME_RE.match(p) and p not in NEVER_FORCE_STOP_PACKAGES]
+        pkgs = [p for p in pkgs if p not in _SOCIAL_UPLOAD_PACKAGES or not _upload_active(phone, p, 0)]
+        for i in range(0, len(pkgs), 40):
+            phone.shell("; ".join(f"am kill --user 0 {p}" for p in pkgs[i:i + 40]), timeout=60)
+        return len(pkgs)
+    except Exception as exc:  # noqa: BLE001 - only a help for the memory; the health check decides
+        if _is_fatal_health_exc(exc):
+            raise
+        log.warning("could not close the idle owner apps: %s", exc)
+        return 0
+
+
 # ---------------------------------------------------------------------------
 # Preflight policy runner
 # ---------------------------------------------------------------------------

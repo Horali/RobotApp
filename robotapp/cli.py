@@ -35,7 +35,7 @@ from .apk import ApkRejected, install as install_apk, install_bundle, verify as 
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
 from .fake import FakePhone, fake_account_guard, fake_guard, fake_swap_guard, fake_warmup_guard
-from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, preflight_health_check, reclaim_space_idle_bloat
+from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, close_idle_owner_apps, preflight_health_check, reclaim_space_idle_bloat
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import (
@@ -3027,6 +3027,9 @@ def cmd_warmup(args: argparse.Namespace, settings: Settings) -> int:
     )
     package = ""
     driver = None
+    if not is_fake:
+        closed = close_idle_owner_apps(phone)
+        emit({"t": "info", "name": "idle_owner_apps_closed", "asked": closed})
     preflight = _run_preflight_health(
         phone,
         settings,

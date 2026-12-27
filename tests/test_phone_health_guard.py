@@ -1178,3 +1178,32 @@ def test_in_run_load_streak_confirms_calm_via_full_cpu_check_and_still_aborts_wh
 
 
 
+
+
+class _OwnerAppsPhone:
+    def __init__(self, notifications="", fail=False):
+        self.commands, self.notifications, self.fail = [], notifications, fail
+
+    def shell(self, command, timeout=20):
+        self.commands.append(command)
+        if self.fail:
+            raise RuntimeError("no answer")
+        if command.startswith("pm list"):
+            return "package:com.tokopedia.tkpd\npackage:io.nekohasekai.sfa\npackage:id.dana\npackage:bad;name\n"
+        return self.notifications
+
+
+def test_close_idle_owner_apps_only_uses_the_gentle_kill():
+    from robotapp.health import close_idle_owner_apps
+
+    phone = _OwnerAppsPhone()
+    assert close_idle_owner_apps(phone) == 2
+    assert phone.commands[-1] == "am kill --user 0 com.tokopedia.tkpd; am kill --user 0 id.dana"
+    assert not any("force-stop" in c or "pm clear" in c or "sfa" in c for c in phone.commands)
+
+
+def test_close_idle_owner_apps_never_stops_a_session():
+    from robotapp.health import close_idle_owner_apps
+
+    assert close_idle_owner_apps(_OwnerAppsPhone(fail=True)) == 0
+    assert close_idle_owner_apps(None) == 0
