@@ -1230,6 +1230,28 @@ def tap_anr_wait(phone: Any) -> bool:
         return False
 
 
+_ANR_FOCUS_PKG_RE = re.compile(r"\bu(\d+) Application Not Responding: ([\w.]+)")
+
+
+def leave_frozen_app(phone: Any, *, sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Get past a frozen app before a session: Wait, Home, then a gentle ``am kill``. True when it is gone.
+
+    2026-12-28: after Wait alone the Gmail window came back in seconds. ``am kill`` closes the app only when
+    Android says it is safe in the background; there is no force-stop and no "Close app".
+    """
+    for _ in range(2):
+        focus = str(phone.shell("dumpsys window | grep mCurrentFocus", timeout=20) or "")
+        if not is_system_anr_focus(focus):
+            return True
+        tap_anr_wait(phone)
+        phone.shell("input keyevent KEYCODE_HOME", timeout=10)
+        found = _ANR_FOCUS_PKG_RE.search(focus)
+        if found and found[2] not in NEVER_FORCE_STOP_PACKAGES:
+            phone.shell(f"am kill --user {found[1]} {found[2]}", timeout=20)
+        sleep(4)
+    return not is_system_anr_focus(str(phone.shell("dumpsys window | grep mCurrentFocus", timeout=20) or ""))
+
+
 def dismiss_system_anr_safely(phone: Any, screen: Any = None, *, sleep: Callable[[float], None] = time.sleep) -> str:
     """Dismiss a system ANR dialog by tapping 'Wait' (NEVER 'Close app'), falling back to safe Back."""
     if screen is not None and (hasattr(screen, "_read_elements_once") or hasattr(screen, "elements")):

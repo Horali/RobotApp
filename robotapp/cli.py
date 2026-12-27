@@ -35,7 +35,7 @@ from .apk import ApkRejected, install as install_apk, install_bundle, verify as 
 from .config import REPO_ROOT, Settings
 from .errors import NeedsCode, NeedsHuman, NonRecoverableStop, RobotError
 from .fake import FakePhone, fake_account_guard, fake_guard, fake_swap_guard, fake_warmup_guard
-from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, close_idle_owner_apps, preflight_health_check, reclaim_space_idle_bloat
+from .health import HealthConfig, PreflightResult, attach_in_run_health_guard, close_idle_owner_apps, leave_frozen_app, preflight_health_check, reclaim_space_idle_bloat
 from .journal import ABORTED_BEFORE_SUBMIT, Journal, write_status
 from .log import setup
 from .login.common import (
@@ -767,7 +767,7 @@ def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
             log.info("doctor: a frozen-app window is open, but another job has the phone")
         else:
             try:
-                _close_popups(phone)
+                leave_frozen_app(phone)
                 report = doctor.check(phone, apps, mode=mode, health_config=getattr(settings, "health", None))
             finally:
                 lock.release()

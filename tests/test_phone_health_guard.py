@@ -1238,3 +1238,22 @@ def test_no_wait_button_falls_back_to_back_and_never_taps_close():
     phone = _AnrPhone(_ANR_XML.split("/>")[0] + "/>")
     assert dismiss_system_anr_safely(phone, None, sleep=lambda _s: None) == "back"
     assert not any("input tap" in c for c in phone.commands)
+
+
+def test_leave_frozen_app_waits_goes_home_and_kills_gently():
+    from robotapp.health import leave_frozen_app
+
+    class Phone(_AnrPhone):
+        def shell(self, command, timeout=20):
+            out = super().shell(command, timeout)
+            if "mCurrentFocus" in command:
+                gone = any(c.startswith("am kill") for c in self.commands)
+                return "mCurrentFocus=Window{1 u0 " + (
+                    "com.launcher/.Home}" if gone else "Application Not Responding: com.google.android.gm}")
+            return out
+
+    phone = Phone(_ANR_XML)
+    assert leave_frozen_app(phone, sleep=lambda _s: None)
+    assert phone.commands[2:5] == [
+        "input tap 540 1396", "input keyevent KEYCODE_HOME", "am kill --user 0 com.google.android.gm"]
+    assert not any("force-stop" in c for c in phone.commands)
